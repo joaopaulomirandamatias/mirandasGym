@@ -115,7 +115,7 @@ function Exchange({ message }) {
   </Fragment>
 }
 
-export default function BuddyChat() {
+export default function BuddyChat({ canManageSubscriptions = false } = {}) {
   const nav = useNavigate()
   const id = useId()
   const [account, setAccount] = useState(null)
@@ -330,8 +330,11 @@ export default function BuddyChat() {
       {account.topups && (account.topups.available > 0 || account.topups.canBuy) && <p className="small muted">
         {creditsText(account.topups.available)} no saldo de recargas individuais.
       </p>}
-      {!MOBILE && account.topups?.canBuy && <Button type="button" onClick={() => nav('/buddy/credits')}>Recargas de teste</Button>}
     </section>}
+    {!MOBILE && (canManageSubscriptions || account?.topups?.canBuy) && <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+      {canManageSubscriptions && <Button type="button" onClick={() => nav('/buddy/subscriptions')}>Assinaturas de teste</Button>}
+      {account?.topups?.canBuy && <Button type="button" onClick={() => nav('/buddy/credits')}>Recargas de teste</Button>}
+    </div>}
     {account?.friendGroupOwner && <BuddyFriendsOwner onChanged={() => load(retry)} />}
     {canGrant && <section className="card" aria-labelledby={`${id}-privacy`}>
       <h2 id={`${id}-privacy`}>Privacidade da conversa</h2>

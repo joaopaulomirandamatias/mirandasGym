@@ -26,9 +26,10 @@ export function lazyAssets(bundle) {
   return out.sort()
 }
 
-/** The worker with its build stamp and its list in place of the two placeholders. */
-export function stampSw(source, { stamp, lazy = [] }) {
+/** The worker with its build stamp, list of local assets, and catalogue mode. */
+export function stampSw(source, { stamp, lazy = [], catalogueMedia = true }) {
   return source
     .replace('__BUILD__', () => stamp)
     .replace("'__LAZY__'", () => JSON.stringify(JSON.stringify(lazy)))
+    .replace('__CATALOGUE_MEDIA__', catalogueMedia ? '1' : '0')
 }

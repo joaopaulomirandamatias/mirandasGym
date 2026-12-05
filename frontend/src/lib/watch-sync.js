@@ -37,6 +37,7 @@ import { setBandsOf, bandText } from './bands.js'
 import { isOn } from './modules.js'
 import { MOBILE, nativePlatform } from './mobile.js'
 import { EXIDX, gifSrc, imgSrc, figureOf, isAssisted } from './exercises.js'
+import { CATALOGUE_MEDIA_ENABLED } from './catalogue-media.js'
 import { packId, packDrawingId, BUILTIN_PX } from './anim-quality.js'
 import { getState as animPacks } from './anim-packs.js'
 import { getLang, baseLang, onLangChange, t } from './i18n.js'
@@ -557,6 +558,7 @@ const inPackage = (p, kind) => typeof p === 'string' && kind.test(p) && !/^[a-z]
 // The built-in clip a Wear OS watch may get: an animated WebP of a 180 px build only.
 export const wearClip = (path, builtin = BUILTIN_PX) => builtin === 180 && inPackage(path, /\.webp$/i)
 export function clipsFor (S, packs = animPacks().packs || {}) {
+  if (!CATALOGUE_MEDIA_ENABLED) return []
   const A = S && S.active
   if (!A || !Array.isArray(A.entries)) return []
   const figure = figureOf(S)

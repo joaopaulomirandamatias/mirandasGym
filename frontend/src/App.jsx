@@ -104,6 +104,7 @@ const AdaptWorkout = lazyView(() => import('./views/AdaptWorkout.jsx'))
 const PersonalBilling = lazyView(() => import('./views/PersonalBilling.jsx'))
 const BuddyChat = lazyView(() => import('./views/BuddyChat.jsx'))
 const BuddyCredits = lazyView(() => import('./views/BuddyCredits.jsx'))
+const BuddySubscriptions = lazyView(() => import('./views/BuddySubscriptions.jsx'))
 const BudBoostChallenges = lazyView(() => import('./views/BudBoostChallenges.jsx'))
 const Connect = lazyView(() => import('./views/Connect.jsx'))
 const Measurements = lazyView(() => import('./views/Measurements.jsx'))
@@ -426,8 +427,10 @@ function Shell() {
       <Route path="/central" element={<BudBoostWeek />} />
       {BUD_BRANDING && <Route path="/adapt-workout" element={<AdaptWorkout />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/trainer/billing" element={<PersonalBilling key={user.id} />} />}
-      {BUD_BRANDING && user && <Route path="/buddy" element={<BuddyChat key={user.id} />} />}
+      {BUD_BRANDING && user && <Route path="/buddy" element={<BuddyChat key={user.id}
+        canManageSubscriptions={config?.billing?.buddySubscriptionsSandbox === true} />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/buddy/credits" element={<BuddyCredits key={user.id} />} />}
+      {BUD_BRANDING && user && !MOBILE && <Route path="/buddy/subscriptions" element={<BuddySubscriptions key={user.id} />} />}
       {BUD_BRANDING && user && <Route path="/desafios" element={<BudBoostChallenges key={user.id} />} />}
       {/* A module switched off (Settings → Modules, lib/modules.js) takes its screens with it: the
           route falls through to the catch-all redirect below. The data stays where it is. */}

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { MEDIA_CACHE } from './media-prefetch.js'
+import { stampSw } from '../../scripts/sw-stamp.mjs'
 
 const SW = readFileSync(fileURLToPath(new URL('../../public/sw.js', import.meta.url)), 'utf8')
 const BUILD = 'opengym-rt-__BUILD__'
@@ -26,7 +27,7 @@ class OrderedCache {
 }
 // `all` carries the caches over from an earlier worker: the browser stops an idle worker and
 // starts a fresh one, and the caches are what survives.
-function worker(all = new Map()) {
+function worker(all = new Map(), source = SW) {
   const handlers = {}
   const caches = {
     open: async n => { if (!all.has(n)) all.set(n, new OrderedCache()); return all.get(n) },
@@ -44,7 +45,7 @@ function worker(all = new Map()) {
     return new Response('GIF89a' + url, { status: 200, headers: { 'content-type': 'image/gif', 'content-length': String(40 * 1024 * 1024) } })
   }
   const self = { addEventListener: (t, f) => { handlers[t] = f }, skipWaiting: () => {}, clients: { claim: async () => {} }, registration: {} }
-  new Function('self', 'caches', 'fetch', 'location', SW)(self, caches, fetch, new URL(ORIGIN + '/sw.js'))
+  new Function('self', 'caches', 'fetch', 'location', source)(self, caches, fetch, new URL(ORIGIN + '/sw.js'))
   env.get = async (path, headers) => {
     const pending = []
     let responded = null
@@ -122,6 +123,20 @@ describe('sw.js exercise media', () => {
     await shell.put('index.html', new Response('<html></html>'))
     await w.activate()
     expect(await w.caches.keys()).toEqual([BUILD])
+  })
+
+  it('clears inherited catalogue media when the build excludes it', async () => {
+    const prior = worker()
+    await prior.get('/exercise-media/clip/0001.mp4')
+    await (await prior.caches.open('opengym-device')).put('opengym-device-id', new Response('device'))
+    const next = worker(prior.all, stampSw(SW, { stamp: 'preview', catalogueMedia: false }))
+    await (await next.caches.open('opengym-rt-preview')).put('index.html', new Response('<html></html>'))
+
+    await next.activate()
+    expect(await next.caches.keys()).toEqual(expect.arrayContaining(['opengym-device', 'opengym-rt-preview']))
+    expect(await next.caches.keys()).not.toContain(MEDIA)
+    expect((await next.get('/exercise-media/clip/0001.mp4')).status).toBe(404)
+    expect(next.fetched).toEqual([])
   })
 
   it('keeps no login page, redirect or refusal under an image\'s URL', async () => {

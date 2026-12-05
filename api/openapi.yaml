@@ -320,6 +320,11 @@ paths:
                       True when `PUT /api/data` takes a gzipped body (`Content-Encoding: gzip`).
                       Sent to a signed-in caller only. Since v1.4.6; absent on an older server,
                       where the app sends the body plain.
+                  billing:
+                    type: object
+                    properties:
+                      personalSandbox: { type: boolean, const: true }
+                      buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
                   coach:
                     description: >-
                       Present for a signed-in caller and absent otherwise; `null` when this
@@ -7374,6 +7379,78 @@ paths:
         '429': { description: Checkout request budget reached. }
         '503': { description: Provider or storage temporarily unavailable. }
 
+  /api/billing/buddy/subscriptions:
+    get:
+      tags: [coach]
+      operationId: sandboxBuddySubscriptions
+      summary: Read eligible monthly Buddy plans and billing status for the signed-in web account
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: Sandbox catalog, checkout and subscription states. Group plans require an eligible group owned by this account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
+        '404': { description: Sandbox disabled or web account lacks access (`billing-unavailable`). }
+    post:
+      tags: [coach]
+      operationId: sandboxStartBuddySubscription
+      summary: Start a hosted monthly Asaas Sandbox checkout for the selected eligible Buddy plan
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planId]
+              properties:
+                planId: { type: string }
+      responses:
+        '200':
+          description: The same hosted checkout is available to resume.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
+        '201':
+          description: A hosted checkout was created. Neither checkout creation nor the browser redirect activates credits.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
+        '400': { description: The plan is unknown or unavailable to this account (`billing-plan-invalid`). }
+        '404': { description: Sandbox disabled, Buddy unavailable or account lacks web access (`billing-unavailable`). }
+        '409': { description: A checkout is pending or an existing subscription or paid cycle prevents another (`billing-checkout-pending` or `billing-active-subscription`). }
+        '429': { description: Checkout request budget reached (`rate-limited`). }
+        '503': { description: Provider temporarily unavailable (`billing-provider-unavailable`). }
+
+  /api/billing/buddy/subscriptions/cancel:
+    post:
+      tags: [coach]
+      operationId: sandboxCancelBuddySubscription
+      summary: Cancel future monthly renewal for the authenticated subscriber
+      description: A confirmed, unrefunded period continues until its original expiry, and existing credit debits remain recorded.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, revision]
+              properties:
+                kind: { type: string, enum: [individual, group] }
+                revision: { type: string, description: Opaque revision of the subscription to cancel. }
+      responses:
+        '200':
+          description: Current status, including when the same cancellation has already been processed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
+        '400': { description: Invalid request (`billing-cancel-invalid`). }
+        '404': { description: Sandbox disabled or account lacks web access (`billing-unavailable`). }
+        '409': { description: The subscription changed since the account status was loaded (`billing-subscription-changed`). }
+        '503': { description: Provider cancellation is unconfirmed (`billing-provider-unavailable`). }
+
   /api/billing/asaas/webhook:
     post:
       tags: [trainers]
@@ -7688,6 +7765,41 @@ components:
         version: { type: integer }
         provider: { type: string }
         text: { type: string }
+
+    BuddySubscriptionBilling:
+      type: object
+      required: [mode, plans, subscriptions]
+      properties:
+        mode: { type: string, const: sandbox }
+        plans:
+          type: array
+          items:
+            type: object
+            required: [id, label, kind, credits, amountCents]
+            properties:
+              id: { type: string }
+              label: { type: string }
+              kind: { type: string, enum: [individual, group] }
+              credits: { type: integer, description: Credits included in one confirmed monthly cycle. }
+              amountCents: { type: integer, description: Price in Brazilian centavos. }
+        subscriptions:
+          type: object
+          required: [individual, group]
+          properties:
+            individual: { $ref: '#/components/schemas/BuddySubscriptionStatus' }
+            group: { $ref: '#/components/schemas/BuddySubscriptionStatus' }
+
+    BuddySubscriptionStatus:
+      type: object
+      required: [status, canStartCheckout, canCancel, revision]
+      properties:
+        status: { type: string, enum: [none, creating, ready, reconciling, review, active, cancelled, expired, reversed] }
+        canStartCheckout: { type: boolean }
+        canCancel: { type: boolean }
+        revision: { type: [string, 'null'] }
+        checkoutUrl: { type: string, format: uri, description: Hosted Asaas Sandbox checkout only while resumable. }
+        planId: { type: string }
+        expiresAt: { type: integer, description: UTC milliseconds for the current or last verified period, when available. }
 
     BuddyMessage:
       type: object

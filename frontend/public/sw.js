@@ -26,6 +26,7 @@ const DEVICE_URL = '/opengym-device-id'
    names it too, so a new name has to change there as well (sw-media.test.js pins the two
    together). */
 const MEDIA = 'opengym-media-v1'
+const CATALOGUE_MEDIA_ENABLED = '__CATALOGUE_MEDIA__' !== '0'
 const MEDIA_MAX_BYTES = 150 * 1024 * 1024
 const MEDIA_MAX_ITEMS = 3000
 // What an entry without a Content-Length is counted as: a little above the catalogue's average.
@@ -116,9 +117,10 @@ self.addEventListener('activate', e => {
       const old = (await caches.keys()).filter(k => k !== CACHE && k !== MEDIA && k !== DEVICE_CACHE)
       // A build from before MEDIA existed kept its media in its own cache: move it across first,
       // so the first update to this worker does not cost what the device already had offline.
-      await Promise.all(old.map(k => adoptMedia(k).catch(() => {})))
+      if (CATALOGUE_MEDIA_ENABLED) await Promise.all(old.map(k => adoptMedia(k).catch(() => {})))
       await Promise.all(old.map(k => caches.delete(k)))
-      await trimMedia().catch(() => {})
+      if (CATALOGUE_MEDIA_ENABLED) await trimMedia().catch(() => {})
+      else await caches.delete(MEDIA)
     }
     await self.clients.claim()
   })())
@@ -283,7 +285,7 @@ self.addEventListener('fetch', e => {
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith(API)) return    // never cache auth/data
 
   if (isMediaPath(url.pathname)) {
-    e.respondWith(media(e))
+    e.respondWith(CATALOGUE_MEDIA_ENABLED ? media(e) : new Response(null, { status: 404 }))
     return
   }
   if (isHashedAsset(url.pathname)) {

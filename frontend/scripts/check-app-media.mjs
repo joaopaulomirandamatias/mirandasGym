@@ -86,6 +86,11 @@ const sample = names => names.slice(0, 5).join(', ') + (names.length > 5 ? ` and
 
 /** Problems with one built copy (dist/, ios/App/App/public, ...); [] when it is whole. */
 export function checkAppMedia(dir, exdb) {
+  const index = join(dir, 'index.html')
+  if (existsSync(index) && /<meta\s+name="budboost-catalogue-media"\s+content="none"/.test(readFileSync(index, 'utf8'))) {
+    return ['exercise-media', 'img', 'gif'].filter(folder => existsSync(join(dir, folder)))
+      .map(folder => `${dir}/${folder}: catalogue files in a build without catalogue media`)
+  }
   const js = exercisesChunk(dir)
   if (!js) return [`${dir}: no bundle chunk names ${DEFAULT_CLIP_BASE}, cannot tell what the app asks for`]
   const cfg = bundleMediaConfig(js)

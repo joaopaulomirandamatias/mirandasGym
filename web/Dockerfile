@@ -25,7 +25,10 @@ COPY frontend/ ./
 # image built between two releases calls itself the same thing, and "which build are you running?"
 # cannot be answered from the phone. Unset, the app reports package.json's version as before.
 ARG APP_BUILD=""
-RUN APP_BUILD="$APP_BUILD" npm run build
+ARG VITE_BUDBOOST_CATALOGUE_MEDIA="1"
+RUN APP_BUILD="$APP_BUILD" VITE_BUDBOOST_CATALOGUE_MEDIA="$VITE_BUDBOOST_CATALOGUE_MEDIA" npm run build
+COPY catalogue/media/ /tmp/catalogue-media/
+RUN if [ "$VITE_BUDBOOST_CATALOGUE_MEDIA" != "0" ]; then mv /tmp/catalogue-media ./dist/exercise-media; fi
 
 # nginx/nginx-unprivileged, not nginxinc/: upstream moved its Docker Hub repository in October 2026
 # (nginxinc/docker-nginx-unprivileged#428) and stopped pushing to the old name at 1.31.7, so
@@ -92,9 +95,6 @@ COPY --chmod=755 web/30-listen-on-ipv6.sh /docker-entrypoint.d/
 RUN sed -i 's/\r$//' /docker-entrypoint.d/30-listen-on-ipv6.sh
 USER 101
 COPY --from=build /app/frontend/dist /usr/share/nginx/html
-# The exercise stills and animations, 180 px, licensed from Gym visual for openGym only: see
-# catalogue/media/NOTICE.md. They ship inside the image; nothing is downloaded at start-up.
-COPY catalogue/media/ /usr/share/nginx/html/exercise-media/
 
 # Set Default ENVs for nginx
 ENV NGINX_PORT=80

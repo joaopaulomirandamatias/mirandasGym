@@ -153,12 +153,12 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     return equal && present && tokenConfigured;
   }
 
-  async function request(path, { body, allowMissing = false } = {}) {
+  async function request(path, { body, allowMissing = false, method = 'GET' } = {}) {
     if (typeof apiKey !== 'string' || !apiKey || /\s/.test(apiKey)) {
       throw new AsaasError('Asaas Sandbox credentials are missing or invalid.', 'asaas-unconfigured', 503);
     }
     const headers = { accept: 'application/json', access_token: apiKey, 'user-agent': 'BudBoost' };
-    const options = { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) };
+    const options = { method, headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) };
     if (body) {
       options.method = 'POST';
       options.body = JSON.stringify(body);
@@ -226,9 +226,17 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     return result.data.filter(object).map(normalizePayment).filter(p => p.id && p.status && p.checkoutId === checkoutId);
   }
 
+  async function cancelSubscription(id) {
+    if (!idOf(id)) throw badRequest('Invalid Asaas subscription ID.');
+    const result = await request(`/subscriptions/${id}`, { method: 'DELETE', allowMissing: true });
+    if (result && (result.id !== id || result.deleted !== true)) throw badResponse();
+  }
+
   return {
-    createCheckout, verifyWebhookToken, listCheckoutPayments,
+    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription,
     lookupPayment: id => lookup('payments', id, normalizePayment),
+    // The Personal reconciler validates monetary details and keeps its own whitelisted projection.
+    lookupPersonalSplitPayment: id => lookup('payments', id, payment => payment),
     lookupSubscription: id => lookup('subscriptions', id, normalizeSubscription),
   };
 }

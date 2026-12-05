@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
+import { buddySubscriptionConfig } from '../billing/buddy-subscriptions-config.js';
+import { createBuddySubscriptions } from '../billing/buddy-subscriptions-routes.js';
+import { createBuddyRoutes } from '../coach/buddy/routes.js';
+
+const base = '/api/billing/buddy/subscriptions';
+const friends = '/api/admin/buddy/friends';
+const DAY = 86400000;
+const firstDay = '2026-01-31';
+const catalog = [
+  { id: 'individual-test', kind: 'individual', label: 'Individual teste', credits: 3, amountCents: 1400 },
+  { id: 'group-test', kind: 'group', label: 'Grupo teste', credits: 5, amountCents: 3900 }
+];
+const sandbox = {
+  ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '1', ASAAS_SANDBOX_API_KEY: 'test-key-not-a-credential',
+  ASAAS_SANDBOX_WEBHOOK_TOKEN: 'mock-token-with-sufficient-length', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: 'ana,caio',
+  ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify(catalog),
+};
+const iso = date => Date.parse(date + 'T12:00:00Z');
+
+function setup(t, overrides = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-subscription-test-'));
+  let time = iso(firstDay);
+  const now = () => time;
+  const cfg = buddySubscriptionConfig(sandbox, 'https://budboost.test');
+  const users = new Map(['ana', 'caio', 'dora', 'admin'].map(id => [id, { id, name: id }]));
+  const readSession = req => users.get(req.uid);
+  const json = (res, status, body) => Object.assign(res, { status, body });
+  const readBody = async req => req.body || {};
+  const variants = new Map();
+  const payments = new Map();
+  const created = [];
+  const cancelled = [];
+  let subs;
+  const provider = {
+    async createCheckout(input) {
+      const id = `cks_${created.length + 1}`;
+      created.push({ ...input, id });
+      if (overrides.createCheckout) await overrides.createCheckout();
+      return { id, url: `https://sandbox.asaas.com/checkoutSession/show?id=${id}` };
+    },
+    lookupSubscription: async id => variants.get(id),
+    lookupPayment: async id => payments.get(id),
+    listCheckoutPayments: async id => [...payments.values()].filter(item => item.checkoutId === id),
+    async cancelSubscription(id) {
+      cancelled.push(id);
+      if (overrides.cancelSubscription) await overrides.cancelSubscription();
+      variants.delete(id);
+    },
+    ...overrides.provider
+  };
+  const buddy = createBuddyRoutes({ dir: path.join(dir, 'buddy'), secret: 'buddy-test-long-secret', json, readBody, readSession,
+    requireAdmin(req, res) {
+      if (req.uid === 'admin') return readSession(req);
+      json(res, 403, { error: 'forbidden' });
+    }, userById: uid => users.get(uid), enabled: true, now,
+    paidIndividualCycle: uid => subs.cycle(uid, 'individual'), paidGroupCycle: (uid, groupId) => subs.cycle(uid, 'group', groupId),
+    paidGroupLocked: (uid, groupId) => subs.groupLocked(uid, groupId),
+    answer: overrides.answer || (async () => ({ ok: true, answer: 'Resposta de teste.', sources: [] }))
+  });
+  function initialize() {
+    subs?.stop();
+    subs = createBuddySubscriptions({ cfg, file: path.join(dir, 'subscriptions.json'), json, readBody, readSession, provider, now,
+      groupTarget: overrides.groupTarget || buddy.groupSubscriptionTarget, ownsGroup: overrides.ownsGroup || buddy.ownsGroupSubscription });
+  }
+  initialize();
+  t.after(() => { subs.stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  async function call(route, uid = 'ana', body, url = route.split(' ')[1]) {
+    const res = {};
+    await (subs.routes[route] || buddy.routes[route])({ uid, body, url }, res);
+    return res;
+  }
+  const get = (uid = 'ana') => call('GET ' + base, uid).then(res => res.body);
+  const start = (planId = catalog[0].id, uid = 'ana', extra) => call('POST ' + base, uid, { planId, ...extra });
+  const cancel = (kind, revision, uid = 'ana') => call('POST ' + base + '/cancel', uid, { kind, revision });
+  const consent = (uid = 'ana') => call('POST /api/buddy/consent', uid, { accepted: true, version: 1 });
+  const account = (uid = 'ana') => call('GET /api/buddy', uid).then(res => res.body);
+  const chat = (uid = 'ana', params) => call('POST /api/buddy/chat', uid, {
+    requestId: `${now()}-${randomUUID()}`, question: 'Como começo a caminhar?', ...params
+  });
+  const setGroup = (body = {}) => call('PUT ' + friends, 'admin', { ownerId: 'ana', action: 'start', revision: null,
+    limit: 1, expiresAt: now() + DAY, memberIds: ['ana', 'caio'], ...body });
+  function canonical({ checkout = created[0], id = `pay_${payments.size + 1}`, subId = `sub_${checkout.id}`,
+    date = firstDay, first = true, ...overrides } = {}) {
+    const pay = { id, subscriptionId: subId, checkoutId: first ? checkout.id : null, dueDate: date, originalDueDate: date,
+      status: 'CONFIRMED', reference: checkout.reference, amountCents: checkout.amountCents, billingType: 'CREDIT_CARD',
+      refundedAmountCents: 0, refundsValid: true, paymentDate: date, ...overrides };
+    if (!variants.has(subId)) variants.set(subId, { id: subId, amountCents: checkout.amountCents,
+      billingType: 'CREDIT_CARD', cycle: 'MONTHLY', status: 'ACTIVE', reference: checkout.reference });
+    payments.set(id, pay);
+    return pay;
+  }
+  let nextEvent = 0;
+  function checkoutHook(type = 'CHECKOUT_PAID', checkout = created[0], key = `evt_${++nextEvent}`) {
+    return subs.handleWebhook({ id: key, type, checkout: { id: checkout.id, reference: checkout.reference, chargeTypes: ['RECURRENT'] } });
+  }
+  function paymentHook(type, payment, at = '2026-01-31T12:00:00', key = `evt_${++nextEvent}`) {
+    return subs.handleWebhook({ id: key, type, at, payment });
+  }
+  return { call, get, start, cancel, consent, account, chat, setGroup, created, cancelled, payments, variants,
+    canonical, checkoutHook, paymentHook, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
+    cycle: (...args) => subs.cycle(...args), advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid) };
+}
+
+test('recurring Sandbox is opt-in and validates account allowlist and plan entries', () => {
+  assert.equal(buddySubscriptionConfig({}, 'https://budboost.test'), null);
+  assert.deepEqual(buddySubscriptionConfig(sandbox, 'https://budboost.test').catalog, catalog);
+  assert.throws(() => buddySubscriptionConfig(sandbox, 'http://budboost.test'));
+  assert.throws(() => buddySubscriptionConfig({ ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: '' }, 'https://budboost.test'));
+  const plans = kind => ({ ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([{ ...catalog[0], kind }]) });
+  assert.throws(() => buddySubscriptionConfig(plans('unknown'), 'https://budboost.test'));
+});
+
+test('the provider adapter deletes only the verified subscription in the Asaas Sandbox', async () => {
+  const calls = [];
+  const adapter = createAsaasSandbox({ apiKey: sandbox.ASAAS_SANDBOX_API_KEY, async fetchImpl(url, options) {
+    calls.push([url, options.method, options.redirect]);
+    return calls.length === 1 ? Response.json({ id: 'sub_a', deleted: true }) : new Response(null, { status: 404 });
+  } });
+  await adapter.cancelSubscription('sub_a');
+  await adapter.cancelSubscription('sub_a');
+  await assert.rejects(adapter.cancelSubscription('../other'), /Invalid Asaas subscription/);
+  assert.deepEqual(calls, Array(2).fill(['https://api-sandbox.asaas.com/v3/subscriptions/sub_a', 'DELETE', 'error']));
+});
+
+test('checkout is browser-account scoped and pending/duplicate/expired checkouts are serialized', async t => {
+  let release, started;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const commenced = new Promise(resolve => { started = resolve; });
+  const s = setup(t, { createCheckout: () => { started(); return waiting; } });
+  assert.equal((await s.start(catalog[0].id, 'dora')).status, 404);
+  assert.deepEqual((await s.get()).plans, catalog.slice(0, 1));
+  assert.equal((await s.start(catalog[1].id, 'caio', { groupId: 'admin' })).body.code, 'billing-plan-invalid');
+  const first = s.start();
+  await commenced;
+  assert.equal((await s.start()).body.code, 'billing-checkout-pending');
+  assert.equal(s.created.length, 1);
+  release();
+  const result = await first;
+  assert.equal(result.status, 201);
+  assert.equal(result.body.subscriptions.individual.status, 'ready');
+  assert.match(result.body.subscriptions.individual.checkoutUrl, /^https:\/\/sandbox\.asaas\.com\//);
+  assert.equal((await s.start()).status, 200);
+  assert.equal((await s.account()).access, false);
+  assert.equal(s.created[0].callback.successUrl, 'https://budboost.test/#/buddy/subscriptions');
+  s.advance(23 * 60_000);
+  assert.equal((await s.get()).subscriptions.individual.status, 'reconciling');
+  assert.equal((await s.start()).body.code, 'billing-checkout-pending');
+  assert.equal(await s.checkoutHook('CHECKOUT_EXPIRED'), true);
+  assert.equal((await s.get()).subscriptions.individual.canStartCheckout, true);
+  assert.equal((await s.start()).status, 201);
+});
+
+test('individual credits require canonical payment and reset once each verified monthly cycle', async t => {
+  const s = setup(t);
+  await s.start();
+  await s.consent();
+  await assert.rejects(s.checkoutHook(), /requires verification/);
+  const wrong = s.canonical({ amountCents: 1, status: 'CONFIRMED' });
+  await s.paymentHook('PAYMENT_CONFIRMED', wrong);
+  assert.equal((await s.account()).access, false);
+  const valid = { ...wrong, amountCents: catalog[0].amountCents };
+  s.payments.set(valid.id, valid);
+  await s.paymentHook('PAYMENT_CONFIRMED', valid, '2026-01-31T13:00:00', 'evt_finance');
+  await s.paymentHook('PAYMENT_CONFIRMED', valid, '2026-01-31T13:00:00', 'evt_finance');
+  assert.equal((await s.get()).subscriptions.individual.expiresAt, Date.parse('2026-02-28T03:00:00Z'));
+  assert.equal((await s.account()).credits, 3);
+  const requestId = `${s.now()}-${randomUUID()}`;
+  assert.equal((await s.chat('ana', { requestId })).body.credits, 2);
+  assert.equal((await s.chat('ana', { requestId })).body.replayed, true);
+  s.initialize();
+  assert.equal((await s.account()).credits, 2);
+  s.advanceTo('2026-02-28');
+  assert.equal((await s.account()).access, false);
+  assert.equal((await s.get()).subscriptions.individual.status, 'expired');
+  const renewed = s.canonical({ first: false, date: '2026-02-28' });
+  await s.paymentHook('PAYMENT_CONFIRMED', renewed, '2026-02-28T10:00:00');
+  assert.equal((await s.account()).credits, 3);
+  assert.equal((await s.get()).subscriptions.individual.expiresAt, Date.parse('2026-03-31T03:00:00Z'));
+  await s.paymentHook('PAYMENT_CONFIRMED', s.canonical({ first: false, date: '2026-02-28' }), '2026-02-28T11:00:00');
+  assert.equal((await s.chat()).body.credits, 2);
+  await s.paymentHook('PAYMENT_RECEIVED', renewed, '2026-02-28T12:00:00');
+  assert.equal((await s.account()).credits, 2);
+  assert.equal((await s.account('caio')).access, false);
+});
+
+test('chargebacks suspend a cycle while Asaas catches up and late receipts cannot undo a refund', async t => {
+  const s = setup(t);
+  await s.start();
+  const payment = s.canonical();
+  const restored = (type, at, key) => s.paymentHook(type, payment, '2026-01-31T' + at, key);
+  await restored('PAYMENT_CONFIRMED', '12:00:00');
+  await assert.rejects(restored('PAYMENT_CHARGEBACK_REQUESTED', '13:00:00', 'same-chargeback'), /requires verification/);
+  assert.equal((await s.get()).subscriptions.individual.status, 'reversed');
+  await restored('PAYMENT_RECEIVED', '11:00:00');
+  assert.equal((await s.account()).access, false);
+  s.payments.set(payment.id, { ...payment, status: 'CHARGEBACK_REQUESTED' });
+  await restored('PAYMENT_CHARGEBACK_REQUESTED', '13:00:00', 'same-chargeback');
+  s.payments.set(payment.id, payment);
+  await restored('PAYMENT_CONFIRMED', '14:00:00');
+  assert.equal((await s.account()).credits, 3);
+  await restored('PAYMENT_CHARGEBACK_REQUESTED', '13:00:00');
+  assert.equal((await s.account()).credits, 3);
+  s.payments.set(payment.id, { ...payment, refundedAmountCents: 100, originalDueDate: '2026-02-28', dueDate: '2026-02-28' });
+  await restored('PAYMENT_PARTIALLY_REFUNDED', '15:00:00');
+  s.payments.set(payment.id, payment);
+  await restored('PAYMENT_RECEIVED', '16:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'reversed');
+  assert.equal((await s.account()).access, false);
+});
+
+test('an expired subscription at initial linkage keeps only the confirmed paid period', async t => {
+  const s = setup(t);
+  await s.start();
+  const first = s.canonical();
+  s.variants.set(first.subscriptionId, { ...s.variants.get(first.subscriptionId), status: 'EXPIRED' });
+  await s.checkoutHook();
+  const plan = (await s.get()).subscriptions.individual;
+  assert.equal(plan.status, 'cancelled');
+  assert.equal(plan.canCancel, false);
+  assert.equal(plan.canStartCheckout, false);
+  assert.equal((await s.account()).credits, 3);
+  s.advanceTo('2026-02-28');
+  const allegedRenewal = s.canonical({ date: '2026-02-28', first: false });
+  await s.paymentHook('PAYMENT_CONFIRMED', allegedRenewal, '2026-02-28T11:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'expired');
+  assert.equal((await s.account()).access, false);
+});
+
+test('an inactive recurrence preserves the paid cycle and needs canonical reactivation to grant a new one', async t => {
+  const s = setup(t);
+  await s.start();
+  const first = s.canonical();
+  const canonical = s.variants.get(first.subscriptionId);
+  s.variants.set(first.subscriptionId, { ...canonical, status: 'INACTIVE' });
+  await s.checkoutHook();
+  assert.equal((await s.get()).subscriptions.individual.status, 'reconciling');
+  assert.equal((await s.get()).subscriptions.individual.canCancel, true);
+  assert.equal((await s.account()).credits, 3);
+  s.advanceTo('2026-02-28');
+  const renewal = s.canonical({ date: '2026-02-28', first: false });
+  await assert.rejects(s.paymentHook('PAYMENT_CONFIRMED', renewal, '2026-02-28T11:00:00'), /requires verification/);
+  assert.equal((await s.account()).access, false);
+  s.variants.set(first.subscriptionId, canonical);
+  await s.paymentHook('PAYMENT_CONFIRMED', renewal, '2026-02-28T12:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal((await s.account()).credits, 3);
+});
+
+test('payment on an unrecognized date is sent to review without issuing credits for a different cycle', async t => {
+  const s = setup(t);
+  await s.start();
+  const paid = s.canonical();
+  await s.checkoutHook();
+  s.advanceTo('2026-02-28');
+  const details = s.canonical({ subId: paid.subscriptionId, date: '2026-02-27', first: false });
+  await s.paymentHook('PAYMENT_CONFIRMED', details, '2026-02-28T11:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'review');
+  assert.equal((await s.account()).access, false);
+});
+
+test('group renewals fund the one anchored group, preserve recorded usage on cancel, and expire on schedule', async t => {
+  const s = setup(t);
+  const group = (await s.setGroup()).body.group;
+  assert.equal((await s.start(catalog[1].id, 'caio')).body.code, 'billing-plan-invalid');
+  await s.consent('caio');
+  await s.start(catalog[1].id, 'ana', { groupId: 'someone-else' });
+  assert.equal((await s.setGroup({ action: 'close', revision: group.revision })).body.code, 'group-billing-active');
+  const first = s.canonical({ reference: null });
+  // Asaas may omit the external reference on the payment. The existing checkout binding is sufficient.
+  await s.checkoutHook();
+  const send = async () => s.chat('caio', { funding: 'group', fundingKey: (await s.account('caio')).fundingKey });
+  assert.equal((await s.account('caio')).credits, 5);
+  assert.equal((await send()).body.credits, 4);
+  s.advanceTo('2026-02-28');
+  assert.equal((await s.account('caio')).access, false);
+  await s.paymentHook('PAYMENT_CONFIRMED', s.canonical({ checkout: s.created[0], subId: first.subscriptionId, first: false, date: '2026-02-28' }),
+    '2026-02-28T14:00:00');
+  assert.equal((await s.account('caio')).credits, 5);
+  assert.equal((await send()).body.credits, 4);
+  const status = (await s.get()).subscriptions.group;
+  assert.equal((await s.cancel('group', status.revision, 'caio')).status, 409);
+  const results = await Promise.all([s.cancel('group', status.revision), s.cancel('group', status.revision)]);
+  assert.ok(results.every(result => result.status === 200));
+  assert.deepEqual(s.cancelled, [first.subscriptionId]);
+  assert.equal((await s.get()).subscriptions.group.status, 'cancelled');
+  assert.equal((await s.account('caio')).credits, 4);
+  s.advanceTo('2026-03-31');
+  assert.equal((await s.account('caio')).access, false);
+  const closed = await s.setGroup({ action: 'close', revision: group.revision });
+  assert.equal(closed.status, 200);
+  await s.setGroup({ revision: closed.body.group.revision, memberIds: ['dora'], limit: 2 });
+  const late = s.canonical({ checkout: s.created[0], subId: first.subscriptionId, first: false, date: '2026-03-31' });
+  await s.paymentHook('PAYMENT_CONFIRMED', late, '2026-03-31T14:00:00');
+  assert.equal((await s.account('dora')).credits, 2);
+  assert.equal((await s.account('caio')).access, false);
+});
+
+test('an Asaas callback for an old group never transfers benefits to the new group', async t => {
+  let groupId = 'group-before';
+  let attempts = 0;
+  const s = setup(t, { groupTarget: uid => uid === 'ana' ? groupId : null, ownsGroup: (uid, id) => uid === 'ana' && id === groupId,
+    cancelSubscription() { if (++attempts === 1) throw new Error('provider temporarily down'); } });
+  await s.start(catalog[1].id);
+  const payment = s.canonical();
+  groupId = 'replacement';
+  await assert.rejects(s.paymentHook('PAYMENT_CONFIRMED', payment, '2026-01-31T12:00:00', 'retry-close'), /temporarily down/);
+  assert.equal(s.cycle('ana', 'group', 'replacement'), null);
+  assert.equal(s.cycle('ana', 'group', 'group-before'), null);
+  await s.paymentHook('PAYMENT_CONFIRMED', payment, '2026-01-31T12:00:00', 'retry-close');
+  assert.deepEqual(s.cancelled, Array(2).fill(payment.subscriptionId));
+});
+
+test('the normalized webhook maps provider events without using client-supplied redirect state', () => {
+  const event = normalizeAsaasWebhook({ id: 'evt_1', event: 'PAYMENT_CONFIRMED', dateCreated: '2026-01-31 15:00:00',
+    payment: { id: 'pay_1', subscription: 'sub_1', checkoutSession: 'cks_1', value: 14, billingType: 'CREDIT_CARD',
+      status: 'CONFIRMED', originalDueDate: firstDay } });
+  assert.equal(event.payment.subscriptionId, 'sub_1');
+  assert.equal(event.payment.checkoutId, 'cks_1');
+  assert.equal(event.payment.amountCents, 1400);
+  assert.equal(event.at, '2026-01-31T15:00:00');
+});

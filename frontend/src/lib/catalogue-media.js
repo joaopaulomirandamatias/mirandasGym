@@ -1,0 +1,1 @@
+export const CATALOGUE_MEDIA_ENABLED = import.meta.env?.VITE_BUDBOOST_CATALOGUE_MEDIA !== '0'

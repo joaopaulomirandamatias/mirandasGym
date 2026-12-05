@@ -10,7 +10,7 @@ const membershipOf = (group, uid) => group.members.find(member => member.uid ===
 export const groupCycle = group => ({ kind: 'group', ownerId: group.id, startsAt: group.startsAt,
   expiresAt: group.expiresAt, buddyCredits: group.limit });
 
-export function createBuddyFriends({ dir, secret, now, ownerExists }) {
+export function createBuddyFriends({ dir, secret, now, ownerExists, paidCycle = () => null, paidGroupLocked = () => false }) {
   const key = deriveKey('budboost-buddy-friends:' + secret);
   const file = path.join(dir, 'friends.enc');
 
@@ -32,17 +32,41 @@ export function createBuddyFriends({ dir, secret, now, ownerExists }) {
     } catch (cause) { throw new BuddyStorageError(cause); }
   }
 
-  const active = group => group && !group.closed && group.expiresAt > now() && ownerExists(group.ownerUid);
+  const exists = group => group && !group.closed && ownerExists(group.ownerUid);
+  const anchored = group => exists(group) && paidGroupLocked(group.ownerUid, group.id);
+  function currentCycle(group) {
+    if (!exists(group)) return null;
+    const paid = paidCycle(group.ownerUid, group.id);
+    if (paid) return { ...groupCycle(group), ...paid, ownerId: paid.billingId };
+    return group.expiresAt > now() ? groupCycle(group) : null;
+  }
+  const active = group => !!currentCycle(group);
+  const holdsMembership = group => active(group) || anchored(group);
 
   function groupOf(uid) {
     return read().find(group => group.ownerUid === uid) || null;
   }
 
+  function canSubscribe(uid) {
+    const groups = read();
+    const group = groups.find(item => item.ownerUid === uid);
+    if (!exists(group)) return null;
+    const accounts = new Set(group.members.map(member => member.uid));
+    const conflict = groups.some(other => other !== group && holdsMembership(other) && other.members.some(member => accounts.has(member.uid)));
+    return conflict ? null : group.id;
+  }
+
+  function ownsGroup(uid, id) {
+    const group = groupOf(uid);
+    return exists(group) && group.id === id;
+  }
+
   function memberCycle(uid) {
     for (const group of read()) {
-      if (!active(group)) continue;
+      const cycle = currentCycle(group);
+      if (!cycle) continue;
       const membership = membershipOf(group, uid);
-      if (membership) return { ...groupCycle(group), membershipId: membership.id };
+      if (membership) return { ...cycle, membershipId: membership.id };
     }
     return null;
   }
@@ -53,6 +77,7 @@ export function createBuddyFriends({ dir, secret, now, ownerExists }) {
     if ((current?.revision || null) !== expectedRevision) return { code: 'group-changed', current };
     if (options.close) {
       if (!current || current.closed) return { code: 'group-not-found', current };
+      if (anchored(current)) return { code: 'group-billing-active', current };
       current.closed = true;
       current.members = [];
       current.revision = randomUUID();
@@ -61,15 +86,19 @@ export function createBuddyFriends({ dir, secret, now, ownerExists }) {
     }
 
     const { expiresAt, limit, members } = options;
-    const activeCycle = active(current);
+    const funded = currentCycle(current);
+    const activeCycle = !!funded;
     if (options.start !== !activeCycle) return { code: 'group-changed', current };
-    const assigned = new Set(groups.filter(group => group !== current && active(group)).flatMap(group => group.members.map(member => member.uid)));
+    const locked = anchored(current);
+    if (locked && (!funded || limit !== funded.buddyCredits || expiresAt !== funded.expiresAt)) return { code: 'group-billing-active', current };
+    const assigned = new Set(groups.filter(group => group !== current && holdsMembership(group)).flatMap(group => group.members.map(member => member.uid)));
     if (members.some(uid => assigned.has(uid))) return { code: 'group-member-assigned', current };
-    if (activeCycle && !checkLimit(groupCycle(current), limit)) return { code: 'group-below-use', current };
+    if (activeCycle && !locked && !checkLimit(funded, limit)) return { code: 'group-below-use', current };
 
     const next = {
       id: activeCycle ? current.id : randomUUID(), ownerUid,
-      startsAt: activeCycle ? current.startsAt : now(), expiresAt, limit,
+      startsAt: activeCycle ? current.startsAt : now(), expiresAt: locked ? current.expiresAt : expiresAt,
+      limit: locked ? current.limit : limit,
       revision: randomUUID(),
       members: members.map(uid => activeCycle && membershipOf(current, uid) || { uid, id: randomUUID() })
     };
@@ -79,7 +108,7 @@ export function createBuddyFriends({ dir, secret, now, ownerExists }) {
 
   function leave(uid) {
     const groups = read();
-    const group = groups.find(item => active(item) && membershipOf(item, uid));
+    const group = groups.find(item => holdsMembership(item) && membershipOf(item, uid));
     if (!group) return;
     group.members = group.members.filter(member => member.uid !== uid);
     group.revision = randomUUID();
@@ -112,5 +141,5 @@ export function createBuddyFriends({ dir, secret, now, ownerExists }) {
     if (changed) write(next);
   }
 
-  return { active, groupOf, memberCycle, set, leave, removeMember, removeUser };
+  return { active, currentCycle, canSubscribe, ownsGroup, groupOf, memberCycle, set, leave, removeMember, removeUser };
 }

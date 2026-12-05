@@ -1,0 +1,134 @@
+import { useEffect, useId, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { api } from '../lib/api.js'
+import { asaasSandboxLink } from '../lib/asaas-checkout.js'
+import { confirmSheet } from '../sheets.jsx'
+import { Button } from '../components/ui.jsx'
+import Icon from '../components/Icon.jsx'
+import './buddy-subscriptions.css'
+
+const endpoint = '/api/billing/buddy/subscriptions'
+const reais = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
+const count = new Intl.NumberFormat('pt-BR')
+const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'America/Sao_Paulo' })
+const kinds = { individual: 'Individual', group: 'Grupo de amigos' }
+const statuses = {
+  none: 'Sem assinatura.',
+  creating: 'Criando checkout de teste.',
+  ready: 'Checkout disponível. Aguardando pagamento de teste.',
+  reconciling: 'Aguardando a confirmação do Asaas.',
+  review: 'O Asaas ainda precisa confirmar a cobrança.',
+  active: 'Assinatura ativa.',
+  cancelled: 'Renovação cancelada.',
+  expired: 'Ciclo encerrado.',
+  reversed: 'Cobrança revertida pelo Asaas.',
+}
+const errors = {
+  'billing-unavailable': 'Esta conta ainda não tem acesso às assinaturas de teste.',
+  'billing-checkout-pending': 'Já existe um checkout em andamento. Atualize a situação antes de tentar novamente.',
+  'billing-active-subscription': 'Já existe uma assinatura para esta modalidade.',
+  'billing-provider-unavailable': 'O Asaas está demorando para responder. Atualize a situação antes de tentar novamente.',
+  'billing-revision-changed': 'A assinatura foi atualizada. Consulte a situação antes de cancelar.',
+  'rate-limited': 'Aguarde alguns minutos antes de tentar novamente.',
+}
+
+function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }) {
+  const id = useId()
+  const plan = plans.find(offer => offer.id === subscription.planId)
+  const link = subscription.status === 'ready' && asaasSandboxLink(subscription.checkoutUrl)
+  const status = Object.hasOwn(statuses, subscription.status) ? statuses[subscription.status] : null
+  const expires = Number.isFinite(subscription.expiresAt) && new Date(subscription.expiresAt)
+  return <section className="card buddy-subscription" aria-labelledby={id}>
+    <div>
+      <h2 id={id}>{kinds[kind]}</h2>
+      {plan && subscription.status !== 'none' && <p className="small muted">{plan.label}</p>}
+      {status && <p role="status">{status}</p>}
+      {expires && <p className="small muted">Fim do ciclo em <time dateTime={expires.toISOString()}>{date.format(expires)}</time>.</p>}
+    </div>
+    {link && <a className="btn primary" href={link}>Abrir checkout no Asaas Sandbox</a>}
+    {subscription.canCancel === true && typeof subscription.revision === 'string' && <div>
+      <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel(kind, subscription.revision)}>
+        Cancelar renovação
+      </Button>
+    </div>}
+    {subscription.canStartCheckout === true && !link && !!plans.length && <ul className="buddy-subscription-offers">
+      {plans.map(offer => <li key={offer.id}>
+        <div>
+          <strong>{offer.label}</strong>
+          <p className="small muted">{count.format(offer.credits)} créditos por mês · {reais.format(offer.amountCents / 100)} por mês</p>
+        </div>
+        <Button type="button" variant="primary" disabled={busy} onClick={() => onStart(offer.id)}>
+          Criar checkout de teste
+        </Button>
+      </li>)}
+    </ul>}
+  </section>
+}
+
+export default function BuddySubscriptions() {
+  const [data, setData] = useState(null)
+  const [busy, setBusy] = useState(true)
+  const [error, setError] = useState('')
+  const pending = useRef(null)
+  const mounted = useRef(false)
+
+  async function request(path = '', body) {
+    if (pending.current || !mounted.current) return
+    const controller = new AbortController()
+    pending.current = controller
+    setBusy(true)
+    setError('')
+    const options = body ? { method: 'POST', body: JSON.stringify(body) } : {}
+    try {
+      const next = await api(endpoint + path, { ...options, signal: controller.signal })
+      if (next?.mode !== 'sandbox' || !Array.isArray(next.plans) || !next.subscriptions) throw new Error('Invalid billing snapshot')
+      if (!controller.signal.aborted) setData(next)
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        const code = cause.data?.code
+        if (cause.status === 401 || cause.status === 403 || cause.status === 404) setData(null)
+        setError(Object.hasOwn(errors, code) ? errors[code] : 'Não foi possível atualizar as assinaturas de teste.')
+      }
+    } finally {
+      if (pending.current === controller) {
+        pending.current = null
+        setBusy(false)
+      }
+    }
+  }
+
+  useEffect(() => {
+    mounted.current = true
+    request()
+    return () => { mounted.current = false; pending.current?.abort(); pending.current = null }
+  }, [])
+
+  function cancel(kind, revision) {
+    confirmSheet({
+      title: 'Cancelar a renovação?',
+      message: 'Se houver um ciclo pago em vigor, os créditos restantes ficam disponíveis até o vencimento.',
+      confirmText: 'Cancelar renovação',
+      danger: true,
+      onConfirm: () => request('/cancel', { kind, revision }),
+    })
+  }
+
+  return <div className="narrow">
+    <header className="hdr">
+      <Link className="iconbtn" to="/buddy" aria-label="Voltar ao Buddy"><Icon name="chevronLeft" /></Link>
+      <h1>Assinaturas de teste do Buddy</h1>
+    </header>
+    <section className="card buddy-subscription">
+      <p>Use apenas dados de teste no Asaas Sandbox. Os créditos são liberados após a confirmação da cobrança.</p>
+      {error && <p role="alert">{error}</p>}
+      <Button type="button" disabled={busy} onClick={() => request()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
+    </section>
+    {data && Object.keys(kinds).map(kind => {
+      const subscription = data.subscriptions[kind]
+      const plans = data.plans.filter(plan => plan.kind === kind)
+      if (!subscription || kind === 'group' && !plans.length && subscription.status === 'none') return null
+      return <SubscriptionCard key={kind} kind={kind} subscription={subscription} plans={plans} busy={busy}
+        onStart={planId => request('', { planId })} onCancel={cancel} />
+    })}
+  </div>
+}

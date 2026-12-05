@@ -5,7 +5,7 @@ import Icon from '../components/Icon.jsx'
 import './public-welcome.css'
 
 const assets = import.meta.env.BASE_URL + 'budboost-site/'
-const androidBuild = 'https://expo.dev/artifacts/eas/BB7oZiqywMecVdKgss-lsgdAAtNVRMDLvn-vXU7JnRk.apk'
+const androidBuild = 'https://expo.dev/artifacts/eas/WKVGYfBXj787ubA8F9NLHdwc96h1_4a-SwppoOueIYg.apk'
 const trainingFeatures = [
   ['calendar', 'Plano de treino', 'Organize a semana e adapte a sessão ao tempo e aos equipamentos disponíveis.'],
   ['chart', 'Registro e progresso', 'Registre séries, repetições e cargas. Acompanhe a meta da semana e o próximo treino na Central.'],

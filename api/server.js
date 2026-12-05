@@ -21,6 +21,8 @@ import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
 import { buddyTopupConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
+import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
+import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
@@ -1674,6 +1676,7 @@ function removeAccount(u) {
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
+  try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
@@ -2631,9 +2634,13 @@ catch { console.warn('Personal billing sandbox configuration is invalid'); }
 let topupsConfig;
 try { topupsConfig = buddyTopupConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
+let subscriptionConfig;
+try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
+catch { console.warn('Buddy subscription sandbox configuration is invalid'); }
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
-  webhookCfg: billingConfig || topupsConfig, handleTopup: event => buddyTopups.handleWebhook(event),
+  webhookCfg: billingConfig || topupsConfig || subscriptionConfig,
+  handleTopup: async event => await buddyTopups.handleWebhook(event) || await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {
     const user = userById(uid);
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
@@ -2643,7 +2650,10 @@ const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
   readTrainingState: readStateCached,
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
-  topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.available(uid)
+  topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.available(uid),
+  paidIndividualCycle: uid => buddySubscriptions.cycle(uid, 'individual'),
+  paidGroupCycle: (uid, groupId) => buddySubscriptions.cycle(uid, 'group', groupId),
+  paidGroupLocked: (uid, groupId) => buddySubscriptions.groupLocked(uid, groupId)
 });
 const buddyTopups = createBuddyTopups({
   cfg: topupsConfig, file: path.join(DATA, 'billing', 'buddy-topups-sandbox.json'),
@@ -2653,6 +2663,13 @@ const buddyTopups = createBuddyTopups({
     return user && buddyApi.wallet.eligible(user.id) ? user : null;
   },
   readBody, json, wallet: buddyApi.wallet
+});
+const buddySubscriptions = createBuddySubscriptions({
+  cfg: subscriptionConfig, file: path.join(DATA, 'billing', 'buddy-subscriptions-sandbox.json'), readBody, json,
+  readSession: req => cookieToken(req) ? readSession(req) : null,
+  groupTarget: buddyApi.groupSubscriptionTarget, ownsGroup: buddyApi.ownsGroupSubscription,
+  canCheckout: () => BUDDY_ENABLED,
+  onError: message => console.error(message)
 });
 
 const routes = {
@@ -2669,6 +2686,9 @@ const routes = {
   // single flag every piece of Coach UI hangs off, so an unconfigured instance is byte-for-byte
   // the app it was before the feature existed.
   'GET /api/config': async (req, res) => {
+    const uid = readSession(req)?.id;
+    const personalSandbox = personalBilling.available(uid);
+    const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
     // The Coach block names the provider this instance is wired to — the same fact
     // /api/coach/disclosure refuses to hand out without a session, and for the same reason: on an
     // invite-only instance, which model this box talks to is nobody's business who has not been
@@ -2709,7 +2729,9 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalBilling.available(readSession(req)?.id) ? { billing: { personalSandbox: true } } : {}),
+      ...(personalSandbox || buddySubscriptionsSandbox ? { billing: {
+        ...(personalSandbox ? { personalSandbox: true } : {}), ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {})
+      } } : {}),
       // The community library: only to a session and only with LIBRARY=on.
       ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
       // Which integrations this server offers (only to a session, like the Coach block). Absent
@@ -3737,6 +3759,7 @@ const routes = {
   ...groupChallenges.routes,
   ...personalBilling.routes,
   ...buddyTopups.routes,
+  ...buddySubscriptions.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty

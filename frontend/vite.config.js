@@ -17,10 +17,11 @@ const apiOrigin = process.env.API_ORIGIN || 'http://localhost:8080'
 // Exercise media: served straight from catalogue/media in dev (see catalogueMedia below), or
 // proxied to a server of your choice with MEDIA_TARGET.
 const media = process.env.MEDIA_TARGET
+const catalogueMediaEnabled = process.env.VITE_BUDBOOST_CATALOGUE_MEDIA !== '0'
 const catalogueMedia = {
   name: 'opengym-catalogue-media',
   configureServer(server) {
-    if (media) return
+    if (!catalogueMediaEnabled || media) return
     const dirs = { '/exercise-media/still/': ['still', '.webp'], '/exercise-media/clip/': ['clip', '.mp4'] }
     const root = resolve(fileURLToPath(new URL('.', import.meta.url)), '../catalogue/media')
     server.middlewares.use((req, res, next) => {
@@ -34,6 +35,12 @@ const catalogueMedia = {
       res.end(readFileSync(file))
     })
   }
+}
+const catalogueMediaMode = {
+  name: 'budboost-catalogue-media-mode',
+  transformIndexHtml() {
+    if (!catalogueMediaEnabled) return [{ tag: 'meta', attrs: { name: 'budboost-catalogue-media', content: 'none' }, injectTo: 'head' }]
+  },
 }
 
 // Optional web analytics (Umami). Injected only when BOTH vars are set at build time,
@@ -73,7 +80,7 @@ const swStamp = {
     const html = join(outDir, 'index.html'), sw = join(outDir, 'sw.js')
     if (!existsSync(html) || !existsSync(sw)) return
     const stamp = createHash('sha256').update(readFileSync(html)).digest('hex').slice(0, 10)
-    writeFileSync(sw, stampSw(readFileSync(sw, 'utf8'), { stamp, lazy }))
+    writeFileSync(sw, stampSw(readFileSync(sw, 'utf8'), { stamp, lazy, catalogueMedia: catalogueMediaEnabled }))
   }
 }
 
@@ -107,7 +114,7 @@ export default defineConfig({
   // __SEASON_CLOCK__: the seasonal QA date hook (src/lib/season-clock.js), only in a build made
   // with VITE_SEASON_CLOCK=1 for screenshots. false everywhere else, so the hook is compiled out.
   define: { __APP_VERSION__: JSON.stringify(appVersion), __SEASON_CLOCK__: JSON.stringify(process.env.VITE_SEASON_CLOCK === '1') },
-  plugins: [react(), umami, flavor, swStamp, catalogueMedia],
+  plugins: [react(), umami, flavor, swStamp, catalogueMedia, catalogueMediaMode],
   base: './',
   server: {
     // The Coach's core (payload, validator, prompts, HTTP adapters) lives in ../api/coach/core
@@ -116,7 +123,7 @@ export default defineConfig({
     fs: { allow: ['..'] },
     proxy: {
       '/api': { target: backend, changeOrigin: true, headers: { Origin: apiOrigin } },
-      ...(media ? {
+      ...(catalogueMediaEnabled && media ? {
         '/exercise-media': { target: media, changeOrigin: true }
       } : {})
     }

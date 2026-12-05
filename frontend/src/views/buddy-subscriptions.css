@@ -1,0 +1,26 @@
+.buddy-subscription {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+}
+
+.buddy-subscription h2 + p, .buddy-subscription p + p {
+  margin-block-start: 6px;
+}
+
+.buddy-subscription-offers {
+  display: grid;
+  gap: 10px;
+  width: 100%;
+  list-style: none;
+}
+
+.buddy-subscription-offers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 12px;
+  gap: 10px 16px;
+  border-top: var(--hair) solid var(--sep);
+}

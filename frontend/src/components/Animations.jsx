@@ -14,6 +14,7 @@ import { subscribe, getState, installedBases, deviceInfo, refresh, ensureWanted,
 import { Section, Row, Switch, Button } from './ui.jsx'
 import { useUI } from '../store/useUI.js'
 import { tourState } from '../lib/tour.js'
+import { CATALOGUE_MEDIA_ENABLED } from '../lib/catalogue-media.js'
 
 const MB = 1024 * 1024
 export const useAnimPacks = () => useSyncExternalStore(subscribe, getState, getState)
@@ -24,6 +25,7 @@ export const useAnimPacks = () => useSyncExternalStore(subscribe, getState, getS
  */
 export function useAnimSources(ex, figure) {
   const packs = useAnimPacks()
+  if (!CATALOGUE_MEDIA_ENABLED) return { still: true, sources: [] }
   const builtin = ex?.gif ? gifSrc(ex, figure) : null
   if (!MOBILE) return { still: false, sources: builtin ? [builtin] : [] }
   const choice = packs.available ? packs.prefs.choice : (packs.prefs.choice === 'still' ? 'still' : 'builtin')
@@ -33,8 +35,8 @@ export function useAnimSources(ex, figure) {
 /** Shell: what the device has, once, and the pack the choice wants for the figure shown. */
 export function useAnimPacksBoot() {
   const figure = useStore(s => figureOf(s.S))
-  useEffect(() => { if (MOBILE) refresh().then(() => ensureWanted(figure)).catch(() => {}) }, [])
-  useEffect(() => { if (MOBILE && getState().checked) ensureWanted(figure) }, [figure])
+  useEffect(() => { if (MOBILE && CATALOGUE_MEDIA_ENABLED) refresh().then(() => ensureWanted(figure)).catch(() => {}) }, [])
+  useEffect(() => { if (MOBILE && CATALOGUE_MEDIA_ENABLED && getState().checked) ensureWanted(figure) }, [figure])
 }
 
 /**
@@ -46,7 +48,7 @@ export function useAnimOffer(ready) {
   const figure = useStore(s => figureOf(s.S))
   const asked = useRef(false)
   useEffect(() => {
-    if (!MOBILE || !ready || asked.current) return
+    if (!MOBILE || !CATALOGUE_MEDIA_ENABLED || !ready || asked.current) return
     let alive = true
     const t0 = setTimeout(async () => {
       try {
@@ -102,7 +104,7 @@ export function choiceLabel(choice, packs = getState(), figure = 'male') {
 export function AnimationQualityRow() {
   const packs = useAnimPacks()
   const figure = useStore(s => figureOf(s.S))
-  if (!MOBILE) return null
+  if (!MOBILE || !CATALOGUE_MEDIA_ENABLED) return null
   return <Row icon="image" iconTint="var(--indigo)" title={t('Animation quality')} value={choiceLabel(packs.prefs.choice, packs, figure)} accessory="chevron"
     onClick={() => useUI.getState().openSheet(close => <AnimationQualitySheet close={close} />)} />
 }

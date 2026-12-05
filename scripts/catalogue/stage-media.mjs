@@ -16,6 +16,15 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const out = path.resolve(process.argv[2] || 'frontend/dist')
+const dest = path.join(out, 'exercise-media')
+if (process.env.VITE_BUDBOOST_CATALOGUE_MEDIA === '0') {
+  const index = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
+  if (!/<meta\s+name="budboost-catalogue-media"\s+content="none"/.test(index) || fs.existsSync(dest)) {
+    throw new Error('Build without catalogue media has an incorrect mode or stale exercise-media files');
+  }
+  console.log('No catalogue media staged.');
+  process.exit(0);
+}
 const media = path.join(ROOT, 'catalogue/media')
 const appDir = process.env.APP_MEDIA_DIR
 const clipExt = process.env.VITE_CLIP_EXT === 'webp' ? '.webp' : '.mp4'
@@ -42,7 +51,6 @@ const copyDir = (from, to, ext) => {
   }
   return n
 }
-const dest = path.join(out, 'exercise-media')
 const stills = copyDir(path.join(media, 'still'), path.join(dest, 'still'), '.webp')
 const clips = copyDir(clipFrom, path.join(dest, 'clip'), clipExt)
 fs.copyFileSync(path.join(media, 'NOTICE.md'), path.join(dest, 'NOTICE.md'))
