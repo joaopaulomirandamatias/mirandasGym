@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { asaasSandboxLink } from '../lib/asaas-checkout.js'
+import { confirmSheet } from '../sheets.jsx'
 import { Button } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import BuddyPersonalAllocations from '../components/BuddyPersonalAllocations.jsx'
@@ -14,27 +15,30 @@ const errors = {
   'billing-checkout-pending': 'Já existe uma cobrança de teste em andamento. Consulte o status antes de abrir outra.',
   'billing-active-subscription': 'Já existe uma assinatura ativa para esta conta.',
   'billing-provider-unavailable': 'O Asaas não confirmou a criação. Consulte o status antes de tentar novamente.',
+  'billing-order-invalid': 'Consulte a situação da assinatura antes de cancelar.',
+  'billing-order-unavailable': 'A assinatura foi alterada ou está indisponível. Atualize a situação.',
   'rate-limited': 'Aguarde alguns minutos antes de tentar de novo.',
 }
 
 export default function PersonalBilling() {
   const nav = useNavigate()
+  const { state: entry } = useLocation()
   const [status, setStatus] = useState(null)
   const [pool, setPool] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const request = useRef(null)
+  const mounted = useRef(false)
 
-  async function load(planId) {
-    if (request.current) return
+  async function load(path = '', body) {
+    if (!mounted.current || request.current) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
     setError('')
     try {
-      const result = await api(endpoint, planId
-        ? { method: 'POST', body: JSON.stringify({ planId }), signal: controller.signal }
-        : { signal: controller.signal })
+      const options = body ? { method: 'POST', body: JSON.stringify(body) } : {}
+      const result = await api(endpoint + path, { ...options, signal: controller.signal })
       if (controller.signal.aborted) return
       setStatus(result)
       setPool(null)
@@ -47,7 +51,17 @@ export default function PersonalBilling() {
         }
       }
     } catch (err) {
-      if (!controller.signal.aborted) setError(errors[err.data?.code] || 'Não foi possível consultar a cobrança de teste.')
+      if (controller.signal.aborted) return
+      const code = err.data?.code
+      if ([401, 403, 404].includes(err.status)) {
+        setStatus(null)
+        setPool(null)
+      }
+      if (path === '/cancel' && code === 'billing-provider-unavailable') {
+        setError('O Asaas ainda não confirmou o cancelamento. Atualize a situação antes de tentar de novo.')
+      } else {
+        setError(Object.hasOwn(errors, code) ? errors[code] : 'Não foi possível consultar a cobrança de teste.')
+      }
     } finally {
       if (!controller.signal.aborted) setBusy(false)
       if (request.current === controller) request.current = null
@@ -55,19 +69,33 @@ export default function PersonalBilling() {
   }
 
   useEffect(() => {
+    mounted.current = true
     load()
     return () => {
+      mounted.current = false
       request.current?.abort()
       request.current = null
     }
   }, [])
 
+  function confirmCancellation(orderId) {
+    confirmSheet({
+      title: 'Cancelar a renovação?',
+      message: 'O Asaas encerra as cobranças futuras e cancela as pendentes ou vencidas. Um ciclo já pago continua válido até o vencimento.',
+      confirmText: 'Cancelar renovação',
+      danger: true,
+      onConfirm: () => load('/cancel', { orderId }),
+    })
+  }
+
   const link = asaasSandboxLink(status?.checkout?.url)
   const active = status?.plan?.limit > 0
+  const renewal = status?.renewal
+  const backTo = entry?.fromAccount ? '/settings/account' : '/trainer'
   return <>
     <div className="hdr">
-      <button type="button" className="iconbtn" data-back="/trainer" aria-label="Voltar ao painel do personal"
-        onClick={() => nav('/trainer')}><Icon name="chevronLeft" /></button>
+      <button type="button" className="iconbtn" data-back={backTo} aria-label={entry?.fromAccount ? 'Voltar à conta' : 'Voltar ao painel do personal'}
+        onClick={() => nav(backTo)}><Icon name="chevronLeft" /></button>
       <h1>Assinatura de teste</h1>
     </div>
     <section className="card">
@@ -83,15 +111,24 @@ export default function PersonalBilling() {
         <p role="status">Aguarde a confirmação ou o encerramento do checkout anterior no Sandbox.</p>}
       {status?.checkout?.status === 'paid' && !active && <p>Nenhum ciclo pago está em vigor agora.</p>}
       {!status?.canStartCheckout && status?.checkout?.status === 'paid' && !active && <p>Já existe uma assinatura associada a esta conta.</p>}
+      {renewal?.status === 'inactive' && <p role="status">Renovação inativa no Asaas.</p>}
+      {renewal?.status === 'cancelling' && <p role="status">Cancelamento aguardando a confirmação do Asaas.</p>}
+      {renewal?.status === 'cancelled' && <p role="status">Renovação cancelada.</p>}
       {error && <p role="alert">{error}</p>}
-      <Button disabled={busy} onClick={() => load()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
+      <div className="row">
+        <Button disabled={busy} onClick={() => load()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
+        {renewal?.canCancel === true && typeof renewal.orderId === 'string' && <Button type="button" variant="ghost"
+          disabled={busy} onClick={() => confirmCancellation(renewal.orderId)}>
+          {renewal.status === 'cancelling' ? 'Tentar cancelar novamente' : 'Cancelar renovação'}
+        </Button>}
+      </div>
     </section>
     {active && status.plan.buddyCredits > 0 && <BuddyPersonalAllocations key={status.plan.startsAt} />}
     {status?.canStartCheckout && !link && status.checkout?.status !== 'creating' && <section className="card">
       <h2>Pacotes disponíveis</h2>
       {status.plans.map(plan => <div key={plan.id} className="row">
         <p>{plan.label} · {plan.seats} vagas · {plan.buddyCredits ? `${plan.buddyCredits} créditos do Buddy · ` : ''}{reais.format(plan.amountCents / 100)} por mês</p>
-        <Button variant="primary" disabled={busy} onClick={() => load(plan.id)}>Criar checkout de teste</Button>
+        <Button variant="primary" disabled={busy} onClick={() => load('', { planId: plan.id })}>Criar checkout de teste</Button>
       </div>)}
     </section>}
   </>

@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>249 endpoints</span>
+    <span>250 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -7147,7 +7147,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox catalog, verified current seat cycle and resumable hosted checkout.<span class="r-sig">object</span></span>
+    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits.<span class="r-sig">object</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -7204,6 +7204,46 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">The provider did not confirm the creation.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-sandboxCancelPersonalRenewal">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/billing/personal/cancel</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Cancel the caller's Personal seat renewal in the Asaas Sandbox</span>
+  </summary>
+  <div class="ep-body">
+<p>Asks the provider to stop renewal for the caller's subscription. An already paid and eligible cycle remains available until expiration. A transient provider failure keeps the cancellation available for retry. The caller can retry with the same BudBoost order ID.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">orderId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(uuid)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated Personal billing snapshot with the confirmed cancellation.<span class="r-sig">object</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid BudBoost order ID or body.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Billing unavailable or no matching subscription owned by the caller.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The provider has yet to confirm cancellation.</span>
   </div>
     </div>
   </div>

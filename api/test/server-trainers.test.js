@@ -26,15 +26,33 @@ const USERS = [
   { id: 'u_tim', name: 'Tim' },
 ];
 
-async function start(t, env = {}) {
+async function start(t, env = {}, orders = []) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-trainers-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users: USERS.map(u => ({ ...u, created: new Date().toISOString() })), creds: [], subs: [], invites: [] }));
+  if (orders.length) {
+    const dir = path.join(dataDir, 'billing');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'asaas-sandbox.json'), JSON.stringify({ v: 1, orders, events: [] }));
+  }
   fs.writeFileSync(path.join(dataDir, 'state-u_lea.json'), JSON.stringify({
     unit: 'kg', _rev: 3, workouts: [{ id: 'w1', name: 'Push A', d: '2026-11-01', start: 1, end: 2, entries: [] }],
     bodyweight: [{ d: '2026-11-01', w: 68.4 }], routines: [{ id: 'r1', name: 'Push A', ex: [] }]
   }));
-  const child = spawn(process.execPath, ['server.js'], {
+  const asaasFixture = `
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input, options) => {
+      const url = new URL(input);
+      if (!url.hostname.endsWith('.asaas.com')) return originalFetch(input, options);
+      if (url.hostname !== 'api-sandbox.asaas.com' || url.pathname !== '/v3/subscriptions/sub_fixture_personal' || options?.method !== 'DELETE') {
+        throw new Error('Unexpected Sandbox fixture request');
+      }
+      console.log('Personal Sandbox fixture confirmed deletion');
+      return Response.json({ id: 'sub_fixture_personal', deleted: true });
+    };
+  `;
+  const preload = orders.length ? ['--import', 'data:text/javascript,' + encodeURIComponent(asaasFixture)] : [];
+  const child = spawn(process.execPath, [...preload, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', TRAINERS: 'on', ...env }
   });
@@ -75,6 +93,38 @@ test('the billing sandbox applies its account and webhook checks through the nor
   assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT' })).status, 401);
   assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT' }, verify)).status, 200);
   assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT', value: 'a'.repeat(64 * 1024) }, verify)).status, 413);
+});
+
+test('an existing browser subscriber can find and cancel their renewal without a trainer role', async t => {
+  const plan = { id: 'test', label: 'Teste', seats: 2, amountCents: 990 };
+  const order = { id: crypto.randomUUID(), userId: 'u_marco', plan, status: 'paid', day: '2026-12-05',
+    subscriptionId: 'sub_fixture_personal', subscriptionEnded: false, payments: [] };
+  const h = await start(t, {
+    ORIGIN: 'https://budboost.test', ASAAS_PERSONAL_SANDBOX: '1', ASAAS_SANDBOX_API_KEY: 'sandbox-fixture',
+    ASAAS_SANDBOX_WEBHOOK_TOKEN: 'temporary-test-token'.repeat(2), ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'u_marco',
+    ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify([plan]),
+  }, [order]);
+  const { call } = h;
+  assert.deepEqual((await call('u_marco', 'GET', '/api/config')).body.billing, { personalRenewal: true });
+  assert.equal((await call('u_lea', 'GET', '/api/config')).body.billing, undefined);
+  assert.equal((await call(null, 'GET', '/api/config')).body.billing, undefined);
+  assert.equal((await call(null, 'GET', '/api/config', null, { Authorization: `Bearer ${mint('u_marco')}` })).body.billing, undefined);
+  const result = await call('u_marco', 'GET', '/api/billing/personal');
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body.renewal, { orderId: order.id, status: 'active', canCancel: true });
+  assert.deepEqual(result.body.plans, []);
+  assert.equal(result.body.canStartCheckout, false);
+  assert.equal(result.body.plan.limit, 0);
+  assert.equal(result.body.checkout, null);
+  assert.equal(JSON.stringify(result.body).includes(order.subscriptionId), false);
+  assert.equal((await call('u_lea', 'POST', '/api/billing/personal/cancel', { orderId: order.id })).status, 404);
+  assert.equal((await call(null, 'POST', '/api/billing/personal/cancel', { orderId: order.id })).status, 404);
+  const stopped = await call('u_marco', 'POST', '/api/billing/personal/cancel', { orderId: order.id });
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.body.renewal, { orderId: order.id, status: 'cancelled', canCancel: false });
+  assert.equal((await call('u_marco', 'POST', '/api/billing/personal/cancel', { orderId: order.id })).status, 200);
+  assert.equal((await call('u_marco', 'GET', '/api/config')).body.billing, undefined);
+  assert.equal(h.log.split('Personal Sandbox fixture confirmed deletion').length - 1, 1);
 });
 
 test('the whole road: gym, trainer, code, consent, confirm, change, disconnect, log, export, delete', async t => {

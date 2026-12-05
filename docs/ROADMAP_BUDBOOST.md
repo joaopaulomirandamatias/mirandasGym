@@ -88,7 +88,7 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 
 ### 5. Cobrança pelo Asaas
 
-O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. Um aviso de estorno ou contestação suspende as vagas daquele ciclo durante a conferência. Se o provedor ainda mostrar o estado anterior, o aviso pode ser reprocessado. Os vínculos dos alunos continuam sujeitos ao consentimento.
+O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. O titular pode cancelar a renovação em **Configurações → Conta → Assinatura do Personal**. Um ciclo pago permanece válido até o vencimento, sujeito ao acesso do personal. Um aviso de estorno ou contestação suspende as vagas daquele ciclo durante a conferência. Se o provedor ainda mostrar o estado anterior, o aviso pode ser reprocessado. Os vínculos dos alunos continuam sujeitos ao consentimento.
 
 O piloto de recargas individuais tem um saldo separado da franquia mensal. A API usa a franquia primeiro e concilia cada compra e estorno pela referência do pedido. O checkout é restrito ao navegador e às contas de teste autorizadas. A validação com o Asaas Sandbox e a compra de recargas compartilhadas continuam pendentes.
 

@@ -10,10 +10,10 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
    an admin puts in ADMIN_UIDS and what names an account beyond doubt in a support request. A
    browser shows it under Account, a paired phone in its Server & sync block, a guest nowhere. */
 const mocks = vi.hoisted(() => {
-  const state = { S: null, user: null, MOBILE: false }
+  const state = { S: null, user: null, config: null, MOBILE: false, brand: false, navigate: vi.fn() }
   state.toast = vi.fn()
   state.snapshot = () => ({
-    S: state.S, user: state.user, coachLocal: null,
+    S: state.S, user: state.user, config: state.config, coachLocal: null,
     sync: { status: 'ok', offline: false, pending: false, auth: false, lastError: null, lastSynced: Date.now(), server: 'https://gym.example.com' },
     update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
     syncNow: vi.fn(), unsyncedChanges: () => ({ owed: false, count: 0 }), keptChanges: async () => [],
@@ -32,7 +32,8 @@ vi.mock('../store/useUI.js', () => {
   useUI.getState = snap
   return { useUI }
 })
-vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }))
+vi.mock('../lib/brand.js', async importOriginal => ({ ...await importOriginal(), get BUD_BRANDING() { return mocks.brand } }))
 vi.mock('../lib/api.js', () => ({
   api: vi.fn(() => Promise.resolve({})), webauthnOK: () => true, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false,
 }))
@@ -71,9 +72,27 @@ beforeEach(() => {
   mocks.S = { unit: 'kg', restSec: 90, restPauseSec: 15, sound: false, effort: 'none', gifSize: 'full', workouts: [], routines: [], exWeights: {} }
   mocks.user = { id: ID, name: 'andi' }
   mocks.MOBILE = false
+  mocks.brand = false
+  mocks.config = null
+  mocks.navigate.mockClear()
   mocks.toast.mockClear()
   writeText = vi.fn(() => Promise.resolve())
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+})
+
+it('opens subscription management from Account for its owner without a trainer role', () => {
+  mocks.brand = true
+  mocks.config = { billing: { personalRenewal: true } }
+  const renewalRow = page => [...page.querySelectorAll('.lrow')].find(row =>
+    row.querySelector('.lrow-t')?.textContent === 'Assinatura do Personal')
+  const page = mount(<Settings page="account" />)
+  act(() => renewalRow(page).click())
+  expect(mocks.navigate).toHaveBeenCalledWith('/trainer/billing', { state: { fromAccount: true } })
+  mocks.MOBILE = true
+  expect(renewalRow(mount(<Settings page="account" />))).toBeUndefined()
+  mocks.MOBILE = false
+  mocks.config = null
+  expect(renewalRow(mount(<Settings page="account" />))).toBeUndefined()
 })
 afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
 

@@ -2787,6 +2787,7 @@ const routes = {
   'GET /api/config': async (req, res) => {
     const uid = readSession(req)?.id;
     const personalSandbox = personalBilling.available(uid);
+    const personalRenewal = !!cookieToken(req) && personalBilling.ownsRenewal(uid);
     const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
     const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
     const storeUser = readStoreSession(req);
@@ -2832,8 +2833,9 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalSandbox || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
-        ...(personalSandbox ? { personalSandbox: true } : {}), ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
+      ...(personalSandbox || personalRenewal || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
+        ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
+        ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
         ...(personalSplitSandbox ? { personalSplitSandbox: true } : {}), ...(googlePlayStorePilot ? { googlePlayStorePilot: true } : {}),
         ...(appleStorePilot ? { appleStorePilot: true } : {})
       } } : {}),

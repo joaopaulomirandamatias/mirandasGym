@@ -324,6 +324,7 @@ paths:
                     type: object
                     properties:
                       personalSandbox: { type: boolean, const: true }
+                      personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a Personal renewal it owns and can still cancel. }
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
@@ -7667,7 +7668,11 @@ paths:
       summary: Read sandbox seat plans and the current checkout for the caller
       responses:
         '200':
-          description: Sandbox catalog, verified current seat cycle and resumable hosted checkout.
+          description: >-
+            Sandbox status with the verified seat cycle, available plans, hosted checkout and
+            `renewal`. Renewal is null or includes the BudBoost `orderId`, `canCancel` and one of
+            `active`, `inactive`, `cancelling` or `cancelled`. An owner without the Personal role
+            can manage their renewal with an empty catalog and no trainer benefits.
           content:
             application/json:
               schema: { type: object }
@@ -7701,6 +7706,35 @@ paths:
           description: Checkout request budget reached.
         '503':
           description: The provider did not confirm the creation.
+
+  /api/billing/personal/cancel:
+    post:
+      tags: [trainers]
+      operationId: sandboxCancelPersonalRenewal
+      summary: Cancel the caller's Personal seat renewal in the Asaas Sandbox
+      description: >-
+        Asks the provider to stop renewal for the caller's subscription. An already paid and
+        eligible cycle remains available until expiration. A transient provider failure keeps the
+        cancellation available for retry. The caller can retry with the same BudBoost order ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderId]
+              properties:
+                orderId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Updated Personal billing snapshot with the confirmed cancellation.
+          content:
+            application/json:
+              schema: { type: object }
+        '400': { description: Invalid BudBoost order ID or body. }
+        '404': { description: Billing unavailable or no matching subscription owned by the caller. }
+        '503': { description: The provider has yet to confirm cancellation. }
 
   /api/billing/buddy/topups:
     get:
