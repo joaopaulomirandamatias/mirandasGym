@@ -12,6 +12,7 @@ const item = { id: 'alert-a', kind: 'comment', checkinId: 'photo-a', actor: 'Ana
 const initial = { delivery: 'off', browserReady: true, unreadCount: 1, nextOffset: null,
   items: [item], achievements: [{ key: 'days7', label: '7 dias de treino', shared: false }] }
 const kinds = ['checkin-approved', 'achievement', 'reaction', 'comment']
+const checkin = { ...item, kind: 'checkin-approved', text: 'Compartilhou um check-in aprovado.', myReaction: null }
 let container, root
 
 beforeEach(() => {
@@ -22,8 +23,8 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); container.remove() })
 
-async function render(openActivity = vi.fn(), challengeId = 'group-a') {
-  await act(async () => root.render(<ChallengeAlerts challengeId={challengeId} openActivity={openActivity} />))
+async function render(openActivity = vi.fn(), challengeId = 'group-a', props = {}) {
+  await act(async () => root.render(<ChallengeAlerts challengeId={challengeId} openActivity={openActivity} {...props} />))
 }
 
 const pushInputs = () => [...container.querySelectorAll('.challenge-push-kinds input[type="checkbox"]')]
@@ -46,6 +47,58 @@ it('marks the visible alert read before opening a check-in', async () => {
     method: 'POST', body: JSON.stringify({ id: 'group-a', alertId: 'alert-a' })
   })
   expect(open).toHaveBeenCalledWith({ checkinId: 'photo-a' })
+})
+
+it('sends one shortcut at a time and preserves a reaction returned after retrying a network failure', async () => {
+  let loseResponse
+  const onReaction = vi.fn()
+  const social = { myReaction: 'like', reactionCounts: { like: 1, cheer: 0, together: 0 }, commentCount: 0 }
+  api.mockResolvedValueOnce({ ...initial, items: [checkin] })
+    .mockImplementationOnce(() => new Promise((_, reject) => { loseResponse = reject }))
+    .mockResolvedValueOnce({ social })
+  await render(vi.fn(), 'group-a', { onReaction })
+  const shortcut = button('Boa!')
+  await act(async () => { shortcut.click(); shortcut.click() })
+  expect(api).toHaveBeenCalledTimes(2)
+  expect(button('Enviando…').disabled).toBe(true)
+  await act(async () => loseResponse(new Error('Offline')))
+  expect(container.querySelector('.challenge-checkin-actions [role="alert"]').textContent).toMatch(/Tente novamente/)
+  await act(async () => button('Boa!').click())
+  for (const [url, options] of api.mock.calls.slice(1)) {
+    expect(url).toBe('/api/challenges/reaction')
+    expect(options.method).toBe('POST')
+    expect(JSON.parse(options.body)).toEqual({ id: 'group-a', checkinId: 'photo-a', reaction: 'cheer', onlyIfAbsent: true })
+  }
+  expect(onReaction).toHaveBeenCalledExactlyOnceWith('photo-a', social)
+  expect(button('Boa!')).toBeUndefined()
+  expect(container.textContent).toContain('Sua reação anterior foi mantida.')
+  expect(container.textContent).toContain('Você já reagiu')
+})
+
+it('shows comments as a separate action on eligible check-in notices, including when a reaction already exists', async () => {
+  const other = { ...item, id: 'alert-b', kind: 'checkin-approved', checkinId: 'photo-b' }
+  api.mockResolvedValueOnce({ ...initial, items: [{ ...checkin, myReaction: 'cheer' }, other, { ...item, id: 'alert-c', myReaction: null }] })
+    .mockResolvedValueOnce({ ok: true })
+  const open = vi.fn()
+  await render(open, 'group-a', { reactionUpdates: new Map([['photo-b', { myReaction: null }]]) })
+  expect(button('Boa!')).toBeUndefined()
+  expect(container.querySelectorAll('.challenge-checkin-actions')).toHaveLength(1)
+  expect(container.querySelector('.challenge-alert .challenge-checkin-actions')).toBeNull()
+  await act(async () => button('Ver comentários').click())
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/read', {
+    method: 'POST', body: JSON.stringify({ id: 'group-a', alertId: 'alert-a' })
+  })
+  expect(open).toHaveBeenCalledExactlyOnceWith({ checkinId: 'photo-a' })
+})
+
+it('disables stale shortcuts withdrawn by the server without retrying the write', async () => {
+  api.mockResolvedValueOnce({ ...initial, items: [checkin] }).mockRejectedValueOnce({ status: 404 })
+  await render()
+  await act(async () => button('Boa!').click())
+  expect(button('Boa!')).toBeUndefined()
+  expect(button('Ver comentários')).toBeUndefined()
+  expect(container.querySelector('.challenge-checkin-actions [role="alert"]').textContent).toContain('Este check-in não está mais disponível.')
+  expect(api).toHaveBeenCalledTimes(2)
 })
 
 it('opens the activity feed after marking a collective milestone without an actor or timestamp', async () => {

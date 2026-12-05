@@ -1,0 +1,14 @@
+.challenge-wall,
+.challenge-wall-own { display: grid; gap: 8px; }
+.challenge-wall h2,
+.challenge-wall h3,
+.challenge-wall p { margin: 0; }
+.challenge-wall-own { padding-block-start: 12px; border-block-start: 1px solid var(--sep); }
+.challenge-wall-list { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.challenge-wall-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.challenge-wall-list .challenge-wall-row { padding-block: 6px; border-block-start: 1px solid var(--sep); }
+.challenge-wall-row button { min-height: 44px; }
+.challenge-wall-label { display: flex; flex: 1 1 130px; align-items: center; min-width: 0; gap: 8px; overflow-wrap: anywhere; }
+.challenge-wall-label > svg { flex: none; color: var(--acc); }
+.challenge-wall-label strong,
+.challenge-wall-label .muted { display: block; }

@@ -58,6 +58,7 @@ beforeEach(() => {
     if (url === '/api/challenges' && !opts) return { challenges: [group], limits }
     if (url === '/api/challenges' || url === '/api/challenges/preview' || url === '/api/challenges/join') return { challenge: details.challenge }
     if (url === detailPath) return details
+    if (url.startsWith('/api/challenges/achievements?')) throw Object.assign(new Error('Não encontrado'), { status: 404 })
     return { ok: true }
   })
   host = document.createElement('div')
@@ -409,6 +410,31 @@ describe('desafios em grupo', () => {
     expect(mocks.api.mock.calls.filter(([url]) => url === detailPath)).toHaveLength(2)
   })
 
+  it('abre a conquista do aviso por consulta individual e volta ao mural', async () => {
+    details = { ...details, activityAlerts: true }
+    const publicationId = 'b76e2a94-c64c-4aee-8a65-48b3875045c1'
+    const request = mocks.api.getMockImplementation()
+    mocks.api.mockImplementation(async (url, opts) => {
+      if (url === `/api/challenges/alerts?id=${group.id}&offset=0`) return {
+        delivery: 'off', achievements: [], items: [{ id: 'achievement', kind: 'achievement', text: 'Compartilhou uma conquista.',
+          achievementPublicationId: publicationId, actor: 'Lia', read: false }],
+      }
+      if (url === `/api/challenges/achievements?id=${group.id}&publicationId=${publicationId}`) return {
+        item: { id: publicationId, key: 'days7', label: '7 dias de treino', author: { name: 'Lia' }, mine: false },
+      }
+      if (url === `/api/challenges/achievements?id=${group.id}&offset=0`) return { items: [], ownAchievements: [], nextOffset: null }
+      return request(url, opts)
+    })
+    await render('/desafios?id=' + group.id + '&aba=avisos')
+    await act(async () => host.querySelector('.challenge-alert').click())
+    expect(sent('/api/challenges/alerts/read')).toEqual([{ id: group.id, alertId: 'achievement' }])
+    expect(mocks.api).toHaveBeenCalledWith(`/api/challenges/achievements?id=${group.id}&publicationId=${publicationId}`, { cache: 'no-store' })
+    expect(button('Atividade').getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('.challenge-wall').textContent).toContain('7 dias de treino')
+    await click('Voltar ao mural')
+    expect(host.querySelector('.challenge-wall h2').textContent).toBe('Mural de conquistas')
+  })
+
   it('abre a atividade ao seguir um link de dupla em uma API anterior', async () => {
     await render('/desafios?id=' + group.id + '&aba=dupla')
     expect(button('Atividade').getAttribute('aria-pressed')).toBe('true')
@@ -544,6 +570,34 @@ describe('interações dentro do desafio', () => {
     expect(button('Boa! 0').getAttribute('aria-pressed')).toBe('false')
     expect(sent(base + '/reaction')).toEqual([
       { id: group.id, checkinId: shared.id, reaction: 'cheer' },
+      { id: group.id, checkinId: shared.id, reaction: null },
+    ])
+  })
+
+  it('mostra a mesma reação no resumo e no feed sem remontar o painel', async () => {
+    current({ checkins: [shared] })
+    mockSocial((url, opts) => {
+      if (url.startsWith(base + '/weekly?')) return Promise.resolve({
+        weekStart: '2026-11-30', weekEnd: '2026-12-06', totalCheckins: 1,
+        checkins: [{ checkinId: shared.id, user: peer, day: shared.day, myReaction: null }],
+      })
+      if (url === base + '/reaction') {
+        const selected = JSON.parse(opts.body).reaction
+        return Promise.resolve({ social: { ...social, myReaction: selected,
+          reactionCounts: { ...social.reactionCounts, cheer: selected ? 1 : 0 } } })
+      }
+    })
+    await openGroup()
+    const feed = host.querySelector('.challenge-feed-entry')
+    await click('Boa!')
+    expect(button('Boa! 1').getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('.challenge-weekly').textContent).toContain('Incentivo registrado.')
+    await click('Boa! 1')
+    expect(host.querySelector('.challenge-feed-entry')).toBe(feed)
+    expect(button('Boa! 0').getAttribute('aria-pressed')).toBe('false')
+    expect(button('Boa!')).toBeDefined()
+    expect(sent(base + '/reaction')).toEqual([
+      { id: group.id, checkinId: shared.id, reaction: 'cheer', onlyIfAbsent: true },
       { id: group.id, checkinId: shared.id, reaction: null },
     ])
   })

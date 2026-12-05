@@ -78,6 +78,8 @@ Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado 
 - **D20 · Mural de conquistas compartilhadas.** Na aba **Atividade**, reunir as metas e os selos que cada pessoa escolheu publicar. Antes de publicar, explicar quem pode ver a conquista no mural. Quem já compartilhou uma conquista por aviso pode escolher se quer colocá-la no mural também. Oferecer ao autor a opção **Retirar do mural** e manter o próprio histórico detalhado de treinos em **Meu progresso**.
   - **Aceite.** O mural mostra apenas conquistas publicadas e visíveis para aquele participante. Retirar uma conquista remove o cartão, impede a abertura pelo aviso antigo e suspende os envios pendentes. Bloquear ou sair do grupo corta o acesso. A publicação usa o aviso de conquista existente uma única vez, respeitando audiência, preferências e horário silencioso.
 
+No **Resumo semanal** e em **Avisos**, use **Boa!** para incentivar um colega ou **Ver comentários** para abrir a conversa. Em **Atividade → Mural de conquistas → Suas conquistas**, escolha uma meta ou um selo, confira a audiência e confirme a publicação. O mural mostra o nome da pessoa e o da conquista. Quem publicou pode retirar a conquista pela mesma seção.
+
 ### 2. Chat com o Buddy
 
 - O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. O GPT-6 Luna foi validado com perguntas fictícias. A franquia Personal do Sandbox aceita cotas por aluno e redistribuição do saldo disponível. Grupos de amigos do piloto têm saldo próprio e são ativados pela administração. Cada pessoa pode escolher o saldo disponível no chat. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)

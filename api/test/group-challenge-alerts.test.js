@@ -26,6 +26,8 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
   const milestones = new Map();
   const belowGoal = new Set();
   const weeklyRows = new Map();
+  const checkinReactions = new Map();
+  const reactionLookups = [];
   const profile = new Map();
   const preferred = new Map([['bia', 'browser-bia'], ['ana', 'browser-ana']]);
   const sends = [];
@@ -69,7 +71,11 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
     newsPeople({ challengeId, viewerId }) {
       return groups.includes(challengeId) ? [...users].filter(uid => uid !== viewerId && shareAccess(uid, viewerId))
         .map(id => ({ id, name: id.toUpperCase() })) : [];
-    }
+    },
+    checkinReactions({ challengeId, viewerId, checkinIds }) {
+      reactionLookups.push({ challengeId, viewerId, checkinIds });
+      return new Map(checkinIds.filter(id => checkinReactions.has(id)).map(id => [id, checkinReactions.get(id)]));
+    },
   };
   function restart() {
     app?.stop();
@@ -107,8 +113,8 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
-  async function call(suffix = '', { uid = 'bia', body, method, params, headers } = {}) {
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/challenges/alerts${suffix}` +
+  async function call(suffix = '', { uid = 'bia', body, method, params, headers, resource = 'alerts' } = {}) {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/challenges/${resource}${suffix}` +
       (body ? '' : '?' + new URLSearchParams({ id: group, ...params })), {
       method: method || (body ? 'POST' : 'GET'),
       headers: { ...(uid ? { Authorization: uid } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
@@ -117,7 +123,8 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
     return { status: res.status, data: await res.json() };
   }
   return {
-    acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned, belowGoal, blocked,
+    acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned, belowGoal, blocked, checkinReactions, reactionLookups,
+    wall: options => call('', { ...options, resource: 'achievements' }),
     advance(hhmm, day = testDay) { now = Date.parse(`${day}T${hhmm}:00Z`); },
     reach(challengeId = group, recipients = [...members]) {
       milestones.set(challengeId, { challengeId, createdAt: now, recipients });
@@ -143,6 +150,117 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
     },
   };
 }
+
+test('the inbox reads current reactions for visible approved check-ins on its page only', async t => {
+  const f = await fixture(t);
+  for (let index = 0; index < 26; index++) {
+    const checkinId = `checkin-${index}`;
+    f.record(checkinId, { checkinId });
+    f.checkinReactions.set(checkinId, index === 25 ? 'cheer' : null);
+  }
+  f.checkinReactions.delete('checkin-24');
+  f.record('reply-to-bia', { kind: 'comment', checkinId: 'checkin-25', commentId: 'comment', ownerId: 'bia' });
+
+  const { data } = await f.call();
+  assert.equal(data.items.length, 25);
+  assert.equal(data.nextOffset, 25);
+  assert.equal(f.reactionLookups[0].checkinIds.length, 24);
+  assert.deepEqual(f.reactionLookups[0].checkinIds.slice(0, 3), ['checkin-25', 'checkin-24', 'checkin-23']);
+  assert.equal(f.reactionLookups[0].viewerId, 'bia');
+  assert.ok(!Object.hasOwn(data.items[0], 'myReaction'));
+  assert.equal(data.items[1].myReaction, 'cheer');
+  assert.ok(!Object.hasOwn(data.items[2], 'myReaction'));
+  assert.equal(data.items[3].myReaction, null);
+
+  await f.call('', { params: { offset: data.nextOffset } });
+  assert.deepEqual(f.reactionLookups[1].checkinIds, ['checkin-1', 'checkin-0']);
+  delete f.acl.checkinReactions;
+  const fallback = await f.call();
+  assert.ok(fallback.data.items.every(entry => !Object.hasOwn(entry, 'myReaction')));
+});
+
+test('a legacy achievement remains in the inbox until its author opts into the wall', async t => {
+  const f = await fixture(t, { groups: [group, 'other-group'] });
+  assert.equal((await f.wall({ uid: '' })).status, 401);
+  assert.equal((await f.wall({ body: { achievement: 'days7' } })).status, 409);
+  assert.equal((await f.wall({ uid: 'ana', body: { achievement: 'forged' } })).status, 400);
+  assert.equal((await f.wall({ uid: 'ana', body: { achievement: 'days7' }, headers: { 'x-revoke': '1' } })).status, 401);
+  await f.call('/share', { uid: 'ana', body: { achievement: 'days7' } });
+  const readInbox = async () => (await f.call()).data.items;
+  const [legacy] = await readInbox();
+  assert.equal(legacy.kind, 'achievement');
+  assert.ok(!Object.hasOwn(legacy, 'achievementPublicationId'));
+  assert.deepEqual((await f.wall()).data.items, []);
+  assert.deepEqual((await f.wall({ uid: 'ana' })).data.ownAchievements, [
+    { key: 'days7', label: '7 dias de treino', earned: true, publicationId: null },
+  ]);
+
+  const publish = () => f.wall({ uid: 'ana', body: { achievement: 'days7' } });
+  const [first, duplicate] = await Promise.all([publish(), publish()]);
+  const publication = first.data.item;
+  assert.equal(duplicate.data.item.id, publication.id);
+  const { id } = publication;
+  const card = { id, key: 'days7', label: '7 dias de treino', author: { name: 'ANA' }, mine: false };
+  assert.deepEqual((await f.wall()).data, { items: [card], nextOffset: null, ownAchievements: [] });
+  assert.deepEqual((await f.wall({ uid: 'caio', params: { publicationId: id } })).data, { item: card });
+  assert.deepEqual((await readInbox()).map(row => [row.id, row.achievementPublicationId]), [[legacy.id, id]]);
+  assert.deepEqual((await f.call('', { uid: 'caio' })).data.items, []);
+  assert.equal((await f.wall({ params: { id: 'other-group', publicationId: id } })).status, 404);
+  assert.equal((await f.wall({ method: 'DELETE', params: { publicationId: id } })).status, 404);
+
+  f.blocked.add('ana:bia');
+  assert.deepEqual((await f.wall()).data.items, []);
+  assert.deepEqual(await readInbox(), []);
+  assert.equal((await f.wall({ params: { publicationId: id } })).status, 404);
+  f.leave('caio');
+  assert.equal((await f.wall({ uid: 'caio', params: { publicationId: id } })).status, 404);
+  f.leave('ana');
+  assert.deepEqual((await f.wall()).data.items, []);
+});
+
+test('withdrawal removes the notice and pending push, and republishing never reuses either identity', async t => {
+  const f = await fixture(t);
+  await f.call('/preference', { method: 'PATCH', body: { delivery: 'daily' } });
+  const publish = () => f.wall({ uid: 'ana', body: { achievement: 'days7' } });
+  const firstId = (await publish()).data.item.id;
+  const oldAlert = (await f.call()).data.items[0].id;
+  assert.equal((await f.wall({ method: 'DELETE', uid: 'ana', params: { publicationId: firstId } })).status, 200);
+  f.restart();
+  f.advance('19:00');
+  await f.tick();
+  assert.deepEqual(f.sends, []);
+  assert.deepEqual((await f.call()).data.items, []);
+  assert.equal((await f.call('/read', { body: { alertId: oldAlert } })).status, 404);
+  assert.equal((await f.wall({ params: { publicationId: firstId } })).status, 404);
+
+  const nextId = (await publish()).data.item.id;
+  assert.notEqual(nextId, firstId);
+  assert.equal((await f.wall({ params: { publicationId: nextId } })).status, 200);
+  assert.equal((await f.wall({ params: { publicationId: firstId } })).status, 404);
+  assert.equal((await f.call('/read', { body: { alertId: oldAlert } })).status, 404);
+  await f.tick();
+  assert.deepEqual((await f.call()).data.items, []);
+  assert.deepEqual(f.sends, []);
+});
+
+test('a publication survives without recipients and can be withdrawn when its badge is no longer earned', async t => {
+  const f = await fixture(t);
+  f.following.clear();
+  const { data: { item: { id } } } = await f.wall({ uid: 'ana', body: { achievement: 'days7' } });
+  f.advance('19:00', '2027-01-10');
+  f.restart();
+  assert.deepEqual((await f.call()).data.items, []);
+  assert.equal((await f.wall({ params: { publicationId: id } })).status, 200);
+
+  f.earned.set('ana', []);
+  assert.equal((await f.wall({ params: { publicationId: id } })).status, 404);
+  assert.deepEqual((await f.wall({ uid: 'ana' })).data.ownAchievements, [
+    { key: 'days7', label: '7 dias de treino', earned: false, publicationId: id },
+  ]);
+  assert.equal((await f.wall({ method: 'DELETE', uid: 'ana', params: { publicationId: id } })).status, 200);
+  f.earned.set('ana', ['days7']);
+  assert.equal((await f.wall({ params: { publicationId: id } })).status, 404);
+});
 
 test('new group news is admitted for each of the three preferences and never contains private check-ins', async t => {
   const f = await fixture(t, { extraUsers: ['dora'] });

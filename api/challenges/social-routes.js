@@ -91,10 +91,16 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       const group = groupOf(body?.id, user.id);
       const viewer = viewerOf(group, user.id);
       const checkin = openThread(group, body.checkinId, viewer);
-      const { reaction } = body;
+      const { reaction, onlyIfAbsent } = body;
       if (reaction !== null && !reactions.includes(reaction)) throw invalid('challenge-reaction', 'Escolha um incentivo válido.');
+      if (onlyIfAbsent !== undefined && (onlyIfAbsent !== true || reaction !== 'cheer')) {
+        throw invalid('challenge-reaction-mode', 'Manter a reação anterior só é possível pelo atalho Boa!');
+      }
+      if (onlyIfAbsent && checkin.userId === user.id) throw notFound();
       const previous = (checkin.reactions ?? []).find(row => row.userId === user.id);
-      if ((previous?.reaction ?? null) === reaction) return json(res, 200, { social: socialView(checkin, viewer) });
+      if ((onlyIfAbsent && previous) || (previous?.reaction ?? null) === reaction) {
+        return json(res, 200, { social: socialView(checkin, viewer) });
+      }
       if (!previous && reaction !== null) reserveEntry(group, checkin, 'reactions');
       const updated = (checkin.reactions ?? []).filter(row => row !== previous);
       if (reaction !== null) updated.push({ userId: user.id, reaction });

@@ -323,7 +323,7 @@ test('the weekly recap uses the group week at publication, keeps private check-i
   assert.equal(sunday.status, 200);
   assert.deepEqual(sunday.data, { weekStart: '2026-10-26', weekEnd: '2026-11-01', timeZone: 'America/Los_Angeles',
     previousWeekStart: null, nextWeekStart: null, checkins: [
-      { checkinId: sundayPublic, user: { id: 'alice', name: 'alice' }, day: '2026-11-01', debut: true }
+      { checkinId: sundayPublic, user: { id: 'alice', name: 'alice' }, day: '2026-11-01', debut: true, myReaction: null }
     ], totalCheckins: 1, hasCollectiveMilestone: true });
   const push = f.social.weeklyContext({ challengeId: id, viewerId: 'bob', weekStart: '2026-10-26' });
   assert.deepEqual(push.candidates, [
@@ -346,7 +346,7 @@ test('the weekly recap uses the group week at publication, keeps private check-i
   assert.equal((await review(delayedPublic)).status, 200);
   assert.equal((await recap('alice', '2026-10-26')).data.nextWeekStart, '2027-02-08');
   assert.deepEqual((await recap('alice')).data.checkins, [
-    { checkinId: delayedPublic, user: { id: 'bob', name: 'bob' }, day: '2027-02-09', debut: true }
+    { checkinId: delayedPublic, user: { id: 'bob', name: 'bob' }, day: '2027-02-09', debut: true, myReaction: null }
   ]);
   f.restart();
   const latePush = f.social.weeklyContext({ challengeId: id, viewerId: 'alice', weekStart: '2027-02-08' });
@@ -360,6 +360,79 @@ test('the weekly recap uses the group week at publication, keeps private check-i
   assert.equal((await f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'unblock' } })).status, 200);
   assert.equal((await recap('alice')).data.totalCheckins, 1);
   assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'alice' }).candidates, [], 'unblocking does not readmit existing news');
+});
+
+test('check-in alerts and weekly highlights expose the caller’s quick reaction only while eligible', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { id, code } = await create(f.call);
+  for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
+  assert.equal((await f.call('/alerts/preference', { actor: 'bob', method: 'PATCH', body: { id, newsAudience: 'group' } })).status, 200);
+  const submitted = await f.call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: true } });
+  assert.equal(submitted.status, 201);
+  const checkinId = submitted.data.checkin.id;
+  assert.equal((await f.call('/review', { body: { id, checkinId, status: 'approved' } })).status, 200);
+  const weekly = actor => f.call(`/weekly?id=${id}`, { actor });
+  const inbox = actor => f.call(`/alerts?id=${id}`, { actor });
+  const highlight = async actor => (await weekly(actor)).data.checkins.find(row => row.checkinId === checkinId);
+  const notice = async actor => (await inbox(actor)).data.items.find(row => row.checkinId === checkinId && row.kind === 'checkin-approved');
+  assert.equal((await highlight('bob')).myReaction, null);
+  assert.equal((await notice('bob')).myReaction, null);
+  assert.equal(Object.hasOwn(await highlight('alice'), 'myReaction'), false);
+  assert.equal((await weekly('visitor')).status, 404);
+  assert.equal((await inbox('visitor')).status, 404);
+
+  const quick = () => f.call('/reaction', { actor: 'bob', body: { id, checkinId, reaction: 'cheer', onlyIfAbsent: true } });
+  const responses = await Promise.all([quick(), quick()]);
+  assert.deepEqual(responses.map(response => response.data.social.myReaction), ['cheer', 'cheer']);
+  assert.equal((await highlight('bob')).myReaction, 'cheer');
+  assert.equal((await notice('bob')).myReaction, 'cheer');
+  assert.equal((await highlight('organizer')).myReaction, null);
+  assert.equal((await inbox('alice')).data.items.filter(row => row.kind === 'reaction' && row.checkinId === checkinId).length, 1);
+  const feedEntry = await f.call(`/checkin?id=${id}&checkinId=${checkinId}`, { actor: 'bob' });
+  assert.equal(feedEntry.data.checkin.social.myReaction, 'cheer');
+
+  assert.equal((await f.call('/audience', { method: 'PATCH', actor: 'alice', body: { id, checkinId, shareWithGroup: false } })).status, 200);
+  assert.equal(await highlight('bob'), undefined);
+  assert.equal(await notice('bob'), undefined);
+  assert.equal((await quick()).status, 404);
+});
+
+test('the achievement wall honors explicit publication, current membership and withdrawal in the real challenge routes', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { id, code } = await create(f.call, { ...challenge, collectiveGoalDays: 2, individualGoalDays: 1 });
+  for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
+  assert.equal((await f.call('/alerts/preference', { actor: 'bob', method: 'PATCH', body: { id, newsAudience: 'group' } })).status, 200);
+  const submitted = await f.call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: false } });
+  assert.equal((await f.call('/review', { body: { id, checkinId: submitted.data.checkin.id, status: 'approved' } })).status, 200);
+  const earned = { id, achievement: 'individual-goal' };
+  const wall = `/achievements?id=${id}`;
+  const get = (actor, publicationId) => f.call(publicationId ? `${wall}&publicationId=${publicationId}` : wall, { actor });
+  assert.equal((await f.call('/alerts/share', { actor: 'alice', body: earned })).status, 200);
+  assert.deepEqual((await get('bob')).data.items, []);
+
+  const publish = () => f.call('/achievements', { actor: 'alice', body: earned });
+  const first = await publish();
+  assert.equal(first.status, 200);
+  const { id: publicationId } = first.data.item;
+  assert.equal((await publish()).data.item.id, publicationId);
+  const colleague = { id: publicationId, key: 'individual-goal', label: 'Meta individual atingida', author: { name: 'alice' }, mine: false };
+  assert.deepEqual((await get('bob')).data.items, [colleague]);
+  assert.deepEqual((await get('bob', publicationId)).data.item, colleague);
+  assert.equal((await get('visitor', publicationId)).status, 404);
+
+  const setBlock = operation => f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation } });
+  assert.equal((await setBlock('block')).status, 200);
+  assert.equal((await get('bob', publicationId)).status, 404);
+  assert.equal((await setBlock('unblock')).status, 200);
+  const withdraw = actor => f.call(`${wall}&publicationId=${publicationId}`, { actor, method: 'DELETE' });
+  assert.equal((await withdraw('bob')).status, 404);
+  assert.equal((await withdraw('alice')).status, 200);
+  f.restart();
+  assert.equal((await get('bob', publicationId)).status, 404);
+  assert.deepEqual((await get('bob')).data.items, []);
+  assert.equal((await f.call(`/alerts?id=${id}`, { actor: 'bob' })).data.items.some(row => row.kind === 'achievement'), false);
+  assert.notEqual((await publish()).data.item.id, publicationId);
+  assert.equal((await f.call(`/alerts?id=${id}`, { actor: 'bob' })).data.items.some(row => row.kind === 'achievement'), false);
 });
 
 test('weekly highlights and push eligibility use all visible source publications independently of the inbox', async t => {

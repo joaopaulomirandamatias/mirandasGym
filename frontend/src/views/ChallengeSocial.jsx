@@ -244,15 +244,20 @@ function Comments({ identity, userId, updateCount, hideSocial }) {
   </div>
 }
 
-export function CheckinSocial({ identity, value, userId, own, onUnavailable, initialCommentsOpen = false, debut = false }) {
+export function CheckinSocial({ identity, value, reactionUpdate, onReaction, userId, own, onUnavailable, initialCommentsOpen = false, debut = false }) {
   const action = useSocialAction(onUnavailable)
-  const [social, setSocial] = useState(value)
+  const [social, setSocial] = useState(() => ({ ...value, ...reactionUpdate }))
   const [open, setOpen] = useState(initialCommentsOpen)
   const commentsId = useId()
   useEffect(() => { setSocial(value) }, [value])
+  useEffect(() => { if (reactionUpdate) setSocial(current => ({ ...current, ...reactionUpdate })) }, [reactionUpdate, value])
   const react = reaction => action.run(() => send('/reaction', { ...identity,
     reaction: social.myReaction === reaction ? null : reaction,
-  }), result => { if (result?.social) setSocial(result.social) })
+  }), result => {
+    if (!result?.social) return
+    setSocial(result.social)
+    onReaction?.(identity.checkinId, result.social)
+  })
   const updateCount = (total, difference) => setSocial(current => ({ ...current,
     commentCount: Number.isSafeInteger(total) && total >= 0 ? total : Math.max(0, current.commentCount + difference) }))
   return <div className="challenge-social">

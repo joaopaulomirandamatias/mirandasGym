@@ -3,6 +3,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import ChallengeWeekly from './ChallengeWeekly.jsx'
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), apiBlob: vi.fn(), account: null }))
 vi.mock('../lib/api.js', () => ({ api: mocks.api, apiBlob: mocks.apiBlob, appBase: () => '/', remoteAuth: () => null }))
@@ -86,6 +87,47 @@ it('opens the advertised week and requests the selected publication through its 
   expect(mocks.api).toHaveBeenCalledWith(lookup(oldWeek))
   expect(host.textContent).not.toContain('Check-in do resumo')
   expect(host.querySelector('.challenge-weekly .challenge-debut')).toBeNull()
+})
+
+it('uses the shared shortcut in the weekly recap and mirrors a changed or cleared feed reaction', async () => {
+  const social = { myReaction: 'cheer', reactionCounts: { like: 0, cheer: 1, together: 0 }, commentCount: 0 }
+  const data = { ...recap, checkins: [{ ...recap.checkins[0], myReaction: null }] }
+  const onReaction = vi.fn()
+  const openCheckin = vi.fn()
+  const show = updates => act(async () => root.render(<ChallengeWeekly challengeId={challenge.id} currentWeek={currentWeek}
+    weekStart={fromPush} result={{ data }} onReaction={onReaction} reactionUpdates={updates} openCheckin={openCheckin} />))
+  await show()
+  mocks.api.mockResolvedValueOnce({ social })
+  await click(aria('Boa! para Rita'))
+  expect(mocks.api).toHaveBeenCalledTimes(1)
+  const [path, options] = mocks.api.mock.calls[0]
+  expect(path).toBe('/api/challenges/reaction')
+  expect(JSON.parse(options.body)).toEqual({ id: challenge.id, checkinId: 'visible-checkin', reaction: 'cheer', onlyIfAbsent: true })
+  expect(onReaction).toHaveBeenCalledExactlyOnceWith('visible-checkin', social)
+  expect(host.textContent).toContain('Incentivo registrado.')
+  expect(aria('Boa! para Rita')).toBeNull()
+
+  await show(new Map([['visible-checkin', { ...social, myReaction: 'like' }]]))
+  expect(host.textContent).toContain('Você já reagiu')
+  expect(host.textContent).not.toContain('Incentivo registrado.')
+  await show(new Map([['visible-checkin', { ...social, myReaction: null }]]))
+  expect(aria('Boa! para Rita')).not.toBeNull()
+  expect(host.textContent).not.toContain('Você já reagiu')
+  await click(aria('Ver comentários do check-in de Rita'))
+  expect(openCheckin).toHaveBeenCalledExactlyOnceWith('visible-checkin', fromPush)
+})
+
+it('opens the selected eligible weekly check-in directly into comments', async () => {
+  const original = mocks.api.getMockImplementation()
+  mocks.api.mockImplementation((url, options) => url === lookup(fromPush)
+    ? Promise.resolve({ ...recap, checkins: [{ ...recap.checkins[0], myReaction: 'like' }] }) : original(url, options))
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  expect(aria('Boa! para Rita')).toBeNull()
+  expect(host.textContent).toContain('Você já reagiu')
+  await click(aria('Ver comentários do check-in de Rita'))
+  expect(mocks.api).toHaveBeenCalledWith(`/api/challenges/checkin?id=${challenge.id}&checkinId=visible-checkin`)
+  expect(mocks.api.mock.calls.some(([url]) => url.startsWith('/api/challenges/comments?'))).toBe(true)
+  expect(host.textContent).toContain('Check-in do resumo')
 })
 
 it('uses the current week if the link has an invalid calendar day', async () => {

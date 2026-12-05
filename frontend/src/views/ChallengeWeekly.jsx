@@ -1,5 +1,6 @@
 import { useId } from 'react'
 import { Button } from '../components/ui.jsx'
+import ChallengeCheckinActions, { canEncourage } from './ChallengeCheckinActions.jsx'
 import './challenge-weekly.css'
 
 const dayMs = 86_400_000
@@ -28,7 +29,8 @@ export function ChallengeDebut() {
   return <span className="tag acc challenge-debut">Estreia no desafio</span>
 }
 
-export default function ChallengeWeekly({ currentWeek, weekStart, ended, endWeek, result, selectWeek, openCheckin, openFeed, retry }) {
+export default function ChallengeWeekly({ challengeId, currentWeek, weekStart, ended, endWeek, result, selectWeek, openCheckin, openFeed,
+  retry, onReaction, reactionUpdates }) {
   const titleId = useId()
   if (!weekStart) return null
   const weekEnd = addDays(weekStart, 6)
@@ -71,15 +73,19 @@ export default function ChallengeWeekly({ currentWeek, weekStart, ended, endWeek
       {total === 0 && recap.hasCollectiveMilestone !== true && <p className="muted">Nenhum destaque nesta semana.</p>}
       {total > 0 && <p>{number.format(total)} {total === 1 ? 'check-in compartilhado' : 'check-ins compartilhados'}</p>}
       {checkins.length > 0 && <ul className="challenge-weekly-entries" aria-label="Check-ins compartilhados da semana">
-        {checkins.map(({ checkinId, user, day, debut }) => {
+        {checkins.map(({ checkinId, user, day, debut, myReaction }) => {
           const name = user?.name || 'Participante'
           return <li key={checkinId}>
-            <div>
+            <div className="challenge-weekly-person">
               <strong>{name}</strong><time className="small muted" dateTime={day}>{dateLabel.format(calendarDate(day))}</time>
               {debut === true && <ChallengeDebut />}
             </div>
-            <Button type="button" variant="ghost" trailingIcon="chevronRight" aria-label={'Abrir check-in de ' + name}
-              onClick={() => openCheckin(checkinId, weekStart)}>Abrir check-in</Button>
+            {canEncourage(challengeId, checkinId, myReaction)
+              ? <ChallengeCheckinActions challengeId={challengeId} checkinId={checkinId} myReaction={myReaction}
+                  reactionUpdate={reactionUpdates?.get(checkinId)} name={name}
+                  onComments={() => openCheckin(checkinId, weekStart)} onReaction={onReaction} />
+              : <Button type="button" variant="ghost" trailingIcon="chevronRight" aria-label={'Abrir check-in de ' + name}
+                  onClick={() => openCheckin(checkinId, weekStart)}>Abrir check-in</Button>}
           </li>
         })}
       </ul>}

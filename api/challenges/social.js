@@ -92,6 +92,11 @@ export function visibleThread(checkin, viewer) {
   return published(checkin) && viewer.canSeeMember(checkin.userId);
 }
 
+export function quickReactionFor(checkin, viewer) {
+  if (!visibleThread(checkin, viewer) || checkin.userId === viewer.userId) return undefined;
+  return checkin.reactions?.find(row => row.userId === viewer.userId)?.reaction ?? null;
+}
+
 export function visibleComments(checkin, viewer) {
   if (!visibleThread(checkin, viewer)) return [];
   const readable = (checkin.comments ?? []).filter(comment => viewer.canSeeMember(comment.userId));

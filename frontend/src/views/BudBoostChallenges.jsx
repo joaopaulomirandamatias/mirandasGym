@@ -10,6 +10,7 @@ import { confirmSheet } from '../sheets.jsx'
 import { useStore } from '../store/useStore.js'
 import { ChallengeCalendar, ChallengeGroupStats, ChallengeHero, ChallengeRanking } from './ChallengeOverview.jsx'
 import { ChallengePeople, ChallengeReports, CheckinSocial } from './ChallengeSocial.jsx'
+import ChallengeAchievementWall from './ChallengeAchievementWall.jsx'
 import ChallengeAlerts from './ChallengeAlerts.jsx'
 import ChallengePair from './ChallengePair.jsx'
 import ChallengeWeekly, { ChallengeDebut, challengeWeekOf, validChallengeWeek } from './ChallengeWeekly.jsx'
@@ -325,7 +326,8 @@ function CheckinPhoto({ challengeId, checkinId, maxBytes, name }) {
   return <img src={photo.url} alt={`Foto do check-in de ${name}`} style={{ display: 'block', maxWidth: '100%', maxHeight: '55vh', borderRadius: 8, marginTop: 12 }} />
 }
 
-function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, userId, socialEnabled, initialCommentsOpen }) {
+function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, userId, socialEnabled, initialCommentsOpen,
+  reactionUpdate, onReaction }) {
   const audienceHint = useId()
   const action = useAction()
   const [rejecting, setRejecting] = useState(false)
@@ -383,6 +385,7 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, 
     {socialEnabled && own && entry.audienceLocked === true && <p className="small muted">A organização ocultou esta foto do grupo.</p>}
     {published && entry.social &&
       <CheckinSocial identity={identity} value={entry.social} userId={userId} own={own} debut={debut && !own} initialCommentsOpen={initialCommentsOpen}
+        reactionUpdate={reactionUpdate} onReaction={onReaction}
         onUnavailable={() => done('As interações deste check-in não estão disponíveis.')} />}
     <Problem>{action.error}</Problem>
   </article>
@@ -553,7 +556,8 @@ function ChallengeTeams({ challenge, ranking, unassigned, userId, limits, manage
   </section>
 }
 
-function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabled, filter, selectedId, selected, fromWeekly }) {
+function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabled, filter, selectedId, selected, fromWeekly,
+  reactionUpdates, onReaction }) {
   const [feed, setFeed] = useState({ checkins: current.checkins, next: current.nextOffset })
   const [photo, setPhoto] = useState(null)
   const noticeHeading = useRef(null)
@@ -580,7 +584,8 @@ function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabl
   })
   const renderEntry = entry => <CheckinEntry key={entry.id} entry={entry} challenge={challenge} userId={userId}
     own={entry.user.id === userId} showing={photo === entry.id} toggle={() => setPhoto(old => old === entry.id ? null : entry.id)}
-    done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} socialEnabled={socialEnabled} initialCommentsOpen={entry.id === selectedId} />
+    done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} socialEnabled={socialEnabled} initialCommentsOpen={entry.id === selectedId}
+    reactionUpdate={reactionUpdates.get(entry.id)} onReaction={onReaction} />
   return <>
     {selectedId && <div className="challenge-notice-entry">
       {selected.loading && <p role="status">{fromWeekly ? 'Carregando check-in…' : 'Carregando atividade do aviso…'}</p>}
@@ -600,7 +605,8 @@ function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabl
 }
 
 function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, reportsOpen, toggleReports,
-  userId, limits, done, checkinId, weekStart, setWeek, openWeeklyCheckin }) {
+  userId, limits, done, checkinId, weekStart, setWeek, openWeeklyCheckin, achievementId, openAchievement,
+  reactionUpdates, onReaction }) {
   const { challenge, ranking, relationships } = current
   const socialEnabled = Array.isArray(relationships?.following) && Array.isArray(relationships?.blocked)
   const following = socialEnabled && filter === 'following'
@@ -616,9 +622,12 @@ function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, r
   const peopleId = useId()
   const reportsId = useId()
   return <>
-    <ChallengeWeekly currentWeek={currentWeek} weekStart={recapWeek} ended={challenge.phase === 'ended'} endWeek={challengeWeekOf(challenge.endDate)}
+    <ChallengeWeekly challengeId={challenge.id} currentWeek={currentWeek} weekStart={recapWeek}
+      ended={challenge.phase === 'ended'} endWeek={challengeWeekOf(challenge.endDate)}
       result={weekly} selectWeek={setWeek} openCheckin={openWeeklyCheckin} openFeed={() => feedHeading.current?.focus()}
-      retry={() => setWeeklyAttempt(n => n + 1)} />
+      retry={() => setWeeklyAttempt(n => n + 1)} reactionUpdates={reactionUpdates} onReaction={onReaction} />
+    {(current.activityAlerts || achievementId) && <ChallengeAchievementWall challengeId={challenge.id}
+      publicationId={achievementId} openAchievement={openAchievement} />}
     <section aria-labelledby="challenge-feed-title">
       <h2 className="sec" id="challenge-feed-title" tabIndex={-1} ref={feedHeading}>Check-ins</h2>
       {socialEnabled && <div className="challenge-feed-tools">
@@ -641,15 +650,19 @@ function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, r
       {filtered.error && <Button type="button" onClick={() => setAttempt(n => n + 1)}>Tentar filtro novamente</Button>}
       {shown && <CheckinTimeline key={(following ? 'following' : 'all') + (checkinId || '')} current={shown}
         challenge={challenge} userId={userId} limits={limits} done={done}
-        socialEnabled={socialEnabled} filter={filter} selected={selected} selectedId={checkinId} fromWeekly={!!weekStart} />}
+        socialEnabled={socialEnabled} filter={filter} selected={selected} selectedId={checkinId} fromWeekly={!!weekStart}
+        reactionUpdates={reactionUpdates} onReaction={onReaction} />}
     </section>
   </>
 }
 
 function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify, managerOpen, toggleManager,
-  section, setSection, refresh, feedControls, checkinId, weekStart }) {
+  section, setSection, refresh, feedControls, checkinId, weekStart, achievementId }) {
   const { challenge, ranking, collectiveProgress, individualProgress } = current
   const [formOpen, setFormOpen] = useState(Boolean(workout))
+  const [reactionUpdates, setReactionUpdates] = useState(() => new Map())
+  const onReaction = (id, { myReaction, reactionCounts }) =>
+    setReactionUpdates(previous => new Map(previous).set(id, { myReaction, reactionCounts }))
   const form = useRef(null)
   const action = useAction()
   const ownTodayStatus = current.ownTodayStatus ??
@@ -686,19 +699,22 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       {challenge.collectiveGoalDays !== undefined && collectiveProgress &&
         <CollectiveGoal goal={challenge.collectiveGoalDays} progress={collectiveProgress} />}
       <ChallengeFeed current={current} userId={userId} limits={limits} done={done} checkinId={checkinId} weekStart={weekStart}
+        achievementId={achievementId} openAchievement={id => setSection('feed', null, null, id)}
+        reactionUpdates={reactionUpdates} onReaction={onReaction}
         setWeek={week => setSection('feed', null, week)} openWeeklyCheckin={(selected, week) => {
           feedControls.setFilter('all')
           setSection('feed', selected, week)
         }}
         {...feedControls} setFilter={value => { feedControls.setFilter(value); if (checkinId) setSection('feed') }} />
     </>}
-    {section === 'alerts' && <ChallengeAlerts challengeId={challenge.id} openActivity={({ section: target = 'feed', checkinId }) => {
-      if (target === 'feed') {
-        feedControls.setFilter('all')
-        if (!checkinId) refresh()
-      }
-      setSection(target, checkinId)
-    }} />}
+    {section === 'alerts' && <ChallengeAlerts challengeId={challenge.id} reactionUpdates={reactionUpdates} onReaction={onReaction}
+      openActivity={({ section: target = 'feed', checkinId, achievementPublicationId }) => {
+        if (target === 'feed' && !achievementPublicationId) {
+          feedControls.setFilter('all')
+          if (!checkinId) refresh()
+        }
+        setSection(target, checkinId, undefined, achievementPublicationId)
+      }} />}
     {section === 'pair' && <ChallengePair challengeId={challenge.id} />}
     {section === 'ranking' && <>
       <ChallengeRanking ranking={ranking} userId={userId} withTeams={!!current.teamRanking} />
@@ -721,7 +737,8 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
   </>
 }
 
-function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close, notify, refreshIndex, requestedSection, setSection, checkinId, weekStart }) {
+function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close, notify, refreshIndex,
+  requestedSection, setSection, checkinId, weekStart, achievementId }) {
   const [revision, setRevision] = useState(0)
   const [managerOpen, setManagerOpen] = useState(false)
   const [filter, setFilter] = useState('all')
@@ -746,6 +763,7 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
     {detail.data && <ChallengePanel key={revision} current={detail.data} userId={userId} workout={workout} limits={index.data?.limits}
         invite={invite} saveInvite={saveInvite} done={done} close={close} notify={notify}
         section={section} setSection={setSection} refresh={refresh} feedControls={feedControls} checkinId={checkinId} weekStart={weekStart}
+        achievementId={achievementId}
         managerOpen={managerOpen} toggleManager={() => setManagerOpen(open => !open)} />}
   </>
 }
@@ -758,6 +776,8 @@ function ChallengesForUser({ userId }) {
   const requestedSection = Object.keys(sectionParam).find(key => sectionParam[key] === params.get('aba')) || 'feed'
   const checkin = params.get('checkin')
   const checkinId = checkin && /^[A-Za-z0-9_-]{1,128}$/.test(checkin) ? checkin : null
+  const achievement = params.get('conquista')
+  const achievementId = requestedSection === 'feed' && !checkinId && /^[A-Za-z0-9_-]{1,128}$/.test(achievement ?? '') ? achievement : null
   const weekStart = requestedSection === 'feed' ? validChallengeWeek(params.get('semana')) : null
   const [revision, setRevision] = useState(0)
   const [notice, setNotice] = useState('')
@@ -776,13 +796,15 @@ function ChallengesForUser({ userId }) {
     refreshIndex()
     setParams({}, { replace: true })
   }
-  const setSection = (next, selected, week) => setParams(previous => {
+  const setSection = (next, selected, week, selectedAchievement) => setParams(previous => {
     const nextParams = new URLSearchParams(previous)
     const selectedWeek = next === 'feed' ? validChallengeWeek(week === undefined ? nextParams.get('semana') : week) : null
-    if (next === 'feed' && !selected && !selectedWeek) nextParams.delete('aba')
+    if (next === 'feed' && !selected && !selectedWeek && !selectedAchievement) nextParams.delete('aba')
     else nextParams.set('aba', sectionParam[next])
     if (selected) nextParams.set('checkin', selected)
     else nextParams.delete('checkin')
+    if (selectedAchievement) nextParams.set('conquista', selectedAchievement)
+    else nextParams.delete('conquista')
     if (selectedWeek) nextParams.set('semana', selectedWeek)
     else nextParams.delete('semana')
     return nextParams
@@ -798,7 +820,8 @@ function ChallengesForUser({ userId }) {
     {code ? <InvitePreview key={code} code={code} open={open} /> : id
       ? <ChallengeDetail key={id} id={id} userId={userId} workout={workout} index={index} refreshIndex={refreshIndex}
         invite={createdInvite?.id === id && createdInvite.invite} saveInvite={invite => setCreatedInvite({ id, invite })}
-        close={close} notify={setNotice} requestedSection={requestedSection} setSection={setSection} checkinId={checkinId} weekStart={weekStart} />
+        close={close} notify={setNotice} requestedSection={requestedSection} setSection={setSection} checkinId={checkinId}
+        weekStart={weekStart} achievementId={achievementId} />
       : <ChallengeIndex index={index} open={open} preview={convite => { setNotice(''); setParams({ convite }) }} retry={refreshIndex} />}
   </>
 }

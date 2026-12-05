@@ -1,0 +1,4 @@
+.challenge-checkin-actions { min-width: 0; }
+.challenge-checkin-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 8px; }
+.challenge-checkin-buttons .btn { min-height: 44px; }
+.challenge-checkin-actions p { margin: 2px 0; }

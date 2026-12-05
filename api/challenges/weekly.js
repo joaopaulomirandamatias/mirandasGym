@@ -1,4 +1,4 @@
-import { published, visibleThread } from './social.js';
+import { published, quickReactionFor, visibleThread } from './social.js';
 import { isDebutCheckin } from './store.js';
 
 const DAY = 86_400_000;
@@ -67,6 +67,7 @@ export function weeklyProjection({ group, viewer, window, weeks, milestoneWeek, 
   return { weekStart, weekEnd, timeZone: group.timeZone,
     previousWeekStart, nextWeekStart,
     checkins: visible.slice(0, DISPLAY_LIMIT).map(({ checkin, day }) => ({ checkinId: checkin.id, user: person(checkin.userId), day,
+      myReaction: quickReactionFor(checkin, viewer),
       ...(isDebutCheckin(group, checkin) ? { debut: true } : {}) })),
     totalCheckins: visible.length, hasCollectiveMilestone: weekStart === milestoneWeek };
 }

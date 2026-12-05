@@ -1,9 +1,10 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createBudgets } from '../budgets.js';
 import { atomicWrite } from '../durable.js';
 import { reminderAllowedAt, reminderQuietStartsWithin } from '../reminder-policy.js';
+import { ACHIEVEMENTS, createAchievementWallRoutes, isAchievement, muralPublication, validMuralPolicy } from './achievement-wall.js';
 import { ChallengeError, LIMITS } from './limits.js';
 
 const HOUR = 3_600_000;
@@ -19,14 +20,6 @@ const DELIVERY = new Set(['off', 'immediate', 'daily']);
 const PUSH_KINDS = Object.freeze(['checkin-approved', 'achievement', 'reaction', 'comment']);
 const NEWS_AUDIENCES = new Set(['following', 'group', 'interactions']);
 const PREFERENCE_FIELDS = new Set(['id', 'delivery', 'pushKinds', 'newsAudience', 'mute', 'weeklySummary']);
-const ACHIEVEMENTS = Object.freeze({
-  days7: '7 dias de treino',
-  days15: '15 dias de treino',
-  days30: '30 dias de treino',
-  hours10: '10 horas de treino',
-  'individual-goal': 'Meta individual atingida',
-  'collective-goal': 'Meta coletiva atingida',
-});
 const NEWS_EVENTS = new Set(['checkin-approved', 'achievement']);
 const CONVERSATION_EVENTS = new Set(['comment', 'reply']);
 const COLLECTIVE_MILESTONE = 'collective-milestone';
@@ -139,7 +132,8 @@ function load(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (value?.version !== 1 || !Number.isSafeInteger(value.seq) || !Array.isArray(value.events) ||
-      !Array.isArray(value.policies) || !value.policies.every(policy => validNewsPreference(policy) && validWeeklyPreference(policy)) ||
+        !Array.isArray(value.policies) || !value.policies.every(policy => validNewsPreference(policy) && validWeeklyPreference(policy) &&
+          validMuralPolicy(policy)) ||
       (value.recordedMilestones !== undefined &&
         (!Array.isArray(value.recordedMilestones) || !value.recordedMilestones.every(isKey)))) {
       throw new Error('invalid challenge activity store');
@@ -206,7 +200,12 @@ export function createChallengeAlerts({
     if (PAIR_EVENTS.has(event.kind)) return !!social.canSeePairNotice?.({ viewerId, event });
     if (event.actorId === viewerId || !userById(event.actorId) || userById(event.actorId)?.disabled) return false;
     const { challengeId, actorId, checkinId, commentId, parentId, ownerId, kind } = event;
-    if (kind === 'achievement' && !isMember(challengeId, actorId)?.achievements.includes(event.achievement)) return false;
+    if (kind === 'achievement') {
+      const publication = muralPublication(policyFor(challengeId, actorId), event.achievement);
+      if ((publication || event.achievementPublicationId) &&
+        (!publication?.id || event.achievementPublicationId !== publication.id)) return false;
+      if (!isMember(challengeId, actorId)?.achievements.includes(event.achievement)) return false;
+    }
     if (kind === 'reply' && !isKey(parentId)) return false;
     if (CONVERSATION_EVENTS.has(kind) && viewerId !== ownerId) {
       const follower = event.conversation?.followers.find(row => row.userId === viewerId);
@@ -242,10 +241,17 @@ export function createChallengeAlerts({
         ...(event.kind === COLLECTIVE_MILESTONE ? {} : { createdAt: event.createdAt }),
         ...(event.kind === 'reaction' || event.kind === COLLECTIVE_MILESTONE ? {} : { actor: userById(event.actorId)?.name || 'Participante' }),
         ...(event.checkinId ? { checkinId: event.checkinId } : {}),
+        ...(event.kind === 'achievement' && event.achievementPublicationId ? { achievementPublicationId: event.achievementPublicationId } : {}),
         text: label(event, userId)
       });
     }
     const rows = [...grouped.values()];
+    const items = rows.slice(offset, offset + PAGE);
+    const checkinIds = [...new Set(items.filter(item => item.kind === 'checkin-approved' && item.checkinId).map(item => item.checkinId))];
+    const reactions = checkinIds.length ? social.checkinReactions?.({ challengeId, viewerId: userId, checkinIds }) : null;
+    for (const item of items) {
+      if (item.kind === 'checkin-approved' && reactions?.has(item.checkinId)) item.myReaction = reactions.get(item.checkinId);
+    }
     return {
       delivery: policy.delivery, pushKinds: pushKindsOf(policy), browserReady: !!browserTarget(userId, readState(userId)),
       weeklySummary: policy.weeklySummary === true,
@@ -253,7 +259,7 @@ export function createChallengeAlerts({
       newsPeople: social.newsPeople({ challengeId, viewerId: userId })
         .map(person => ({ ...person, muted: !!muteFor(policy, person.id)?.muted })),
       unreadCount: rows.filter(row => !row.read).length,
-      items: rows.slice(offset, offset + PAGE),
+      items,
       nextOffset: offset + PAGE < rows.length ? offset + PAGE : null,
       achievements: context.achievements.map(key => ({ key, label: ACHIEVEMENTS[key], shared: policy.shared.includes(key) }))
     };
@@ -299,6 +305,44 @@ export function createChallengeAlerts({
     const local = recent.filter(row => row.challengeId === entry.challengeId);
     const drop = new Set(local.slice(0, Math.max(0, local.length + 1 - MAX_PER_GROUP)).map(row => row.id));
     return { ...store, seq: entry.seq, events: [...recent.filter(row => !drop.has(row.id)), entry].slice(-MAX_EVENTS) };
+  }
+
+  function shareAchievement(challengeId, userId, key, addToMural = false) {
+    const store = state();
+    const policy = policyFor(challengeId, userId) ?? newPolicy(challengeId, userId);
+    const alreadyShared = policy.shared.includes(key);
+    const previous = muralPublication(policy, key);
+    if (previous?.id || (!addToMural && alreadyShared)) return previous;
+
+    const publication = addToMural ? { key, id: randomUUID(), createdAt: now() } : null;
+    const updated = {
+      ...policy,
+      ...(alreadyShared ? {} : { shared: [...policy.shared, key] }),
+      ...(publication ? { mural: [...(policy.mural ?? []).filter(row => row.key !== key), publication] } : {})
+    };
+    const id = eventId('achievement', challengeId, userId, key);
+    const linkage = publication ? { achievementPublicationId: publication.id } : {};
+    let next = store;
+    if (!alreadyShared) {
+      next = append({ id, kind: 'achievement', challengeId, actorId: userId, achievement: key, createdAt: now(), ...linkage }, store);
+    } else if (!previous && publication) {
+      // Opting into the mural can attach a retained legacy notice. The original audience, timestamp and cursor stay in place.
+      next = { ...store, events: store.events.map(event => event.id === id ? { ...event, ...linkage } : event) };
+    }
+    commit(withPolicy(next, updated));
+    return publication;
+  }
+
+  function withdrawAchievement(challengeId, userId, publicationId) {
+    const policy = policyFor(challengeId, userId);
+    const publication = policy?.mural?.find(row => row.id === publicationId);
+    if (!publication) return false;
+    const store = state();
+    const noticeId = eventId('achievement', challengeId, userId, publication.key);
+    const events = store.events.filter(event => event.id !== noticeId);
+    const mural = policy.mural.map(row => row === publication ? { key: row.key } : row);
+    commit(withPolicy({ ...store, events }, { ...policy, mural }));
+    return true;
   }
 
   function reconcileCollectiveMilestones(challengeId) {
@@ -381,6 +425,8 @@ export function createChallengeAlerts({
   }
 
   const routes = {
+    ...createAchievementWallRoutes({ guard, json, readPolicies: () => state().policies, contextFor: isMember,
+      canSee: social.canSee, userById, publish: (id, uid, key) => shareAchievement(id, uid, key, true), withdraw: withdrawAchievement }),
     'GET /api/challenges/alerts': guard('read', ({ id, userId, context, query, res }) => {
       const offset = Number(query.get('offset') || 0);
       if (!Number.isSafeInteger(offset) || offset < 0) throw badRequest();
@@ -475,17 +521,10 @@ export function createChallengeAlerts({
       return json(res, 200, { ok: true });
     }, true),
     'POST /api/challenges/alerts/share': guard('share', ({ id, userId, body, context, res }) => {
-      if (Object.keys(body).length !== 2 || !isKey(body.achievement) || !Object.hasOwn(ACHIEVEMENTS, body.achievement)) throw badRequest();
+      if (Object.keys(body).length !== 2 || !isAchievement(body.achievement)) throw badRequest();
       const achievement = body.achievement;
       if (!context.achievements.includes(achievement)) throw new ChallengeError(409, 'challenge-achievement-unearned', 'A conquista ainda não foi atingida.');
-      const policy = policyFor(id, userId) ?? newPolicy(id, userId);
-      if (!policy.shared.includes(achievement)) {
-        const next = append({
-          id: eventId('achievement', id, userId, achievement), kind: 'achievement', challengeId: id,
-          actorId: userId, achievement, createdAt: now()
-        });
-        commit(withPolicy(next, { ...policy, shared: [...policy.shared, achievement] }));
-      }
+      shareAchievement(id, userId, achievement);
       return json(res, 200, inbox(id, userId, context, 0));
     }, true)
   };

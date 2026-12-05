@@ -11,6 +11,7 @@
 .challenge-alerts-heading h2 { margin: 0; }
 .challenge-alerts-heading > span { color: var(--acc-ink); font-size: var(--fs-footnote); font-weight: 700; }
 .challenge-alerts-list { list-style: none; display: grid; gap: 7px; padding: 0; margin: 0; }
+.challenge-alerts-list .challenge-checkin-actions { padding-inline: min(55px, 9%); }
 .challenge-alert {
   display: grid;
   grid-template-columns: 38px minmax(0, 1fr) auto;

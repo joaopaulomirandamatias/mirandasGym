@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
+import ChallengeCheckinActions from './ChallengeCheckinActions.jsx'
 import './challenge-alerts.css'
 
 const base = '/api/challenges/alerts'
@@ -70,7 +71,7 @@ function NewsPreferences({ entry, busy, saveAudience, saveMute, useDaily }) {
   </section>
 }
 
-export default function ChallengeAlerts({ challengeId, openActivity }) {
+export default function ChallengeAlerts({ challengeId, openActivity, onReaction, reactionUpdates }) {
   const [entry, setEntry] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -123,8 +124,9 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
   }, value => { setEntry(value); setNotice('Avisos marcados como lidos.') })
   const followItem = item => {
     const section = sectionFor[item.kind]
-    const target = item.checkinId ? { checkinId: item.checkinId }
-      : section ? { section } : null
+    const target = item.kind === 'achievement' && item.achievementPublicationId
+      ? { achievementPublicationId: item.achievementPublicationId }
+      : item.checkinId ? { checkinId: item.checkinId } : section ? { section } : null
     return run(async () => {
       await post('/read', { id: challengeId, alertId: item.id })
       return target ? null : refresh()
@@ -183,6 +185,9 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
               </span>
               <Icon name="chevronRight" />
             </button>
+            {item.kind === 'checkin-approved' && <ChallengeCheckinActions challengeId={challengeId} checkinId={item.checkinId}
+              myReaction={item.myReaction} reactionUpdate={reactionUpdates?.get(item.checkinId)} name={item.actor || 'Participante'} disabled={busy}
+              onComments={() => followItem(item)} onReaction={onReaction} />}
           </li>)}
         </ul> : <p className="intg-lead">As novidades que você escolheu receber e os incentivos aos seus check-ins vão aparecer aqui.</p>}
         <div className="challenge-alerts-actions">

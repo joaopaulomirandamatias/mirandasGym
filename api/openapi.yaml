@@ -7423,7 +7423,9 @@ paths:
       tags: [shared]
       operationId: changeGroupCheckinReaction
       summary: Add, replace or remove a reaction
-      description: Applies to approved, shared check-ins only. Each member can have one reaction per check-in.
+      description: >-
+        Applies to approved, shared check-ins only. Each member can have one reaction per check-in.
+        Use `onlyIfAbsent: true` with `cheer` to encourage another member without replacing any existing reaction.
       requestBody:
         required: true
         content:
@@ -7435,8 +7437,10 @@ paths:
                 id: { type: string }
                 checkinId: { type: string }
                 reaction: { enum: [like, cheer, together, null] }
+                onlyIfAbsent: { const: true }
       responses:
         '200': { description: Updated visible reaction counts and the caller's selection. }
+        '400': { description: Invalid reaction or shortcut. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Shared check-in unavailable. }
 
@@ -7623,6 +7627,7 @@ paths:
                         checkinId: { type: string }
                         day: { type: string, format: date }
                         debut: { type: boolean, description: Present and true for the participant’s first shared check-in. }
+                        myReaction: { enum: [like, cheer, together, null], description: Present for check-ins where the caller can use the quick reaction. }
                         user:
                           type: object
                           required: [id, name]
@@ -7681,6 +7686,8 @@ paths:
                         createdAt: { type: integer }
                         actor: { type: string }
                         checkinId: { type: string }
+                        myReaction: { enum: [like, cheer, together, null], description: Present for check-in alerts where the caller can use the quick reaction. }
+                        achievementPublicationId: { type: string, description: A visible achievement wall publication linked to this alert. }
                         text: { type: string }
                         read: { type: boolean }
                   achievements:
@@ -7776,6 +7783,87 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Challenge unavailable. }
         '409': { description: The milestone has not been earned. }
+
+  /api/challenges/achievements:
+    get:
+      tags: [shared]
+      operationId: listOrReadGroupChallengeAchievementPublications
+      summary: Read published achievements visible to the participant
+      description: The wall includes achievements explicitly published to the challenge. A direct link verifies membership and visibility again. The list also offers the caller their own achievements to publish or withdraw.
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: publicationId, in: query, description: Read this publication instead of a page., schema: { type: string } }
+      responses:
+        '200':
+          description: A page of visible publications or the requested publication.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [items, nextOffset, ownAchievements]
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/GroupChallengeAchievementPublication' }
+                      nextOffset: { type: [integer, 'null'] }
+                      ownAchievements:
+                        type: array
+                        items:
+                          type: object
+                          required: [key, label, earned, publicationId]
+                          properties:
+                            key: { $ref: '#/components/schemas/GroupChallengeAchievementKey' }
+                            label: { type: string }
+                            earned: { type: boolean }
+                            publicationId: { type: [string, 'null'] }
+                  - type: object
+                    required: [item]
+                    properties:
+                      item: { $ref: '#/components/schemas/GroupChallengeAchievementPublication' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge or publication unavailable. }
+    post:
+      tags: [shared]
+      operationId: publishGroupChallengeAchievement
+      summary: Publish an earned achievement on the challenge wall
+      description: Publishing the same active achievement returns the existing publication. Challenge members can discover it subject to visibility rules. The achievement can generate one alert per eligible recipient.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, achievement]
+              properties:
+                id: { type: string }
+                achievement: { $ref: '#/components/schemas/GroupChallengeAchievementKey' }
+      responses:
+        '200':
+          description: The active publication.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item]
+                properties:
+                  item: { $ref: '#/components/schemas/GroupChallengeAchievementPublication' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge unavailable. }
+        '409': { description: The achievement has not been earned. }
+    delete:
+      tags: [shared]
+      operationId: withdrawGroupChallengeAchievementPublication
+      summary: Withdraw the caller’s publication from the wall and its alerts
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: publicationId, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Withdrawal acknowledged. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge or publication unavailable. }
 
   /api/admin/user/trainer/seats:
     post:
@@ -8505,6 +8593,24 @@ components:
           example: { error: "that code is wrong, used or expired", code: "link-invalid" }
 
   schemas:
+    GroupChallengeAchievementKey:
+      type: string
+      enum: [days7, days15, days30, hours10, individual-goal, collective-goal]
+
+    GroupChallengeAchievementPublication:
+      type: object
+      required: [id, key, label, author, mine]
+      properties:
+        id: { type: string }
+        key: { $ref: '#/components/schemas/GroupChallengeAchievementKey' }
+        label: { type: string }
+        author:
+          type: object
+          required: [name]
+          properties:
+            name: { type: string }
+        mine: { type: boolean }
+
     IntegrationEvent:
       type: string
       enum: [workout.started, workout.finished, workout.pr, weighin.logged]

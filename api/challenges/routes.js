@@ -3,7 +3,7 @@ import { createBudgets } from '../budgets.js';
 import { ChallengeError, LIMITS, MAX_JSON_UPLOAD } from './limits.js';
 import { cleanPhoto } from './photo.js';
 import { createChallengeStore, firstNewsPublication, isDebutCheckin, withoutMember } from './store.js';
-import { canSeeConversation, conversationAudience, dropInteractions, memberView, published, socialView, visibleComment, visibleThread } from './social.js';
+import { canSeeConversation, conversationAudience, dropInteractions, memberView, published, quickReactionFor, socialView, visibleComment, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
 import { createWeeklySources, weeklyProjection, weeklyWindow } from './weekly.js';
@@ -413,6 +413,19 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return weeklyWindow(group, dayAt(now(), group.timeZone), weekStart);
   }
   const social = {
+    checkinReactions({ challengeId, viewerId, checkinIds }) {
+      const reactions = new Map();
+      const group = currentSocialGroup(challengeId, viewerId);
+      if (!group || !checkinIds.length) return reactions;
+      const wanted = new Set(checkinIds);
+      const viewer = viewerOf(group, viewerId);
+      for (const checkin of group.checkins) {
+        if (!wanted.has(checkin.id)) continue;
+        const myReaction = quickReactionFor(checkin, viewer);
+        if (myReaction !== undefined) reactions.set(checkin.id, myReaction);
+      }
+      return reactions;
+    },
     conversationAudience(args) {
       return conversationAudience(currentSocialGroup(args.challengeId, args.authorId), args, viewerOf);
     },
