@@ -3,6 +3,8 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from './Settings.jsx'
+import { searchSettings } from './settings-pages.js'
+import { BUDBOOST_ANDROID_APK } from '../lib/budboost-download.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -11,7 +13,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // flips the two gates (MOBILE flag, Capacitor platform) and watches whether Settings even
 // asks gitlab.com for the latest release.
 const mocks = vi.hoisted(() => {
-  const state = { S: null, MOBILE: false, android: false, channel: 'sideload' }
+  const state = { S: null, MOBILE: false, android: false, channel: 'sideload', brand: false }
   state.snapshot = () => ({
     S: state.S,
     user: null,
@@ -45,6 +47,7 @@ vi.mock('../lib/api.js', () => ({
 }))
 vi.mock('../lib/push.js', () => ({ pushSupported: () => false, enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn() }))
 vi.mock('../lib/wakelock.js', () => ({ wakeLockSupported: () => false }))
+vi.mock('../lib/brand.js', async original => ({ ...await original(), get BUD_BRANDING() { return mocks.brand } }))
 // MOBILE is read at render time through a getter so one module mock serves both builds.
 vi.mock('../lib/mobile.js', () => ({
   get MOBILE() { return mocks.MOBILE },
@@ -74,6 +77,7 @@ beforeEach(() => {
   mocks.MOBILE = false
   mocks.android = false
   mocks.channel = 'sideload'
+  mocks.brand = false
   mocks.checkForUpdate.mockClear()
   mocks.confirmSheet.mockClear()
   mocks.forget.mockClear()
@@ -242,6 +246,38 @@ describe('Settings — Report a problem', () => {
       expect(u.searchParams.get('version')).toBe(__APP_VERSION__ + ' (Google Play)')
       expect(u.searchParams.get('environment')).toMatch(/^openGym app/)
       expect([...u.searchParams.keys()].sort()).toEqual(['environment', 'template', 'version'])
+    } finally { open.mockRestore() }
+  })
+})
+
+describe('BudBoost About', () => {
+  it.each(['sideload', 'play', 'fdroid', 'ios'])('does not check or offer openGym updates or links on %s', async channel => {
+    mocks.brand = true
+    mocks.MOBILE = true
+    mocks.android = channel !== 'ios'
+    mocks.channel = channel
+    await mount()
+    expect(mocks.checkForUpdate).not.toHaveBeenCalled()
+    expect(updateRow()).toBeUndefined()
+    expect(checkRow()).toBeUndefined()
+    expect(host.textContent).not.toMatch(/Report a problem|Rate (openGym|BudBoost)|Buy me a coffee|Ko-fi|GitHub Sponsors|F-Droid installs the updates/)
+    const ctx = { mobile: true, android: mocks.android }
+    for (const title of ['Check for updates', 'Report a problem']) {
+      expect(searchSettings(title, ctx).some(result => result.title === title)).toBe(false)
+    }
+  })
+
+  it('offers the same BudBoost APK as the public page and links to the BudBoost source', async () => {
+    mocks.brand = true
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      await mount()
+      act(() => webRow().click())
+      expect(open).toHaveBeenCalledWith(BUDBOOST_ANDROID_APK, '_blank', 'noopener')
+      const source = [...host.querySelectorAll('a')].find(link => link.textContent === 'Source code')
+      expect(source.href).toBe('https://github.com/joaopaulomirandamatias/mirandasGym/tree/codex/budboost-roadmap')
+      expect(host.textContent).toContain('AGPL v3')
+      expect(mocks.checkForUpdate).not.toHaveBeenCalled()
     } finally { open.mockRestore() }
   })
 })

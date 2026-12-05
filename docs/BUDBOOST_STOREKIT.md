@@ -43,6 +43,14 @@ O servidor verifica a assinatura do envelope V2 e a assinatura do JWS interno. O
 
 O percentual assinado vai de 0 a 100000. O BudBoost multiplica os créditos originais pela fração estornada e arredonda para baixo. Em uma recarga de 24 créditos, um estorno de 67,932% retira até 16 créditos daquele lote. O saldo disponível tem piso zero e os créditos já consumidos continuam registrados. Uma resposta pendente é cancelada se o lote original já não cobrir sua reserva. Cada aviso traz o percentual total refletido na transação, e uma reversão autenticada restaura o saldo disponível da mesma recarga, descontando o consumo registrado. [Percentual de estorno da Apple](https://developer.apple.com/documentation/appstoreservernotifications/revocationpercentage) · [Tipos de estorno](https://developer.apple.com/documentation/appstoreservernotifications/revocationtype)
 
+### Manifesto de privacidade do app iOS
+
+O manifesto do alvo BudBoost declara nome, e-mail opcional, IDs da conta e da instalação, treinos e dados de saúde sincronizados, fotos e vídeos enviados, conteúdo do usuário e histórico de compras. A categoria `Contacts` descreve as relações dentro dos Desafios. A categoria `ProductInteraction` inclui os eventos de autenticação guardados para auditoria de segurança. Os dados são vinculados à conta e usados para operar o app, sem rastreamento publicitário. Dados de treino também podem personalizar o Buddy quando a pessoa autoriza. [Manifesto do app](../frontend/ios/App/App/PrivacyInfo.xcprivacy) · [Categorias da Apple](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacycollecteddatatypes/nsprivacycollecteddatatype)
+
+No próximo archive iOS, use **Generate Privacy Report** no Xcode Organizer para conferir os dados do app e dos SDKs. A publicação das respostas de privacidade e do link da política no App Store Connect é uma etapa separada. [Relatório de privacidade do Xcode](https://developer.apple.com/documentation/bundleresources/describing-data-use-in-privacy-manifests)
+
+Antes de enviar o iOS para revisão, verifique que o espelho dos treinos, os dados importados do app Saúde e as cópias automáticas ficam fora do backup do iCloud. O código ainda usa a pasta de documentos nesses fluxos. A migração precisa preservar os dados de instalações existentes e a exportação manual, que a pessoa inicia pelo seletor de compartilhamento. [Diretriz 5.1.3 da Apple](https://developer.apple.com/app-store/review/guidelines/#health-and-health-research)
+
 ## Validação do piloto
 
 ```sh

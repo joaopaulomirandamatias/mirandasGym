@@ -1227,6 +1227,44 @@ test('each approved local day scores for the team at submission; reversals and d
   assert.equal((await detail('organizer')).ranking[0].points, 1);
 });
 
+test('blocking hides each peer from team rosters without changing team ranks or points', async t => {
+  const { call } = await fixture(t);
+  const { id, code } = await create(call, { ...challenge, teamNames: ['Coral', 'Azul-marinho'] });
+  const detail = async actor => {
+    const response = await call(`/detail?id=${id}`, { actor });
+    assert.equal(response.status, 200);
+    return response.data;
+  };
+  const assign = (userId, teamId) => call('/teams', { method: 'PATCH', body: { id, operation: 'assign', userId, teamId } });
+  const { teamRanking } = await detail('organizer');
+  for (const [index, actor] of ['alice', 'bob'].entries()) {
+    assert.equal((await call('/join', { actor, body: { code } })).status, 200);
+    assert.equal((await assign(actor, teamRanking[index].team.id)).status, 200);
+    const submission = await call('/checkin', { actor, body: { id, photo: file, shareWithGroup: true } });
+    assert.equal(submission.status, 201);
+    const { checkin } = submission.data;
+    assert.equal((await call('/review', { body: { id, checkinId: checkin.id, status: 'approved' } })).status, 200);
+  }
+  assert.equal((await assign('bob', null)).status, 200);
+  assert.equal((await call('/relationship', { actor: 'alice', body: { id, userId: 'bob', operation: 'block' } })).status, 200);
+
+  const [alice, bob, organizer] = await Promise.all(['alice', 'bob', 'organizer'].map(detail));
+  assert.deepEqual(alice.unassignedMembers.map(row => row.id), ['organizer']);
+  assert.deepEqual(bob.teamRanking[0].members, []);
+  assert.deepEqual(alice.teamRanking[0].members, [{ id: 'alice', name: 'alice' }]);
+  assert.deepEqual(bob.unassignedMembers.map(row => row.id), ['organizer', 'bob']);
+  assert.deepEqual(organizer.teamRanking[0].members, [{ id: 'alice', name: 'alice' }]);
+  assert.deepEqual(organizer.unassignedMembers.map(row => row.id), ['organizer', 'bob']);
+  for (const board of [alice, bob, organizer]) {
+    assert.deepEqual(board.teamRanking.map(row => [row.team.name, row.rank, row.points]), [['Coral', 1, 1], ['Azul-marinho', 1, 1]]);
+    assert.deepEqual(board.groupStats, { approvedCheckins: 2, activeDays: 1, activeMembers: 2 });
+  }
+  assert.deepEqual(alice.ranking.map(row => row.user.id), ['alice', 'organizer']);
+  assert.deepEqual(bob.ranking.map(row => row.user.id), ['bob', 'organizer']);
+  assert.deepEqual(alice.checkins.map(row => row.user.id), ['alice']);
+  assert.deepEqual(bob.checkins.map(row => row.user.id), ['bob']);
+});
+
 test('photo authorization follows explicit audience, approval, leave, withdrawal and account deletion', async t => {
   const { call, dir, restart, eraseUser } = await fixture(t);
   const { id, code } = await create(call);

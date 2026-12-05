@@ -3,11 +3,17 @@
 // hears that a newer version is out; Play, F-Droid, the App Store and the web leave it to them.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ channel: 'sideload', info: { hasUpdate: true, latestVersion: '9.9.9' }, toast: null, openSheet: null }))
+const mocks = vi.hoisted(() => {
+  const state = { channel: 'sideload', brand: false, toast: null, openSheet: null }
+  state.getChannel = vi.fn(async () => state.channel)
+  state.checkForUpdate = vi.fn(async () => ({ hasUpdate: true, latestVersion: '9.9.9' }))
+  return state
+})
 vi.mock('../lib/mobile.js', () => ({ MOBILE: true }))
 vi.mock('../lib/demo.js', () => ({ DEMO: false }))
-vi.mock('../lib/channel.js', () => ({ getChannel: async () => mocks.channel }))
-vi.mock('../lib/update.js', async orig => ({ ...(await orig()), checkForUpdate: async () => mocks.info }))
+vi.mock('../lib/brand.js', async original => ({ ...await original(), get BUD_BRANDING() { return mocks.brand } }))
+vi.mock('../lib/channel.js', () => ({ getChannel: mocks.getChannel }))
+vi.mock('../lib/update.js', async orig => ({ ...(await orig()), checkForUpdate: mocks.checkForUpdate }))
 vi.mock('../store/useUI.js', () => ({ useUI: { getState: () => ({ toast: mocks.toast, openSheet: mocks.openSheet }) } }))
 globalThis.__APP_VERSION__ = '1.4.6'
 
@@ -20,6 +26,10 @@ beforeEach(() => {
   _resetLookForTests()
   mocks.toast = vi.fn()
   mocks.openSheet = vi.fn()
+  mocks.brand = false
+  mocks.channel = 'sideload'
+  mocks.getChannel.mockClear()
+  mocks.checkForUpdate.mockClear()
 })
 
 describe('the look on start', () => {
@@ -38,6 +48,14 @@ describe('the look on start', () => {
     await lookOnStart(seen, () => {})
     expect(mocks.toast).not.toHaveBeenCalled()
     mocks.channel = 'sideload'
+  })
+
+  it('a BudBoost APK never checks or announces the upstream release', async () => {
+    mocks.brand = true
+    await lookOnStart(seen, () => {})
+    expect(mocks.getChannel).not.toHaveBeenCalled()
+    expect(mocks.checkForUpdate).not.toHaveBeenCalled()
+    expect(mocks.toast).not.toHaveBeenCalled()
   })
 
   it('after an update the sheet comes first, and no nudge on top of it', async () => {

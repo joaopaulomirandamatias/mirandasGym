@@ -310,13 +310,15 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       .sort((a, b) => b.points - a.points || a.joinedAt - b.joinedAt || a.user.id.localeCompare(b.user.id));
     return withSharedRank(board.map(({ user, points }) => ({ user, points })));
   }
-  function teamBoards(teams, members, days) {
+  function teamBoards(teams, members, days, viewer) {
     if (!teams) return {};
     const rows = new Map(teams.map(({ id, name }) => [id, { team: { id, name }, points: 0, members: [] }]));
     const unassignedMembers = [];
     for (const member of members) {
-      const roster = rows.get(member.teamId)?.members ?? unassignedMembers;
-      roster.push(person(member.userId));
+      if (viewer.canSeeMember(member.userId)) {
+        const roster = rows.get(member.teamId)?.members ?? unassignedMembers;
+        roster.push(person(member.userId));
+      }
       for (const { teamId } of days.get(member.userId)?.values() ?? []) {
         const row = rows.get(teamId);
         if (row) row.points++;
@@ -573,7 +575,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
         ...(typeof onSocialEvent === 'function' ? { activityAlerts: true } : {}),
         nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null,
         ...goalProgressFor(challenge, groupStats.approvedCheckins, ownApprovedDays.length),
-        ...teamBoards(group.teams, members, days) });
+        ...teamBoards(group.teams, members, days, viewer) });
     }),
     'POST /api/challenges': guard('write', ({ user, res, body }) => {
       const all = store.read();

@@ -5,6 +5,7 @@ import { t } from '../lib/i18n.js'
 import { notesFor, latestNoted, takeWhatsNew, takeUpdateNudge } from '../lib/whats-new.js'
 import { MOBILE } from '../lib/mobile.js'
 import { DEMO } from '../lib/demo.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import Icon from './Icon.jsx'
 import { Button } from './ui.jsx'
 
@@ -42,7 +43,7 @@ export async function lookOnStart(S, goAbout) {
   looked = true
   if (S?.active) return
   if (takeWhatsNew(S, __APP_VERSION__)) { openWhatsNew(); return }
-  if (!MOBILE) return
+  if (!MOBILE || BUD_BRANDING) return
   try {
     const { getChannel } = await import('../lib/channel.js')
     if (await getChannel() !== 'sideload') return
