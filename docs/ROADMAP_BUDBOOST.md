@@ -41,6 +41,8 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 **Aceite da evolução social.** Duas pessoas do grupo conseguem reagir, comentar, seguir e ajustar os avisos. Uma pessoa de fora não vê a publicação, as interações ou o aviso. Retirar uma foto, bloquear um colega ou sair do desafio interrompe o acesso e os novos avisos. Reenvios do mesmo evento não geram notificações duplicadas.
 
+Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado em cada grupo. Ao ativar, o BudBoost usa o navegador preferido da pessoa ou a última inscrição identificada. O resumo diário pode sair a partir das 18h no fuso da conta, respeitando pausa e horário silencioso. A pessoa escolhe quais conquistas compartilha. O aviso na tela bloqueada traz uma mensagem genérica e leva à caixa do desafio, que confere o acesso antes de mostrar os registros.
+
 ### 2. Chat com o Buddy
 
 - O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. O GPT-6 Luna foi validado com perguntas fictícias. A franquia Personal do Sandbox aceita cotas por aluno e redistribuição do saldo disponível. Grupos de amigos do piloto têm saldo próprio e são ativados pela administração. Cada pessoa pode escolher o saldo disponível no chat. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)

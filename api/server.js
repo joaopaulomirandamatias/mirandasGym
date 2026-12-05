@@ -27,6 +27,7 @@ import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js'
 import { personalSplitConfig } from './billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
+import { createChallengeAlerts } from './challenges/alerts.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
@@ -1685,6 +1686,7 @@ function removeAccount(u) {
   try { googlePlayStore.removeUser(u.id); } catch { console.error('billing: could not remove Google Play pilot account data'); }
   try { personalSplit.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Personal split data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
+  try { challengeAlerts.removeUser(u.id); } catch { console.error('challenges: could not remove account alerts'); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
   // Their integrations: connections, sealed secrets and anything still waiting to be sent.
@@ -2633,8 +2635,24 @@ function oauthRoutes() {
 
 const groupChallenges = createChallengeRoutes({
   dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress,
-  on: () => GROUP_CHALLENGES
+  on: () => GROUP_CHALLENGES,
+  onSocialEvent: event => {
+    try { challengeAlerts.record(event); }
+    catch { console.error('challenges: could not record an activity alert'); }
+  }
 });
+const challengeAlerts = createChallengeAlerts({
+  dataDir: DATA, json, readBody, readSession, userById, social: groupChallenges.social, readState: readStateCached,
+  enabled: () => GROUP_CHALLENGES,
+  browserTarget(uid, state) {
+    const preferred = preferredReminderBrowser(state);
+    const latest = db.subs.findLast(sub => sub.userId === uid && deviceIdOf(sub.deviceId) && (!preferred || sub.deviceId === preferred));
+    return latest?.deviceId;
+  },
+  sendPush: (uid, payload, deviceId, ttl) => sendPush(uid, payload, deviceId, ttl, true),
+  onError: () => console.error('challenges: activity alert dispatch could not finish')
+});
+if (GROUP_CHALLENGES) setInterval(challengeAlerts.tick, REMINDER_TICK_MS).unref();
 let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
@@ -3802,6 +3820,7 @@ const routes = {
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
   ...buddyApi.routes,
   ...groupChallenges.routes,
+  ...challengeAlerts.routes,
   ...personalBilling.routes,
   ...buddyTopups.routes,
   ...buddySubscriptions.routes,

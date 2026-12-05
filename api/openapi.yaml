@@ -6819,6 +6819,9 @@ paths:
           in: query
           required: false
           schema: { type: integer, minimum: 0 }
+        - name: feed
+          in: query
+          schema: { type: string, enum: [all, following], default: all }
       responses:
         '200':
           description: Challenge with paginated check-ins, ranking, group aggregates and the signed-in member’s approved activity.
@@ -6828,6 +6831,13 @@ paths:
                 type: object
                 required: [ownApprovedDays, ownApprovedActivity, groupStats]
                 properties:
+                  activityAlerts: { type: boolean, description: Present when challenge activity alerts are available. }
+                  relationships:
+                    type: object
+                    description: Only the signed-in member's own follow and block lists.
+                    properties:
+                      following: { type: array, items: { type: string } }
+                      blocked: { type: array, items: { type: string } }
                   challenge:
                     type: object
                     properties:
@@ -7117,6 +7127,17 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
 
   /api/challenges/checkin:
+    get:
+      tags: [shared]
+      operationId: getGroupCheckin
+      summary: Open a visible check-in outside the feed page
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: checkinId, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: A check-in visible to the current member with a social summary when it is approved and shared. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge or check-in unavailable. }
     post:
       tags: [shared]
       operationId: createGroupCheckin
@@ -7292,6 +7313,287 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/audience:
+    patch:
+      tags: [shared]
+      operationId: changeGroupCheckinAudience
+      summary: Change who can see a check-in
+      description: Only the author can change the audience. Making a post private removes its group conversation and reactions. Content hidden by a moderator cannot be republished.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, checkinId, shareWithGroup]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+                shareWithGroup: { type: boolean }
+      responses:
+        '200': { description: Current check-in and audience. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Check-in unavailable. }
+        '409': { description: A moderator locked the audience. }
+
+  /api/challenges/relationship:
+    post:
+      tags: [shared]
+      operationId: changeGroupChallengeRelationship
+      summary: Follow or block a member in this challenge
+      description: Blocks prevent either member from seeing the other's publications and remove follows in both directions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, userId, operation]
+              properties:
+                id: { type: string }
+                userId: { type: string }
+                operation: { type: string, enum: [follow, unfollow, block, unblock] }
+      responses:
+        '200': { description: The caller's following and blocked lists. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Member unavailable. }
+
+  /api/challenges/reaction:
+    post:
+      tags: [shared]
+      operationId: changeGroupCheckinReaction
+      summary: Add, replace or remove a reaction
+      description: Applies to approved, shared check-ins only. Each member can have one reaction per check-in.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, checkinId, reaction]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+                reaction: { enum: [like, cheer, together, null] }
+      responses:
+        '200': { description: Updated visible reaction counts and the caller's selection. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Shared check-in unavailable. }
+
+  /api/challenges/comments:
+    get:
+      tags: [shared]
+      operationId: listGroupCheckinComments
+      summary: List comments visible to the caller
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: checkinId, in: query, required: true, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200': { description: Comment page and next offset if another page exists. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Shared check-in unavailable. }
+
+  /api/challenges/comment:
+    post:
+      tags: [shared]
+      operationId: createGroupCheckinComment
+      summary: Comment on an approved and shared check-in
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, checkinId, text]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+                text: { type: string, minLength: 1 }
+                requestId: { type: string, minLength: 8, maxLength: 80 }
+      responses:
+        '200': { description: Existing comment for the same request. }
+        '201': { description: Comment created. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Shared check-in unavailable. }
+        '409': { description: Request ID was already used for a different or deleted comment. }
+    delete:
+      tags: [shared]
+      operationId: deleteGroupCheckinComment
+      summary: Remove the caller's comment
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: checkinId, in: query, required: true, schema: { type: string } }
+        - { name: commentId, in: query, required: true, schema: { type: string } }
+      responses:
+        '200': { description: Acknowledged. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Check-in unavailable. }
+
+  /api/challenges/report:
+    post:
+      tags: [shared]
+      operationId: reportGroupCheckinContent
+      summary: Report visible content to the organizer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, checkinId, reason]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+                commentId: { type: string }
+                reason: { type: string, enum: [abuse, spam, privacy, other] }
+      responses:
+        '200': { description: Report received. The reporter's identity is kept private. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Content unavailable. }
+
+  /api/challenges/reports:
+    get:
+      tags: [shared]
+      operationId: listGroupChallengeReports
+      summary: List reports as the challenge organizer
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200': { description: Report page without reporter identities. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Only the organizer can access reports. }
+        '404': { description: Challenge unavailable. }
+
+  /api/challenges/moderate:
+    post:
+      tags: [shared]
+      operationId: moderateGroupChallengeReport
+      summary: Hide reported content or dismiss a report
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, reportId, action]
+              properties:
+                id: { type: string }
+                reportId: { type: string }
+                action: { type: string, enum: [hide, dismiss] }
+      responses:
+        '200': { description: Moderation action recorded. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Only the organizer can moderate reports. }
+        '404': { description: Report unavailable. }
+
+  /api/challenges/alerts:
+    get:
+      tags: [shared]
+      operationId: listGroupChallengeAlerts
+      summary: List the signed-in member's challenge alerts
+      description: The page includes current browser delivery preference, unread count and earned milestones that the member may choose to share. Private content is excluded.
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: Inbox page and preferences.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [delivery, browserReady, unreadCount, items, nextOffset, achievements]
+                properties:
+                  delivery: { enum: [off, immediate, daily] }
+                  browserReady: { type: boolean }
+                  unreadCount: { type: integer, minimum: 0 }
+                  nextOffset: { type: [integer, 'null'] }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        kind: { enum: [checkin-approved, achievement, reaction, comment] }
+                        createdAt: { type: integer }
+                        actor: { type: string }
+                        checkinId: { type: string }
+                        text: { type: string }
+                        read: { type: boolean }
+                  achievements:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        label: { type: string }
+                        shared: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge unavailable. }
+
+  /api/challenges/alerts/preference:
+    patch:
+      tags: [shared]
+      operationId: setGroupChallengeAlertPreference
+      summary: Set browser delivery for one challenge
+      description: Off keeps the inbox. Immediate and daily require a registered browser and observe the account pause and quiet hours.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, delivery]
+              properties:
+                id: { type: string }
+                delivery: { enum: [off, immediate, daily] }
+      responses:
+        '200': { description: Current inbox and preferences. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge unavailable. }
+        '409': { description: No eligible browser is registered. }
+
+  /api/challenges/alerts/read:
+    post:
+      tags: [shared]
+      operationId: markGroupChallengeAlertsRead
+      summary: Mark one or all challenge alerts read
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { type: object, required: [id, alertId], properties: { id: { type: string }, alertId: { type: string } } }
+                - { type: object, required: [id, all], properties: { id: { type: string }, all: { const: true } } }
+      responses:
+        '200': { description: Read state updated. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge or alert unavailable. }
+
+  /api/challenges/alerts/share:
+    post:
+      tags: [shared]
+      operationId: shareGroupChallengeAchievement
+      summary: Share an earned milestone with followers in this challenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, achievement]
+              properties:
+                id: { type: string }
+                achievement: { enum: [days7, days15, days30, hours10, individual-goal, collective-goal] }
+      responses:
+        '200': { description: Current inbox and sharing state. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge unavailable. }
+        '409': { description: The milestone has not been earned. }
 
   /api/admin/user/trainer/seats:
     post:

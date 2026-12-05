@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../durable.js';
 import { ChallengeError, LIMITS } from './limits.js';
+import { validSocialData, withoutMemberSocial } from './social.js';
 
 const MIB = 1024 * 1024;
 const PHOTO_NAME = /^([A-Za-z0-9_-]{22})\.png(?:\.tmp)?$/;
@@ -50,7 +51,7 @@ export function createChallengeStore(dataDir) {
     }
     if (state?.version !== 1 || !Array.isArray(state.groups) || state.groups.some(group =>
       !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
-      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) || !validTeams(group))) {
+      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) || !validTeams(group) || !validSocialData(group))) {
       throw unavailable();
     }
     // A crash after moving an upload into place but before committing its reference leaves an
@@ -109,8 +110,10 @@ export function createChallengeStore(dataDir) {
 
   function removeUser(userId) {
     const all = read();
-    if (!all.some(group => group.members.some(member => member.userId === userId))) return;
-    commit(all.filter(group => group.organizerId !== userId).map(group => withoutMember(group, userId)));
+    const affected = new Set(all.filter(group => group.organizerId === userId || group.members.some(member => member.userId === userId)));
+    if (!affected.size) return [];
+    commit(all.filter(group => group.organizerId !== userId).map(group => affected.has(group) ? withoutMember(group, userId) : group));
+    return [...affected].map(({ id, organizerId }) => ({ id, challengeRemoved: organizerId === userId }));
   }
 
   return {
@@ -125,8 +128,7 @@ export function createChallengeStore(dataDir) {
 
 export function withoutMember(group, userId) {
   return {
-    ...group,
+    ...withoutMemberSocial(group, userId),
     members: group.members.filter(member => member.userId !== userId),
-    checkins: group.checkins.filter(checkin => checkin.userId !== userId),
   };
 }

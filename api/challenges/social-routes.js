@@ -1,0 +1,192 @@
+import { ChallengeError, LIMITS } from './limits.js';
+import {
+  changeRelationship, commentKey, deleteComment, dropInteractions, published, reactions, relationshipOperations, reportReasons,
+  reserveEntry, socialView, trimDismissedReports, visibleComments, visibleThread,
+} from './social.js';
+
+const PAGE = 20;
+const jsonBody = { body: true, limit: 4096 };
+const invalid = (code, error) => new ChallengeError(400, code, error);
+const validRequestId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(id);
+
+export function pageOffset(query) {
+  const offset = Number(query.get('offset') || 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw invalid('challenge-offset', 'Página inválida.');
+  return offset;
+}
+
+function page(rows, offset) {
+  return { items: rows.slice(offset, offset + PAGE), nextOffset: offset + PAGE < rows.length ? offset + PAGE : null };
+}
+
+export function withCheckin(group, checkin) {
+  return { ...group, checkins: group.checkins.map(pic => pic.id === checkin.id ? checkin : pic) };
+}
+
+export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
+  notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction }) {
+  const commentView = ({ id, userId, text, createdAt }) => ({ id, user: person(userId), text, createdAt });
+
+  function openThread(group, id, viewer) {
+    const checkin = openCheckin(group, id);
+    if (!visibleThread(checkin, viewer)) throw notFound();
+    return checkin;
+  }
+
+  function reportedItems(group, includeDismissed = false) {
+    const items = [];
+    for (const checkin of group.checkins) {
+      if (!checkin.reports?.length || !published(checkin)) continue;
+      for (const report of checkin.reports) {
+        if (!includeDismissed && report.dismissed) continue;
+        const comment = report.commentId && checkin.comments?.find(row => row.id === report.commentId);
+        if (report.commentId && !comment) continue;
+        items.push({ checkin, report, comment });
+      }
+    }
+    return items;
+  }
+
+  return {
+    'GET /api/challenges/checkin': guard('read', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      const checkin = openCheckin(group, query.get('checkinId'));
+      const viewer = viewerOf(group, user.id);
+      if (!canReadPhoto(group, checkin, viewer)) throw notFound();
+      return json(res, 200, { checkin: viewCheckin(group, checkin, viewer) });
+    }),
+    'PATCH /api/challenges/audience': guard('relationship', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      const checkin = openCheckin(group, body.checkinId);
+      if (checkin.userId !== user.id) throw notFound();
+      if (typeof body.shareWithGroup !== 'boolean') throw invalid('challenge-photo-audience', 'Escolha quem pode ver a foto.');
+      if (body.shareWithGroup && checkin.audienceLocked) throw new ChallengeError(409, 'challenge-audience-locked', 'A organização ocultou esta publicação.');
+      let next = checkin;
+      let updated = group;
+      if (checkin.shareWithGroup !== body.shareWithGroup) {
+        next = { ...checkin, shareWithGroup: body.shareWithGroup };
+        if (!next.shareWithGroup) next = dropInteractions(next);
+        updated = withCheckin(group, next);
+        store.save(updated);
+        publishIfChanged(updated, checkin, next);
+      }
+      return json(res, 200, { checkin: viewCheckin(updated, next, viewerOf(updated, user.id)) });
+    }, jsonBody),
+    'POST /api/challenges/relationship': guard('relationship', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      const { operation, userId } = body;
+      if (!relationshipOperations.includes(operation) || typeof userId !== 'string' || userId === user.id) {
+        throw invalid('challenge-relationship', 'Escolha outro participante e uma ação válida.');
+      }
+      const viewer = viewerOf(group, user.id);
+      if (!group.members.some(member => member.userId === userId) || (operation === 'follow' && !viewer.canSeeMember(userId))) throw notFound();
+      const next = changeRelationship(group, user.id, userId, operation);
+      if (next !== group) store.save(next);
+      return json(res, 200, { relationships: relationshipsFor(viewerOf(next, user.id)) });
+    }, jsonBody),
+    'POST /api/challenges/reaction': guard('reaction', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      const viewer = viewerOf(group, user.id);
+      const checkin = openThread(group, body.checkinId, viewer);
+      const { reaction } = body;
+      if (reaction !== null && !reactions.includes(reaction)) throw invalid('challenge-reaction', 'Escolha um incentivo válido.');
+      const previous = (checkin.reactions ?? []).find(row => row.userId === user.id);
+      if ((previous?.reaction ?? null) === reaction) return json(res, 200, { social: socialView(checkin, viewer) });
+      if (!previous && reaction !== null) reserveEntry(group, checkin, 'reactions');
+      const updated = (checkin.reactions ?? []).filter(row => row !== previous);
+      if (reaction !== null) updated.push({ userId: user.id, reaction });
+      const next = { ...checkin, reactions: updated };
+      store.save(withCheckin(group, next));
+      if (reaction !== null) interaction('reaction', group, next, user.id);
+      return json(res, 200, { social: socialView(next, viewer) });
+    }, jsonBody),
+    'GET /api/challenges/comments': guard('read', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      const viewer = viewerOf(group, user.id);
+      const checkin = openThread(group, query.get('checkinId'), viewer);
+      const { items, nextOffset } = page(visibleComments(checkin, viewer), pageOffset(query));
+      return json(res, 200, { comments: items.map(commentView), nextOffset });
+    }),
+    'POST /api/challenges/comment': guard('comment', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      const checkin = openThread(group, body.checkinId, viewerOf(group, user.id));
+      const requestId = body.requestId;
+      if (requestId !== undefined && !validRequestId(requestId)) throw invalid('challenge-comment-request', 'O identificador do comentário é inválido.');
+      const content = text(body.text, LIMITS.maxCommentLength);
+      const id = requestId ? commentKey(checkin.id, user.id, requestId) : token();
+      const previous = checkin.comments?.find(comment => comment.id === id && comment.userId === user.id);
+      if (previous?.text === content) return json(res, 200, { comment: commentView(previous) });
+      if (previous || checkin.commentTombstones?.some(comment => comment.id === id && comment.userId === user.id)) {
+        throw new ChallengeError(409, 'challenge-comment-request', 'Este envio de comentário já foi usado.');
+      }
+      reserveEntry(group, checkin, 'comments');
+      const comment = { id, userId: user.id, text: content, createdAt: now(), ...(requestId ? { requested: true } : {}) };
+      const next = { ...checkin, comments: [...(checkin.comments ?? []), comment] };
+      store.save(withCheckin(group, next));
+      interaction('comment', group, next, user.id, comment.id);
+      return json(res, 201, { comment: commentView(comment) });
+    }, jsonBody),
+    'DELETE /api/challenges/comment': guard('comment', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      const viewer = viewerOf(group, user.id);
+      const checkin = openCheckin(group, query.get('checkinId'));
+      const comment = checkin.comments?.find(row => row.id === query.get('commentId') && row.userId === user.id);
+      // Deletion remains a privacy control if the post's author since blocked the commenter.
+      // The response is a fixed acknowledgement whether or not this caller owned a comment.
+      if (comment) store.save(withCheckin(group, deleteComment(checkin, comment)));
+      else if (!visibleThread(checkin, viewer)) throw notFound();
+      return json(res, 200, { ok: true });
+    }),
+    'POST /api/challenges/report': guard('report', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      const viewer = viewerOf(group, user.id);
+      const checkin = openThread(group, body.checkinId, viewer);
+      if (!reportReasons.includes(body.reason)) throw invalid('challenge-report', 'Escolha um motivo para a denúncia.');
+      const commentId = body.commentId ?? undefined;
+      if (commentId !== undefined && !visibleComments(checkin, viewer).some(comment => comment.id === commentId)) throw notFound();
+      const list = checkin.reports ?? [];
+      if (!list.some(report => report.userId === user.id && report.commentId === commentId)) {
+        reserveEntry(group, checkin, 'reports');
+        const report = { id: token(), userId: user.id, reason: body.reason, reportedAt: now(), ...(commentId ? { commentId } : {}) };
+        store.save(withCheckin(group, { ...checkin, reports: [...list, report] }));
+      }
+      return json(res, 200, { ok: true });
+    }, jsonBody),
+    'GET /api/challenges/reports': guard('read', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      requireOrganizer(group, user.id);
+      const viewer = viewerOf(group, user.id);
+      const reports = reportedItems(group).sort((a, b) => b.report.reportedAt - a.report.reportedAt);
+      const { items, nextOffset } = page(reports, pageOffset(query));
+      return json(res, 200, { reports: items.map(({ checkin, report, comment }) => {
+        const authorId = comment?.userId ?? checkin.userId;
+        // Reports remain actionable across a block, without turning the queue into an
+        // alternate reader for the post, its comment, or the identity of the reporter.
+        const canRead = visibleThread(checkin, viewer) && viewer.canSeeMember(authorId);
+        return { id: report.id, checkinId: checkin.id, reason: report.reason, reportedAt: report.reportedAt,
+          author: canRead ? person(authorId) : { id: '', name: 'Participante' },
+          ...(canRead ? { day: checkin.day } : { restricted: true }),
+          ...(comment ? { commentId: comment.id, ...(canRead ? { comment: commentView(comment) } : {}) } : {}),
+        };
+      }), nextOffset });
+    }),
+    'POST /api/challenges/moderate': guard('write', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      requireOrganizer(group, user.id);
+      if (!['hide', 'dismiss'].includes(body.action)) throw invalid('challenge-moderation', 'Escolha ocultar o conteúdo ou arquivar a denúncia.');
+      const item = reportedItems(group, true).find(({ report }) => report.id === body.reportId);
+      if (!item) throw notFound();
+      const { checkin, comment, report } = item;
+      if (body.action === 'dismiss') {
+        if (!report.dismissed) {
+          const reports = checkin.reports.map(row => row === report ? { ...row, dismissed: true } : row);
+          store.save(trimDismissedReports(withCheckin(group, { ...checkin, reports })));
+        }
+      } else {
+        const next = comment ? deleteComment(checkin, comment) : dropInteractions({ ...checkin, shareWithGroup: false, audienceLocked: true });
+        store.save(withCheckin(group, next));
+      }
+      return json(res, 200, { ok: true });
+    }, jsonBody),
+  };
+}

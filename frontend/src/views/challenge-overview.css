@@ -99,6 +99,7 @@
   line-height: 1.16;
   cursor: pointer;
 }
+.challenge-navigation[data-alerts="true"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .challenge-navigation button[aria-pressed="true"] {
   color: var(--acc-ink);
   background: var(--surface-2);
@@ -218,8 +219,63 @@
 .challenge-checkin-form { scroll-margin-top: 16px; }
 .challenge-checkin-form:focus { outline: none; }
 
+.challenge-feed-tools,
+.challenge-feed-filters,
+.challenge-social-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.challenge-feed-tools { justify-content: space-between; margin-block-end: 10px; }
+.challenge-feed-filters {
+  border: 1px solid var(--sep);
+  border-radius: 12px;
+  padding: 3px;
+  background: var(--surface);
+}
+.challenge-social { margin-block-start: 12px; padding-block-start: 8px; border-top: 1px solid var(--sep); }
+.challenge-reaction-count { font-variant-numeric: tabular-nums; }
+.challenge-social-panel h3,
+.challenge-notice-entry h3 { margin: 0 0 8px; }
+.challenge-social-list {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 8px 0;
+  list-style: none;
+}
+.challenge-social-list li {
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+.challenge-social-list li p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+.challenge-people { max-height: 432px; overflow: auto; }
+.challenge-people li,
+.challenge-report-form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.challenge-report-control { min-width: 0; }
+.challenge-report-control:has(form) { flex-basis: 100%; }
+.challenge-report-form { padding: 8px; border-radius: 10px; background: var(--surface-2); }
+.challenge-report-form .intg-field { flex: 1 1 170px; margin: 0; }
+.challenge-comments,
+.challenge-comment-form { margin-block-start: 10px; }
+.challenge-notice-entry { margin-block: 12px; }
+
 @media (max-width: 460px) {
   .challenge-navigation button { flex-direction: column; }
+  .challenge-navigation[data-alerts="true"] button { overflow-wrap: anywhere; }
   .challenge-metric { padding: 8px 6px; }
   .challenge-metric dt { align-items: flex-start; gap: 3px; }
 }

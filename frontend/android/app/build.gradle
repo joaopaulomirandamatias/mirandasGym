@@ -10,7 +10,7 @@ android {
         applicationId providers.gradleProperty('budboostApplicationId').getOrElse('ch.duartesantos.opengym')
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 65
+        versionCode 66
         versionName "1.4.6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -134,6 +134,7 @@ dependencies {
     // The sharper animations as Play asset packs (AnimationPacksPlugin in src/play): the Play
     // build only. The sideloaded APK has no Play Store behind it and keeps its built-in ones.
     playImplementation "com.google.android.play:asset-delivery:$assetDeliveryVersion"
+    playImplementation "com.android.billingclient:billing:$playBillingVersion"
     // The Wear OS watch app's link (WatchBridgePlugin, WatchListenerService in src/gms): the
     // Wearable Data Layer of Google Play services. The APK and the Play build have it; on a phone
     // without Play services or without a watch every call just answers "no watch" and nothing

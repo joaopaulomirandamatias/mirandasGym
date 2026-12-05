@@ -2,7 +2,7 @@
 
 ## Piloto Android
 
-O servidor aceita recargas consumíveis individuais de teste do Google Play. O aplicativo precisa de uma sessão de app pareado. O piloto inicia desligado. A integração nativa do Android e o teste de ponta a ponta com a Play Store continuam pendentes.
+O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A tela exige uma sessão de app pareado, permissão no piloto e a variante Play instalada pela loja. O piloto inicia desligado. O aceite de ponta a ponta com uma conta licenciada para testes continua pendente.
 
 ### Configuração do servidor
 
@@ -26,11 +26,13 @@ O diário cifrado fica sob `billing/google-play/` no volume de dados. O servidor
 ### Fluxo esperado no aplicativo
 
 1. No Android, consulte `GET /api/config` com a sessão de app. Quando `billing.googlePlayStorePilot` estiver presente, consulte `GET /api/billing/store/google-play`.
-2. Liste os produtos pela Play Billing Library. Ao abrir a compra, passe `obfuscatedAccountId` em `setObfuscatedAccountId`.
-3. Envie `productId` e `purchaseToken` para `POST /api/billing/store/google-play/purchases`. Em caso de resposta pendente ou falha de rede, reenvie o mesmo token. Consulte as compras ao reabrir o app para retomar entregas interrompidas.
+2. O app consulta a Play Billing Library e exibe o preço no formato e na moeda que o Google Play retorna. Consulte novamente a oferta se o preço ou a disponibilidade mudarem. Ao abrir a compra, o app passa `obfuscatedAccountId` em `setObfuscatedAccountId`.
+3. O app envia `productId` e `purchaseToken` para `POST /api/billing/store/google-play/purchases`. A tela acompanha o pagamento pendente e oferece **Verificar compras** para retomar uma entrega interrompida com o mesmo token. Ao voltar ao app, ela consulta novamente as compras abertas.
 4. O servidor confirma a compra e consome o produto após registrar a recarga. Consulte o saldo do Buddy para atualizar a carteira. [Consulta da compra](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.productsv2/getproductpurchasev2) · [Consumo](https://developers.google.com/android-publisher/api-ref/rest/v3/purchases.products/consume)
 
 Para o aceite externo, cadastre o testador tanto no BudBoost quanto no licenciamento de testes do Play. Confirme no diálogo do Play que o pagamento é de teste. Exercite compra pendente, conclusão, reabertura após falha, repetição do token e revogação. Confira que o saldo sobe uma vez e que o estorno remove apenas os créditos ainda disponíveis daquela recarga. [Testes no Google Play](https://developer.android.com/google/play/billing/test)
+
+O projeto usa a Play Billing Library 9.1.0 no flavor `play`. O bundle desse flavor pode ser verificado localmente com `:app:bundlePlayRelease` e `-PbudboostApplicationId` igual ao pacote da listagem, após preparar os assets móveis. A versão local valida a compilação. O fluxo de pagamento exige instalação pela faixa de teste do Google Play. [Versões da Play Billing Library](https://developer.android.com/google/play/billing/release-notes)
 
 ## Validação prevista para iPhone
 

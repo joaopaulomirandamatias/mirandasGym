@@ -32,10 +32,11 @@ function image({ extra = [], trailer = null, width = 1, pixels = [0, 84, 32, 10,
   ]);
 }
 
-async function fixture(t) {
+async function fixture(t, { activityAlerts = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'group-challenges-'));
   const users = new Map(['organizer', 'alice', 'bob', 'visitor'].map(id => [id, { id, name: id }]));
   const sessions = new Set(users.keys());
+  const events = [];
   const workouts = new Map([['alice', { workouts: [{ id: 'alice-workout', d: '2026-07-31' }] }]]);
   let at = Date.parse('2026-08-01T02:40:00Z'), enabled = true, app;
   const json = (res, status, data, extra) => {
@@ -44,6 +45,7 @@ async function fixture(t) {
   };
   const options = {
     dataDir: dir, json, now: () => at, on: () => enabled, userById: id => users.get(id), readState: id => workouts.get(id),
+    ...(activityAlerts ? { onSocialEvent: event => events.push(event) } : {}),
     readSession: req => sessions.has(req.headers.authorization) && users.get(req.headers.authorization),
     readBody: async req => {
       let body = '';
@@ -78,7 +80,7 @@ async function fixture(t) {
     const data = res.headers.get('content-type') === 'image/png' ? Buffer.from(await res.arrayBuffer()) : await res.json();
     return { status: res.status, data, headers: res.headers };
   }
-  return { dir, call, restart, setTime: iso => { at = Date.parse(iso); }, setWorkouts: (uid, value) => { workouts.set(uid, { workouts: value }); },
+  return { dir, call, restart, events, get social() { return app.social; }, setTime: iso => { at = Date.parse(iso); }, setWorkouts: (uid, value) => { workouts.set(uid, { workouts: value }); },
     setEnabled: v => { enabled = v; }, eraseUser: uid => {
     users.delete(uid); app.removeUser(uid);
   } };
@@ -156,7 +158,8 @@ test('check-ins use the group day, record one approved point per day, and displa
 });
 
 test('personal calendar and aggregate stats use all approved member-days, independently of the private feed', async t => {
-  const { call, restart, setTime, eraseUser } = await fixture(t);
+  const f = await fixture(t);
+  const { call, restart, setTime, eraseUser } = f;
   const { id, code } = await create(call, { ...challenge, endDate: '2026-09-04' });
   for (const actor of ['alice', 'bob']) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
   const detail = (actor, offset = 0) => call(`/detail?id=${id}&offset=${offset}`, { actor });
@@ -203,6 +206,7 @@ test('personal calendar and aggregate stats use all approved member-days, indepe
   assert.equal(first.checkins.some(entry => entry.id === aliceCheckins[0]), false);
   assert.equal(first.ownTodayStatus, 'pending');
   const complete = { approvedCheckins: 34, activeDays: 33, activeMembers: 2 };
+  assert.deepEqual(f.social.context({ challengeId: id, viewerId: 'alice' }).achievements, ['days7', 'days15', 'days30']);
   for (const page of [first, (await detail('alice', first.nextOffset)).data, (await detail('alice', 300)).data]) {
     assert.deepEqual(page.ownApprovedDays, days);
     assert.deepEqual(page.ownApprovedActivity, days.map(day => ({ day, durationSeconds: null })));
@@ -237,7 +241,8 @@ test('personal calendar and aggregate stats use all approved member-days, indepe
 });
 
 test('only the viewer gets elapsed time for an approved day linked to its own synced workout', async t => {
-  const { call, setTime, setWorkouts, restart } = await fixture(t);
+  const f = await fixture(t);
+  const { call, setTime, setWorkouts, restart } = f;
   const { id, code } = await create(call);
   for (const actor of ['alice', 'bob']) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
   const detail = (actor, offset = 0) => call(`/detail?id=${id}&offset=${offset}`, { actor }).then(res => res.data);
@@ -260,6 +265,10 @@ test('only the viewer gets elapsed time for an approved day linked to its own sy
   assert.equal((await review(first.id)).status, 200);
   restart();
   assert.deepEqual((await detail('alice', 30)).ownApprovedActivity, [{ day: first.day, durationSeconds: 1800.5 }]);
+  setWorkouts('alice', [{ ...workout, start: end - 36_000_000 }]);
+  assert.deepEqual(f.social.context({ challengeId: id, viewerId: 'alice' }).achievements, ['hours10']);
+  assert.deepEqual(f.social.context({ challengeId: id, viewerId: 'bob' }).achievements, []);
+  setWorkouts('alice', [workout]);
   for (const actor of ['bob', 'organizer']) {
     const other = await detail(actor);
     assert.deepEqual(other.ownApprovedActivity, []);
@@ -579,6 +588,289 @@ test('photo authorization follows explicit audience, approval, leave, withdrawal
   assert.equal(fs.readdirSync(path.join(dir, 'challenges/photos')).length, 0);
   eraseUser('organizer');
   assert.equal((await call('/preview', { actor: 'visitor', body: { code } })).status, 404);
+});
+
+test('shared approvals alone allow reactions and comments, and revoking sharing removes the thread', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { call, events } = f;
+  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 2, individualGoalDays: 1 });
+  for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
+  const submit = (actor, shareWithGroup) => call('/checkin', { actor, body: { id, photo: file, shareWithGroup } }).then(res => res.data.checkin);
+  const a = await submit('alice', true);
+  const b = await submit('bob', false);
+  const reaction = (actor, checkinId, reaction) => call('/reaction', { actor, body: { id, checkinId, reaction } });
+  const comment = (actor, checkinId, text, requestId) => call('/comment', { actor, body: { id, checkinId, text, requestId } });
+  const comments = (actor, checkinId) => call(`/comments?id=${id}&checkinId=${checkinId}`, { actor });
+  const review = checkinId => call('/review', { body: { id, checkinId, status: 'approved' } });
+  const audience = (actor, shareWithGroup) => call('/audience', { method: 'PATCH', actor, body: { id, checkinId: a.id, shareWithGroup } });
+  assert.equal((await call(`/detail?id=${id}`, { actor: 'bob' })).data.activityAlerts, true);
+  assert.equal((await audience('alice', false)).status, 200);
+  assert.equal((await audience('alice', true)).status, 200);
+  assert.deepEqual(events, []);
+  assert.equal((await reaction('bob', a.id, 'like')).status, 404);
+  assert.equal((await comment('alice', a.id, 'Oi')).status, 404);
+  assert.equal((await review(b.id)).status, 200);
+  assert.equal((await reaction('bob', b.id, 'cheer')).status, 404);
+  assert.deepEqual(events, []);
+  assert.equal((await review(a.id)).status, 200);
+  assert.equal((await review(a.id)).status, 200);
+  assert.equal(events.length, 1);
+  assert.deepEqual({ ...events[0], createdAt: 0 }, { id: `checkin:${a.id}`, kind: 'checkin-approved', challengeId: id,
+    checkinId: a.id, actorId: 'alice', ownerId: 'alice', createdAt: 0 });
+  assert.equal((await reaction(null, a.id, 'like')).status, 401);
+  assert.equal((await reaction('visitor', a.id, 'like')).status, 404);
+  assert.equal((await comment('bob', b.id, 'É privado.')).status, 404);
+  assert.equal((await reaction('bob', a.id, 'not-a-reaction')).status, 400);
+  const first = await reaction('bob', a.id, 'cheer');
+  assert.deepEqual(first.data.social, { reactionCounts: { like: 0, cheer: 1, together: 0 }, myReaction: 'cheer', commentCount: 0 });
+  assert.deepEqual((await reaction('bob', a.id, 'cheer')).data, first.data);
+  assert.equal(events.length, 2);
+  assert.equal((await reaction('bob', a.id, 'together')).data.social.reactionCounts.cheer, 0);
+  assert.equal(events[1].id, events[2].id);
+  assert.equal(events[1].actorId, 'bob');
+  assert.equal(events[1].ownerId, 'alice');
+  const allowed = { challengeId: id, viewerId: 'alice', authorId: 'bob', checkinId: a.id };
+  assert.equal(f.social.canSee({ ...allowed, reactionUserId: 'bob' }), true);
+  assert.equal((await reaction('bob', a.id, null)).data.social.myReaction, null);
+  assert.equal(f.social.canSee({ ...allowed, reactionUserId: 'bob' }), false);
+
+  assert.equal((await comment('bob', a.id, 'x'.repeat(281))).status, 400);
+  assert.equal((await comment('bob', a.id, 'Olá', '/curto')).status, 400);
+  const post = await comment('bob', a.id, 'Bora!\u202e', 'client-retry-01');
+  assert.equal(post.status, 201);
+  const c = post.data.comment;
+  assert.equal(c.text, 'Bora!');
+  assert.equal((await comment('bob', a.id, 'Bora!', 'client-retry-01')).data.comment.id, c.id);
+  assert.equal((await comment('bob', a.id, 'Outro texto.', 'client-retry-01')).status, 409);
+  assert.equal(events.filter(row => row.kind === 'comment').length, 1);
+  assert.equal('text' in events.at(-1), false);
+  assert.equal(f.social.canSee({ ...allowed, commentId: c.id }), true);
+  assert.equal((await comments('visitor', a.id)).status, 404);
+  assert.deepEqual((await comments('alice', a.id)).data.comments, [c]);
+  const leaveComment = actor => call(`/comment?id=${id}&checkinId=${a.id}&commentId=${c.id}`, { actor, method: 'DELETE' });
+  assert.equal((await leaveComment('alice')).status, 200);
+  assert.deepEqual((await comments('alice', a.id)).data.comments, [c]);
+  assert.equal((await leaveComment('bob')).status, 200);
+  assert.equal((await leaveComment('bob')).status, 200);
+  assert.equal((await comment('bob', a.id, 'Bora!', 'client-retry-01')).status, 409);
+  assert.equal(f.social.canSee({ ...allowed, commentId: c.id }), false);
+
+  await reaction('bob', a.id, 'like');
+  const retry = await comment('bob', a.id, 'Mais um.', 'client-retry-02');
+  assert.equal(retry.status, 201);
+  assert.equal((await audience('bob', false)).status, 404);
+  assert.equal((await audience('alice', false)).data.checkin.social, undefined);
+  assert.equal((await comments('alice', a.id)).status, 404);
+  assert.equal((await call(`/checkin?id=${id}&checkinId=${a.id}`, { actor: 'bob' })).status, 404);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${a.id}`, { actor: 'organizer' })).status, 200);
+  assert.equal(f.social.canSee({ ...allowed, commentId: retry.data.comment.id }), false);
+  f.restart();
+  assert.deepEqual(f.social.context({ challengeId: id, viewerId: 'alice' }).achievements, ['individual-goal', 'collective-goal']);
+  assert.deepEqual(f.social.context({ challengeId: id, viewerId: 'alice', includeAchievements: false }).achievements, []);
+  assert.equal(f.social.context({ challengeId: id, viewerId: 'visitor' }), null);
+  assert.deepEqual((await audience('alice', true)).data.checkin.social, { reactionCounts: { like: 0, cheer: 0, together: 0 }, myReaction: null, commentCount: 0 });
+  assert.equal((await comment('bob', a.id, 'Mais um.', 'client-retry-02')).status, 409);
+  assert.equal((await call(`/detail?id=${id}`, { actor: 'alice' })).data.groupStats.approvedCheckins, 2);
+});
+
+test('the organization can dismiss reports or hide reported comments and photos without exposing the reporter', async t => {
+  const { call, restart } = await fixture(t);
+  const { id, code } = await create(call);
+  for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
+  const { data: { checkin } } = await call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: true } });
+  const checkinId = checkin.id;
+  const body = { id, checkinId };
+  const report = (actor, reason, commentId) => call('/report', { actor, body: { ...body, reason, commentId } });
+  const queue = actor => call(`/reports?id=${id}`, { actor });
+  const resolve = (reportId, action, actor = 'organizer') => call('/moderate', { actor, body: { id, reportId, action } });
+  assert.equal((await report('alice', 'privacy')).status, 404);
+  await call('/review', { body: { ...body, status: 'approved' } });
+  const comment = await call('/comment', { actor: 'alice', body: { ...body, text: 'Uma fala para denunciar.', requestId: 'moderation-1' } });
+  const commentId = comment.data.comment.id;
+  assert.equal((await report('bob', 'unknown', commentId)).status, 400);
+  assert.equal((await report('visitor', 'abuse', commentId)).status, 404);
+  assert.equal((await report('bob', 'abuse', 'elsewhere')).status, 404);
+  assert.equal((await report('bob', 'abuse', commentId)).status, 200);
+  assert.equal((await report('bob', 'abuse', commentId)).status, 200);
+  assert.equal((await queue('bob')).status, 403);
+  assert.equal((await queue('visitor')).status, 404);
+  const items = (await queue('organizer')).data.reports;
+  assert.equal(items.length, 1);
+  assert.equal(items[0].commentId, commentId);
+  assert.equal(items[0].author.id, 'alice');
+  assert.equal(items[0].reason, 'abuse');
+  assert.equal(JSON.stringify(items).includes('bob'), false);
+  assert.equal((await resolve(items[0].id, 'hide', 'alice')).status, 403);
+  assert.equal((await resolve(items[0].id, 'dismiss')).status, 200);
+  assert.equal((await resolve(items[0].id, 'dismiss')).status, 200);
+  assert.equal((await report('bob', 'spam', commentId)).status, 200);
+  assert.deepEqual((await queue('organizer')).data.reports, []);
+  assert.equal((await call(`/comments?id=${id}&checkinId=${checkinId}`, { actor: 'bob' })).data.comments.length, 1);
+  assert.equal((await report('organizer', 'abuse', commentId)).status, 200);
+  const active = (await queue('organizer')).data.reports;
+  assert.equal(active.length, 1);
+  assert.equal((await resolve(active[0].id, 'hide')).status, 200);
+  assert.deepEqual((await call(`/comments?id=${id}&checkinId=${checkinId}`, { actor: 'bob' })).data.comments, []);
+  assert.deepEqual((await queue('organizer')).data.reports, []);
+  assert.equal((await call('/comment', { actor: 'alice', body: { ...body, text: 'Uma fala para denunciar.', requestId: 'moderation-1' } })).status, 409);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${checkinId}`, { actor: 'bob' })).status, 200);
+  assert.equal((await call('/reaction', { actor: 'bob', body: { ...body, reaction: 'like' } })).status, 200);
+  assert.equal((await report('bob', 'privacy')).status, 200);
+  const publishedReport = (await queue('organizer')).data.reports[0];
+  assert.equal(publishedReport.commentId, undefined);
+  assert.equal((await resolve(publishedReport.id, 'hide')).status, 200);
+  restart();
+  assert.equal((await call(`/photo?id=${id}&checkinId=${checkinId}`, { actor: 'bob' })).status, 404);
+  assert.equal((await call(`/comments?id=${id}&checkinId=${checkinId}`, { actor: 'alice' })).status, 404);
+  const own = await call(`/checkin?id=${id}&checkinId=${checkinId}`, { actor: 'alice' });
+  assert.equal(own.data.checkin.audienceLocked, true);
+  assert.equal(own.data.checkin.shareWithGroup, false);
+  assert.equal('social' in own.data.checkin, false);
+  assert.equal((await call('/audience', { method: 'PATCH', actor: 'alice', body: { ...body, shareWithGroup: true } })).data.code, 'challenge-audience-locked');
+  assert.equal((await call(`/detail?id=${id}`, { actor: 'bob' })).data.ranking.find(row => row.user.id === 'alice').points, 1);
+});
+
+test('reports have their own rate budget, and oversized social request bodies are rejected', async t => {
+  const { call } = await fixture(t);
+  const { id, code } = await create(call);
+  await call('/join', { actor: 'alice', body: { code } });
+  await call('/join', { actor: 'bob', body: { code } });
+  const { data: { checkin } } = await call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+  const body = { id, checkinId: checkin.id };
+  await call('/review', { body: { ...body, status: 'approved' } });
+  const tooLarge = await call('/comment', { actor: 'alice', body: { ...body, text: 'x'.repeat(5000) } });
+  assert.equal(tooLarge.status, 413);
+  for (let i = 0; i < 10; i++) {
+    assert.equal((await call('/report', { actor: 'alice', body: { ...body, reason: 'privacy' } })).status, 200);
+  }
+  const limited = await call('/report', { actor: 'alice', body: { ...body, reason: 'privacy' } });
+  assert.equal(limited.status, 429);
+  assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  assert.equal((await call('/report', { actor: 'bob', body: { ...body, reason: 'privacy' } })).status, 200);
+  assert.equal((await call('/reaction', { actor: 'alice', body: { ...body, reaction: 'like' } })).status, 200);
+  assert.equal((await call(`/reports?id=${id}`)).data.reports.length, 2);
+});
+
+test('blocking the organizer keeps existing reports actionable with a redacted queue', async t => {
+  const { call } = await fixture(t);
+  const { id, code } = await create(call);
+  for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
+  const { data: { checkin } } = await call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: true } });
+  const body = { id, checkinId: checkin.id };
+  await call('/review', { body: { ...body, status: 'approved' } });
+  const reply = await call('/comment', { actor: 'bob', body: { ...body, text: 'Texto oculto após bloqueio.' } });
+  const commentId = reply.data.comment.id;
+  assert.equal((await call('/report', { actor: 'alice', body: { ...body, commentId, reason: 'abuse' } })).status, 200);
+  assert.equal((await call('/report', { actor: 'bob', body: { ...body, reason: 'privacy' } })).status, 200);
+  const block = actor => call('/relationship', { actor, body: { id, userId: 'organizer', operation: 'block' } });
+  const queue = () => call(`/reports?id=${id}`).then(response => response.data.reports);
+  assert.equal((await block('bob')).status, 200);
+  const first = await queue();
+  assert.equal(first.length, 2);
+  assert.equal(first.find(row => !row.commentId).author.id, 'alice');
+  assert.equal(first.find(row => row.commentId).restricted, true);
+  assert.equal((await block('alice')).status, 200);
+  const redacted = await queue();
+  assert.equal(redacted.length, 2);
+  for (const row of redacted) {
+    assert.deepEqual(row.author, { id: '', name: 'Participante' });
+    assert.equal(row.restricted, true);
+    assert.equal('day' in row || 'comment' in row || 'reporterId' in row, false);
+  }
+  assert.equal((await call(`/checkin?id=${id}&checkinId=${checkin.id}`)).status, 404);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${checkin.id}`)).status, 404);
+  assert.deepEqual((await call(`/detail?id=${id}`)).data.checkins, []);
+  for (const report of [redacted.find(row => row.commentId === commentId), redacted.find(row => !row.commentId)]) {
+    assert.equal((await call('/moderate', { body: { id, reportId: report.id, action: 'hide' } })).status, 200);
+  }
+  assert.equal((await call(`/photo?id=${id}&checkinId=${checkin.id}`, { actor: 'bob' })).status, 404);
+  assert.deepEqual(await queue(), []);
+});
+
+test('following and blocking are challenge-scoped, bilateral and revoked on exit or deletion', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { call, events, eraseUser } = f;
+  const { id, code } = await create(call);
+  const second = await create(call);
+  for (const actor of ['alice', 'bob']) {
+    await call('/join', { actor, body: { code } });
+    await call('/join', { actor, body: { code: second.code } });
+  }
+  const submit = async (id, actor) => {
+    const result = await call('/checkin', { actor, body: { id, photo: file, shareWithGroup: true } });
+    assert.equal(result.status, 201);
+    assert.equal((await call('/review', { body: { id, checkinId: result.data.checkin.id, status: 'approved' } })).status, 200);
+    return result.data.checkin.id;
+  };
+  const [a, b, third, other] = [await submit(id, 'alice'), await submit(id, 'bob'), await submit(id, 'organizer'), await submit(second.id, 'bob')];
+  const relationship = (actor, userId, operation, groupId = id) => call('/relationship', { actor, body: { id: groupId, userId, operation } });
+  const detail = (actor, following = false, groupId = id) => call(`/detail?id=${groupId}&feed=${following ? 'following' : 'all'}`, { actor });
+  const single = (actor, checkinId, groupId = id) => call(`/checkin?id=${groupId}&checkinId=${checkinId}`, { actor });
+  const photo = (actor, checkinId, groupId = id) => call(`/photo?id=${groupId}&checkinId=${checkinId}`, { actor });
+  const comments = (actor, checkinId) => call(`/comments?id=${id}&checkinId=${checkinId}`, { actor });
+  const reply = await call('/comment', { actor: 'bob', body: { id, checkinId: third, text: 'Coragem!', requestId: 'thread-third' } });
+  const commentId = reply.data.comment.id;
+  await call('/reaction', { actor: 'bob', body: { id, checkinId: third, reaction: 'cheer' } });
+
+  assert.equal((await relationship('alice', 'visitor', 'follow')).status, 404);
+  assert.equal((await relationship('visitor', 'alice', 'block')).status, 404);
+  assert.equal((await relationship('alice', 'alice', 'block')).status, 400);
+  assert.deepEqual((await relationship('alice', 'bob', 'follow')).data.relationships, { following: ['bob'], blocked: [] });
+  assert.deepEqual((await relationship('alice', 'bob', 'follow')).data.relationships, { following: ['bob'], blocked: [] });
+  assert.deepEqual((await detail('alice', true)).data.checkins.map(row => row.id), [b]);
+  assert.deepEqual((await detail('bob')).data.relationships, { following: [], blocked: [] });
+  assert.deepEqual(f.social.audience({ challengeId: id, authorId: 'bob', followingOnly: true }), ['alice']);
+  await relationship('bob', 'alice', 'follow');
+  await relationship('alice', 'bob', 'follow', second.id);
+  assert.deepEqual((await detail('alice', true, second.id)).data.checkins.map(row => row.id), [other]);
+  assert.deepEqual((await relationship('alice', 'bob', 'block')).data.relationships, { following: [], blocked: ['bob'], blockedMembers: [{ id: 'bob', name: 'bob' }] });
+  f.restart();
+  assert.deepEqual((await detail('bob')).data.relationships, { following: [], blocked: [] });
+  assert.deepEqual((await detail('alice', true)).data.checkins, []);
+  assert.equal((await detail('alice')).data.ranking.some(row => row.user.id === 'bob'), false);
+  assert.equal((await detail('bob')).data.ranking.some(row => row.user.id === 'alice'), false);
+  assert.deepEqual((await detail('bob')).data.groupStats, { approvedCheckins: 3, activeDays: 1, activeMembers: 3 });
+  assert.equal((await detail('bob')).data.checkins.some(row => row.id === a), false);
+  assert.equal((await photo('bob', a)).status, 404);
+  assert.equal((await single('alice', b)).status, 404);
+  assert.equal((await photo('alice', other, second.id)).status, 200);
+  assert.deepEqual((await comments('alice', third)).data.comments, []);
+  assert.equal((await single('alice', third)).data.checkin.social.reactionCounts.cheer, 0);
+  assert.equal((await single('organizer', third)).data.checkin.social.reactionCounts.cheer, 1);
+  assert.equal((await comments('organizer', third)).data.comments[0].id, commentId);
+  assert.equal(f.social.canSee({ challengeId: id, viewerId: 'alice', authorId: 'bob', checkinId: third, commentId }), false);
+  assert.equal(f.social.audience({ challengeId: id, authorId: 'bob' }).includes('alice'), false);
+  assert.equal((await relationship('bob', 'alice', 'follow')).status, 404);
+  assert.deepEqual((await relationship('bob', 'alice', 'block')).data.relationships, { following: [], blocked: ['alice'], blockedMembers: [{ id: 'alice', name: 'alice' }] });
+  await relationship('alice', 'bob', 'unblock');
+  assert.equal((await single('alice', b)).status, 404);
+  await relationship('bob', 'alice', 'unblock');
+  assert.equal((await single('alice', b)).status, 200);
+  assert.deepEqual((await detail('alice', true)).data.checkins, []);
+  assert.deepEqual((await detail('bob', true)).data.checkins, []);
+  await relationship('alice', 'bob', 'follow');
+  await relationship('bob', 'alice', 'follow');
+  assert.equal((await call('/leave', { actor: 'bob', body: { id } })).status, 200);
+  assert.equal(events.at(-1).kind, 'membership-removed');
+  assert.equal(events.at(-1).actorId, 'bob');
+  assert.equal((await single('bob', third)).status, 404);
+  assert.equal((await single('alice', b)).status, 404);
+  assert.deepEqual((await detail('alice')).data.relationships, { following: [], blocked: [] });
+  assert.equal(f.social.context({ challengeId: id, viewerId: 'bob' }), null);
+  assert.equal((await call('/join', { actor: 'bob', body: { code } })).status, 200);
+  assert.deepEqual((await detail('bob')).data.relationships, { following: [], blocked: [] });
+  assert.deepEqual((await comments('bob', third)).data.comments, []);
+  assert.equal((await single('organizer', third)).data.checkin.social.reactionCounts.cheer, 0);
+  assert.equal((await detail('alice', true, second.id)).data.checkins[0].id, other);
+  assert.equal((await call(`?id=${id}`, { method: 'DELETE' })).status, 200);
+  assert.equal(events.at(-1).kind, 'challenge-removed');
+  assert.equal(f.social.context({ challengeId: id, viewerId: 'alice' }), null);
+  eraseUser('bob');
+  assert.equal(events.at(-1).kind, 'membership-removed');
+  assert.equal(events.at(-1).challengeId, second.id);
+  eraseUser('organizer');
+  assert.equal(events.at(-1).kind, 'challenge-removed');
+  assert.equal(events.at(-1).challengeId, second.id);
 });
 
 test('revoked sessions cannot use an upload already in flight', async t => {

@@ -3,6 +3,8 @@ import { createBudgets } from '../budgets.js';
 import { ChallengeError, LIMITS, MAX_JSON_UPLOAD } from './limits.js';
 import { cleanPhoto } from './photo.js';
 import { createChallengeStore, withoutMember } from './store.js';
+import { dropInteractions, memberView, published, socialView, visibleThread } from './social.js';
+import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -116,7 +118,7 @@ function durationOnDay(workout, day, timeZone) {
   return (end - start) / 1000;
 }
 
-export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf, on = () => true, now = Date.now }) {
+export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf, on = () => true, now = Date.now, onSocialEvent }) {
   const store = createChallengeStore(dataDir);
   const budgets = createBudgets({ now, budgets: {
     read: { max: 300, windowMs: HOUR },
@@ -124,11 +126,15 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     write: { max: 60, windowMs: HOUR },
     invite: { max: 30, windowMs: HOUR },
     address: { max: 240, windowMs: HOUR },
-    upload: { max: 30, windowMs: HOUR }
+    upload: { max: 30, windowMs: HOUR },
+    relationship: { max: 80, windowMs: HOUR },
+    reaction: { max: 120, windowMs: HOUR },
+    comment: { max: 40, windowMs: HOUR },
+    report: { max: 10, windowMs: HOUR }
   } });
   let uploads = 0;
 
-  function guard(budget, handle, { body: hasBody = false } = {}) {
+  function guard(budget, handle, { body: hasBody = false, limit } = {}) {
     return async (req, res) => {
       if (!on()) return json(res, 404, { code: 'challenges-off', error: 'Os desafios em grupo estão desativados.' });
       const initialUser = readSession(req);
@@ -139,12 +145,15 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (isUpload && Number(req.headers['content-length']) > MAX_JSON_UPLOAD) {
         return json(res, 413, { code: 'photo-size', error: 'Reduz a foto antes de enviar.' });
       }
+      if (limit && Number(req.headers['content-length']) > limit) {
+        return json(res, 413, { code: 'challenge-body-size', error: 'Reduza o tamanho do envio.' });
+      }
       if (isUpload && uploads >= 4) {
         return json(res, 429, { code: 'uploads-busy', error: 'Há envios em andamento. Tenta de novo em alguns segundos.' }, { 'Retry-After': '5' });
       }
       if (isUpload) uploads++;
       try {
-        const body = hasBody ? await readBody(req) : null;
+        const body = hasBody ? await readBody(req, limit ? { limit } : undefined) : null;
         const user = hasBody ? readSession(req) : initialUser;
         // The user may have signed out or lost access while the request body was still arriving.
         if (!user || user.id !== initialUser.id) return json(res, 401, { code: 'not-signed-in', error: 'Entra na tua conta para acessar os desafios.' });
@@ -160,6 +169,15 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
 
   const person = id => ({ id, name: userById(id)?.name || '' });
   const alive = id => !!userById(id);
+  const eligible = id => {
+    const user = userById(id);
+    return !!user && !user.disabled;
+  };
+  const viewerOf = (group, id) => memberView(group, id, eligible);
+  const relationshipsFor = viewer => {
+    const relationships = viewer.relationships();
+    return relationships.blocked.length ? { ...relationships, blockedMembers: relationships.blocked.map(person) } : relationships;
+  };
   function groupOf(id, uid) {
     const group = store.read().find(g => g.id === id);
     if (!group || !joined(group, uid) || !alive(group.organizerId)) throw notFound();
@@ -204,14 +222,17 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return next;
   }
   const isPrivateReader = (group, checkin, uid) => checkin.userId === uid || group.organizerId === uid;
-  const canReadPhoto = (group, checkin, uid) => alive(checkin.userId) &&
-    (isPrivateReader(group, checkin, uid) || (checkin.shareWithGroup && checkin.status === 'approved'));
-  function viewCheckin(group, checkin, uid) {
+  const canReadPhoto = (group, checkin, viewer) => viewer.canSeeMember(checkin.userId) &&
+    (isPrivateReader(group, checkin, viewer.userId) || published(checkin));
+  function viewCheckin(group, checkin, viewer) {
+    const uid = viewer.userId;
     const { id, userId, day, createdAt, status, shareWithGroup, reason, workoutId } = checkin;
     return {
       id, user: person(userId), day, createdAt, status, shareWithGroup,
       ...(isPrivateReader(group, checkin, uid) && reason ? { reason } : {}),
-      ...(userId === uid && workoutId ? { workoutId } : {})
+      ...(userId === uid && workoutId ? { workoutId } : {}),
+      ...(userId === uid && checkin.audienceLocked ? { audienceLocked: true } : {}),
+      ...(visibleThread(checkin, viewer) ? { social: socialView(checkin, viewer) } : {})
     };
   }
   function approvedDays(group) {
@@ -314,17 +335,89 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return checkin;
   }
 
+  function socialEvent(event) {
+    if (typeof onSocialEvent !== 'function') return;
+    const failed = () => console.error('challenge social event handler failed');
+    try { Promise.resolve(onSocialEvent({ ...event, createdAt: now() })).catch(failed); }
+    catch { failed(); }
+  }
+  function publishIfChanged(group, previous, checkin) {
+    if (!published(previous) && published(checkin)) {
+      socialEvent({ id: `checkin:${checkin.id}`, kind: 'checkin-approved', challengeId: group.id, checkinId: checkin.id,
+        actorId: checkin.userId, ownerId: checkin.userId });
+    }
+  }
+  function interaction(kind, group, checkin, actorId, commentId) {
+    const id = kind === 'comment' ? `comment:${commentId}` : `reaction:${checkin.id}:${actorId}`;
+    socialEvent({ id, kind, challengeId: group.id, checkinId: checkin.id, actorId, ownerId: checkin.userId,
+      ...(commentId ? { commentId } : {}) });
+  }
+  function membershipRemoved(challengeId, actorId) {
+    socialEvent({ id: `membership-removed:${token()}`, kind: 'membership-removed', challengeId, actorId });
+  }
+  function challengeRemoved(challengeId, actorId) {
+    socialEvent({ id: `challenge-removed:${challengeId}`, kind: 'challenge-removed', challengeId, actorId });
+  }
+  function currentSocialGroup(challengeId, viewerId) {
+    if (!on() || !eligible(viewerId)) return null;
+    const group = store.read().find(entry => entry.id === challengeId);
+    return group && alive(group.organizerId) && joined(group, viewerId) ? group : null;
+  }
+  const social = {
+    canSee({ challengeId, viewerId, authorId, checkinId, commentId, reactionUserId, followingOnly }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      if (!group) return false;
+      const viewer = viewerOf(group, viewerId);
+      if (!viewer.canSeeMember(authorId) || (followingOnly && !viewer.follows(authorId))) return false;
+      if (!checkinId) return !commentId && !reactionUserId;
+      const checkin = group.checkins.find(pic => pic.id === checkinId);
+      if (!visibleThread(checkin, viewer)) return false;
+      if (commentId) return !!checkin.comments?.some(comment => comment.id === commentId && comment.userId === authorId);
+      if (reactionUserId) return reactionUserId === authorId && !!checkin.reactions?.some(row => row.userId === reactionUserId);
+      return checkin.userId === authorId;
+    },
+    audience({ challengeId, authorId, followingOnly }) {
+      const group = currentSocialGroup(challengeId, authorId);
+      if (!group) return [];
+      const author = viewerOf(group, authorId);
+      const followers = new Set((group.follows ?? []).filter(row => row.to === authorId).map(row => row.from));
+      return group.members.map(member => member.userId).filter(id => id !== authorId && author.canSeeMember(id) && (!followingOnly || followers.has(id)));
+    },
+    context({ challengeId, viewerId, includeAchievements = true }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      if (!group) return null;
+      const achievements = [];
+      if (includeAchievements) {
+        const days = approvedDays(group);
+        const own = days.get(viewerId);
+        const ownCount = own?.size ?? 0;
+        for (const target of [7, 15, 30]) if (ownCount >= target) achievements.push(`days${target}`);
+        const duration = ownActivityFor(own, viewerId, group.timeZone).reduce((ms, row) => ms + Math.round((row.durationSeconds ?? 0) * 1000), 0);
+        if (duration >= 36_000_000) achievements.push('hours10');
+        if (group.individualGoalDays !== undefined && ownCount >= group.individualGoalDays) achievements.push('individual-goal');
+        if (group.collectiveGoalDays !== undefined && group.members.filter(member => alive(member.userId))
+          .reduce((count, { userId }) => count + (days.get(userId)?.size ?? 0), 0) >= group.collectiveGoalDays) achievements.push('collective-goal');
+      }
+      return { id: group.id, title: group.title, timeZone: group.timeZone, achievements };
+    },
+  };
+
   const routes = {
+    ...createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
+      notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction }),
     'GET /api/challenges': guard('read', ({ user, res }) => json(res, 200, {
       challenges: store.read().filter(g => joined(g, user.id) && alive(g.organizerId)).map(g => summary(g, user.id)), limits: LIMITS
     })),
     'GET /api/challenges/detail': guard('read', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);
-      const offset = Number(query.get('offset') || 0);
-      if (!Number.isSafeInteger(offset) || offset < 0) throw new ChallengeError(400, 'challenge-offset', 'Página de check-ins inválida.');
+      const offset = pageOffset(query);
+      const filter = query.get('feed') ?? 'all';
+      if (!['all', 'following'].includes(filter)) throw new ChallengeError(400, 'challenge-feed', 'Escolha um filtro válido para a atividade.');
       const challenge = summary(group, user.id);
-      const feed = group.checkins.filter(checkin => canReadPhoto(group, checkin, user.id)).reverse();
-      const checkins = feed.slice(offset, offset + FEED_PAGE).map(checkin => viewCheckin(group, checkin, user.id));
+      const viewer = viewerOf(group, user.id);
+      const feed = group.checkins.filter(checkin => filter === 'following'
+        ? visibleThread(checkin, viewer) && viewer.follows(checkin.userId) : canReadPhoto(group, checkin, viewer)).reverse();
+      const checkins = feed.slice(offset, offset + FEED_PAGE).map(checkin => viewCheckin(group, checkin, viewer));
       const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
       const members = group.members.filter(member => alive(member.userId));
       const days = approvedDays(group);
@@ -332,7 +425,9 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const ownApprovedDays = ownApprovedActivity.map(({ day }) => day);
       const groupStats = groupStatsFor(members, days);
       const board = ranking(members, days);
-      return json(res, 200, { challenge, ranking: board, checkins, ownTodayStatus, ownApprovedDays, ownApprovedActivity, groupStats,
+      return json(res, 200, { challenge, ranking: board.filter(row => viewer.canSeeMember(row.user.id)),
+        checkins, ownTodayStatus, ownApprovedDays, ownApprovedActivity, groupStats,
+        relationships: relationshipsFor(viewer), ...(typeof onSocialEvent === 'function' ? { activityAlerts: true } : {}),
         nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null,
         ...goalProgressFor(challenge, groupStats.approvedCheckins, ownApprovedDays.length),
         ...teamBoards(group.teams, members, days) });
@@ -418,13 +513,14 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const teamId = group.members.find(member => member.userId === user.id).teamId;
       const checkin = { id: token(), userId: user.id, day, createdAt, status: 'pending', shareWithGroup: body.shareWithGroup,
         bytes: data.length, ...(workoutId ? { workoutId } : {}), ...(teamId ? { teamId } : {}) };
-      store.savePhoto({ ...group, checkins: [...group.checkins.filter(pic => pic !== existing), checkin] }, checkin, data);
-      return json(res, 201, { checkin: viewCheckin(group, checkin, user.id) });
+      const next = { ...group, checkins: [...group.checkins.filter(pic => pic !== existing), checkin] };
+      store.savePhoto(next, checkin, data);
+      return json(res, 201, { checkin: viewCheckin(next, checkin, viewerOf(next, user.id)) });
     }, { body: true }),
     'GET /api/challenges/photo': guard('photo', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);
       const checkin = openCheckin(group, query.get('checkinId'));
-      if (!canReadPhoto(group, checkin, user.id)) throw notFound();
+      if (!canReadPhoto(group, checkin, viewerOf(group, user.id))) throw notFound();
       const bytes = store.readPhoto(checkin.id);
       if (!bytes) throw notFound();
       res.writeHead(200, {
@@ -438,10 +534,19 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const group = groupOf(body.id, user.id);
       requireOrganizer(group, user.id);
       const checkin = openCheckin(group, body.checkinId);
+      const viewer = viewerOf(group, user.id);
+      if (!viewer.canSeeMember(checkin.userId)) throw notFound();
       if (!['approved', 'rejected'].includes(body.status)) throw new ChallengeError(400, 'challenge-review-status', 'Escolhe aprovar ou rejeitar o check-in.');
-      const next = { ...checkin, status: body.status, reason: body.status === 'rejected' ? text(body.reason, 240) : null };
-      store.save({ ...group, checkins: group.checkins.map(pic => pic.id === next.id ? next : pic) });
-      return json(res, 200, { checkin: viewCheckin(group, next, user.id) });
+      const reason = body.status === 'rejected' ? text(body.reason, 240) : null;
+      if (checkin.status === body.status && (checkin.reason ?? null) === reason) {
+        return json(res, 200, { checkin: viewCheckin(group, checkin, viewer) });
+      }
+      let next = { ...checkin, status: body.status, reason };
+      if (!published(next)) next = dropInteractions(next);
+      const updated = withCheckin(group, next);
+      store.save(updated);
+      publishIfChanged(updated, checkin, next);
+      return json(res, 200, { checkin: viewCheckin(updated, next, viewer) });
     }, { body: true }),
     'POST /api/challenges/withdraw': guard('write', ({ user, res, body }) => {
       const group = groupOf(body.id, user.id);
@@ -454,15 +559,24 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const group = groupOf(body.id, user.id);
       if (group.organizerId === user.id) throw new ChallengeError(409, 'organizer-cannot-leave', 'Para sair, exclui o desafio que organizas.');
       store.save(withoutMember(group, user.id));
+      membershipRemoved(group.id, user.id);
       return json(res, 200, { ok: true });
     }, { body: true }),
     'DELETE /api/challenges': guard('write', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);
       requireOrganizer(group, user.id);
       store.remove(group.id);
+      challengeRemoved(group.id, user.id);
       return json(res, 200, { ok: true });
     })
   };
 
-  return { routes, removeUser: store.removeUser, stop: budgets.stop };
+  function removeUser(userId) {
+    for (const { id, challengeRemoved: removed } of store.removeUser(userId)) {
+      if (removed) challengeRemoved(id, userId);
+      else membershipRemoved(id, userId);
+    }
+  }
+
+  return { routes, social, removeUser, stop: budgets.stop };
 }

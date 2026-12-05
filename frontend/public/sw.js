@@ -217,6 +217,8 @@ function media(e) {
 // The payload is parsed inside waitUntil: a push whose handler throws before showing anything is
 // a "silent push", which Chrome counts against the site and eventually revokes. A body that is
 // not JSON still shows a notification.
+const challengePushId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value) ? value : null
+
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
     let data = {}
@@ -225,6 +227,7 @@ self.addEventListener('push', e => {
     // up in the tray (issue #172). `tag` alone should do that, but iOS keeps every one, so
     // the previous notification with the same tag is closed by hand first.
     const tag = data.tag || 'opengym'
+    const challengeId = challengePushId(data.challengeId)
     try { for (const n of await self.registration.getNotifications({ tag })) n.close() } catch {}
     await self.registration.showNotification(data.title || 'openGym', {
       body: data.body || '',
@@ -232,13 +235,27 @@ self.addEventListener('push', e => {
       // The status bar draws the badge as a mask: the mark in white on clear, not the square icon.
       badge: 'badge-96.png',
       tag,
-      renotify: true
+      renotify: true,
+      ...(challengeId && tag === 'budboost-challenge-' + challengeId ? { data: { challengeId } } : {})
     })
   })())
 })
 self.addEventListener('notificationclick', e => {
   e.notification.close()
-  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(clients => {
+  const challengeId = challengePushId(e.notification.data?.challengeId)
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then(async clients => {
+    if (challengeId) {
+      const scope = self.registration.scope
+      const target = new URL('./#/desafios?' + new URLSearchParams({ id: challengeId, aba: 'avisos' }), scope).href
+      const c = clients.find(client => 'focus' in client && client.url.startsWith(scope))
+      if (c) {
+        try {
+          const opened = c.url === target ? c : await c.navigate(target)
+          if (opened) return opened.focus()
+        } catch { /* Open the challenge in a scoped window if navigation was unavailable. */ }
+      }
+      return self.clients.openWindow(target)
+    }
     const c = clients.find(c => 'focus' in c)
     return c ? c.focus() : self.clients.openWindow('./')
   }))

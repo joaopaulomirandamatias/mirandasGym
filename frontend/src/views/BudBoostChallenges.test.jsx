@@ -438,3 +438,214 @@ describe('desafios em grupo', () => {
     expect(host.textContent).not.toContain('Bearer')
   })
 })
+
+describe('interações dentro do desafio', () => {
+  const base = '/api/challenges'
+  const peer = { id: 'peer', name: 'Paulo' }
+  const social = { reactionCounts: { like: 0, cheer: 0, together: 0 }, myReaction: null, commentCount: 0 }
+  const shared = { ...entry, user: peer, status: 'approved', shareWithGroup: true, social }
+  const current = (overrides = {}) => {
+    details = { ...details, relationships: { following: [], blocked: [] },
+      ranking: [{ user: member, rank: 1, points: 2 }, { user: peer, rank: 2, points: 1 }], checkins: [shared], ...overrides }
+  }
+  const mockSocial = handler => {
+    const fallback = mocks.api.getMockImplementation()
+    mocks.api.mockImplementation((url, opts) => handler(url, opts) ?? fallback(url, opts))
+  }
+  const openGroup = () => render('/desafios?id=' + group.id)
+
+  it('alterna a reação do participante e esconde interações se o check-in não for público', async () => {
+    current({ checkins: [shared, { ...shared, id: 'private', shareWithGroup: false }] })
+    mockSocial((url, opts) => {
+      if (url !== base + '/reaction') return
+      const selected = JSON.parse(opts.body).reaction
+      return Promise.resolve({ social: { ...social, myReaction: selected,
+        reactionCounts: { ...social.reactionCounts, cheer: selected ? 1 : 0 } } })
+    })
+    await openGroup()
+    expect(host.querySelectorAll('[aria-label="Interações deste check-in"]')).toHaveLength(1)
+    await click('Boa! 0')
+    expect(button('Boa! 1').getAttribute('aria-pressed')).toBe('true')
+    await click('Boa! 1')
+    expect(button('Boa! 0').getAttribute('aria-pressed')).toBe('false')
+    expect(sent(base + '/reaction')).toEqual([
+      { id: group.id, checkinId: shared.id, reaction: 'cheer' },
+      { id: group.id, checkinId: shared.id, reaction: null },
+    ])
+  })
+
+  it('carrega e pagina a conversa sob demanda, publica um comentário e confirma a remoção do próprio', async () => {
+    const comments = [{ id: 'comment_peer', user: peer, text: 'Vamos juntos!', createdAt: 1 }]
+    current({ checkins: [{ ...shared, social: { ...social, commentCount: comments.length } }] })
+    mockSocial((url, opts) => {
+      if (url.startsWith(base + '/comments?')) {
+        const offset = new URL(url, 'https://budboost.test').searchParams.get('offset')
+        return Promise.resolve(offset ? { comments: [{ id: 'past', user: peer, text: 'Ótimo treino!' }], nextOffset: null }
+          : { comments: [...comments], nextOffset: 1 })
+      }
+      if (url === base + '/comment' && opts.method === 'POST') {
+        const comment = { id: 'comment_self', user: member, text: JSON.parse(opts.body).text, createdAt: 2 }
+        comments.push(comment)
+        return Promise.resolve({ comment })
+      }
+      if (url.startsWith(base + '/comment?') && opts.method === 'DELETE') {
+        comments.splice(1, 1)
+        return Promise.resolve({ ok: true })
+      }
+    })
+    await openGroup()
+    expect(mocks.api.mock.calls.some(([url]) => url.startsWith(base + '/comments?'))).toBe(false)
+    await click('1 comentário')
+    expect(host.textContent).toContain('Vamos juntos!')
+    expect(button('Apagar comentário')).toBeUndefined()
+    await click('Ver mais comentários')
+    expect(host.textContent).toContain('Ótimo treino!')
+    const field = host.querySelector('textarea[name="text"]')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, '  Boa sessão!  ')
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await submit(field.form)
+    expect(sent(base + '/comment')).toEqual([{ id: group.id, checkinId: shared.id, text: 'Boa sessão!', requestId: expect.any(String) }])
+    expect(host.textContent).toContain('Boa sessão!')
+    expect(button('2 comentários')).toBeDefined()
+    await click('Apagar comentário')
+    expect(mocks.api.mock.calls.some(([, opts]) => opts?.method === 'DELETE')).toBe(false)
+    await act(async () => mocks.confirm.mock.calls.at(-1)[0].onConfirm())
+    expect(mocks.api.mock.calls).toContainEqual([base + '/comment?id=' + group.id + '&checkinId=' + shared.id + '&commentId=comment_self', { method: 'DELETE' }])
+    expect(host.textContent).not.toContain('Boa sessão!')
+  })
+
+  it('manda uma denúncia sem abrir ferramentas de revisão para participantes comuns', async () => {
+    current()
+    await openGroup()
+    expect(button('Denúncias')).toBeUndefined()
+    await click('Denunciar check-in')
+    const field = fieldByLabel('Motivo da denúncia')
+    field.value = 'privacy'
+    await submit(field.form)
+    expect(sent(base + '/report')).toEqual([{ id: group.id, checkinId: shared.id, reason: 'privacy' }])
+    expect(host.textContent).toContain('Denúncia enviada.')
+  })
+
+  it('abre denúncias da organização e só oculta conteúdo após confirmação', async () => {
+    mocks.user = group.organizer
+    current({ challenge: { ...group, isOrganizer: true } })
+    mockSocial((url, opts) => {
+      if (url === base + '/reports?id=' + group.id) return Promise.resolve({ reports: [
+        { id: 'report1', checkinId: shared.id, reason: 'abuse', author: peer, day: group.today },
+      ], nextOffset: null })
+      if (url === base + '/moderate') {
+        expect(JSON.parse(opts.body)).toEqual({ id: group.id, reportId: 'report1', action: 'hide' })
+        details = { ...details, checkins: [] }
+        return Promise.resolve({ ok: true })
+      }
+    })
+    await openGroup()
+    await click('Denúncias')
+    expect(host.textContent).toContain('Ofensa ou assédio')
+    await click('Ocultar conteúdo')
+    expect(sent(base + '/moderate')).toEqual([])
+    await act(async () => mocks.confirm.mock.calls.at(-1)[0].onConfirm())
+    expect(host.textContent).toContain('Conteúdo ocultado no grupo.')
+    expect(button('Ver foto')).toBeUndefined()
+  })
+
+  it('limita o filtro pelo servidor e fecha a foto ao bloquear; desbloqueio não volta a seguir', async () => {
+    current()
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:privada')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    mocks.apiBlob.mockResolvedValue(new Blob(['synthetic'], { type: 'image/png' }))
+    mockSocial((url, opts) => {
+      const query = new URL(url, 'https://budboost.test').searchParams
+      if (url.startsWith(detailPath) && query.get('feed') === 'following') {
+        return Promise.resolve({ ...details, checkins: details.relationships.following.includes(peer.id) ? [shared] : [],
+          nextOffset: query.has('offset') ? null : details.nextOffset ?? 2 })
+      }
+      if (url === base + '/relationship') {
+        const { operation } = JSON.parse(opts.body)
+        const relationships = { following: operation === 'follow' ? [peer.id] : [], blocked: operation === 'block' ? [peer.id] : [],
+          ...(operation === 'block' ? { blockedMembers: [peer] } : {}) }
+        const ranking = [{ user: member, rank: 1, points: 2 },
+          ...(operation === 'block' ? [] : [{ user: peer, rank: 2, points: 1 }])]
+        details = { ...details, ranking, relationships, checkins: operation === 'unblock' ? [shared] : [] }
+        return Promise.resolve({ relationships })
+      }
+    })
+    await openGroup()
+    await click('Pessoas')
+    await click('Seguir')
+    expect(sent(base + '/relationship')).toEqual([{ id: group.id, userId: peer.id, operation: 'follow' }])
+    await click('Seguindo')
+    expect(mocks.api.mock.calls.some(([url]) => url === detailPath + '&feed=following')).toBe(true)
+    await click('Ver mais check-ins')
+    expect(mocks.api.mock.calls.some(([url]) => url === detailPath + '&offset=2&feed=following')).toBe(true)
+    await click('Ver foto')
+    expect(host.querySelector('img[alt="Foto do check-in de Paulo"]').src).toBe('blob:privada')
+    await click('Bloquear')
+    expect(sent(base + '/relationship')).toHaveLength(1)
+    await act(async () => mocks.confirm.mock.calls.at(-1)[0].onConfirm())
+    expect(revoke).toHaveBeenCalledWith('blob:privada')
+    expect(button('Ver foto')).toBeUndefined()
+    expect(button('Desbloquear').getAttribute('aria-label')).toBe('Desbloquear Paulo')
+    await click('Desbloquear')
+    expect(button('Seguir')).toBeDefined()
+    expect(button('Ver foto')).toBeUndefined()
+    await click('Todos')
+    expect(button('Ver foto')).toBeDefined()
+  })
+
+  it('retira uma publicação pelo autor e revoga a foto aberta e a conversa imediatamente', async () => {
+    current({ checkins: [{ ...shared, user: member }] })
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:owner')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    mocks.apiBlob.mockResolvedValue(new Blob(['synthetic'], { type: 'image/png' }))
+    mockSocial((url, opts) => {
+      if (url === base + '/audience') {
+        expect(opts.method).toBe('PATCH')
+        expect(JSON.parse(opts.body)).toEqual({ id: group.id, checkinId: shared.id, shareWithGroup: false })
+        const checkin = { ...shared, user: member, shareWithGroup: false, social: undefined }
+        details = { ...details, checkins: [checkin] }
+        return Promise.resolve({ checkin })
+      }
+    })
+    await openGroup()
+    await click('Ver foto')
+    await click('Tornar foto privada')
+    expect(revoke).toHaveBeenCalledWith('blob:owner')
+    expect(host.querySelector('[aria-label="Interações deste check-in"]')).toBeNull()
+    expect(button('Compartilhar foto com o grupo')).toBeDefined()
+    expect(mocks.apiBlob).toHaveBeenCalledTimes(1)
+  })
+
+  it('abre o check-in do aviso com autorização individual mesmo fora da página, sem carregar a foto automaticamente', async () => {
+    current({ checkins: [] })
+    mockSocial(url => url === base + '/checkin?id=' + group.id + '&checkinId=' + shared.id
+      ? Promise.resolve({ checkin: shared }) : undefined)
+    await render('/desafios?id=' + group.id + '&aba=atividade&checkin=' + shared.id)
+    expect(host.textContent).toContain('Atividade do aviso')
+    expect(button('Ver foto')).toBeDefined()
+    expect(mocks.apiBlob).not.toHaveBeenCalled()
+  })
+
+  it('abre Avisos por link direto e não mostra um check-in retirado que aparece em uma página antiga', async () => {
+    current({ activityAlerts: true })
+    mockSocial(url => {
+      if (url === base + '/alerts?id=' + group.id + '&offset=0') return Promise.resolve({
+        items: [{ id: 'alert1', checkinId: shared.id, kind: 'checkin-approved', actor: peer.name, text: 'Check-in aprovado',
+          createdAt: Date.now(), read: false }], unreadCount: 1, nextOffset: null, browserReady: false, delivery: 'off', achievements: [],
+      })
+      if (url === base + '/checkin?id=' + group.id + '&checkinId=' + shared.id) {
+        return Promise.reject(Object.assign(new Error('Não encontrado'), { status: 404 }))
+      }
+    })
+    await render('/desafios?id=' + group.id + '&aba=avisos')
+    expect(button('Avisos').getAttribute('aria-pressed')).toBe('true')
+    await act(async () => host.querySelector('.challenge-alert').click())
+    expect(sent(base + '/alerts/read')).toEqual([{ id: group.id, alertId: 'alert1' }])
+    expect(button('Atividade').getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).toContain('Esta atividade não está mais disponível no desafio.')
+    expect(button('Ver foto')).toBeUndefined()
+    expect(mocks.apiBlob).not.toHaveBeenCalled()
+  })
+})
