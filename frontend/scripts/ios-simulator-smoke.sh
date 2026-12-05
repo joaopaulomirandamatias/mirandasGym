@@ -27,9 +27,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Simulator host architecture: $(uname -m)"
+host_arch=$(uname -m)
+echo "Simulator host architecture: $host_arch"
 xcodebuild -version
-if [ "$(uname -m)" = arm64 ]; then
+if [ "$host_arch" = arm64 ]; then
   if ! run_bounded 10 /usr/bin/arch -x86_64 /usr/bin/uname -m; then
     echo 'Rosetta is unavailable on this build worker.' >&2
     exit 1
@@ -71,7 +72,11 @@ fi
 
 echo "Using $runtime with an iPhone 16 simulator."
 device=$(xcrun simctl create 'BudBoost smoke' "$device_type" "$runtime")
-run_bounded 90 xcrun simctl boot "$device" --arch=x86_64
+if [ "$host_arch" = arm64 ]; then
+  run_bounded 90 xcrun simctl boot "$device" --arch=x86_64
+else
+  run_bounded 90 xcrun simctl boot "$device"
+fi
 run_bounded 180 xcrun simctl bootstatus "$device" -b
 run_bounded 90 xcrun simctl install "$device" "$app"
 run_bounded 60 xcrun simctl launch "$device" "$bundle"

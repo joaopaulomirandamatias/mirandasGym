@@ -18,6 +18,8 @@ O teste carrega um treino fictício e configura um dia diferente para treino, in
 
 O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial. Ele precisa de um runtime universal com identificador próprio. Se for preciso baixar esse runtime, informe uma versão oferecida ao runner em `BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION`. O XCUITest de notificações usa o procedimento anterior com o bundle Debug.
 
+O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulator.yml) usa o runner Intel do GitHub para executar a tela inicial e o teste Debug de lembretes. Ele guarda a captura da tela inicial e os registros da fixture fictícia por três dias.
+
 ## Aceite em aparelho
 
 - **App nativo.** Confira treino, incentivo e check-in com a tela bloqueada e o app em segundo plano. Teste a pausa e a retomada em horários futuros. Separe a entrega de alertas já agendados da consulta em segundo plano, cuja execução o iOS decide.

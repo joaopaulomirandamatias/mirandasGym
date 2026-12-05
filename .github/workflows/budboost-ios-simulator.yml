@@ -1,0 +1,129 @@
+name: BudBoost iOS Simulator QA
+
+on:
+  push:
+    branches: [codex/budboost-roadmap]
+    paths: [.github/workflows/budboost-ios-simulator.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: budboost-ios-simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  simulator:
+    # Standard GitHub-hosted Intel runners are free for this public repository.
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-26-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Check the Intel runner and its Simulator runtimes
+        run: |
+          test "$(uname -m)" = x86_64
+          xcodebuild -version
+          xcrun simctl list runtimes
+      - name: Install frontend dependencies
+        id: install
+        run: npm ci
+      - name: Package the BudBoost sign-in build
+        env:
+          VITE_BUDBOOST_ACCOUNT: '1'
+          VITE_BUDBOOST_CATALOGUE_MEDIA: wger
+        run: |
+          for attempt in 1 2 3; do
+            if npm run build:mobile; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 15
+          done
+      - name: Build the full x86_64 app for Simulator
+        run: |
+          xcodebuild build -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
+          app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
+          xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
+      - name: Open BudBoost and verify the Portuguese sign-in screen
+        timeout-minutes: 8
+        run: bash scripts/ios-simulator-smoke.sh
+      - name: Package the local reminder fixture and add the UI test target
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        id: fixture
+        env:
+          VITE_BUDBOOST_ACCOUNT: '0'
+          VITE_BUDBOOST_CATALOGUE_MEDIA: '0'
+        run: |
+          for attempt in 1 2 3; do
+            if npm run build:mobile; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 15
+          done
+          ruby ios/ci/add-ui-tests.rb
+      - name: Verify notification scheduling, pause and resume with XCUITest
+        if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
+        timeout-minutes: 23
+        run: |
+          output='ios/build/reminders'
+          mkdir -p "$output"
+          runtime=$(xcrun simctl list runtimes -j | node -e '
+            const { runtimes } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            const ios = runtimes.filter(runtime => runtime.isAvailable &&
+              runtime.identifier.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-"))
+            const ambiguous = new Set(ios.filter(runtime => !runtime.supportedArchitectures?.includes("x86_64"))
+              .map(runtime => runtime.identifier))
+            const intel = ios.filter(runtime => runtime.supportedArchitectures?.includes("x86_64") &&
+              !ambiguous.has(runtime.identifier))
+            intel.sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))
+            if (!intel.length) throw new Error("No unambiguous Intel iOS Simulator runtime is available")
+            process.stdout.write(intel[0].identifier)
+          ')
+          device=$(xcrun simctl create 'BudBoost reminders QA' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+          cleanup() {
+            xcrun simctl shutdown "$device" || true
+            xcrun simctl delete "$device" || true
+          }
+          trap cleanup EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild test -workspace ios/App/App.xcworkspace -scheme AppUITests -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device,arch=x86_64" \
+            -derivedDataPath "$output/DerivedData" -resultBundlePath "$output/fixture.xcresult" \
+            -only-testing:AppUITests/OpenGymUITests/test3ReminderAndNudgeArePendingNotifications \
+            -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= 2>&1 \
+            | awk '/^Test (Case|Suite) |^Executed |^\*\* TEST/ { print; fflush(); next }
+              /error:|Testing failed/ { print > "/dev/stderr" }' | tee "$output/qa.log"
+          grep -Fq 'Executed 1 test' "$output/qa.log"
+          grep -Fq 'test3ReminderAndNudgeArePendingNotifications]' "$output/qa.log"
+      - name: Export the fictional reminder fixture evidence
+        if: ${{ always() }}
+        run: |
+          output='ios/build/reminders'
+          if [ -d "$output/fixture.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$output/fixture.xcresult" --output-path "$output/attachments"
+          fi
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ always() }}
+        with:
+          name: budboost-ios-simulator-qa
+          path: |
+            frontend/ios/build/simulator-smoke/entry.png
+            frontend/ios/build/reminders/qa.log
+            frontend/ios/build/reminders/attachments/**/*.txt
+            frontend/ios/build/reminders/attachments/**/*.png
+          if-no-files-found: warn
+          retention-days: 3
