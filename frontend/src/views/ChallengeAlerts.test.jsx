@@ -11,6 +11,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 const item = { id: 'alert-a', kind: 'comment', checkinId: 'photo-a', actor: 'Ana', text: 'Comentou no seu check-in.', read: false, createdAt: 1796467200000 }
 const initial = { delivery: 'off', browserReady: true, unreadCount: 1, nextOffset: null,
   items: [item], achievements: [{ key: 'days7', label: '7 dias de treino', shared: false }] }
+const kinds = ['checkin-approved', 'achievement', 'reaction', 'comment']
 let container, root
 
 beforeEach(() => {
@@ -21,9 +22,11 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); container.remove() })
 
-async function render(openActivity = vi.fn()) {
-  await act(async () => root.render(<ChallengeAlerts challengeId="group-a" openActivity={openActivity} />))
+async function render(openActivity = vi.fn(), challengeId = 'group-a') {
+  await act(async () => root.render(<ChallengeAlerts challengeId={challengeId} openActivity={openActivity} />))
 }
+
+const pushInputs = () => [...container.querySelectorAll('.challenge-push-kinds input[type="checkbox"]')]
 
 it('marks the visible alert read before opening a check-in', async () => {
   api.mockResolvedValueOnce(initial).mockResolvedValueOnce({ ok: true })
@@ -57,4 +60,88 @@ it('makes sharing explicit and disables external delivery choices without a brow
     method: 'POST', body: JSON.stringify({ id: 'group-a', achievement: 'days7' })
   })
   expect(container.textContent).toContain('Compartilhada')
+})
+
+it('keeps the legacy frequency control when the API omits push categories', async () => {
+  api.mockResolvedValueOnce(initial).mockResolvedValueOnce({ ...initial, delivery: 'daily' })
+  await render()
+  expect(pushInputs()).toHaveLength(0)
+  await act(async () => {
+    const select = container.querySelector('select')
+    select.value = 'daily'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', delivery: 'daily' })
+  })
+  expect(container.querySelector('select').value).toBe('daily')
+  expect(pushInputs()).toHaveLength(0)
+})
+
+it('saves only categories in canonical order and keeps the paginated inbox and frequency', async () => {
+  const model = { ...initial, delivery: 'daily', pushKinds: kinds, nextOffset: 20 }
+  const older = { ...item, id: 'alert-b', kind: 'achievement', text: 'Uma conquista anterior.' }
+  const selection = ['checkin-approved', 'achievement', 'comment']
+  api.mockResolvedValueOnce(model)
+    .mockResolvedValueOnce({ ...model, items: [older], nextOffset: null })
+    .mockResolvedValueOnce({ ...model, pushKinds: selection })
+  await render()
+
+  const inputs = pushInputs()
+  expect(inputs.map(input => input.labels[0].textContent.trim())).toEqual(['Check-ins', 'Conquistas', 'Curtidas e incentivos', 'Comentários'])
+  expect(inputs.every(input => input.checked && input.tabIndex === 0)).toBe(true)
+  expect(container.querySelector('.challenge-push-kinds legend').textContent).toBe('Tipos de aviso')
+
+  const more = [...container.querySelectorAll('button')].find(button => button.textContent === 'Mais avisos')
+  await act(async () => more.click())
+  await act(async () => pushInputs()[2].click())
+  expect(api).toHaveBeenNthCalledWith(3, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', pushKinds: selection })
+  })
+  expect(pushInputs().map(input => input.checked)).toEqual([true, true, false, true])
+  expect(container.querySelector('select').value).toBe('daily')
+  expect(container.querySelectorAll('.challenge-alert')).toHaveLength(2)
+  expect(container.querySelector('[role="status"]').textContent).toBe('Tipos de aviso salvos.')
+})
+
+it('can turn off all categories without a registered browser or removing the inbox', async () => {
+  const model = { ...initial, browserReady: false, pushKinds: ['comment'] }
+  api.mockResolvedValueOnce(model).mockResolvedValueOnce({ ...model, pushKinds: [] })
+  await render()
+  expect(container.querySelector('option[value="immediate"]').disabled).toBe(true)
+  expect(container.querySelector('.challenge-push-kinds').disabled).toBe(false)
+  await act(async () => pushInputs()[3].click())
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', pushKinds: [] })
+  })
+  expect(pushInputs().map(input => input.checked)).toEqual([false, false, false, false])
+  expect(container.querySelectorAll('.challenge-alert')).toHaveLength(1)
+  expect(container.querySelector('select').value).toBe('off')
+})
+
+it('keeps the confirmed preference after a failed save and announces the error', async () => {
+  let rejectSave
+  const pending = new Promise((_resolve, reject) => { rejectSave = reject })
+  api.mockResolvedValueOnce({ ...initial, pushKinds: ['achievement'] }).mockReturnValueOnce(pending)
+  await render()
+  await act(async () => pushInputs()[0].click())
+  expect(container.querySelector('.challenge-push-kinds').disabled).toBe(true)
+  await act(async () => rejectSave(new Error('offline')))
+  expect(container.querySelector('.challenge-push-kinds').disabled).toBe(false)
+  expect(pushInputs().map(input => input.checked)).toEqual([false, true, false, false])
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/Não foi possível atualizar os avisos/)
+})
+
+it('discards a slow category update after changing challenges', async () => {
+  let finishSave
+  const pending = new Promise(resolve => { finishSave = resolve })
+  api.mockResolvedValueOnce({ ...initial, pushKinds: kinds }).mockReturnValueOnce(pending)
+    .mockResolvedValueOnce({ ...initial, pushKinds: ['comment'] })
+  await render()
+  await act(async () => pushInputs()[3].click())
+  await render(vi.fn(), 'group-b')
+  await act(async () => finishSave({ ...initial, pushKinds: kinds.slice(0, 3) }))
+  expect(api.mock.calls[2][0]).toBe('/api/challenges/alerts?id=group-b&offset=0')
+  expect(pushInputs().map(input => input.checked)).toEqual([false, false, false, true])
+  expect(container.querySelector('[role="status"]')).toBeNull()
 })

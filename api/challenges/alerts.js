@@ -16,6 +16,8 @@ const MAX_PUSH_PER_TICK = 20;
 const KEY = /^[A-Za-z0-9_-]{1,80}$/;
 const isKey = value => typeof value === 'string' && KEY.test(value);
 const DELIVERY = new Set(['off', 'immediate', 'daily']);
+const PUSH_KINDS = Object.freeze(['checkin-approved', 'achievement', 'reaction', 'comment']);
+const PREFERENCE_FIELDS = new Set(['id', 'delivery', 'pushKinds']);
 const ACHIEVEMENTS = Object.freeze({
   days7: '7 dias de treino',
   days15: '15 dias de treino',
@@ -28,6 +30,14 @@ const FOLLOWED_EVENTS = new Set(['checkin-approved', 'achievement']);
 const eventId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
 const groupUnavailable = () => new ChallengeError(404, 'challenge-not-found', 'Desafio ou aviso indisponível.');
 const badRequest = () => new ChallengeError(400, 'challenge-alert-invalid', 'Confira os dados do aviso.');
+
+function canonicalPushKinds(values) {
+  if (!Array.isArray(values) || values.length > PUSH_KINDS.length) return null;
+  const kinds = PUSH_KINDS.filter(kind => values.includes(kind));
+  return kinds.length === values.length ? kinds : null;
+}
+
+const pushKindsOf = policy => policy.pushKinds === undefined ? PUSH_KINDS : canonicalPushKinds(policy.pushKinds) ?? [];
 
 const formatters = new Map();
 function localTime(ms, timeZone) {
@@ -129,7 +139,7 @@ export function createChallengeAlerts({
     }
     const rows = [...grouped.values()];
     return {
-      delivery: policy.delivery, browserReady: !!browserTarget(userId, readState(userId)),
+      delivery: policy.delivery, pushKinds: pushKindsOf(policy), browserReady: !!browserTarget(userId, readState(userId)),
       unreadCount: rows.filter(row => !row.read).length,
       items: rows.slice(offset, offset + PAGE),
       nextOffset: offset + PAGE < rows.length ? offset + PAGE : null,
@@ -204,13 +214,34 @@ export function createChallengeAlerts({
       return json(res, 200, inbox(id, userId, context, offset));
     }),
     'PATCH /api/challenges/alerts/preference': guard('write', ({ id, userId, body, context, res }) => {
-      if (Object.keys(body).length !== 2 || !DELIVERY.has(body.delivery)) throw badRequest();
+      const hasDelivery = Object.hasOwn(body, 'delivery');
+      const hasKinds = Object.hasOwn(body, 'pushKinds');
+      const kinds = hasKinds ? canonicalPushKinds(body.pushKinds) : null;
+      if ((!hasDelivery && !hasKinds) || Object.keys(body).some(field => !PREFERENCE_FIELDS.has(field)) ||
+        (hasDelivery && !DELIVERY.has(body.delivery)) || (hasKinds && !kinds)) throw badRequest();
       const policy = policyFor(id, userId) ?? newPolicy(id, userId);
-      if (body.delivery !== 'off' && !browserTarget(userId, readState(userId))) {
+      if (hasDelivery && body.delivery !== 'off' && !browserTarget(userId, readState(userId))) {
         throw new ChallengeError(409, 'challenge-alert-browser', 'Ative as notificações em um navegador, nas configurações do BudBoost.');
       }
-      if (policy.delivery !== body.delivery) {
-        commit(withPolicy(state(), { ...policy, delivery: body.delivery, pushCursor: state().seq }));
+      const store = state();
+      const next = { ...policy };
+      if (hasDelivery && policy.delivery !== body.delivery) {
+        next.delivery = body.delivery;
+        next.pushCursor = store.seq;
+      }
+      const previousKinds = pushKindsOf(policy);
+      const changedKinds = hasKinds && (kinds.length !== previousKinds.length || kinds.some((kind, i) => kind !== previousKinds[i]));
+      if (changedKinds) {
+        next.pushKinds = kinds;
+        next.pushKindSince = { ...policy.pushKindSince };
+        // Skip entries recorded before a category was re-enabled without consuming other
+        // categories' pending push, or removing anything from the inbox.
+        for (const kind of kinds) {
+          if (!previousKinds.includes(kind)) next.pushKindSince[kind] = store.seq;
+        }
+      }
+      if (changedKinds || next.delivery !== policy.delivery) {
+        commit(withPolicy(store, next));
       }
       return json(res, 200, inbox(id, userId, context, 0));
     }, true),
@@ -283,7 +314,9 @@ export function createChallengeAlerts({
         if (at - latestPush.get(userId) < 15 * 60_000) continue;
         const target = browserTarget(userId, profile);
         if (!target) continue;
-        if (!candidates.some(event => eventVisible(event, userId))) continue;
+        const kinds = pushKindsOf(policy);
+        if (!candidates.some(event => eventVisible(event, userId) && kinds.includes(event.kind) &&
+          event.seq > (policy.pushKindSince?.[event.kind] ?? 0))) continue;
         const ttl = reminderQuietStartsWithin(profile, at, 300, context.timeZone) ?? 300;
         if (ttl < 1) continue;
         latestPush.set(userId, at);

@@ -45,6 +45,12 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado em cada grupo. Ao ativar, o BudBoost usa o navegador preferido da pessoa ou a última inscrição identificada. O resumo diário pode sair a partir das 18h no fuso da conta, respeitando pausa e horário silencioso. A pessoa escolhe quais conquistas compartilha. O aviso na tela bloqueada traz uma mensagem genérica e leva à caixa do desafio, que confere o acesso antes de mostrar os registros.
 
+#### Controle de avisos e próximas melhorias
+
+- **D11 · Escolher os avisos de cada desafio.** Em **Avisos → Tipos de aviso**, cada participante escolhe as categorias de push que quer receber. As opções são check-ins, conquistas, curtidas e incentivos, e comentários. A escolha é privada e vale apenas naquele desafio. A caixa interna continua com todos os avisos permitidos. Desligar uma categoria suprime os envios pendentes dela. Reativá-la vale para atividades novas.
+- **D12 · Celebrar a meta coletiva.** Mostrar no feed um cartão quando o grupo alcançar sua meta, com os dias aprovados e o total proposto. Uma celebração por desafio, com push opcional na categoria Conquistas. O cartão não expõe fotos, duração de treinos ou contribuições individuais. Se a revisão de um check-in reduzir a pontuação abaixo da meta, o cartão volta a mostrar a meta em andamento e não gera outro push ao alcançá-la novamente.
+- **D13 · Duplas de incentivo.** Permitir que duas pessoas do mesmo desafio formem uma dupla por convite e aceite. Elas podem marcar um objetivo semanal em comum e enviar um incentivo rápido uma à outra. O vínculo fica visível só para a dupla. Bloqueio, saída do desafio ou encerramento por qualquer uma das pessoas interrompem as interações e os avisos. Fotos, duração e calendário pessoal continuam sujeitos às permissões atuais.
+
 ### 2. Chat com o Buddy
 
 - O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. O GPT-6 Luna foi validado com perguntas fictícias. A franquia Personal do Sandbox aceita cotas por aluno e redistribuição do saldo disponível. Grupos de amigos do piloto têm saldo próprio e são ativados pela administração. Cada pessoa pode escolher o saldo disponível no chat. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
@@ -131,6 +137,6 @@ A demonstração de 16 segundos traz narração em português do Brasil com a vo
 
 - **Ativação** · proporção de contas criadas que concluem o primeiro treino em até sete dias.
 - **Constância** · dias com treino registrado por semana e retorno após quatro semanas.
-- **Desafios** · convites aceitos, participantes com primeiro check-in, conclusão e fotos rejeitadas.
+- **Desafios** · convites aceitos, participantes com primeiro check-in, conclusão, fotos rejeitadas e retorno ao desafio após um aviso. Acompanhar também quantas pessoas silenciaram o push de uma categoria para ajustar a frequência de incentivo.
 - **Buddy** · conversas iniciadas, respostas úteis, custo por conversa e divergências de crédito.
 - **Confiabilidade** · sucesso no cadastro, tempo de sincronização, registros recuperados e lembretes duplicados.

@@ -10,9 +10,10 @@ const group = 'group-fixture';
 const item = 'approved-checkin';
 const testDay = '2026-12-05';
 const members = new Set(['ana', 'bia', 'caio']);
+const allPushKinds = ['checkin-approved', 'achievement', 'reaction', 'comment'];
 const at = hhmm => Date.parse(`${testDay}T${hhmm}:00Z`);
 
-async function fixture(t) {
+async function fixture(t, { groups = [group] } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'challenge-alerts-'));
   const users = new Set(members);
   const following = new Set(['bia:ana']);
@@ -27,16 +28,16 @@ async function fixture(t) {
   let failPush = false;
   const acl = {
     context({ challengeId, viewerId }) {
-      return challengeId === group && users.has(viewerId)
-        ? { id: group, title: 'Grupo QA', timeZone: 'UTC', achievements: earned.get(viewerId) ?? [] } : null;
+      return groups.includes(challengeId) && users.has(viewerId)
+        ? { id: challengeId, title: 'Grupo QA', timeZone: 'UTC', achievements: earned.get(viewerId) ?? [] } : null;
     },
     canSee({ challengeId, viewerId, authorId, checkinId, commentId, reactionUserId, followingOnly }) {
-      return challengeId === group && users.has(viewerId) && users.has(authorId) &&
+      return groups.includes(challengeId) && users.has(viewerId) && users.has(authorId) &&
         ![checkinId, commentId, reactionUserId].filter(Boolean).some(id => withdrawn.has(id)) &&
         (!followingOnly || following.has(`${viewerId}:${authorId}`));
     },
     audience({ challengeId, authorId }) {
-      return challengeId === group ? [...users].filter(uid => following.has(`${uid}:${authorId}`)) : [];
+      return groups.includes(challengeId) ? [...users].filter(uid => following.has(`${uid}:${authorId}`)) : [];
     }
   };
   function restart() {
@@ -214,4 +215,119 @@ test('immediate push honors browser changes and the quiet-hours TTL, and leave r
   f.toggle(false);
   f.remove('bia');
   assert.equal((await f.call()).status, 404);
+});
+
+test('push categories restore legacy defaults, validate a strict subset and persist canonical choices', async t => {
+  const f = await fixture(t);
+  const patch = (body, uid) => f.call('/preference', { uid, method: 'PATCH', body });
+  assert.deepEqual((await f.call()).data.pushKinds, allPushKinds);
+  assert.equal((await patch({ delivery: 'immediate' })).status, 200);
+  const file = path.join(f.dataDir, 'challenges', 'activity-alerts.json');
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(Object.hasOwn(saved.policies[0], 'pushKinds'), false);
+  f.restart();
+  assert.deepEqual((await f.call()).data.pushKinds, allPushKinds);
+
+  for (const wrong of [null, 'reaction', {}, ['news'], [null], ['comment', 'comment'], [...allPushKinds, 'unknown']]) {
+    assert.equal((await patch({ pushKinds: wrong })).status, 400);
+  }
+  assert.equal((await patch({})).status, 400);
+  assert.equal((await patch({ pushKinds: [], title: 'unexpected' })).status, 400);
+  assert.equal((await patch({ pushKinds: [], delivery: 'hourly' })).status, 400);
+  assert.equal((await patch({ pushKinds: [] }, null)).status, 401);
+  assert.equal((await patch({ pushKinds: [] }, 'visitor')).status, 404);
+  assert.deepEqual((await f.call()).data.pushKinds, allPushKinds);
+
+  f.preferred.delete('bia');
+  const changed = await patch({ pushKinds: ['comment', 'checkin-approved'] });
+  assert.equal(changed.status, 200);
+  assert.equal(changed.data.browserReady, false);
+  assert.equal(changed.data.delivery, 'immediate');
+  assert.deepEqual(changed.data.pushKinds, ['checkin-approved', 'comment']);
+  assert.deepEqual((await f.call('', { uid: 'ana' })).data.pushKinds, allPushKinds);
+  f.restart();
+  assert.deepEqual((await f.call()).data.pushKinds, ['checkin-approved', 'comment']);
+  const everythingMuted = await patch({ delivery: 'off', pushKinds: [] });
+  assert.equal(everythingMuted.status, 200);
+  assert.deepEqual(everythingMuted.data.pushKinds, []);
+  f.restart();
+  assert.deepEqual((await f.call()).data.pushKinds, []);
+  f.preferred.set('bia', 'browser-bia');
+  assert.deepEqual((await patch({ delivery: 'daily' })).data.pushKinds, []);
+});
+
+test('immediate push preserves other pending categories and skips old events after re-enabling a category', async t => {
+  const f = await fixture(t);
+  const patch = body => f.call('/preference', { method: 'PATCH', body });
+  assert.equal((await patch({ delivery: 'immediate' })).status, 200);
+  f.record('approval-previously-eligible');
+  f.record('kept-comment', { kind: 'comment', actorId: 'ana', ownerId: 'bia', commentId: 'c1' });
+  assert.equal((await patch({ pushKinds: ['comment'] })).status, 200);
+  f.restart();
+  await f.tick();
+  assert.equal(f.sends.length, 1, 'changing categories preserves the pending comment');
+  assert.deepEqual((await f.call()).data.items.map(row => row.kind), ['comment', 'checkin-approved']);
+
+  f.advance('16:16');
+  f.record('approval-while-disabled');
+  await f.tick();
+  assert.equal(f.sends.length, 1, 'a visible approval alone is muted');
+  assert.equal((await patch({ pushKinds: ['comment', 'checkin-approved'] })).status, 200);
+  f.restart();
+  await f.tick();
+  assert.equal(f.sends.length, 1, 'reactivation does not revive events recorded while muted');
+  f.record('new-approval');
+  await f.tick();
+  assert.equal(f.sends.length, 2);
+  assert.equal((await f.call()).data.unreadCount, 4);
+  await f.tick();
+  assert.equal(f.sends.length, 2, 'the new event is consumed by the first push');
+});
+
+test('disabling all categories discards pending push but keeps inbox and sharing available', async t => {
+  const f = await fixture(t);
+  const patch = body => f.call('/preference', { method: 'PATCH', body });
+  await patch({ delivery: 'immediate' });
+  f.record('before-disabling');
+  await patch({ pushKinds: [] });
+  f.record('after-disabling');
+  await f.tick();
+  assert.equal(f.sends.length, 0);
+  const shared = await f.call('/share', { uid: 'ana', body: { achievement: 'days7' } });
+  assert.equal(shared.data.achievements[0].shared, true);
+  assert.equal((await f.call()).data.unreadCount, 3);
+  await patch({ pushKinds: allPushKinds });
+  f.restart();
+  await f.tick();
+  assert.equal(f.sends.length, 0, 'pending events on both sides of disabling stay muted');
+  f.withdrawn.add(item);
+  f.record('new-but-no-longer-visible');
+  await f.tick();
+  assert.equal(f.sends.length, 0, 'enabling a category never bypasses visibility');
+  assert.deepEqual((await f.call()).data.items.map(row => row.kind), ['achievement']);
+});
+
+test('daily digests use selected categories per challenge and keep the lock-screen message generic', async t => {
+  const other = 'another-group';
+  const f = await fixture(t, { groups: [group, other] });
+  const patch = body => f.call('/preference', { method: 'PATCH', body });
+  await patch({ delivery: 'daily', pushKinds: ['achievement'] });
+  await patch({ id: other, delivery: 'daily' });
+  f.record('suppressed-approval');
+  f.record('allowed-in-the-other-group', { challengeId: other });
+  f.advance('18:10');
+  await f.tick();
+  assert.deepEqual(f.sends.map(entry => entry.payload.challengeId), [other]);
+  assert.deepEqual((await f.call('', { params: { id: other } })).data.pushKinds, allPushKinds);
+  assert.deepEqual((await f.call()).data.items.map(row => row.kind), ['checkin-approved']);
+
+  await f.call('/share', { uid: 'ana', body: { achievement: 'days7' } });
+  f.advance('18:26');
+  await f.tick();
+  assert.deepEqual(f.sends.map(entry => entry.payload.challengeId), [other, group]);
+  assert.deepEqual(f.sends.at(-1).payload, {
+    title: 'BudBoost', body: 'Seu resumo dos desafios está na caixa de avisos.',
+    tag: `budboost-challenge-${group}`, challengeId: group,
+  });
+  assert.deepEqual((await f.call()).data.items.map(row => row.kind), ['achievement', 'checkin-approved']);
 });

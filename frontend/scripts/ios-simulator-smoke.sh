@@ -43,22 +43,29 @@ pick_runtime() {
     for (const { name, supportedArchitectures, isAvailable } of ios) {
       console.error(name, supportedArchitectures?.join(",") || "unknown architecture", isAvailable ? "available" : "unavailable")
     }
+    // CoreSimulator can resolve a duplicate runtime ID to the installed arm64 variant.
+    const armOnly = new Set(ios.filter(runtime => runtime.isAvailable &&
+      !runtime.supportedArchitectures?.includes("x86_64")).map(runtime => runtime.identifier))
     const compatible = ios.filter(runtime => runtime.isAvailable && Number.parseInt(runtime.version, 10) >= 18 &&
-      runtime.supportedArchitectures?.includes("x86_64"))
+      runtime.supportedArchitectures?.includes("x86_64") && !armOnly.has(runtime.identifier))
     compatible.sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))
     if (compatible[0]) process.stdout.write(compatible[0].identifier)
   '
 }
 
 runtime=$(pick_runtime)
-if [ -z "$runtime" ]; then
-  sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
-  echo "Installing the Apple iOS $sdk universal Simulator runtime."
-  run_bounded 1200 xcodebuild -downloadPlatform iOS -buildVersion "$sdk" -architectureVariant universal
+runtime_version=${BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION:-}
+if [ -z "$runtime" ] && [ -n "$runtime_version" ]; then
+  if ! [[ "$runtime_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+    echo 'BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION must be an iOS version.' >&2
+    exit 1
+  fi
+  echo "Installing the Apple iOS $runtime_version universal Simulator runtime."
+  run_bounded 1200 xcodebuild -downloadPlatform iOS -buildVersion "$runtime_version" -architectureVariant universal
   runtime=$(pick_runtime)
 fi
 if [ -z "$runtime" ]; then
-  echo 'No available iOS Simulator runtime supports x86_64.' >&2
+  echo 'No unambiguous iOS Simulator runtime supports x86_64.' >&2
   exit 1
 fi
 

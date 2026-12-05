@@ -16,6 +16,8 @@ xcodebuild test -workspace ios/App/App.xcworkspace -scheme AppUITests \
 
 O teste carrega um treino fictício e configura um dia diferente para treino, incentivo e check-in. As datas e os IDs vêm da fila do `UNUserNotificationCenter`. O resultado inclui três anexos com os avisos antes da pausa, durante a pausa de sete dias e depois da retomada. O perfil `ios-simulator` do Expo compila para `x86_64` por causa dos pods de leitura de código de barras. O runtime precisa aceitar a arquitetura usada no build. O teste acima usa o bundle Debug em modo local.
 
+O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial. Ele precisa de um runtime universal com identificador próprio. Se for preciso baixar esse runtime, informe uma versão oferecida ao runner em `BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION`. O XCUITest de notificações usa o procedimento anterior com o bundle Debug.
+
 ## Aceite em aparelho
 
 - **App nativo.** Confira treino, incentivo e check-in com a tela bloqueada e o app em segundo plano. Teste a pausa e a retomada em horários futuros. Separe a entrega de alertas já agendados da consulta em segundo plano, cuja execução o iOS decide.

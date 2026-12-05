@@ -7,6 +7,12 @@ import './challenge-alerts.css'
 const base = '/api/challenges/alerts'
 const stamp = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 const iconFor = { 'checkin-approved': 'camera', achievement: 'medal', reaction: 'heart', comment: 'chat' }
+const pushOptions = [
+  ['checkin-approved', 'Check-ins'],
+  ['achievement', 'Conquistas'],
+  ['reaction', 'Curtidas e incentivos'],
+  ['comment', 'Comentários']
+]
 const route = (id, offset) => base + '?' + new URLSearchParams({ id, offset })
 const post = (suffix, body, method = 'POST') => api(base + suffix, { method, body: JSON.stringify(body) })
 
@@ -85,6 +91,14 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
     () => post('/preference', { id: challengeId, delivery: value }, 'PATCH'),
     response => { setEntry(response); setNotice('Preferência de avisos salva.') }
   )
+  const setPushKind = (kind, enabled) => {
+    const pushKinds = pushOptions.map(([id]) => id)
+      .filter(id => id === kind ? enabled : entry.pushKinds.includes(id))
+    return run(() => post('/preference', { id: challengeId, pushKinds }, 'PATCH'), response => {
+      setEntry(current => ({ ...current, pushKinds: response?.pushKinds }))
+      setNotice('Tipos de aviso salvos.')
+    })
+  }
 
   return <div className="challenge-alerts">
     {error && <p className="intg-problem" role="alert">{error}</p>}
@@ -131,6 +145,19 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
             <option value="daily" disabled={!entry.browserReady}>Resumo diário a partir das 18h</option>
           </select>
         </label>
+        {Array.isArray(entry.pushKinds) && <fieldset className="challenge-push-kinds" disabled={busy} aria-describedby="challenge-push-help">
+          <legend>Tipos de aviso</legend>
+          <p className="intg-lead" id="challenge-push-help">
+            Escolha quais avisos chegam pelo navegador neste desafio. A caixa reúne todos os seus avisos.
+          </p>
+          <div className="challenge-push-options">
+            {pushOptions.map(([kind, label]) => <label key={kind}>
+              <input type="checkbox" checked={entry.pushKinds.includes(kind)}
+                onChange={event => setPushKind(kind, event.currentTarget.checked)} />
+              {label}
+            </label>)}
+          </div>
+        </fieldset>}
       </section>
       {entry.achievements.length > 0 && <section className="card challenge-card" aria-labelledby="challenge-share-heading">
         <h2 id="challenge-share-heading">Compartilhar conquistas</h2>
