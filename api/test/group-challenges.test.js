@@ -88,6 +88,7 @@ async function fixture(t, { activityAlerts = false } = {}) {
 
 const challenge = { title: 'Dois dias de treino', rules: 'Envie uma foto após cada treino.', startDate: '2026-07-31', endDate: '2026-08-01', timeZone: 'America/Sao_Paulo' };
 const file = image().toString('base64');
+const milestoneKind = 'collective-milestone';
 
 async function create(call, definition = challenge) {
   const response = await call('', { body: definition });
@@ -95,6 +96,107 @@ async function create(call, definition = challenge) {
   const { challenge: { id }, invite: { code } } = response.data;
   return { id, code };
 }
+
+test('a collective milestone counts a private member-day once and snapshots eligible members', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { call } = f;
+  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 2,
+    collectiveMilestone: { recipients: ['visitor'] } });
+  const join = actor => call('/join', { actor, body: { code } });
+  const detail = actor => call(`/detail?id=${id}`, { actor }).then(response => response.data);
+  const submit = async actor => {
+    const response = await call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false } });
+    assert.equal(response.status, 201);
+    return response.data.checkin.id;
+  };
+  const review = (checkinId, status = 'approved') => call('/review', {
+    body: { id, checkinId, status, ...(status === 'rejected' ? { reason: 'Revisão do check-in' } : {}) }
+  });
+  const canSee = viewerId => f.social.canSeeCollectiveMilestone({ challengeId: id, viewerId });
+  await join('alice');
+  await join('bob');
+  const first = await submit('organizer');
+  const second = await submit('alice');
+  assert.deepEqual(f.social.collectiveMilestones(), []);
+  assert.equal((await review(first)).status, 200);
+  assert.equal((await review(first)).status, 200);
+  assert.deepEqual(f.social.collectiveMilestones(), []);
+
+  assert.equal((await review(second)).status, 200);
+  assert.deepEqual(f.events, [{ id: `${milestoneKind}:${id}`, kind: milestoneKind, challengeId: id,
+    createdAt: Date.parse('2026-08-01T02:40:00Z') }]);
+  const [saved] = f.social.collectiveMilestones(id);
+  assert.deepEqual(saved, { challengeId: id, createdAt: f.events[0].createdAt, recipients: ['organizer', 'alice', 'bob'] });
+  const bob = await detail('bob');
+  assert.deepEqual(bob.collectiveProgress, { completedDays: 2, reached: true });
+  assert.deepEqual(bob.checkins, []);
+  assert.equal(Object.hasOwn(bob, 'collectiveMilestone'), false);
+  assert.equal(Object.hasOwn(bob.challenge, 'collectiveMilestone'), false);
+  assert.equal(canSee('bob'), true);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${second}`, { actor: 'bob' })).status, 404);
+
+  await join('visitor');
+  assert.equal(canSee('visitor'), false);
+  assert.equal((await call('/leave', { actor: 'bob', body: { id } })).status, 200);
+  assert.equal(canSee('bob'), false);
+  await join('bob');
+  assert.equal(canSee('bob'), false);
+
+  assert.equal((await review(second, 'rejected')).status, 200);
+  assert.equal(canSee('organizer'), false);
+  f.restart();
+  assert.equal((await review(second)).status, 200);
+  assert.equal(canSee('organizer'), true);
+  assert.equal(f.events.filter(event => event.kind === milestoneKind).length, 1);
+  assert.deepEqual(f.social.collectiveMilestones(id), [{ ...saved, recipients: ['organizer', 'alice'] }]);
+  f.eraseUser('alice');
+  assert.equal(canSee('organizer'), false);
+  assert.deepEqual(f.social.collectiveMilestones(id), [{ ...saved, recipients: ['organizer'] }]);
+});
+
+test('a legacy challenge already at its goal stays ineligible after scoring reversals', async t => {
+  for (const lowering of ['review', 'withdrawal', 'leave', 'account removal']) {
+    await t.test(lowering, async t => {
+      const f = await fixture(t, { activityAlerts: true });
+      const { call } = f;
+      const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 1 });
+      await call('/join', { actor: 'alice', body: { code } });
+      await call('/join', { actor: 'bob', body: { code } });
+      const submit = async actor => {
+        const response = await call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false } });
+        assert.equal(response.status, 201);
+        return response.data.checkin.id;
+      };
+      const review = (checkinId, status = 'approved') => call('/review', {
+        body: { id, checkinId, status, ...(status === 'rejected' ? { reason: 'Revisão do check-in' } : {}) }
+      });
+      const alice = await submit('alice');
+      assert.equal((await review(alice)).status, 200);
+      const state = path.join(f.dir, 'challenges/state.json');
+      const saved = JSON.parse(fs.readFileSync(state));
+      delete saved.groups[0].collectiveMilestone;
+      fs.writeFileSync(state, JSON.stringify(saved));
+      f.events.length = 0;
+      f.restart();
+
+      const detail = () => call(`/detail?id=${id}`).then(response => response.data);
+      assert.equal((await detail()).collectiveProgress.reached, true);
+      assert.deepEqual(f.social.collectiveMilestones(id), []);
+      if (lowering === 'review') assert.equal((await review(alice, 'rejected')).status, 200);
+      if (lowering === 'withdrawal') assert.equal((await call('/withdraw', { actor: 'alice', body: { id, checkinId: alice } })).status, 200);
+      if (lowering === 'leave') assert.equal((await call('/leave', { actor: 'alice', body: { id } })).status, 200);
+      if (lowering === 'account removal') f.eraseUser('alice');
+      assert.equal((await detail()).collectiveProgress.reached, false);
+      f.restart();
+
+      assert.equal((await review(await submit('bob'))).status, 200);
+      assert.equal((await detail()).collectiveProgress.reached, true);
+      assert.equal(f.events.some(event => event.kind === milestoneKind), false);
+      assert.deepEqual(f.social.collectiveMilestones(id), []);
+      assert.equal(JSON.parse(fs.readFileSync(state)).groups[0].collectiveMilestone, null);
+    });
+  }
+});
 
 test('a private invite previews rules, requires authentication, rotates and expires', async t => {
   const f = await fixture(t);
@@ -614,7 +716,7 @@ test('shared approvals alone allow reactions and comments, and revoking sharing 
   assert.deepEqual(events, []);
   assert.equal((await review(a.id)).status, 200);
   assert.equal((await review(a.id)).status, 200);
-  assert.equal(events.length, 1);
+  assert.deepEqual(events.map(event => event.kind), ['checkin-approved', milestoneKind]);
   assert.deepEqual({ ...events[0], createdAt: 0 }, { id: `checkin:${a.id}`, kind: 'checkin-approved', challengeId: id,
     checkinId: a.id, actorId: 'alice', ownerId: 'alice', createdAt: 0 });
   assert.equal((await reaction(null, a.id, 'like')).status, 401);
@@ -624,11 +726,12 @@ test('shared approvals alone allow reactions and comments, and revoking sharing 
   const first = await reaction('bob', a.id, 'cheer');
   assert.deepEqual(first.data.social, { reactionCounts: { like: 0, cheer: 1, together: 0 }, myReaction: 'cheer', commentCount: 0 });
   assert.deepEqual((await reaction('bob', a.id, 'cheer')).data, first.data);
-  assert.equal(events.length, 2);
+  assert.equal(events.filter(event => event.kind === 'reaction').length, 1);
   assert.equal((await reaction('bob', a.id, 'together')).data.social.reactionCounts.cheer, 0);
-  assert.equal(events[1].id, events[2].id);
-  assert.equal(events[1].actorId, 'bob');
-  assert.equal(events[1].ownerId, 'alice');
+  const [firstReaction, updatedReaction] = events.filter(event => event.kind === 'reaction');
+  assert.equal(firstReaction.id, updatedReaction.id);
+  assert.equal(firstReaction.actorId, 'bob');
+  assert.equal(firstReaction.ownerId, 'alice');
   const allowed = { challengeId: id, viewerId: 'alice', authorId: 'bob', checkinId: a.id };
   assert.equal(f.social.canSee({ ...allowed, reactionUserId: 'bob' }), true);
   assert.equal((await reaction('bob', a.id, null)).data.social.myReaction, null);
@@ -896,6 +999,19 @@ test('a missing state file fails closed without deleting photos needed for recov
   fs.renameSync(`${state}.backup`, state);
   restart();
   assert.equal((await call(photo)).status, 200);
+});
+
+test('a collective milestone with an invalid audience fails closed on reload', async t => {
+  const { call, restart, dir } = await fixture(t, { activityAlerts: true });
+  const { id } = await create(call, { ...challenge, collectiveGoalDays: 1 });
+  const statePath = path.join(dir, 'challenges/state.json');
+  const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+  state.groups[0].collectiveMilestone = { createdAt: Date.now(), recipients: ['visitor'] };
+  fs.writeFileSync(statePath, JSON.stringify(state));
+  restart();
+  const response = await call(`/detail?id=${id}`);
+  assert.equal(response.status, 503);
+  assert.equal(response.data.code, 'challenge-storage');
 });
 
 test('PNG rebuilding drops metadata and deflate trailers while bounding dimensions and decompression', () => {

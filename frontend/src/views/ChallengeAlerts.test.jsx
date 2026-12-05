@@ -39,6 +39,28 @@ it('marks the visible alert read before opening a check-in', async () => {
   expect(open).toHaveBeenCalledWith({ checkinId: 'photo-a' })
 })
 
+it('opens the activity feed after marking a collective milestone without an actor or timestamp', async () => {
+  const milestone = { id: 'milestone-a', kind: 'collective-milestone', text: 'O grupo atingiu a meta coletiva.', read: false }
+  api.mockResolvedValueOnce({ ...initial, items: [milestone] }).mockResolvedValueOnce({ ok: true })
+  const open = vi.fn()
+  await render(open)
+  expect(container.querySelector('.challenge-alert time, .challenge-alert strong')).toBeNull()
+  await act(async () => container.querySelector('.challenge-alert').click())
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/read', {
+    method: 'POST', body: JSON.stringify({ id: 'group-a', alertId: 'milestone-a' })
+  })
+  expect(open).toHaveBeenCalledWith({ section: 'feed' })
+})
+
+it.each(['pair-invite', 'pair-cheer'])('opens the private pair from a %s notice', async kind => {
+  const pairAlert = { ...item, kind, checkinId: undefined }
+  api.mockResolvedValueOnce({ ...initial, items: [pairAlert] }).mockResolvedValueOnce({ ok: true })
+  const open = vi.fn()
+  await render(open)
+  await act(async () => container.querySelector('.challenge-alert').click())
+  expect(open).toHaveBeenCalledWith({ section: 'pair' })
+})
+
 it('keeps the user in the inbox if an alert is no longer visible', async () => {
   api.mockResolvedValueOnce(initial).mockRejectedValueOnce({ status: 404, message: 'Desafio ou aviso indisponível.' })
   const open = vi.fn()

@@ -27,6 +27,13 @@ const ACHIEVEMENTS = Object.freeze({
   'collective-goal': 'Meta coletiva atingida',
 });
 const FOLLOWED_EVENTS = new Set(['checkin-approved', 'achievement']);
+const COLLECTIVE_MILESTONE = 'collective-milestone';
+const PAIR_EVENTS = new Set(['pair-invite', 'pair-cheer']);
+function pushKind(event) {
+  if (event.kind === COLLECTIVE_MILESTONE) return 'achievement';
+  if (PAIR_EVENTS.has(event.kind)) return 'reaction';
+  return event.kind;
+}
 const eventId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
 const groupUnavailable = () => new ChallengeError(404, 'challenge-not-found', 'Desafio ou aviso indisponível.');
 const badRequest = () => new ChallengeError(400, 'challenge-alert-invalid', 'Confira os dados do aviso.');
@@ -60,7 +67,10 @@ function load(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (value?.version !== 1 || !Number.isSafeInteger(value.seq) || !Array.isArray(value.events) ||
-      !Array.isArray(value.policies)) throw new Error('invalid challenge activity store');
+      !Array.isArray(value.policies) || (value.recordedMilestones !== undefined &&
+        (!Array.isArray(value.recordedMilestones) || !value.recordedMilestones.every(isKey)))) {
+      throw new Error('invalid challenge activity store');
+    }
     return value;
   } catch (error) {
     if (error.code === 'ENOENT') return { version: 1, seq: 0, events: [], policies: [] };
@@ -69,6 +79,9 @@ function load(file) {
 }
 
 const label = event => {
+  if (event.kind === COLLECTIVE_MILESTONE) return 'O grupo atingiu a meta coletiva de dias de treino.';
+  if (event.kind === 'pair-invite') return 'Convidou você para formar uma dupla.';
+  if (event.kind === 'pair-cheer') return 'Enviou um incentivo para a dupla.';
   if (event.kind === 'checkin-approved') return 'Compartilhou um check-in aprovado.';
   if (event.kind === 'comment') return 'Comentou no seu check-in.';
   if (event.kind === 'reaction') return 'Seu check-in recebeu incentivo.';
@@ -106,8 +119,12 @@ export function createChallengeAlerts({
   }
 
   function eventVisible(event, viewerId) {
-    if (!event.recipients.includes(viewerId) || event.actorId === viewerId || !userById(event.actorId) ||
-      userById(event.actorId)?.disabled) return false;
+    if (!event.recipients.includes(viewerId)) return false;
+    if (event.kind === COLLECTIVE_MILESTONE) {
+      return !!social.canSeeCollectiveMilestone?.({ challengeId: event.challengeId, viewerId });
+    }
+    if (PAIR_EVENTS.has(event.kind)) return !!social.canSeePairNotice?.({ viewerId, event });
+    if (event.actorId === viewerId || !userById(event.actorId) || userById(event.actorId)?.disabled) return false;
     const { challengeId, actorId, checkinId, commentId, kind } = event;
     if (kind === 'achievement' && !isMember(challengeId, actorId)?.achievements.includes(event.achievement)) return false;
     return social.canSee({
@@ -124,6 +141,7 @@ export function createChallengeAlerts({
   }
 
   function inbox(challengeId, userId, context, offset) {
+    reconcileCollectiveMilestones(challengeId);
     const policy = policyFor(challengeId, userId) ?? newPolicy(challengeId, userId);
     const grouped = new Map();
     for (const event of visibleEvents(state().events, challengeId, userId, now()).reverse()) {
@@ -131,8 +149,9 @@ export function createChallengeAlerts({
       const row = grouped.get(key);
       if (row) row.read = row.read && !unread(event, policy);
       else grouped.set(key, {
-        id: event.id, kind: event.kind, createdAt: event.createdAt, read: !unread(event, policy),
-        ...(event.kind === 'reaction' ? {} : { actor: userById(event.actorId)?.name || 'Participante' }),
+        id: event.id, kind: event.kind, read: !unread(event, policy),
+        ...(event.kind === COLLECTIVE_MILESTONE ? {} : { createdAt: event.createdAt }),
+        ...(event.kind === 'reaction' || event.kind === COLLECTIVE_MILESTONE ? {} : { actor: userById(event.actorId)?.name || 'Participante' }),
         ...(event.checkinId ? { checkinId: event.checkinId } : {}),
         text: label(event)
       });
@@ -147,11 +166,11 @@ export function createChallengeAlerts({
     };
   }
 
-  function append(event, store = state()) {
+  function append(event, store = state(), audience) {
     if (store.events.some(row => row.id === event.id)) return store;
-    const recipients = FOLLOWED_EVENTS.has(event.kind)
+    const recipients = audience ?? (FOLLOWED_EVENTS.has(event.kind)
       ? social.audience({ challengeId: event.challengeId, authorId: event.actorId, followingOnly: true })
-      : [event.ownerId];
+      : [event.ownerId]);
     const entry = { ...event, seq: store.seq + 1, recipients: [...new Set(recipients.filter(uid => uid && uid !== event.actorId))] };
     if (!entry.recipients.length) return store;
     const recent = store.events.filter(row => row.createdAt >= now() - RETENTION);
@@ -160,25 +179,55 @@ export function createChallengeAlerts({
     return { ...store, seq: entry.seq, events: [...recent.filter(row => !drop.has(row.id)), entry].slice(-MAX_EVENTS) };
   }
 
+  function reconcileCollectiveMilestones(challengeId) {
+    const current = state();
+    let next = current;
+    const recorded = new Set(current.recordedMilestones);
+    const expiredBefore = now() - RETENTION;
+    for (const { challengeId: id, createdAt, recipients } of social.collectiveMilestones?.(challengeId) ?? []) {
+      if (recorded.has(id)) continue;
+      recorded.add(id);
+      if (createdAt >= expiredBefore) {
+        next = append({ id: eventId(COLLECTIVE_MILESTONE, id), kind: COLLECTIVE_MILESTONE,
+          challengeId: id, createdAt }, next, recipients);
+      }
+    }
+    // The receipt and inbox entry share one commit. The source milestone remains in
+    // the challenge, so a failed commit can retry without reviving an expired notice.
+    if (recorded.size !== (current.recordedMilestones?.length ?? 0)) {
+      commit({ ...next, recordedMilestones: [...recorded] });
+    }
+  }
+
   function record(event) {
     if (!enabled()) return;
     if (event.kind === 'challenge-removed') {
       const current = state();
       const policies = current.policies.filter(row => row.challengeId !== event.challengeId);
       const events = current.events.filter(row => row.challengeId !== event.challengeId);
-      if (events.length !== current.events.length || policies.length !== current.policies.length) commit({ ...current, events, policies });
+      const recordedMilestones = (current.recordedMilestones ?? []).filter(id => id !== event.challengeId);
+      if (events.length !== current.events.length || policies.length !== current.policies.length ||
+        recordedMilestones.length !== (current.recordedMilestones?.length ?? 0)) {
+        commit({ ...current, events, policies, recordedMilestones });
+      }
       return;
     }
     if (event.kind === 'membership-removed') {
       removeUser(event.actorId, event.challengeId);
       return;
     }
-    if (!['checkin-approved', 'reaction', 'comment'].includes(event.kind)) return;
+    if (event.kind === COLLECTIVE_MILESTONE) {
+      reconcileCollectiveMilestones(event.challengeId);
+      return;
+    }
+    const pairEvent = PAIR_EVENTS.has(event.kind);
+    if (!pairEvent && !['checkin-approved', 'reaction', 'comment'].includes(event.kind)) return;
     const current = state();
     const next = append({
       id: eventId(event.challengeId, event.id), kind: event.kind,
       challengeId: event.challengeId, actorId: event.actorId, ownerId: event.ownerId,
-      checkinId: event.checkinId, commentId: event.commentId, createdAt: event.createdAt
+      ...(pairEvent ? { pairId: event.pairId, pairEventId: event.id } : { checkinId: event.checkinId, commentId: event.commentId }),
+      createdAt: event.createdAt
     }, current);
     if (next !== current) commit(next);
   }
@@ -219,6 +268,8 @@ export function createChallengeAlerts({
       const kinds = hasKinds ? canonicalPushKinds(body.pushKinds) : null;
       if ((!hasDelivery && !hasKinds) || Object.keys(body).some(field => !PREFERENCE_FIELDS.has(field)) ||
         (hasDelivery && !DELIVERY.has(body.delivery)) || (hasKinds && !kinds)) throw badRequest();
+      // Pending milestones recorded under the previous preference belong before its new cursor.
+      reconcileCollectiveMilestones(id);
       const policy = policyFor(id, userId) ?? newPolicy(id, userId);
       if (hasDelivery && body.delivery !== 'off' && !browserTarget(userId, readState(userId))) {
         throw new ChallengeError(409, 'challenge-alert-browser', 'Ative as notificações em um navegador, nas configurações do BudBoost.');
@@ -247,6 +298,7 @@ export function createChallengeAlerts({
     }, true),
     'POST /api/challenges/alerts/read': guard('write', ({ id, userId, body, res }) => {
       if (Object.keys(body).length !== 2 || !(body.all === true || isKey(body.alertId))) throw badRequest();
+      reconcileCollectiveMilestones(id);
       const policy = policyFor(id, userId) ?? newPolicy(id, userId);
       const rows = visibleEvents(state().events, id, userId, now());
       let updated;
@@ -282,6 +334,7 @@ export function createChallengeAlerts({
     if (!enabled() || dispatching) return;
     dispatching = true;
     try {
+      reconcileCollectiveMilestones();
       const store = state();
       const at = now();
       const deliveries = [];
@@ -315,8 +368,10 @@ export function createChallengeAlerts({
         const target = browserTarget(userId, profile);
         if (!target) continue;
         const kinds = pushKindsOf(policy);
-        if (!candidates.some(event => eventVisible(event, userId) && kinds.includes(event.kind) &&
-          event.seq > (policy.pushKindSince?.[event.kind] ?? 0))) continue;
+        if (!candidates.some(event => {
+          const kind = pushKind(event);
+          return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) && eventVisible(event, userId);
+        })) continue;
         const ttl = reminderQuietStartsWithin(profile, at, 300, context.timeZone) ?? 300;
         if (ttl < 1) continue;
         latestPush.set(userId, at);

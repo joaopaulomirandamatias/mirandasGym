@@ -381,6 +381,58 @@ describe('desafios em grupo', () => {
     expect(host.querySelector('[name="photo"]')).toBeNull()
   })
 
+  it('celebra a meta coletiva na atividade e volta ao progresso após uma correção', async () => {
+    details = { ...details, challenge: { ...group, collectiveGoalDays: 4 }, collectiveProgress: { completedDays: 4, reached: true } }
+    await render('/desafios?id=' + group.id)
+    const card = () => host.querySelector('.challenge-collective-goal')
+    expect(card().textContent).toContain('Meta coletiva alcançada')
+    expect(card().querySelector('progress').value).toBe(4)
+    expect(card().querySelector('img')).toBeNull()
+
+    details = { ...details, collectiveProgress: { completedDays: 3, reached: false } }
+    await click('Atualizar')
+    expect(card().textContent).toContain('Meta coletiva em andamento')
+    expect(card().querySelector('progress').value).toBe(3)
+  })
+
+  it('atualiza o progresso antes de abrir a atividade pelo aviso de meta coletiva', async () => {
+    details = { ...details, activityAlerts: true, challenge: { ...group, collectiveGoalDays: 4 },
+      collectiveProgress: { completedDays: 3, reached: false } }
+    const request = mocks.api.getMockImplementation()
+    mocks.api.mockImplementation((url, opts) => url === '/api/challenges/alerts?id=' + group.id + '&offset=0'
+      ? Promise.resolve({ delivery: 'off', items: [{ id: 'milestone', kind: 'collective-milestone', text: 'O grupo atingiu a meta.', read: true }], achievements: [] })
+      : request(url, opts))
+    await render('/desafios?id=' + group.id + '&aba=avisos')
+    details = { ...details, collectiveProgress: { completedDays: 4, reached: true } }
+    await click('O grupo atingiu a meta.')
+    expect(host.querySelector('.challenge-collective-goal h2').textContent).toBe('Meta coletiva alcançada')
+    expect(mocks.api.mock.calls.filter(([url]) => url === detailPath)).toHaveLength(2)
+  })
+
+  it('abre a atividade ao seguir um link de dupla em uma API anterior', async () => {
+    await render('/desafios?id=' + group.id + '&aba=dupla')
+    expect(button('Atividade').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Dupla')).toBeUndefined()
+    expect(mocks.api.mock.calls.some(([url]) => url === '/api/challenges/pair?id=' + group.id)).toBe(false)
+  })
+
+  it('abre a aba de dupla por um aviso autorizado', async () => {
+    details = { ...details, activityAlerts: true, pairsEnabled: true }
+    const request = mocks.api.getMockImplementation()
+    mocks.api.mockImplementation((url, opts) => {
+      if (url === '/api/challenges/alerts?id=' + group.id + '&offset=0') {
+        return Promise.resolve({ delivery: 'off', items: [{ id: 'pair-invite', kind: 'pair-invite', text: 'Convite de dupla recebido.', read: true }], achievements: [] })
+      }
+      if (url === '/api/challenges/pair?id=' + group.id) return Promise.resolve({ pair: null, available: [], weekStart: '2026-11-30' })
+      return request(url, opts)
+    })
+    await render('/desafios?id=' + group.id + '&aba=avisos')
+    await click('Convite de dupla recebido.')
+    expect(button('Dupla').getAttribute('aria-pressed')).toBe('true')
+    expect(mocks.api).toHaveBeenCalledWith('/api/challenges/pair?id=' + group.id, { cache: 'no-store' })
+    expect(sent('/api/challenges/alerts/read')).toEqual([{ id: group.id, alertId: 'pair-invite' }])
+  })
+
   it('carrega uma foto sob demanda e revoga sua URL após a moderação', async () => {
     const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:privada')
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})

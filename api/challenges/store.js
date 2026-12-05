@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../durable.js';
 import { ChallengeError, LIMITS } from './limits.js';
+import { validPairData, withoutMemberPairs } from './pair-routes.js';
 import { validSocialData, withoutMemberSocial } from './social.js';
 
 const MIB = 1024 * 1024;
@@ -19,6 +20,16 @@ function validTeams(group) {
   if (ids.size !== teams.length) return false;
   const validAssignment = item => item && (item.teamId === undefined || ids.has(item.teamId));
   return members.every(validAssignment) && checkins.every(validAssignment);
+}
+
+function validCollectiveMilestone(group) {
+  const milestone = group.collectiveMilestone;
+  if (milestone == null) return true;
+  const { createdAt, recipients } = milestone;
+  if (!Number.isSafeInteger(createdAt) || createdAt < 0 || !Array.isArray(recipients)) return false;
+  const members = new Set(group.members.map(member => member?.userId));
+  return recipients.length <= members.size && new Set(recipients).size === recipients.length &&
+    recipients.every(id => typeof id === 'string' && members.has(id));
 }
 
 export function createChallengeStore(dataDir) {
@@ -51,7 +62,8 @@ export function createChallengeStore(dataDir) {
     }
     if (state?.version !== 1 || !Array.isArray(state.groups) || state.groups.some(group =>
       !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
-      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) || !validTeams(group) || !validSocialData(group))) {
+      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) ||
+      !validTeams(group) || !validSocialData(group) || !validPairData(group) || !validCollectiveMilestone(group))) {
       throw unavailable();
     }
     // A crash after moving an upload into place but before committing its reference leaves an
@@ -128,7 +140,7 @@ export function createChallengeStore(dataDir) {
 
 export function withoutMember(group, userId) {
   return {
-    ...withoutMemberSocial(group, userId),
+    ...withoutMemberPairs(withoutMemberSocial(group, userId), userId),
     members: group.members.filter(member => member.userId !== userId),
   };
 }

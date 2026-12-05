@@ -11,6 +11,7 @@ const item = 'approved-checkin';
 const testDay = '2026-12-05';
 const members = new Set(['ana', 'bia', 'caio']);
 const allPushKinds = ['checkin-approved', 'achievement', 'reaction', 'comment'];
+const milestoneKind = 'collective-milestone';
 const at = hhmm => Date.parse(`${testDay}T${hhmm}:00Z`);
 
 async function fixture(t, { groups = [group] } = {}) {
@@ -19,6 +20,8 @@ async function fixture(t, { groups = [group] } = {}) {
   const following = new Set(['bia:ana']);
   const withdrawn = new Set();
   const earned = new Map([['ana', ['days7']]]);
+  const milestones = new Map();
+  const belowGoal = new Set();
   const profile = new Map();
   const preferred = new Map([['bia', 'browser-bia'], ['ana', 'browser-ana']]);
   const sends = [];
@@ -27,6 +30,13 @@ async function fixture(t, { groups = [group] } = {}) {
   let enabled = true;
   let failPush = false;
   const acl = {
+    collectiveMilestones(challengeId) {
+      return [...milestones.values()].filter(item => !challengeId || item.challengeId === challengeId);
+    },
+    canSeeCollectiveMilestone({ challengeId, viewerId }) {
+      return groups.includes(challengeId) && users.has(viewerId) && !belowGoal.has(challengeId) &&
+        milestones.get(challengeId)?.recipients.includes(viewerId);
+    },
     context({ challengeId, viewerId }) {
       return groups.includes(challengeId) && users.has(viewerId)
         ? { id: challengeId, title: 'Grupo QA', timeZone: 'UTC', achievements: earned.get(viewerId) ?? [] } : null;
@@ -86,8 +96,11 @@ async function fixture(t, { groups = [group] } = {}) {
     return { status: res.status, data: await res.json() };
   }
   return {
-    acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned,
-    advance(hhmm) { now = at(hhmm); },
+    acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned, belowGoal,
+    advance(hhmm, day = testDay) { now = Date.parse(`${day}T${hhmm}:00Z`); },
+    reach(challengeId = group, recipients = [...members]) {
+      milestones.set(challengeId, { challengeId, createdAt: now, recipients });
+    },
     toggle(mode) { enabled = mode; },
     failPush() { failPush = true; },
     tick: () => app.tick(),
@@ -118,6 +131,117 @@ test('inbox checks membership and authorization when reading and when opening an
   f.withdrawn.add(item);
   assert.equal((await f.call()).data.items.length, 0);
   assert.equal((await f.call('/read', { body: { alertId: response.data.items[0].id } })).status, 404);
+});
+
+test('collective milestones disclose only a notice and retain its read state through reversals', async t => {
+  const f = await fixture(t);
+  f.following.clear();
+  f.record('unverified-milestone', { kind: milestoneKind });
+  assert.deepEqual((await f.call()).data.items, []);
+  f.reach(group, ['ana', 'bia']);
+  f.record('crossing', { kind: milestoneKind });
+  f.record('retried-crossing', { kind: milestoneKind });
+  assert.equal((await f.call('', { uid: 'visitor' })).status, 404);
+  assert.deepEqual((await f.call('', { uid: 'caio' })).data.items, []);
+  assert.equal((await f.call('/share', { body: { achievement: milestoneKind } })).status, 400);
+  const box = (await f.call()).data;
+  assert.equal(box.items.length, 1);
+  assert.equal(box.unreadCount, 1);
+  const { id } = box.items[0];
+  assert.deepEqual(box.items[0], { id, kind: milestoneKind, read: false, text: 'O grupo atingiu a meta coletiva de dias de treino.' });
+  const mark = () => f.call('/read', { body: { alertId: id } });
+  assert.equal((await mark()).status, 200);
+  f.belowGoal.add(group);
+  assert.deepEqual((await f.call()).data.items, []);
+  assert.equal((await mark()).status, 404);
+  f.restart();
+  f.belowGoal.delete(group);
+  f.record('new-crossing-after-reversal', { kind: milestoneKind });
+  assert.deepEqual((await f.call()).data.items, [{ ...box.items[0], read: true }]);
+  f.record('bia-left', { kind: 'membership-removed', actorId: 'bia' });
+  assert.deepEqual((await f.call()).data.items, []);
+  assert.equal((await f.call('', { uid: 'ana' })).data.unreadCount, 1);
+});
+
+test('collective push uses the achievement choice for immediate and daily alerts, and validates the current score', async t => {
+  const f = await fixture(t);
+  const patch = (uid, body) => f.call('/preference', { uid, method: 'PATCH', body });
+  assert.equal((await patch('bia', { delivery: 'immediate', pushKinds: ['achievement'] })).status, 200);
+  assert.equal((await patch('ana', { delivery: 'daily', pushKinds: ['achievement'] })).status, 200);
+  f.reach();
+  f.record('crossing', { kind: milestoneKind });
+  f.belowGoal.add(group);
+  await f.tick();
+  assert.deepEqual(f.sends, []);
+  f.belowGoal.delete(group);
+  await f.tick();
+  assert.deepEqual(f.sends.map(({ uid }) => uid), ['bia']);
+  assert.deepEqual(f.sends[0].payload, { title: 'BudBoost', body: 'Você tem novidade em um desafio.',
+    tag: `budboost-challenge-${group}`, challengeId: group });
+  f.advance('18:30');
+  await f.tick();
+  assert.deepEqual(f.sends.map(({ uid }) => uid), ['bia', 'ana']);
+  assert.equal(f.sends[1].payload.body, 'Seu resumo dos desafios está na caixa de avisos.');
+  f.restart();
+  f.advance('21:00');
+  f.record('retry', { kind: milestoneKind });
+  await f.tick();
+  assert.equal(f.sends.length, 2);
+});
+
+test('collective milestones recovered while achievement push is muted do not push on reactivation', async t => {
+  const f = await fixture(t);
+  const patch = body => f.call('/preference', { method: 'PATCH', body });
+  await patch({ delivery: 'immediate', pushKinds: [] });
+  f.reach();
+  // Leave the marker in the challenge until the preference changes, as if the
+  // callback had been interrupted. Before opting back in it must be reconciled.
+  const enabled = await patch({ pushKinds: ['achievement'] });
+  assert.equal(enabled.data.items[0].kind, milestoneKind);
+  await f.tick();
+  assert.deepEqual(f.sends, []);
+  assert.equal((await f.call()).data.unreadCount, 1);
+});
+
+test('collective delivery recovers failed journaling and keeps its receipt through event retention', async t => {
+  const f = await fixture(t);
+  const alertsFile = path.join(f.dataDir, 'challenges/activity-alerts.json');
+  const temporaryFile = alertsFile + '.tmp';
+  fs.mkdirSync(temporaryFile, { recursive: true });
+  f.reach();
+  assert.throws(() => f.record('crossing', { kind: milestoneKind }), { code: 'EISDIR' });
+  assert.equal(fs.existsSync(alertsFile), false);
+  fs.rmdirSync(temporaryFile);
+  f.restart();
+  // Mark all immediately after restart, even if no GET has opened the inbox yet.
+  assert.equal((await f.call('/read', { body: { all: true } })).status, 200);
+  assert.equal((await f.call()).data.items[0].read, true);
+  const load = () => JSON.parse(fs.readFileSync(alertsFile, 'utf8'));
+  assert.deepEqual(load().recordedMilestones, [group]);
+  for (let i = 0; i < 150; i++) f.record(`later-checkin-${i}`);
+  assert.equal(load().events.some(event => event.kind === milestoneKind), false);
+  const covered = load().seq;
+  f.restart();
+  f.record('replayed-milestone', { kind: milestoneKind });
+  assert.equal((await f.call()).data.items.some(event => event.kind === milestoneKind), false);
+  assert.equal(load().seq, covered);
+  assert.deepEqual(load().recordedMilestones, [group]);
+});
+
+test('missing or expired collective audiences are recorded without retrospective notices', async t => {
+  const second = 'another-milestone-group';
+  const f = await fixture(t, { groups: [group, second] });
+  f.reach(group, []);
+  f.record('empty', { kind: milestoneKind });
+  f.reach(second);
+  f.advance('16:00', '2027-01-05');
+  f.restart();
+  assert.deepEqual((await f.call('', { params: { id: second } })).data.items, []);
+  const load = () => JSON.parse(fs.readFileSync(path.join(f.dataDir, 'challenges/activity-alerts.json'), 'utf8'));
+  assert.deepEqual(load().recordedMilestones, [group, second]);
+  assert.deepEqual(load().events, []);
+  f.record('group-removed', { kind: 'challenge-removed' });
+  assert.deepEqual(load().recordedMilestones, [second]);
 });
 
 test('reactions group for the owner, and removed comments and reactions stop appearing', async t => {

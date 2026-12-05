@@ -1,0 +1,68 @@
+.challenge-pair {
+  overflow-wrap: anywhere;
+}
+
+.challenge-pair-form {
+  display: grid;
+  gap: 10px;
+  max-inline-size: 27rem;
+}
+
+.challenge-pair-form .intg-field {
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.challenge-pair-form .field {
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.challenge-pair-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.challenge-pair-actions .btn {
+  max-inline-size: 100%;
+  min-block-size: 44px;
+  white-space: normal;
+  text-align: start;
+}
+
+.challenge-pair-actions .btn > span {
+  min-inline-size: 0;
+}
+
+.challenge-pair-block {
+  border-block-start: 1px solid var(--sep);
+  margin-block-start: 16px;
+  padding-block-start: 14px;
+}
+
+.challenge-pair-block h3 {
+  margin-block: 0 8px;
+}
+
+.challenge-pair-progress {
+  display: block;
+  inline-size: 100%;
+  accent-color: var(--acc);
+}
+
+.challenge-pair-cheers {
+  display: grid;
+  gap: 7px;
+  padding: 0;
+  margin-block: 10px 0;
+  list-style: none;
+}
+
+.challenge-pair-cheers li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding-block: 6px;
+}

@@ -6,7 +6,11 @@ import './challenge-alerts.css'
 
 const base = '/api/challenges/alerts'
 const stamp = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
-const iconFor = { 'checkin-approved': 'camera', achievement: 'medal', reaction: 'heart', comment: 'chat' }
+const iconFor = {
+  'checkin-approved': 'camera', achievement: 'medal', 'collective-milestone': 'trophy',
+  reaction: 'heart', comment: 'chat', 'pair-invite': 'personCircle', 'pair-cheer': 'heart'
+}
+const sectionFor = { 'collective-milestone': 'feed', 'pair-invite': 'pair', 'pair-cheer': 'pair' }
 const pushOptions = [
   ['checkin-approved', 'Check-ins'],
   ['achievement', 'Conquistas'],
@@ -71,13 +75,18 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
     await post('/read', { id: challengeId, all: true })
     return refresh()
   }, value => { setEntry(value); setNotice('Avisos marcados como lidos.') })
-  const followItem = item => run(async () => {
-    await post('/read', { id: challengeId, alertId: item.id })
-    return item.checkinId ? null : refresh()
-  }, value => {
-    if (item.checkinId) openActivity({ checkinId: item.checkinId })
-    else setEntry(value)
-  })
+  const followItem = item => {
+    const section = sectionFor[item.kind]
+    const target = item.checkinId ? { checkinId: item.checkinId }
+      : section ? { section } : null
+    return run(async () => {
+      await post('/read', { id: challengeId, alertId: item.id })
+      return target ? null : refresh()
+    }, value => {
+      if (target) openActivity(target)
+      else setEntry(value)
+    })
+  }
   const loadMore = () => run(() => api(route(challengeId, entry.nextOffset)), value => {
     const combined = new Map(entry.items.map(item => [item.id, item]))
     for (const item of value.items) combined.set(item.id, item)
@@ -120,7 +129,7 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
                 {!item.read && <span className="challenge-alert-new">Novo</span>}
                 {item.actor && <strong>{item.actor}</strong>}
                 <span>{item.text}</span>
-                <time dateTime={new Date(item.createdAt).toISOString()}>{stamp.format(item.createdAt)}</time>
+                {Number.isFinite(item.createdAt) && <time dateTime={new Date(item.createdAt).toISOString()}>{stamp.format(item.createdAt)}</time>}
               </span>
               <Icon name="chevronRight" />
             </button>

@@ -1,4 +1,5 @@
 import { ChallengeError, LIMITS } from './limits.js';
+import { withoutPairsBetween } from './pair-routes.js';
 import {
   changeRelationship, commentKey, deleteComment, dropInteractions, published, reactions, relationshipOperations, reportReasons,
   reserveEntry, socialView, trimDismissedReports, visibleComments, visibleThread,
@@ -80,7 +81,8 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       }
       const viewer = viewerOf(group, user.id);
       if (!group.members.some(member => member.userId === userId) || (operation === 'follow' && !viewer.canSeeMember(userId))) throw notFound();
-      const next = changeRelationship(group, user.id, userId, operation);
+      const changed = changeRelationship(group, user.id, userId, operation);
+      const next = operation === 'block' ? withoutPairsBetween(changed, user.id, userId) : changed;
       if (next !== group) store.save(next);
       return json(res, 200, { relationships: relationshipsFor(viewerOf(next, user.id)) });
     }, jsonBody),

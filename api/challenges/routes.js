@@ -5,6 +5,7 @@ import { cleanPhoto } from './photo.js';
 import { createChallengeStore, withoutMember } from './store.js';
 import { dropInteractions, memberView, published, socialView, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
+import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -273,6 +274,25 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     }
     return { approvedCheckins, activeDays: activeDays.size, activeMembers };
   }
+  function collectiveReached(group, { days, removing } = {}) {
+    if (group.collectiveGoalDays === undefined) return false;
+    const members = group.members.filter(member => member.userId === removing || alive(member.userId));
+    return groupStatsFor(members, days ?? approvedDays(group)).approvedCheckins >= group.collectiveGoalDays;
+  }
+  function trackCollectiveMilestone(previous, next, removing) {
+    const milestone = previous.collectiveMilestone;
+    if (milestone !== undefined) {
+      if (!milestone?.recipients.includes(removing)) return next;
+      return { ...next, collectiveMilestone: { ...milestone, recipients: milestone.recipients.filter(id => id !== removing) } };
+    }
+    // An untracked group already at its goal predates tracking. Remember that even if
+    // today's mutation lowers its score, so a later approval cannot announce it again.
+    if (collectiveReached(previous, { removing })) return { ...next, collectiveMilestone: null };
+    if (!collectiveReached(next)) return next;
+    return { ...next, collectiveMilestone: {
+      createdAt: now(), recipients: next.members.map(member => member.userId).filter(eligible)
+    } };
+  }
   function ranking(members, days) {
     const board = members
       .map(({ userId, joinedAt }) => ({ user: person(userId), joinedAt, points: days.get(userId)?.size || 0 }))
@@ -364,6 +384,21 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return group && alive(group.organizerId) && joined(group, viewerId) ? group : null;
   }
   const social = {
+    canSeePairNotice({ viewerId, event }) {
+      if (event.ownerId !== viewerId) return false;
+      const group = currentSocialGroup(event.challengeId, viewerId);
+      return canSeePairEvent(group, { ...event, id: event.pairEventId }, { now: now(), viewerOf, dayAt, phase });
+    },
+    collectiveMilestones(challengeId) {
+      if (!on()) return [];
+      return store.read().flatMap(group => group.collectiveMilestone && alive(group.organizerId) &&
+        (!challengeId || group.id === challengeId)
+        ? [{ challengeId: group.id, ...group.collectiveMilestone }] : []);
+    },
+    canSeeCollectiveMilestone({ challengeId, viewerId }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      return !!group?.collectiveMilestone?.recipients.includes(viewerId) && collectiveReached(group);
+    },
     canSee({ challengeId, viewerId, authorId, checkinId, commentId, reactionUserId, followingOnly }) {
       const group = currentSocialGroup(challengeId, viewerId);
       if (!group) return false;
@@ -395,14 +430,14 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
         const duration = ownActivityFor(own, viewerId, group.timeZone).reduce((ms, row) => ms + Math.round((row.durationSeconds ?? 0) * 1000), 0);
         if (duration >= 36_000_000) achievements.push('hours10');
         if (group.individualGoalDays !== undefined && ownCount >= group.individualGoalDays) achievements.push('individual-goal');
-        if (group.collectiveGoalDays !== undefined && group.members.filter(member => alive(member.userId))
-          .reduce((count, { userId }) => count + (days.get(userId)?.size ?? 0), 0) >= group.collectiveGoalDays) achievements.push('collective-goal');
+        if (collectiveReached(group, { days })) achievements.push('collective-goal');
       }
       return { id: group.id, title: group.title, timeZone: group.timeZone, achievements };
     },
   };
 
   const routes = {
+    ...createPairRoutes({ guard, json, store, groupOf, viewerOf, person, now, token, dayAt, phase, socialEvent }),
     ...createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
       notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction }),
     'GET /api/challenges': guard('read', ({ user, res }) => json(res, 200, {
@@ -427,7 +462,8 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const board = ranking(members, days);
       return json(res, 200, { challenge, ranking: board.filter(row => viewer.canSeeMember(row.user.id)),
         checkins, ownTodayStatus, ownApprovedDays, ownApprovedActivity, groupStats,
-        relationships: relationshipsFor(viewer), ...(typeof onSocialEvent === 'function' ? { activityAlerts: true } : {}),
+        relationships: relationshipsFor(viewer), pairsEnabled: true,
+        ...(typeof onSocialEvent === 'function' ? { activityAlerts: true } : {}),
         nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null,
         ...goalProgressFor(challenge, groupStats.approvedCheckins, ownApprovedDays.length),
         ...teamBoards(group.teams, members, days) });
@@ -543,22 +579,25 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       }
       let next = { ...checkin, status: body.status, reason };
       if (!published(next)) next = dropInteractions(next);
-      const updated = withCheckin(group, next);
+      const updated = trackCollectiveMilestone(group, withCheckin(group, next));
       store.save(updated);
       publishIfChanged(updated, checkin, next);
+      if (group.collectiveMilestone === undefined && updated.collectiveMilestone) {
+        socialEvent({ id: `collective-milestone:${group.id}`, kind: 'collective-milestone', challengeId: group.id });
+      }
       return json(res, 200, { checkin: viewCheckin(updated, next, viewer) });
     }, { body: true }),
     'POST /api/challenges/withdraw': guard('write', ({ user, res, body }) => {
       const group = groupOf(body.id, user.id);
       const checkin = openCheckin(group, body.checkinId);
       if (checkin.userId !== user.id) throw notFound();
-      store.save({ ...group, checkins: group.checkins.filter(pic => pic.id !== checkin.id) });
+      store.save(trackCollectiveMilestone(group, { ...group, checkins: group.checkins.filter(pic => pic.id !== checkin.id) }));
       return json(res, 200, { ok: true });
     }, { body: true }),
     'POST /api/challenges/leave': guard('write', ({ user, res, body }) => {
       const group = groupOf(body.id, user.id);
       if (group.organizerId === user.id) throw new ChallengeError(409, 'organizer-cannot-leave', 'Para sair, exclui o desafio que organizas.');
-      store.save(withoutMember(group, user.id));
+      store.save(trackCollectiveMilestone(group, withoutMember(group, user.id), user.id));
       membershipRemoved(group.id, user.id);
       return json(res, 200, { ok: true });
     }, { body: true }),
@@ -572,6 +611,13 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   };
 
   function removeUser(userId) {
+    // Account removal clears the user table before this is called. Include their old
+    // score when recognizing a legacy milestone, then revoke the notice snapshot.
+    for (const group of store.read()) {
+      if (group.organizerId === userId || !joined(group, userId)) continue;
+      const tracked = trackCollectiveMilestone(group, group, userId);
+      if (tracked !== group) store.save(tracked);
+    }
     for (const { id, challengeRemoved: removed } of store.removeUser(userId)) {
       if (removed) challengeRemoved(id, userId);
       else membershipRemoved(id, userId);

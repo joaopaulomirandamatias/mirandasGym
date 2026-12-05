@@ -11,6 +11,7 @@ import { useStore } from '../store/useStore.js'
 import { ChallengeCalendar, ChallengeGroupStats, ChallengeHero, ChallengeRanking } from './ChallengeOverview.jsx'
 import { ChallengePeople, ChallengeReports, CheckinSocial } from './ChallengeSocial.jsx'
 import ChallengeAlerts from './ChallengeAlerts.jsx'
+import ChallengePair from './ChallengePair.jsx'
 
 const BASE = '/api/challenges'
 const PAGE = '/desafios'
@@ -22,11 +23,14 @@ const goalNumber = new Intl.NumberFormat('pt-BR')
 const feedDate = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
 const challengeSections = [
   { id: 'feed', label: 'Atividade', icon: 'chartLine' },
+  { id: 'alerts', label: 'Avisos', icon: 'bell', feature: 'activityAlerts' },
   { id: 'ranking', label: 'Ranking', icon: 'trophy' },
   { id: 'progress', label: 'Meu progresso', icon: 'calendar' },
+  { id: 'pair', label: 'Dupla', icon: 'personCircle', feature: 'pairsEnabled' },
   { id: 'rules', label: 'Detalhes', icon: 'flag' },
 ]
-const sectionParam = { feed: 'atividade', ranking: 'ranking', progress: 'progresso', rules: 'detalhes', alerts: 'avisos' }
+const sectionParam = { feed: 'atividade', ranking: 'ranking', progress: 'progresso', rules: 'detalhes', alerts: 'avisos', pair: 'dupla' }
+const sectionAvailable = (item, current) => !item.feature || current?.[item.feature] === true
 const dateLabel = date => date.split('-').reverse().join('/')
 const daysInPeriod = ({ startDate, endDate }) => (Date.parse(endDate) - Date.parse(startDate)) / DAY_MS + 1
 const validDaysLabel = days => days === 1 ? '1 dia válido' : `${goalNumber.format(days)} dias válidos`
@@ -390,9 +394,9 @@ function MoreCheckins({ id, offset, append, filter }) {
   </>
 }
 
-function GoalProgressCard({ title, goal, progress, hint, achieved, children }) {
+function GoalProgressCard({ title, goal, progress, hint, achieved, className = 'card', children }) {
   const titleId = useId()
-  return <section className="card" aria-labelledby={titleId}>
+  return <section className={className} aria-labelledby={titleId}>
     <h2 id={titleId}>{title}</h2>
     {progress && <>
       <p>{goalNumber.format(progress.completedDays)} de {validDaysLabel(goal)}</p>
@@ -401,6 +405,13 @@ function GoalProgressCard({ title, goal, progress, hint, achieved, children }) {
     </>}
     {children}
   </section>
+}
+
+function CollectiveGoal({ goal, progress }) {
+  return <GoalProgressCard title={progress.reached ? 'Meta coletiva alcançada' : 'Meta coletiva em andamento'}
+    className={`card challenge-card challenge-collective-goal${progress.reached ? ' is-reached' : ''}`} goal={goal} progress={progress}
+    hint="Cada participante pode somar um dia aprovado por dia do desafio."
+    achieved="A turma completou a meta de dias aprovados." />
 }
 
 function IndividualGoal({ challenge, progress, done }) {
@@ -626,8 +637,7 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
     current.checkins.find(entry => entry.user.id === userId && entry.day === challenge.today)?.status
   const canCheckin = challenge.phase === 'open' && (!ownTodayStatus || ownTodayStatus === 'rejected')
   const showForm = canCheckin && formOpen && section === 'feed'
-  const alertsEnabled = current.activityAlerts === true
-  const sections = alertsEnabled ? [challengeSections[0], { id: 'alerts', label: 'Avisos', icon: 'bell' }, ...challengeSections.slice(1)] : challengeSections
+  const sections = challengeSections.filter(item => sectionAvailable(item, current))
   useEffect(() => { if (showForm) form.current?.focus() }, [showForm, limits])
   const openCheckin = () => {
     setSection('feed')
@@ -644,7 +654,7 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
     <ChallengeHero challenge={challenge} personal={ranking.find(entry => entry.user.id === userId)}
       canCheckin={canCheckin && !!limits} status={ownTodayStatus} formOpen={showForm}
       openCheckin={openCheckin} refresh={refresh} />
-    <nav className="challenge-navigation" data-alerts={alertsEnabled || undefined} aria-label="Seções do desafio">
+    <nav className="challenge-navigation" data-sections={sections.length} aria-label="Seções do desafio">
       {sections.map(item => <button type="button" key={item.id} aria-pressed={section === item.id}
         onClick={() => setSection(item.id)}>
         <Icon name={item.icon} /><span>{item.label}</span>
@@ -654,13 +664,19 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       <div id="challenge-checkin-form" ref={form} tabIndex={-1} className="challenge-checkin-form" hidden={!showForm || !limits}>
         {showForm && limits && <CheckinForm challenge={challenge} userId={userId} initialWorkout={workout} limits={limits} done={done} />}
       </div>
+      {challenge.collectiveGoalDays !== undefined && collectiveProgress &&
+        <CollectiveGoal goal={challenge.collectiveGoalDays} progress={collectiveProgress} />}
       <ChallengeFeed current={current} userId={userId} limits={limits} done={done} checkinId={checkinId}
         {...feedControls} setFilter={value => { feedControls.setFilter(value); if (checkinId) setSection('feed') }} />
     </>}
-    {section === 'alerts' && alertsEnabled && <ChallengeAlerts challengeId={challenge.id} openActivity={({ checkinId }) => {
-      feedControls.setFilter('all')
-      setSection('feed', checkinId)
+    {section === 'alerts' && <ChallengeAlerts challengeId={challenge.id} openActivity={({ section: target = 'feed', checkinId }) => {
+      if (target === 'feed') {
+        feedControls.setFilter('all')
+        if (!checkinId) refresh()
+      }
+      setSection(target, checkinId)
     }} />}
+    {section === 'pair' && <ChallengePair challengeId={challenge.id} />}
     {section === 'ranking' && <>
       <ChallengeRanking ranking={ranking} userId={userId} withTeams={!!current.teamRanking} />
       {current.teamRanking && <ChallengeTeams challenge={challenge} ranking={current.teamRanking} unassigned={current.unassignedMembers}
@@ -694,7 +710,8 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
     notify(text)
     refresh()
   }
-  const section = requestedSection === 'alerts' && detail.data?.activityAlerts !== true ? 'feed' : requestedSection
+  const requested = challengeSections.find(item => item.id === requestedSection)
+  const section = requested && sectionAvailable(requested, detail.data) ? requested.id : 'feed'
   const feedControls = { filter, setFilter, peopleOpen, reportsOpen, togglePeople: () => setPeopleOpen(open => !open),
     toggleReports: () => setReportsOpen(open => !open) }
   return <>
