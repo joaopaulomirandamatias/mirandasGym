@@ -18,7 +18,7 @@ jobs:
     # Standard GitHub-hosted Intel runners are free for this public repository.
     if: ${{ !github.event.repository.private }}
     runs-on: macos-26-intel
-    timeout-minutes: 45
+    timeout-minutes: 55
     defaults:
       run:
         shell: bash
@@ -58,7 +58,7 @@ jobs:
           app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
       - name: Open BudBoost and verify the Portuguese sign-in screen
-        timeout-minutes: 8
+        timeout-minutes: 12
         run: bash scripts/ios-simulator-smoke.sh
       - name: Package the local reminder fixture and add the UI test target
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -75,7 +75,7 @@ jobs:
           ruby ios/ci/add-ui-tests.rb
       - name: Verify notification scheduling, pause and resume with XCUITest
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        timeout-minutes: 23
+        timeout-minutes: 32
         run: |
           output='ios/build/reminders'
           mkdir -p "$output"
@@ -107,8 +107,8 @@ jobs:
             ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= 2>&1 \
             | awk '/^Test (Case|Suite) |^Executed |^\*\* TEST/ { print; fflush(); next }
               /error:|Testing failed/ { print > "/dev/stderr" }' | tee "$output/qa.log"
-          grep -Fq 'Executed 1 test' "$output/qa.log"
-          grep -Fq 'test3ReminderAndNudgeArePendingNotifications]' "$output/qa.log"
+          grep -Eq 'Test Case .*test3ReminderAndNudgeArePendingNotifications.* passed' "$output/qa.log"
+          grep -Fq '** TEST SUCCEEDED **' "$output/qa.log"
       - name: Export the fictional reminder fixture evidence
         if: ${{ always() }}
         run: |

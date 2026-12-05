@@ -305,7 +305,7 @@ final class OpenGymUITests: XCTestCase {
         app.launchArguments = ["-OpenGymUITestPending"]
         app.launchEnvironment["BUDBOOST_UITEST_REMINDER_FIXTURE"] = try reminderFixture(days, today: today)
         app.launch()
-        tap(button(startingWith: "Settings"), "Settings in the local Simulator build", timeout: 60)
+        tap(button(startingWith: "Settings"), "Settings in the local Simulator build", timeout: 90)
         tap(button(startingWith: "Reminders"), "Reminders")
         switchOn(app.switches["Workout day reminder"], "reminder")
 

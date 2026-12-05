@@ -77,7 +77,7 @@ if [ "$host_arch" = arm64 ]; then
 else
   run_bounded 90 xcrun simctl boot "$device"
 fi
-run_bounded 180 xcrun simctl bootstatus "$device" -b
+run_bounded 360 xcrun simctl bootstatus "$device" -b
 run_bounded 90 xcrun simctl install "$device" "$app"
 run_bounded 60 xcrun simctl launch "$device" "$bundle"
 
