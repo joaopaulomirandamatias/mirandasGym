@@ -71,9 +71,9 @@
 <!-- use-credentials: browsers fetch the manifest without cookies, even same-origin; behind an auth
      proxy (Authelia, Cloudflare Access, Teleport…) that fetch is a login redirect and the Home Screen
      icon comes out generic. iOS 26 reads the icon from the manifest, so this is where it shows. -->
-<link rel="manifest" href="manifest.json" crossorigin="use-credentials">
-<link rel="apple-touch-icon" href="icon-180.png">
-<link rel="icon" type="image/png" href="icon-180.png">
+<link rel="manifest" href="manifest.json?v=coral" crossorigin="use-credentials">
+<link rel="apple-touch-icon" href="icon-180.png?v=coral">
+<link rel="icon" type="image/png" href="icon-180.png?v=coral">
 </head>
 <body>
 <!-- Shown with the HTML until lib/boot.js hands over to the app. -->
@@ -89,7 +89,7 @@
 </style>
 <div id="boot" aria-hidden="true">
   <svg viewBox="0 0 240 240">
-    <image href="budboost-mark.png" width="240" height="240"/>
+    <image href="budboost-mark.png?v=coral" width="240" height="240"/>
   </svg>
 </div>
 <div id="root"></div>

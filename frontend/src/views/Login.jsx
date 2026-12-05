@@ -2,7 +2,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { webauthnOK, passkeyLogin, passkeyRegister, passkeyError, bio } from '../lib/api.js'
 import { hasData } from '../store/useStore.js'
-import { t } from '../lib/i18n.js'
+import { getLang, t, useLang } from '../lib/i18n.js'
 import { DEMO, REPO } from '../lib/demo.js'
 import { guestAllowed } from '../lib/guest.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
@@ -16,6 +16,50 @@ import { passwordOn, PasswordRegisterForm, openPasswordSignIn } from '../compone
 import { openDeviceLinkRedeem } from '../components/Passkeys.jsx'
 import { openLostAccess } from '../components/LostAccess.jsx'
 import { oidcOn, oidcOnly, oidcLabel, startWebSignIn, oidcArrival, clearOidcArrival, oidcErrorText } from '../lib/oidc.js'
+import './login.css'
+
+const WELCOME_COPY = {
+  'pt-BR': {
+    title: 'Entre no BudBoost',
+    access: 'Acesse seu plano e seus treinos.',
+    story: 'Seu treino, em dia.',
+    details: 'Planeje suas sessões e acompanhe sua evolução em um só lugar.',
+    newAccount: 'Ainda não tem conta?',
+  },
+  pt: {
+    title: 'Entra no BudBoost',
+    access: 'Acede ao teu plano e aos teus treinos.',
+    story: 'Mantém o treino em dia.',
+    details: 'Planeia as tuas sessões e acompanha a tua evolução num só lugar.',
+    newAccount: 'Ainda não tens conta?',
+  },
+}
+
+function LoginLayout({ children }) {
+  const copy = WELCOME_COPY[getLang()]
+  return <div className="login-page">
+    <header className="login-header">
+      <BrandLogo size={26} />
+      <LanguageChip />
+    </header>
+    <div className="login-layout">
+      <section className="login-panel" aria-labelledby="login-title">
+        <div className="login-title">
+          <h1 id="login-title">{copy?.title ?? t('Sign in')}</h1>
+          {copy && <p>{copy.access}</p>}
+        </div>
+        {children}
+      </section>
+      <section className="login-story" aria-label="BudBoost">
+        <div className="login-story-copy">
+          <h2>{copy?.story ?? t('Your workouts. Your weights. Your profile.')}</h2>
+          {copy && <p>{copy.details}</p>}
+        </div>
+        <Buddy />
+      </section>
+    </div>
+  </div>
+}
 
 function RegisterSheet({ close }) {
   const { setUser, pushState, pullState, loadConfig } = useStore()
@@ -72,6 +116,7 @@ function RegisterSheet({ close }) {
 }
 
 export default function Login() {
+  useLang()
   const { setUser, adoptProfile, setGuest } = useStore()
   const config = useStore(s => s.config)
   const canGuest = guestAllowed(config)
@@ -90,13 +135,11 @@ export default function Login() {
   // was left, so the button wakes up again.
   useEffect(() => { const f = () => setLeaving(false); window.addEventListener('pageshow', f); return () => window.removeEventListener('pageshow', f) }, [])
   const ssoGo = () => { setLeaving(true); startWebSignIn() }
-  const ssoButton = sso && <>
+  const ssoButton = sso &&
     <Button variant="primary" icon="shield" onClick={ssoGo} disabled={leaving} aria-busy={leaving || undefined}>
       {leaving ? t('Off to {0}…', label) : t('Sign in with {0}', label)}
     </Button>
-    <div style={{ height: 10 }} />
-  </>
-  const ssoNote = ssoBack && ssoBack !== 'cancelled' && <div className="card small" role="alert" style={{ textAlign: 'start', marginBottom: 14, color: 'var(--red)' }}>{oidcErrorText(ssoBack, label)}</div>
+  const ssoNote = ssoBack && ssoBack !== 'cancelled' && <p className="login-notice login-error" role="alert">{oidcErrorText(ssoBack, label)}</p>
   const signIn = async () => {
     try { const u = await passkeyLogin(); setUser(u, { adopt: true }); await adoptProfile(askAddDeviceData); useUI.getState().toast(t('Welcome back, {0}', u.name)) }
     catch (e) { if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') useUI.getState().toast(passkeyError(e, t('Sign-in failed'))) }
@@ -133,56 +176,50 @@ export default function Login() {
     </div>
   )
 
+  const passkeys = webauthnOK()
+  const canRegister = passkeys || pwOn
+  const guest = canGuest && <Button variant="ghost" onClick={() => setGuest(true)}>{t('Continue without account')}</Button>
+  const newAccount = WELCOME_COPY[getLang()]?.newAccount
+
   if (ssoOnly) return (
-    <div className="narrow" style={wrap}>
-      {head}
-      <div className="muted" style={{ marginBottom: 34 }}>{t('Your workouts. Your weights. Your profile.')}</div>
+    <LoginLayout>
       {ssoNote}
-      {ssoButton}
-      {canGuest && <Button variant="ghost" className="dim" onClick={() => setGuest(true)}>{t('Continue without account')}</Button>}
-      <div className="dim small" style={{ marginTop: 26, lineHeight: 1.5 }}>{t('This server signs everyone in with {0}. New here? Signing in makes your profile.', label)}</div>
-      {/* The break-glass way: an admin's passkey still works when the provider is down. */}
-      {webauthnOK() && (adminWay
-        ? <><div style={{ height: 14 }} /><Button icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button></>
-        : <Button variant="ghost" className="dim" onClick={() => setAdminWay(true)} style={{ marginTop: 10 }}>{t('Admin? Use your passkey')}</Button>)}
-    </div>
+      <div className="login-actions">{ssoButton}</div>
+      <p className="login-hint">{t('This server signs everyone in with {0}. New here? Signing in makes your profile.', label)}</p>
+      <div className="login-help">
+        {guest}
+        {/* An admin's passkey still works if the provider is down. */}
+        {passkeys && (adminWay
+          ? <Button variant="ghost" icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>
+          : <Button variant="ghost" onClick={() => setAdminWay(true)}>{t('Admin? Use your passkey')}</Button>)}
+      </div>
+    </LoginLayout>
   )
 
   return (
-    <div className="narrow" style={wrap}>
-      {head}
-      <Buddy />
+    <LoginLayout>
       {ssoNote}
-      {ssoButton}
-      {webauthnOK() ? <>
-        <Button variant={sso ? undefined : 'primary'} icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>
-        <div style={{ height: 10 }} />
-        {pwOn && <><Button icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in with password')}</Button><div style={{ height: 10 }} /></>}
-        <Button icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
-        {/* Already signed in on another device: a code from there gives this one a passkey of
-            its own (#95), instead of a new, empty profile. */}
-        <div style={{ height: 10 }} />
-        <Button variant="ghost" className="dim" icon="qr" onClick={openDeviceLinkRedeem}>{t('Use a code from your other device')}</Button>
-        {/* No device signs you in any more (#584): what to try, and where a recovery code goes. */}
-        <Button variant="ghost" className="dim" onClick={openLostAccess}>{t('Lost access?')}</Button>
-        {canGuest && <div style={{ height: 4 }} />}
-      </> : pwOn ? <>
-        {sso && <div style={{ height: 4 }} />}
-        {/* Plain http on a LAN address, or a browser without passkey support: the password is
-            the way in, and the only way to create a profile from here. */}
-        <div className="card small muted" style={{ textAlign: 'start', marginBottom: 14 }}>{t("This browser doesn't support passkeys. Sign in with your name and password instead.")}</div>
-        <Button variant="primary" icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in with password')}</Button>
-        <div style={{ height: 10 }} />
-        <Button icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
-        <Button variant="ghost" className="dim" onClick={openLostAccess}>{t('Lost access?')}</Button>
-        {canGuest && <div style={{ height: 10 }} />}
-      </> : sso ? null : <div className="card small muted" style={{ textAlign: 'start' }}>{canGuest
+      {!passkeys && pwOn && <p className="login-notice">{t("This browser doesn't support passkeys. Sign in with your name and password instead.")}</p>}
+      {!canRegister && !sso && <p className="login-notice">{canGuest
         ? t("This browser doesn't do passkeys, but you can still use openGym locally on this device.")
-        // Without passkeys and without the guest entrance there is no way in from this browser,
-        // so say that plainly instead of offering a local profile that cannot be created.
-        : t("This browser doesn't support passkeys, and this instance requires an account. Try a browser or device with passkey support.")}</div>}
-      {canGuest && <Button variant="ghost" className="dim" onClick={() => setGuest(true)}>{t('Continue without account')}</Button>}
-      <div className="dim small" style={{ marginTop: 26, lineHeight: 1.5 }}>{pwOn ? t('Passkeys use {0}. A password works too, where passkeys do not.', bio()) : t('Passkeys use {0}. No passwords to remember.', bio())}<br />{t('Each profile keeps its own plan, workouts & body weight.')}</div>
-    </div>
+        : t("This browser doesn't support passkeys, and this instance requires an account. Try a browser or device with passkey support.")}</p>}
+      {(sso || canRegister) && <div className="login-actions">
+        {ssoButton}
+        {passkeys && <Button variant={sso ? 'plain' : 'primary'} icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>}
+        {pwOn && <Button variant={sso || passkeys ? 'plain' : 'primary'} icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in with password')}</Button>}
+      </div>}
+      {canRegister && <div className="login-create">
+        {newAccount && <span>{newAccount}</span>}
+        <Button variant="ghost" icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
+      </div>}
+      {(canRegister || canGuest) && <div className="login-help">
+        {passkeys && <Button variant="ghost" icon="qr" onClick={openDeviceLinkRedeem}>{t('Use a code from your other device')}</Button>}
+        {canRegister && <Button variant="ghost" onClick={openLostAccess}>{t('Lost access?')}</Button>}
+        {guest}
+      </div>}
+      {passkeys && <p className="login-hint">{pwOn
+        ? t('Passkeys use {0}. A password works too, where passkeys do not.', bio())
+        : t('Passkeys use {0}. No passwords to remember.', bio())}</p>}
+    </LoginLayout>
   )
 }

@@ -40,6 +40,9 @@ const isMediaPath = p => p.includes('/exercise-media/') || p.includes('/img/') |
 // offline after an update had no ingest to run. Unstamped (a dev server, a test) it is empty.
 const LAZY = '__LAZY__'
 const lazyAssets = () => { try { const a = JSON.parse(LAZY); return Array.isArray(a) ? a : [] } catch { return [] } }
+const BRAND_REV = '?v=coral'
+const BRAND_FILES = ['manifest.json', 'budboost-mark.png', 'budboost-wordmark.png', 'icon-180.png', 'icon-512.png']
+const isBrandAsset = path => BRAND_FILES.includes(path.slice(path.lastIndexOf('/') + 1))
 
 // What the shell needs to boot without a network: index.html plus every script/style/icon it
 // references. Read from the served index.html so the list follows the build, not a hand-kept
@@ -73,7 +76,17 @@ async function precache() {
     if (!r.ok || r.redirected) throw new Error('precache: ' + u + ' ' + r.status + (r.redirected ? ' redirected' : ''))
     await c.put(u, r)
   }))
-  await Promise.all(refs.filter(u => !code.includes(u)).map(u => c.add(u).catch(() => {})))
+  const other = refs.filter(u => !code.includes(u) && !isBrandAsset(u.split('?')[0]))
+  await Promise.all(other.map(u => c.add(u).catch(() => {})))
+  // The mark and manifest are in the HTML. The wordmark and larger icon are used after the
+  // shell loads, so cache those too for an installed app's first reopen offline.
+  const brand = [...new Set([...refs.filter(u => isBrandAsset(u.split('?')[0])), ...BRAND_FILES.map(file => file + BRAND_REV)])]
+  await Promise.all(brand.map(async u => {
+    try {
+      const r = await fetch(u, { cache: 'no-cache' })
+      if (realMedia(r)) await c.put(u, r)
+    } catch { /* like other decorative assets, best effort */ }
+  }))
   // Best effort, like the icons: a chunk missing here is fetched when it is needed, as before, and
   // must not keep a working build from installing. Fetched by hand for the same redirect reason.
   await Promise.all(lazyAssets().filter(u => !code.includes(u)).map(async u => {
@@ -213,7 +226,7 @@ self.addEventListener('push', e => {
     try { for (const n of await self.registration.getNotifications({ tag })) n.close() } catch {}
     await self.registration.showNotification(data.title || 'openGym', {
       body: data.body || '',
-      icon: 'icon-512.png',
+      icon: 'icon-512.png' + BRAND_REV,
       // The status bar draws the badge as a mask: the mark in white on clear, not the square icon.
       badge: 'badge-96.png',
       tag,
@@ -290,13 +303,21 @@ self.addEventListener('fetch', e => {
   // abort used, does not exist before iOS 16: the handler threw before it answered at all, the
   // cache fallback with it). A request the cache cannot answer keeps waiting for the network, as
   // it always did; and the network's answer, whenever it comes, still refreshes the cache.
-  const fromCache = () => caches.match(e.request, { ignoreSearch: true }).then(hit =>
+  const brand = isBrandAsset(url.pathname)
+  // A new logo URL must never fall back to an older palette's cached response.
+  const fromCache = () => caches.match(e.request, { ignoreSearch: !brand }).then(hit =>
     hit || (e.request.mode === 'navigate' ? caches.match('index.html') : undefined))
+  const network = brand ? fetch(e.request, { cache: 'no-cache' }) : fetch(e.request)
+  const saved = network.then(res => {
+    if (!(brand ? realMedia(res) : res.ok)) return
+    const copy = res.clone()
+    return caches.open(CACHE).then(c => c.put(e.request, copy))
+  }).catch(() => {})
+  if (brand) e.waitUntil(saved)
   e.respondWith(new Promise(resolve => {
     const slow = setTimeout(() => fromCache().then(hit => { if (hit) resolve(hit) }, () => {}), NET_WAIT_MS)
-    fetch(e.request).then(res => {
+    network.then(res => {
       clearTimeout(slow)
-      if (res.ok) { const copy = res.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)).catch(() => {}) }
       resolve(res)
     }, () => {
       clearTimeout(slow)

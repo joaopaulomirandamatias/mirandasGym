@@ -195,14 +195,14 @@ describe('what nginx forwards to the API', () => {
 // to @root, and @root sent it back to /g+ym/, forever; the assets and images 404'd.
 describe('the file nginx looks for under BASE_PATH', () => {
   const REWRITE = /\brewrite\s+(\S+)\s+(\S+)\s+break\s*;/g
-  // All six rewrites (the app's prefix block, the three cache blocks, and the exercise media's
+  // The seven rewrites (the app's prefix block, four cache blocks, and the exercise media's
   // block and its nested cache block) give the same answer.
   function onDisk(base, uri) {
     const got = [...render(base).matchAll(REWRITE)].map(([, pattern, to]) => {
       const m = new RegExp(quoted(pattern)).exec(uri)
       return m ? to.replace(/\$(\d)/g, (_, i) => m[i]) : uri
     })
-    expect(got.length).toBe(6)
+    expect(got.length).toBe(7)
     expect(new Set(got).size).toBe(1)
     return got[0]
   }
@@ -212,6 +212,7 @@ describe('the file nginx looks for under BASE_PATH', () => {
     expect(onDisk('/g+ym', '/g+ym/assets/index.js')).toBe('/assets/index.js')
     expect(onDisk('/g+ym', '/g+ym/icon-180.png')).toBe('/icon-180.png')
     expect(onDisk('/gym', '/gym/icon-180.png')).toBe('/icon-180.png')
+    expect(onDisk('/g+ym', '/g+ym/budboost-mark.png')).toBe('/budboost-mark.png')
     expect(onDisk('/a/b', '/a/b/index.html')).toBe('/index.html')
     expect(onDisk('/gym', '/gym/exercise-media/clip/0001.mp4')).toBe('/exercise-media/clip/0001.mp4')
   })

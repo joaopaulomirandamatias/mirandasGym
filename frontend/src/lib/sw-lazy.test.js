@@ -49,10 +49,14 @@ describe('the worker keeps the on-demand code too', () => {
     expect([...cache.keys()]).not.toContain('./assets/media-ingest-x.js')   // a login page is not the ingest
   })
 
-  it('an unstamped worker (dev, tests) has nothing extra to fetch', async () => {
+  it('an unstamped worker fetches the shell and brand, without on-demand chunks', async () => {
     const asked = []
     await install(source, async u => { asked.push(String(u)); return String(u) === 'index.html' ? ok(shell) : ok('') })
-    expect(asked).toEqual(['index.html', './assets/index-new.js'])
+    expect(asked).toEqual([
+      'index.html', './assets/index-new.js',
+      'manifest.json?v=coral', 'budboost-mark.png?v=coral', 'budboost-wordmark.png?v=coral',
+      'icon-180.png?v=coral', 'icon-512.png?v=coral',
+    ])
   })
 
   it('the build lists code and styles, not the language packs (but the English steps)', () => {

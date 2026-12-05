@@ -20,9 +20,14 @@ function worker(scriptUrl) {
     match: async req => store.get(typeof req === 'string' ? req : req.url),
     add: async () => {},
   }
+  const match = async (req, { ignoreSearch = false } = {}) => {
+    const url = typeof req === 'string' ? req : req.url
+    if (!ignoreSearch) return store.get(url)
+    for (const [key, value] of store) if (key.split('?')[0] === url.split('?')[0]) return value
+  }
   const env = {
     self: { addEventListener: (t, f) => { handlers[t] = f }, skipWaiting: () => {}, clients: { claim: () => {} }, registration: {} },
-    caches: { open: async () => cache, keys: async () => [], delete: async () => true, match: async req => store.get(typeof req === 'string' ? req : req.url) },
+    caches: { open: async () => cache, keys: async () => [], delete: async () => true, match },
     location: new URL(scriptUrl),
     net: { up: true, body: null },
     store,
@@ -34,10 +39,11 @@ function worker(scriptUrl) {
   new Function('self', 'caches', 'fetch', 'location', SW)(env.self, env.caches, env.fetch, env.location)
   env.get = async url => {
     let responded = null
-    handlers.fetch({ request: { url, method: 'GET', mode: 'cors' }, respondWith: p => { responded = p } })
+    const lifetime = []
+    handlers.fetch({ request: { url, method: 'GET', mode: 'cors' }, respondWith: p => { responded = p }, waitUntil: p => lifetime.push(p) })
     if (!responded) return { intercepted: false }
     const res = await responded
-    await new Promise(r => setTimeout(r, 5))   // the cache.put runs after the response is handed over
+    await Promise.all(lifetime)
     return { intercepted: true, res }
   }
   return env
@@ -65,5 +71,14 @@ describe('the service worker and the API', () => {
     env.net.up = false
     const offline = await env.get('https://example.com/myGym/manifest.json')
     expect(offline.res.status).toBe(200)
+  })
+
+  it('does not serve a different brand revision offline under that subpath', async () => {
+    const env = worker('https://example.com/myGym/sw.js')
+    const icon = 'https://example.com/myGym/icon-180.png'
+    env.store.set(icon + '?v=green', new Response('old icon'))
+    env.net.up = false
+    expect((await env.get(icon + '?v=green')).res).toBeDefined()
+    expect((await env.get(icon + '?v=coral')).res).toBeUndefined()
   })
 })

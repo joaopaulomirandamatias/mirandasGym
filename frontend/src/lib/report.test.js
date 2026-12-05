@@ -133,7 +133,7 @@ describe('report and workout printouts', () => {
     expect(html.match(/<svg class="chart"/g).length).toBeGreaterThanOrEqual(2)
     expect(html).toContain('Good one')
     // No exercise media on paper, ever.
-    expect(html).not.toMatch(/<img|\.webp|\.gif|\.mp4/)
+    expect(html.replace(/<img class="logo-mark" [^>]*>/g, '')).not.toMatch(/<img|\.webp|\.gif|\.mp4/)
   })
   it('summary cards show the change itself under the arrow, with a percentage when there was a before', () => {
     const html = reportPrintHTML(state(), { range: '4w', today: TODAY })
@@ -165,7 +165,7 @@ describe('report and workout printouts', () => {
     expect(html).toContain('<span class="k">Warm-up</span>')
     expect(html).toContain('100×5')
     expect(html).toContain('class="pr"')
-    expect(html).not.toMatch(/<img|\.webp|\.gif|\.mp4/)
+    expect(html.replace(/<img class="logo-mark" [^>]*>/g, '')).not.toMatch(/<img|\.webp|\.gif|\.mp4/)
   })
   it('a workout writes the weight unit next to every weight, warm-ups included', () => {
     const S = state()

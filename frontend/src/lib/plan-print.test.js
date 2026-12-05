@@ -21,6 +21,7 @@ const S = {
   ],
 }
 const text = html => html.replace(/<style>[\s\S]*?<\/style>/, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+const exercisePictures = html => html.match(/<div class="gc-pic"><img\b/g) || []
 
 describe('planPrintHTML', () => {
   it('prints the week and every routine by default', () => {
@@ -40,7 +41,7 @@ describe('planPrintHTML', () => {
     expect(body).not.toContain('Week schedule')
     expect(body).not.toContain('Weekly Training Plan')
     expect(body).not.toContain('Pull day')
-    // The masthead: the openGym logo, who it is for, the count under the title.
+    // The masthead: the BudBoost logo, who it is for, the count under the title.
     expect(html).toContain('class="logo-mark"')
     expect(html).toMatch(/<div class="mast-meta"><b>Ana<\/b><br>/)
     expect(html).toMatch(/<div class="facts">3 exercises<\/div>/)
@@ -166,7 +167,7 @@ describe('planPrintHTML with pictures', () => {
       const html = planPrintHTML(S3, '', { routineId: 'r', pictures })
       expect(html).toContain('<div class="ex">')
       expect(html).not.toContain('class="g-row"')
-      expect(html).not.toContain('<img')
+      expect(exercisePictures(html)).toHaveLength(0)
       expect(html).not.toContain('Makatserchyk')
     }
   })
@@ -198,7 +199,7 @@ describe('planPrintHTML with pictures', () => {
   it('a missing picture is a text-only cell', () => {
     const html = planPrintHTML(S3, '', { routineId: 'r', pictures: { '0025': P } })
     expect(cells(html)).toHaveLength(5)
-    expect(html.match(/<img /g)).toHaveLength(1)
+    expect(exercisePictures(html)).toHaveLength(1)
     expect(html.match(/<div class="gc-in no-pic">/g)).toHaveLength(4)
   })
 
@@ -262,7 +263,7 @@ describe('printPlan', () => {
     await printPlan(S, 'Ana', { loadPictures })
     expect(loadPictures).toHaveBeenCalledOnce()
     expect(printDocument.mock.calls[1][1]).toBe('Weekly Training Plan')
-    expect(printDocument.mock.calls[1][0]).not.toContain('<img')
+    expect(exercisePictures(printDocument.mock.calls[1][0])).toHaveLength(0)
   })
 
   it('prints without pictures when loading them fails, and nothing when the sheet went away', async () => {

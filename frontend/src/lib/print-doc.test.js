@@ -1,6 +1,7 @@
 // The shared printout shell (lib/print-doc.js).
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
-import { esc, paperFor, pageNumberContent, printShell, probeMarks, LOGO_SVG } from './print-doc.js'
+import { esc, paperFor, pageNumberContent, printShell, probeMarks } from './print-doc.js'
 import { _setLangState } from './i18n-core.js'
 
 afterEach(() => _setLangState('en', {}, null, null))
@@ -28,13 +29,22 @@ describe('print-doc', () => {
 
   it('a page: logo, title, facts, owner and date, right to left in Arabic', () => {
     const html = printShell({ title: 'Leg <day>', kicker: 'Routine', facts: ['3 exercises', '', 'x'], owner: 'Ana', date: '2026-10-15', body: '<p>b</p>' })
-    expect(html).toContain(LOGO_SVG)
+    expect(html).toContain('src="data:image/png;base64,')
+    expect(html).toContain('<span>BudBoost</span>')
+    expect(html).not.toContain('opengym.ch')
     expect(html).toContain('<title>Leg &lt;day&gt;</title>')
     expect(html).toContain('<div class="facts">3 exercises<span class="dot">·</span>x</div>')
     expect(html).toContain('<b>Ana</b>')
     expect(html).toContain('dir="ltr"')
     _setLangState('ar', {}, null, null)
     expect(printShell({ title: 't', body: '' })).toContain('dir="rtl"')
+  })
+
+  it('embeds the same mark used by the web app for printing offline', () => {
+    const html = printShell({ title: 'Routine', body: '' })
+    const data = /<img class="logo-mark" src="data:image\/png;base64,([^"]+)"/.exec(html)?.[1]
+    const publicMark = readFileSync(new URL('../../public/budboost-mark.png', import.meta.url))
+    expect(data).toBe(publicMark.toString('base64'))
   })
 
   it('probe marks only when asked', () => {
