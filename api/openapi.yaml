@@ -6911,7 +6911,7 @@ paths:
                     items: { type: string, format: date }
                   ownApprovedActivity:
                     type: array
-                    description: Personal activity in the same order as ownApprovedDays, calculated from the signed-in member’s linked synced workouts. Duration measures elapsed time, including pauses. Missing or corrected links may leave the duration unavailable.
+                    description: The signed-in member’s own activity, in the same order as ownApprovedDays. Duration comes from the linked synced workout and includes pauses. Missing or corrected links may leave the duration unavailable.
                     maxItems: 90
                     items:
                       type: object
@@ -6919,6 +6919,7 @@ paths:
                       properties:
                         day: { type: string, format: date }
                         durationSeconds: { type: [number, 'null'], exclusiveMinimum: 0 }
+                        perceivedEffort: { type: integer, minimum: 1, maximum: 5, description: Private rating submitted by the member with the approved check-in. Omitted when they did not provide a rating. }
                   groupStats:
                     type: object
                     description: Approved member-days, distinct local dates and current members with an approval. Private check-ins contribute to aggregate counts only.
@@ -7213,12 +7214,18 @@ paths:
                 photo: { type: string, contentEncoding: base64, contentMediaType: image/png }
                 shareWithGroup: { type: boolean }
                 workoutId: { type: string, description: Optional workout registered that day. }
+                perceivedEffort: { type: integer, minimum: 1, maximum: 5, description: Optional private rating from very light to very intense. The organizer and other members cannot see it. }
       responses:
         '201':
           description: Pending check-in. The organizer can read it to review it.
           content:
             application/json:
               schema: { type: object }
+        '400':
+          description: Invalid check-in fields, such as a perceived effort rating outside the range from 1 to 5.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: Feature disabled or challenge unavailable to the caller.

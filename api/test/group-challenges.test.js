@@ -897,6 +897,98 @@ test('only the viewer gets elapsed time for an approved day linked to its own sy
   assert.deepEqual((await detail('alice')).ownApprovedActivity, [qualified[0]]);
 });
 
+test('check-in effort is optional and must be an integer between one and five', async t => {
+  const { call, dir } = await fixture(t);
+  const { id, code } = await create(call);
+  assert.equal((await call('/join', { actor: 'alice', body: { code } })).status, 200);
+  const body = { id, photo: file, shareWithGroup: false };
+  const submit = (actor, perceivedEffort) => call('/checkin', { actor, body: { ...body, perceivedEffort } });
+  for (const bad of [null, '3', 2.5, 0, 6, -1, true, [3], { effort: 3 }]) {
+    const result = await submit('alice', bad);
+    assert.equal(result.status, 400);
+    assert.deepEqual(result.data, { code: 'challenge-perceived-effort',
+      error: 'Informe um esforço percebido de 1 a 5, usando um número inteiro.' });
+  }
+  assert.deepEqual(createChallengeStore(dir).read()[0].checkins, []);
+  for (const [actor, effort] of [['alice', 1], ['organizer', 5]]) {
+    assert.equal((await submit(actor, effort)).status, 201);
+  }
+  assert.deepEqual(createChallengeStore(dir).read()[0].checkins.map(row => row.perceivedEffort), [1, 5]);
+});
+
+test('only the author sees effort on approved activity, including without a linked workout', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { call, restart, setTime, setWorkouts } = f;
+  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 2, individualGoalDays: 1 });
+  for (const actor of ['alice', 'bob']) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
+  assert.equal((await call('/alerts/preference', { actor: 'bob', method: 'PATCH', body: { id, newsAudience: 'group' } })).status, 200);
+  const detail = actor => call(`/detail?id=${id}&userId=alice`, { actor }).then(result => result.data);
+  const submit = async (fields = {}) => {
+    const response = await call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: true, ...fields } });
+    assert.equal(response.status, 201);
+    assert.equal(Object.hasOwn(response.data.checkin, 'perceivedEffort'), false);
+    return response.data.checkin;
+  };
+  const review = async (checkinId, status = 'approved') => {
+    const response = await call('/review', { body: { id, checkinId, status,
+      ...(status === 'rejected' ? { reason: 'Envie outra foto.' } : {}) } });
+    assert.equal(response.status, 200);
+    assert.equal(Object.hasOwn(response.data.checkin, 'perceivedEffort'), false);
+  };
+  const noEffort = data => assert.doesNotMatch(JSON.stringify(data), /"perceivedEffort"/);
+
+  const first = await submit({ perceivedEffort: 4 });
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, []);
+  restart();
+  await review(first.id);
+  restart();
+  const own = await detail('alice');
+  assert.deepEqual(own.ownApprovedActivity, [{ day: first.day, durationSeconds: null, perceivedEffort: 4 }]);
+  assert.deepEqual(own.ownApprovedDays, [first.day]);
+  for (const fields of [own.checkins, own.ranking, own.groupStats, own.individualProgress, f.events]) noEffort(fields);
+  for (const actor of ['alice', 'bob', 'organizer']) {
+    const selfOrPeer = await call(`/checkin?id=${id}&checkinId=${first.id}`, { actor });
+    assert.equal(selfOrPeer.status, 200);
+    noEffort(selfOrPeer.data);
+  }
+  for (const actor of ['bob', 'organizer']) {
+    const other = await detail(actor);
+    assert.deepEqual(other.ownApprovedActivity, []);
+    assert.equal(other.checkins[0].id, first.id);
+    assert.equal(other.ranking.find(row => row.user.id === 'alice').points, 1);
+    noEffort(other);
+  }
+  const weekly = await call(`/weekly?id=${id}`, { actor: 'bob' });
+  assert.equal(weekly.data.checkins[0].checkinId, first.id);
+  noEffort(weekly.data);
+  const alerts = await call(`/alerts?id=${id}`, { actor: 'bob' });
+  assert.ok(alerts.data.items.some(row => row.checkinId === first.id));
+  noEffort(alerts.data);
+  assert.deepEqual(f.social.context({ challengeId: id, viewerId: 'alice' }).achievements, ['individual-goal']);
+  const published = await call('/achievements', { actor: 'alice', body: { id, achievement: 'individual-goal' } });
+  assert.equal(published.status, 200);
+  noEffort(published.data);
+  noEffort((await call(`/achievements?id=${id}`, { actor: 'bob' })).data);
+
+  await review(first.id, 'rejected');
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, []);
+  const replacement = await submit();
+  await review(replacement.id);
+  const withoutEffort = { day: replacement.day, durationSeconds: null };
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, [withoutEffort]);
+
+  setTime('2026-08-01T16:00:00Z');
+  const end = Date.parse('2026-08-01T15:50:00Z');
+  setWorkouts('alice', [{ id: 'workout-with-effort', start: end - 600_000, end }]);
+  const second = await submit({ perceivedEffort: 2, shareWithGroup: false, workoutId: 'workout-with-effort' });
+  await review(second.id);
+  assert.deepEqual((await detail('alice')).ownApprovedActivity,
+    [withoutEffort, { day: second.day, durationSeconds: 600, perceivedEffort: 2 }]);
+  assert.equal((await call('/withdraw', { actor: 'alice', body: { id, checkinId: second.id } })).status, 200);
+  restart();
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, [withoutEffort]);
+});
+
 test('a collective goal is optional and bounded by the inclusive duration and the participant limit', async t => {
   const { call, restart } = await fixture(t);
   const { limits } = (await call()).data;

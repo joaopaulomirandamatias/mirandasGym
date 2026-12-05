@@ -115,6 +115,8 @@
 .challenge-stats .challenge-metric dt { color: var(--label-2); }
 .challenge-stats .challenge-metric .icn { color: var(--acc-ink); }
 .challenge-calendar .challenge-metric dd { font-size: clamp(1.04rem, 3.6vw, 1.46rem); }
+.challenge-calendar-mode { inline-size: min(100%, 16rem); margin-block-start: 14px; }
+.challenge-calendar-mode button { min-height: 44px; }
 .challenge-calendar-heading { margin-block: 18px 8px; }
 .challenge-calendar-heading h3 { margin: 0; font-size: var(--fs-headline); text-align: center; }
 .challenge-calendar-heading button { min-width: 44px; border-color: var(--sep); }
@@ -148,10 +150,16 @@
 }
 .challenge-calendar-grid [aria-pressed="true"] { box-shadow: inset 0 0 0 2px currentColor; }
 .challenge-day-approved .icn { width: .7em; height: .7em; }
-.challenge-calendar-grid .challenge-day-approved[data-level="untimed"] { border-color: var(--acc-ink); background: var(--surface); }
+.challenge-day-effort { font-size: .68em; align-self: start; }
+.challenge-calendar-grid .challenge-day-approved:is([data-level="untimed"], [data-level="unrated"]) { border-color: var(--acc-ink); background: var(--surface); }
 .challenge-calendar [data-level="short"] { background: #ffe1d5; color: #6d311d; }
 .challenge-calendar [data-level="medium"] { background: #ffa584; color: #40170a; }
 .challenge-calendar [data-level="long"] { background: #ff6b35; color: #101826; }
+.challenge-calendar [data-level="effort-1"] { background: #ffede6; color: #6d311d; }
+.challenge-calendar [data-level="effort-2"] { background: #ffcfbe; color: #6d311d; }
+.challenge-calendar [data-level="effort-3"] { background: #ffa584; color: #40170a; }
+.challenge-calendar [data-level="effort-4"] { background: #ff865a; color: #40170a; }
+.challenge-calendar [data-level="effort-5"] { background: #ff6b35; color: #101826; }
 .challenge-legend {
   display: flex;
   flex-wrap: wrap;
@@ -165,7 +173,7 @@
 }
 .challenge-legend li { display: inline-flex; align-items: center; gap: 5px; }
 .challenge-legend span { width: 11px; height: 11px; border-radius: 3px; border: 1px solid var(--sep); }
-.challenge-legend [data-level="untimed"] { border-color: var(--acc-ink); }
+.challenge-legend :is([data-level="untimed"], [data-level="unrated"]) { border-color: var(--acc-ink); }
 .challenge-calendar-note { color: var(--label-2); font-size: var(--fs-footnote); margin: 12px 0 0; }
 .challenge-calendar-note .icn { color: var(--acc-ink); }
 .challenge-badges {

@@ -8547,12 +8547,21 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">string</span>
     <span class="p-desc">Optional workout registered that day.</span>
   </div>
+  <div class="prow">
+    <span class="p-name">perceivedEffort</span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;5)</span></span>
+    <span class="p-desc">Optional private rating from very light to very intense. The organizer and other members cannot see it.</span>
+  </div>
 </div>
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">201</span>
     <span class="p-desc">Pending check-in. The organizer can read it to review it.<span class="r-sig">object</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid check-in fields, such as a perceived effort rating outside the range from 1 to 5.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>

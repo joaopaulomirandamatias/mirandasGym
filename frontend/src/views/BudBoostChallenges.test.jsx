@@ -326,6 +326,7 @@ describe('desafios em grupo', () => {
     expect(form.querySelector('[name="share"]').checked).toBe(false)
     expect(form.querySelector('select').value).toBe(workout.id)
     expect(form.querySelector('select').textContent).not.toContain('Treino B')
+    expect(form.elements.namedItem('perceivedEffort').value).toBe('')
     const file = new File(['imagem'], 'treino.jpg', { type: 'image/jpeg' })
     const files = new DataTransfer()
     files.items.add(file)
@@ -334,6 +335,26 @@ describe('desafios em grupo', () => {
     expect(mocks.prepare).toHaveBeenCalledWith(file, limits)
     expect(sent(checkinPath)).toEqual([{ id: group.id, photo: 'fotoPNG', shareWithGroup: false, workoutId: workout.id }])
     expect(host.textContent).toContain('Check-in enviado para validação.')
+  })
+
+  it('envia somente a nota numérica escolhida, mantendo a ajuda privada mesmo ao compartilhar a foto', async () => {
+    mocks.prepare.mockResolvedValue('fotoPNG')
+    await render('/desafios?id=' + group.id)
+    await click('Fazer check-in')
+    const effort = host.querySelector('[name="perceivedEffort"]')
+    expect(effort.labels[0].textContent).toBe('Esforço percebido (opcional)')
+    expect(document.getElementById(effort.getAttribute('aria-describedby')).textContent).toMatch(/Só você vê a nota em Meu progresso/)
+    expect([...effort.options].map(option => option.textContent)).toEqual([
+      'Sem nota de esforço', '1 Muito leve', '2 Leve', '3 Moderado', '4 Intenso', '5 Muito intenso',
+    ])
+    const form = effort.form
+    const files = new DataTransfer()
+    files.items.add(new File(['imagem'], 'treino.jpg', { type: 'image/jpeg' }))
+    form.elements.namedItem('photo').files = files.files
+    await changeSelect(effort, '4')
+    await act(async () => form.elements.namedItem('share').click())
+    await submit(form)
+    expect(sent(checkinPath)).toEqual([{ id: group.id, photo: 'fotoPNG', shareWithGroup: true, perceivedEffort: 4 }])
   })
 
   it('abre o formulário pelo resumo e mantém a foto privada por padrão', async () => {
@@ -373,6 +394,66 @@ describe('desafios em grupo', () => {
     await click('Detalhes')
     expect(host.textContent).toContain('Check-ins aprovados9')
     expect(host.textContent).toContain('Participantes ativos2')
+  })
+
+  it('alterna o mapa privado para os cinco níveis, separa ausência de nota e mantém métricas e selos', async () => {
+    const approved = ['2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07']
+    details = { ...details, challenge: { ...group, startDate: approved[0], today: '2026-12-09' },
+      ownApprovedDays: approved,
+      ownApprovedActivity: [
+        ...approved.slice(0, 5).map((day, i) => ({ day, durationSeconds: i === 4 ? null : 9000, perceivedEffort: i + 1 })),
+        { day: approved[5], durationSeconds: 90 },
+        { day: approved[6], durationSeconds: null, perceivedEffort: '3' },
+        { day: '2026-12-08', durationSeconds: 9000, perceivedEffort: 5 },
+      ],
+    }
+    await render('/desafios?id=' + group.id + '&aba=progresso')
+    const grid = host.querySelector('.challenge-calendar-grid')
+    const date = day => grid.querySelector(`time[datetime="${day}"]`)
+    const cell = day => date(day).closest('button')
+    const note = () => host.querySelector('.challenge-calendar-note').textContent
+    const progress = () => host.querySelector('.challenge-calendar dl').textContent
+    const badges = () => host.querySelector('.challenge-badges').textContent
+    const previousProgress = progress()
+    const previousBadges = badges()
+
+    expect(button('Duração').getAttribute('aria-pressed')).toBe('true')
+    expect(cell(approved[0]).dataset.level).toBe('long')
+    expect(cell(approved[0]).getAttribute('aria-label')).toContain('2 h 30 min')
+    expect(cell(approved[4]).dataset.level).toBe('untimed')
+    expect(previousBadges).toContain('10 horas de treinoConquistado')
+
+    await click('Esforço')
+    expect(button('Esforço').getAttribute('aria-pressed')).toBe('true')
+    const names = ['Muito leve', 'Leve', 'Moderado', 'Intenso', 'Muito intenso']
+    for (const [index, name] of names.entries()) {
+      const day = cell(approved[index])
+      expect(day.dataset.level).toBe(`effort-${index + 1}`)
+      expect(day.querySelector('.challenge-day-effort').textContent).toBe(String(index + 1))
+      expect(day.getAttribute('aria-label')).toContain(`Esforço percebido ${index + 1} de 5, ${name}`)
+    }
+    expect(cell(approved[5]).dataset.level).toBe('unrated')
+    expect(cell(approved[6]).dataset.level).toBe('unrated')
+    expect(cell(approved[5]).getAttribute('aria-label')).toContain('Check-in aprovado sem nota de esforço')
+    expect(cell('2026-12-08')).toBeNull()
+    expect(date('2026-12-08').getAttribute('aria-label')).toContain('Sem check-in aprovado')
+    const legend = host.querySelector('[aria-label="Legenda de esforço percebido"]')
+    expect(legend.textContent).toContain('Aprovado sem nota')
+    expect(legend.textContent).toContain('Sem check-in aprovado')
+    expect(progress()).toBe(previousProgress)
+    expect(badges()).toBe(previousBadges)
+    expect(mocks.apiBlob).not.toHaveBeenCalled()
+
+    const lastRated = cell(approved[4])
+    lastRated.focus()
+    expect(document.activeElement).toBe(lastRated)
+    await act(async () => lastRated.click())
+    expect(note()).toContain('Esforço percebido 5 de 5, Muito intenso')
+    await act(async () => cell(approved[5]).click())
+    expect(note()).toContain('Check-in aprovado sem nota de esforço')
+    await click('Duração')
+    expect(note()).toContain('1 min')
+    expect(note()).not.toContain('esforço')
   })
 
   it('preserva o estado do próprio check-in quando ele está fora da primeira página', async () => {

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Row, Section, TextArea, TextField } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import { api, apiBlob, appBase, remoteAuth } from '../lib/api.js'
+import { effortLabel, effortLabels } from '../lib/challenge-effort.js'
 import { prepareChallengePhoto } from '../lib/challenge-photo.js'
 import { copyText } from '../lib/clipboard.js'
 import { todayISO } from '../lib/format.js'
@@ -269,6 +270,8 @@ function workoutsToday(workouts, challenge) {
 
 function CheckinForm({ challenge, userId, initialWorkout, limits, done }) {
   const audienceHint = useId()
+  const effortField = useId()
+  const effortHint = `${effortField}-help`
   const allWorkouts = useStore(s => s.S?.workouts)
   const workouts = useMemo(() => workoutsToday(allWorkouts || [], challenge), [allWorkouts, challenge])
   const initial = workouts.some(workout => workout.id === initialWorkout) ? initialWorkout : ''
@@ -279,11 +282,13 @@ function CheckinForm({ challenge, userId, initialWorkout, limits, done }) {
     const file = fields.get('photo')
     const shareWithGroup = fields.has('share')
     const workoutId = fields.get('workout')
+    const perceivedEffort = Number(fields.get('perceivedEffort'))
     action.run(async () => {
       if (!file?.size) throw new Error('Escolha uma foto para fazer o check-in.')
       const photo = await prepareChallengePhoto(file, limits)
       if (useStore.getState().user?.id !== userId) throw new Error('A conta mudou. Escolha a foto novamente.')
-      return post('/checkin', { id: challenge.id, photo, shareWithGroup, ...(workoutId ? { workoutId } : {}) })
+      return post('/checkin', { id: challenge.id, photo, shareWithGroup, ...(workoutId ? { workoutId } : {}),
+        ...(effortLabel(perceivedEffort) ? { perceivedEffort } : {}) })
     }, () => done('Check-in enviado para validação.'))
   }
   return <form className="card" onSubmit={submit}>
@@ -295,6 +300,14 @@ function CheckinForm({ challenge, userId, initialWorkout, limits, done }) {
         {workouts.map(workout => <option key={workout.id} value={workout.id}>{workout.name || 'Treino registrado'}</option>)}
       </select>
     </Field>}
+    <div className="intg-field">
+      <label className="intg-label" htmlFor={effortField}>Esforço percebido (opcional)</label>
+      <select className="field" id={effortField} name="perceivedEffort" defaultValue="" aria-describedby={effortHint} disabled={action.busy}>
+        <option value="">Sem nota de esforço</option>
+        {effortLabels.map((label, i) => <option key={label} value={i + 1}>{i + 1} {label}</option>)}
+      </select>
+      <span className="small muted" id={effortHint}>Só você vê a nota em Meu progresso, mesmo se compartilhar a foto.</span>
+    </div>
     <p className="intg-lead">Você e quem organiza o desafio podem ver a foto.</p>
     <label className="row" style={{ alignItems: 'start' }}>
       <input type="checkbox" name="share" aria-describedby={audienceHint} disabled={action.busy} />

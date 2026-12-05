@@ -103,6 +103,7 @@ function dayAt(instant, timeZone) {
 }
 
 const phase = (group, today) => today < group.startDate ? 'upcoming' : today > group.endDate ? 'ended' : 'open';
+const isPerceivedEffort = value => Number.isInteger(value) && value >= 1 && value <= 5;
 
 function checkWorkout(workoutId, state, today, timeZone) {
   const id = typeof workoutId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(workoutId) ? workoutId : null;
@@ -557,7 +558,12 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
       const members = group.members.filter(member => alive(member.userId));
       const days = approvedDays(group);
-      const ownApprovedActivity = ownActivityFor(days.get(user.id), user.id, challenge.timeZone);
+      const ownDays = days.get(user.id);
+      // Self-reported effort is part of the signed-in author's own approved activity.
+      const ownApprovedActivity = ownActivityFor(ownDays, user.id, challenge.timeZone).map(row => {
+        const { perceivedEffort } = ownDays.get(row.day);
+        return isPerceivedEffort(perceivedEffort) ? { ...row, perceivedEffort } : row;
+      });
       const ownApprovedDays = ownApprovedActivity.map(({ day }) => day);
       const groupStats = groupStatsFor(members, days);
       const board = ranking(members, days);
@@ -643,13 +649,18 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (day > group.endDate) throw ended();
       if (day < group.startDate) throw new ChallengeError(409, 'challenge-upcoming', 'Este desafio ainda não começou.');
       if (typeof body.shareWithGroup !== 'boolean') throw new ChallengeError(400, 'challenge-photo-audience', 'Escolhe quem pode ver a foto.');
+      const { perceivedEffort } = body;
+      if (Object.hasOwn(body, 'perceivedEffort') && !isPerceivedEffort(perceivedEffort)) {
+        throw new ChallengeError(400, 'challenge-perceived-effort', 'Informe um esforço percebido de 1 a 5, usando um número inteiro.');
+      }
       const existing = group.checkins.find(pic => pic.userId === user.id && pic.day === day);
       if (existing && existing.status !== 'rejected') throw new ChallengeError(409, 'already-checked-in', 'Já há um check-in deste dia.');
       const workoutId = body.workoutId == null ? null : checkWorkout(body.workoutId, readState?.(user.id), day, group.timeZone);
       const data = cleanPhoto(body.photo);
       const teamId = group.members.find(member => member.userId === user.id).teamId;
       const checkin = { id: token(), userId: user.id, day, createdAt, status: 'pending', shareWithGroup: body.shareWithGroup,
-        bytes: data.length, ...(workoutId ? { workoutId } : {}), ...(teamId ? { teamId } : {}) };
+        bytes: data.length, ...(workoutId ? { workoutId } : {}), ...(teamId ? { teamId } : {}),
+        ...(perceivedEffort !== undefined ? { perceivedEffort } : {}) };
       const next = { ...group, checkins: [...group.checkins.filter(pic => pic !== existing), checkin] };
       store.savePhoto(next, checkin, data);
       return json(res, 201, { checkin: viewCheckin(next, checkin, viewerOf(next, user.id)) });

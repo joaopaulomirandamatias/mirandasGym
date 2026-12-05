@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import Icon from '../components/Icon.jsx'
-import { Button } from '../components/ui.jsx'
+import { Button, Segmented } from '../components/ui.jsx'
+import { effortLabel, effortLabels } from '../lib/challenge-effort.js'
 import { shiftMonth } from '../lib/challenges.js'
 import './challenge-overview.css'
 
@@ -18,6 +19,12 @@ const activityLegend = [
   { level: 'medium', label: '30 a 59 min' },
   { level: 'long', label: '60 min ou mais' },
 ]
+const effortLegend = [
+  ...effortLabels.map((label, i) => ({ level: `effort-${i + 1}`, label: `${i + 1} ${label}` })),
+  { level: 'unrated', label: 'Aprovado sem nota' },
+  { level: 'unapproved', label: 'Sem check-in aprovado' },
+]
+const calendarModes = [{ value: 'duration', label: 'Duração' }, { value: 'effort', label: 'Esforço' }]
 const milestones = [
   { image: 'dias7', title: '7 dias de treino', target: 7 },
   { image: 'dias15', title: '15 dias de treino', target: 15 },
@@ -38,6 +45,10 @@ function activityLevel(seconds) {
   if (seconds >= 3600) return 'long'
   if (seconds >= 1800) return 'medium'
   return seconds > 0 ? 'short' : 'untimed'
+}
+
+function effortDescription(score) {
+  return score ? `Esforço percebido ${score} de 5, ${effortLabel(score)}` : 'Check-in aprovado sem nota de esforço'
 }
 
 function Metric({ label, value, icon }) {
@@ -149,9 +160,13 @@ export function ChallengeCalendar({ challenge, approvedDays = [], approvedActivi
   const initial = todayMonth < firstMonth ? firstMonth : todayMonth > lastMonth ? lastMonth : todayMonth
   const [month, setMonth] = useState(initial)
   const [selectedDay, setSelectedDay] = useState(null)
+  const [mode, setMode] = useState('duration')
+  const showEffort = mode === 'effort'
   const approved = useMemo(() => new Set(approvedDays), [approvedDays])
   const durations = useMemo(() => new Map(approvedActivity.filter(item => approved.has(item.day) && item.durationSeconds > 0)
     .map(item => [item.day, item.durationSeconds])), [approved, approvedActivity])
+  const efforts = useMemo(() => new Map(approvedActivity.filter(item => approved.has(item.day) && effortLabel(item.perceivedEffort))
+    .map(item => [item.day, item.perceivedEffort])), [approved, approvedActivity])
   const start = Date.parse(month + '-01')
   const offset = (new Date(start).getUTCDay() + 6) % 7
   const dates = (Date.parse(shiftMonth(month, 1) + '-01') - start) / DAY
@@ -159,6 +174,8 @@ export function ChallengeCalendar({ challenge, approvedDays = [], approvedActivi
   const totalSeconds = [...durations.values()].reduce((sum, seconds) => sum + seconds, 0)
   const selected = selectedDay?.startsWith(month + '-') && approved.has(selectedDay) ? selectedDay : null
   const selectedDuration = durations.get(selected)
+  const selectedDetail = showEffort ? effortDescription(efforts.get(selected))
+    : selectedDuration ? durationLabel(selectedDuration) : 'Check-in aprovado sem duração registrada'
   return <><section className="card challenge-card challenge-calendar" aria-labelledby="challenge-calendar-title">
     <h2 id="challenge-calendar-title">Mapa de treino</h2>
     <dl className="challenge-metrics challenge-stats">
@@ -166,6 +183,7 @@ export function ChallengeCalendar({ challenge, approvedDays = [], approvedActivi
       <Metric label="Melhor sequência" value={`${number.format(longestStreak(approvedDays))} d`} icon="flame" />
       <Metric label="Tempo registrado" value={durationLabel(totalSeconds)} icon="clock" />
     </dl>
+    <Segmented options={calendarModes} value={mode} onChange={setMode} ariaLabelledby="challenge-calendar-title" className="challenge-calendar-mode" />
     <div className="challenge-calendar-heading">
       <button type="button" aria-label="Mês anterior" disabled={month <= firstMonth} onClick={() => setMonth(m => shiftMonth(m, -1))}><Icon name="chevronLeft" /></button>
       <h3 aria-live="polite">{monthDate.format(start)}</h3>
@@ -176,28 +194,34 @@ export function ChallengeCalendar({ challenge, approvedDays = [], approvedActivi
       {Array.from({ length: offset }, (_, i) => <span key={`blank-${i}`} aria-hidden="true" />)}
       {Array.from({ length: dates }, (_, i) => {
         const day = `${month}-${String(i + 1).padStart(2, '0')}`
-        const valid = approved.has(day)
-        const seconds = durations.get(day)
-        const outside = day < startDate || day > endDate
-        const detail = valid ? `Check-in aprovado · ${seconds ? durationLabel(seconds) : 'Sem duração registrada'}` : ''
         const label = longDate.format(Date.parse(day))
         const todayMark = day === today ? 'date' : undefined
-        if (valid) return <button key={day} type="button" className="challenge-day-approved"
-          data-level={activityLevel(seconds)} aria-current={todayMark} aria-pressed={day === selected}
-          title={detail} aria-label={`${label}, ${detail}`} onClick={() => setSelectedDay(day)}>
-          <time dateTime={day}>{i + 1}</time><Icon name="check" />
-        </button>
+        if (approved.has(day)) {
+          const seconds = durations.get(day)
+          const effort = efforts.get(day)
+          const detail = showEffort ? effortDescription(effort)
+            : `Check-in aprovado · ${seconds ? durationLabel(seconds) : 'Sem duração registrada'}`
+          const level = showEffort ? (effort ? `effort-${effort}` : 'unrated') : activityLevel(seconds)
+          return <button key={day} type="button" className="challenge-day-approved" data-level={level}
+            aria-current={todayMark} aria-pressed={day === selected} title={detail}
+            aria-label={`${label}, ${detail}`} onClick={() => setSelectedDay(day)}>
+            <time dateTime={day}>{i + 1}</time>
+            {showEffort && effort ? <span className="challenge-day-effort" aria-hidden="true">{effort}</span> : <Icon name="check" />}
+          </button>
+        }
+        const outside = day < startDate || day > endDate
         return <time key={day} dateTime={day} aria-current={todayMark}
           className={outside ? 'challenge-day-outside' : undefined}
-          title={outside ? 'Fora do período do desafio' : undefined} aria-label={label}>{i + 1}</time>
+          title={outside ? 'Fora do período do desafio' : undefined}
+          aria-label={showEffort ? `${label}, ${outside ? 'Fora do período do desafio' : 'Sem check-in aprovado'}` : label}>{i + 1}</time>
       })}
     </div>
-    <ul className="challenge-legend" aria-label="Duração de treino nos dias aprovados">
-      {activityLegend.map(({ level, label }) => <li key={level}><span data-level={level} />{label}</li>)}
+    <ul className="challenge-legend" aria-label={showEffort ? 'Legenda de esforço percebido' : 'Duração de treino nos dias aprovados'}>
+      {(showEffort ? effortLegend : activityLegend).map(({ level, label }) => <li key={level}><span data-level={level} aria-hidden="true" />{label}</li>)}
     </ul>
     <p className="challenge-calendar-note" aria-live="polite"><Icon name="checkCircle" />
       {selected
-        ? `${shortDate.format(Date.parse(selected))} · ${selectedDuration ? durationLabel(selectedDuration) : 'Check-in aprovado sem duração registrada'}`
+        ? `${shortDate.format(Date.parse(selected))} · ${selectedDetail}`
         : `${number.format(daysThisMonth)} ${daysThisMonth === 1 ? 'dia aprovado no mês' : 'dias aprovados no mês'}`}
     </p>
   </section>
