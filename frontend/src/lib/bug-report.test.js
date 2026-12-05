@@ -15,7 +15,7 @@ describe('Report a problem (#1482)', () => {
     expect([osOf(''), browserOf(undefined)]).toEqual(['', ''])
   })
   it('says app or browser in the environment line', () => {
-    expect(environmentOf(PIXEL, { app: true })).toBe('openGym app on Android 16')
+    expect(environmentOf(PIXEL, { app: true })).toBe('BudBoost app on Android 16')
     expect(environmentOf(WIN_FF)).toBe('Firefox 133 on Windows')
   })
   it('opens the bug form with the two fields filled in and nothing else', () => {

@@ -21,7 +21,7 @@ describe('Network log', () => {
     expect(host.querySelector('.netlog-n').textContent).toBe('0 requests this session')
     expect(host.textContent).toContain('Not a single byte left this phone.')
     act(() => setOfflineBuild(true))
-    expect(host.textContent).toContain('openGym Offline has no internet permission')
+    expect(host.textContent).toContain('BudBoost Offline has no internet permission')
     expect(host.querySelectorAll('.sect-t').length).toBe(0)
   })
 

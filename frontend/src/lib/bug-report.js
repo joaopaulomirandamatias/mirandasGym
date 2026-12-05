@@ -2,9 +2,7 @@
 // the device already filled in, the two fields people most often leave blank or guess. The app
 // sends nothing itself: it only opens a link, and the reporter sees and can change every word
 // before posting. Nothing from the profile goes into it, only what the browser tells any website.
-// The repository the reports go to: a fork's own, the way lib/update.js picks where updates come
-// from (VITE_UPDATE_REPO). Read here rather than imported, so this stays a leaf module.
-const reportRepo = (env = import.meta.env || {}) => env.VITE_UPDATE_REPO || 'DuarteSantos8/openGym'
+import { APP_NAME, releaseRepo } from './branding.js'
 
 /** "Android 16" / "iOS 26.1" / "Windows" ..., read from a user agent string, or ''. */
 export function osOf(ua = '') {
@@ -36,12 +34,12 @@ export function browserOf(ua = '') {
  */
 export function environmentOf(ua, { app = false } = {}) {
   const os = osOf(ua)
-  if (app) return ['openGym app', os].filter(Boolean).join(' on ')
+  if (app) return [APP_NAME + ' app', os].filter(Boolean).join(' on ')
   return [browserOf(ua), os].filter(Boolean).join(' on ')
 }
 
 /** The issue form's address, with version and environment filled in. */
-export function bugReportUrl({ version, environment, repo = reportRepo() }) {
+export function bugReportUrl({ version, environment, repo = releaseRepo() }) {
   const q = new URLSearchParams({ template: 'bug_report.yml' })
   if (version) q.set('version', String(version).slice(0, 120))
   if (environment) q.set('environment', String(environment).slice(0, 200))

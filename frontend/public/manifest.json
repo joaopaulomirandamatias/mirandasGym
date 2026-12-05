@@ -1,7 +1,7 @@
 {
-  "name": "openGym",
-  "short_name": "openGym",
-  "description": "Personal gym & body weight tracker",
+  "name": "BudBoost",
+  "short_name": "BudBoost",
+  "description": "Buddy Boost — personal workout and progress tracker",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

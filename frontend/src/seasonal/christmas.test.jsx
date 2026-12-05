@@ -432,7 +432,7 @@ describe('the calendar', () => {
     vi.setSystemTime(new Date(2026, 11, 24, 9))
     await openDay(24)
     const thanks = host.querySelector('[data-thanks]')
-    expect(thanks.textContent).toContain('openGym would not exist without you')
+    expect(thanks.textContent).toContain('BudBoost would not exist without you')
     expect(thanks.textContent).toContain('Duarte Santos')
     expect(host.querySelector('[data-review]')).toBeNull()
     act(() => host.querySelector('.xm-back').click())
