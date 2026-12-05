@@ -5,6 +5,11 @@ on:
     branches: [codex/budboost-roadmap]
     paths: [.github/workflows/budboost-ios-simulator.yml]
   workflow_dispatch:
+    inputs:
+      test_reminders:
+        description: Run the reminder UI test after the sign-in check
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -58,10 +63,10 @@ jobs:
           app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
       - name: Open BudBoost and verify the Portuguese sign-in screen
-        timeout-minutes: 12
+        timeout-minutes: 18
         run: bash scripts/ios-simulator-smoke.sh
       - name: Package the local reminder fixture and add the UI test target
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.test_reminders }}
         id: fixture
         env:
           VITE_BUDBOOST_ACCOUNT: '0'

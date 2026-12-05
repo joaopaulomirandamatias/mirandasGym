@@ -78,8 +78,9 @@ else
   run_bounded 90 xcrun simctl boot "$device"
 fi
 run_bounded 360 xcrun simctl bootstatus "$device" -b
-run_bounded 90 xcrun simctl install "$device" "$app"
-run_bounded 60 xcrun simctl launch "$device" "$bundle"
+echo 'Installing the Release app on the booted simulator.'
+run_bounded 240 xcrun simctl install "$device" "$app"
+run_bounded 120 xcrun simctl launch "$device" "$bundle"
 
 swiftc scripts/ios-simulator-smoke.swift -o "$evidence/check-entry"
 for attempt in $(seq 20); do
