@@ -1,6 +1,8 @@
 # Third-party notices
 
 openGym — Copyright (C) 2026 Duarte Santos.
+BudBoost (Buddy Boost) is a modified version of openGym. Its product branding
+was updated on 2026-12-04 in the [BudBoost fork](https://github.com/joaopaulomirandamatias/mirandasGym).
 openGym's own code is licensed under the **GNU AGPL v3.0** (see [LICENSE](LICENSE)).
 
 ## App store exception

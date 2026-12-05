@@ -70,11 +70,11 @@ describe('Settings → Apple Watch', () => {
   // (it does each time it starts), so "installed" alone no longer reads as "in touch".
   it('says whether the watch has checked in, and when it last did', async () => {
     let el = await mount()
-    expect(el.textContent).toContain('Open openGym on the watch once.')
+    expect(el.textContent).toContain('Open BudBoost on the watch once.')
     writeWatchStatus({ health: 'on', at: Date.now() - 5 * 60e3 })
     el = await mount()
     expect(el.textContent).toContain('Last heard 5 minutes ago')
-    expect(el.textContent).not.toContain('Open openGym on the watch once.')
+    expect(el.textContent).not.toContain('Open BudBoost on the watch once.')
   })
 
   it('has the switch for opening on the watch, on to begin with', async () => {
@@ -122,16 +122,16 @@ describe('Settings → Apple Watch', () => {
     mocks.link = { paired: true, installed: false }
     el = await mount()
     expect(pill(el)).toBe('setup')
-    expect(todo(el)).toBe('Install openGym from the Watch app.')
+    expect(todo(el)).toBe('Install BudBoost from the Watch app.')
     mocks.link = { paired: true, installed: true, reachable: false }
     el = await mount()
     expect(pill(el)).toBe('away')
-    expect(todo(el)).toBe('Open openGym on the watch once.')
+    expect(todo(el)).toBe('Open BudBoost on the watch once.')
     writeWatchStatus({ health: 'on', at: Date.now() - 5 * 60e3 })
     el = await mount()
     expect(pill(el)).toBe('away')
     expect(el.querySelector('.wpill').textContent).toBe('Not in reachLast heard 5 minutes ago')
-    expect(todo(el)).toBe('Open openGym on the watch, or bring it closer.')
+    expect(todo(el)).toBe('Open BudBoost on the watch, or bring it closer.')
     mocks.link = { paired: true, installed: true, reachable: true }
     el = await mount()
     expect(pill(el)).toBe('connected')
@@ -187,14 +187,14 @@ describe('Routines on the watch, in the pill', () => {
     writeWatchStatus({ health: 'off', version: '1.4.6', at, routinesHash: '', routinesCount: 16 })
     const el = await mount()
     expect(pill(el)).toBe('syncing')
-    expect(el.querySelector('.wpill-todo').textContent).toBe('Keep openGym open on the watch for a moment.')
+    expect(el.querySelector('.wpill-todo').textContent).toBe('Keep BudBoost open on the watch for a moment.')
   })
   it('asks for an update from a watch app that does not report it', async () => {
     noteRoutinesSent({ hash: 'h2', count: 24 })
     writeWatchStatus({ health: 'off', version: '1.4.5', at })
     const el = await mount()
     expect(pill(el)).toBe('update')
-    expect(el.querySelector('.wpill-todo').textContent).toBe('Update openGym on the watch.')
+    expect(el.querySelector('.wpill-todo').textContent).toBe('Update BudBoost on the watch.')
   })
   it('says nothing about routines with nothing sent', async () => {
     writeWatchStatus({ health: 'off', version: '1.4.6', at, routinesHash: '', routinesCount: 0 })

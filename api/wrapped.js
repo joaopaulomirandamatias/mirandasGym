@@ -65,5 +65,5 @@ const copyFor = lang => {
 /** The push itself: a fixed title and body with the year in, nothing from the profile. */
 export function wrappedPush(lang, year) {
   const c = copyFor(lang);
-  return { title: c.title.replace('{0}', () => String(year)), body: c.body, tag: 'wrapped' };
+  return { title: c.title.replaceAll('openGym', 'BudBoost').replace('{0}', () => String(year)), body: c.body, tag: 'wrapped' };
 }

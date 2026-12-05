@@ -33,7 +33,7 @@ describe('DevicesSheet', () => {
       row('hr', 'hr', 'live', { bpm: 128 }),
     ])
     expect(host.textContent).toContain('Not answering')
-    expect(host.textContent).toContain('Open openGym on your watch')
+    expect(host.textContent).toContain('Open BudBoost on your watch')
     expect(host.textContent).toContain('Offline')
     expect(host.textContent).toContain('Your changes wait on this phone')
     expect(host.querySelectorAll('button.dev-fix').length).toBe(2)
