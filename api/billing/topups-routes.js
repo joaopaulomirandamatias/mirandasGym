@@ -15,6 +15,8 @@ const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']
 const ADVERSE = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED', 'PAYMENT_REFUND_IN_PROGRESS',
   'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 const UNRESOLVED = new Set(['creating', 'ready', 'pending', 'review']);
+const CHECKOUT_STATES = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID', 'PAID'],
+  ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
 const SHARED_SOURCES = new Set(['group', 'trainer']);
 const VERIFY_AGAIN = Symbol('verify again');
 const tagged = item => item?.reference?.startsWith(PREFIX);
@@ -40,16 +42,19 @@ function sameCheckout(order, checkoutId, reference) {
 const retry = () => new Error('Buddy top-up confirmation pending');
 
 /** The shared Asaas handler authenticates and normalizes events before dispatching here. */
-export function createBuddyTopups({ cfg, file, readSession, readBody, json, wallet, now = Date.now, provider }) {
-  if (!cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false, hasTargetReview: () => false,
-    async handleWebhook() { return false; }, removeUser() {} };
-  const asaas = provider || createAsaasSandbox(cfg);
+export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, wallet, now = Date.now,
+  provider, onError = message => console.warn(message) }) {
+  if (!file && !cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false, hasTargetReview: () => false,
+    async handleWebhook() { return false; }, async retryRemovedCheckouts() {}, removeUser() {}, stop() {} };
+  const asaas = provider || (recoveryCfg && createAsaasSandbox(recoveryCfg));
   const store = createBillingStore(file);
-  const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
+  const budgets = cfg && createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
+  const closing = new Map();
   let processing = false;
 
-  const available = uid => cfg.accounts.has(uid);
+  const available = uid => cfg?.accounts.has(uid) ?? false;
   const ordersOf = uid => store.read().orders.filter(order => order.userId === uid);
+  const orderBy = id => store.read().orders.find(order => order.id === id);
   const failure = (res, status, code) => json(res, status, { error: code, code });
   const actor = req => {
     const user = readSession(req);
@@ -57,7 +62,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
   };
   const open = order => !order.targetUnavailable && (awaitsReview(order) || (UNRESOLVED.has(order.status) && order.checkoutUntil > now()));
   const resumable = order => order.status === 'ready' && open(order);
-  const catalogFor = source => cfg.catalog.filter(pack => (pack.sources ?? ['individual']).includes(source));
+  const catalogFor = source => (cfg?.catalog ?? []).filter(pack => (pack.sources ?? ['individual']).includes(source));
   const packsBySource = Object.fromEntries(['individual', ...SHARED_SOURCES].map(source => [source, catalogFor(source)]));
 
   function targetsOf(uid) {
@@ -76,7 +81,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
 
   const sources = uid => targetsOf(uid).map(target => target.source);
   const hasTargetReview = uid => available(uid) && ordersOf(uid).some(needsTargetReview);
-  const groupLocked = (uid, scopeId) => ordersOf(uid).some(order => order.target?.source === 'group' &&
+  const groupLocked = (uid, scopeId) => !!cfg && ordersOf(uid).some(order => order.target?.source === 'group' &&
     order.target.scopeId === scopeId && (open(order) || order.status === 'suspended'));
   const findTarget = (targets, source, targetKey) => targets.find(target => target.source === source && target.targetKey === targetKey);
 
@@ -113,7 +118,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       const order = state.orders.find(item => item.id === id);
       if (!order) return;
       const result = update(order, state.orders);
-      if (event && result !== VERIFY_AGAIN) state.events = [...state.events, event.id].slice(-MAX_EVENTS);
+      if (event?.id && result !== VERIFY_AGAIN) state.events = [...state.events, event.id].slice(-MAX_EVENTS);
       return result;
     });
   }
@@ -130,6 +135,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
   }
 
   function grant(order, active) {
+    if (order.removed) return;
     const proof = { userId: order.userId, orderId: order.id, credits: order.pack.credits, active };
     return order.target ? wallet.setSharedGrant({ ...proof, target: order.target }) : wallet.setGrant(proof);
   }
@@ -147,7 +153,20 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       const status = paymentState(payment);
       const finalNotice = FINAL_REFUNDS.has(event.type);
       const matchesPack = payment.detached === true && payment.billingType === 'CREDIT_CARD' &&
-        payment.amountCents === order.pack.amountCents;
+        payment.amountCents === (order.removed ? order.amountCents : order.pack.amountCents);
+      if (order.removed) {
+        if (order.status === 'refunded') return;
+        if (!matchesPack) {
+          if (order.status === 'awaiting-payment' && status) order.status = 'payment-conflict';
+          return;
+        }
+        if (!status || (status === 'paid' && ADVERSE.has(event.type)) || (finalNotice && status !== 'refunded')) throw retry();
+        order.checkoutId ||= checkoutId;
+        order.paymentId ||= payment.id;
+        order.status = status === 'refunded' && (payment.status === 'REFUNDED' || payment.refundedAmountCents === order.amountCents)
+          ? 'refunded' : 'payment-review';
+        return;
+      }
       if (!matchesPack && !(order.paymentId && (status === 'suspended' || status === 'refunded' || finalNotice || order.finalRefundPending))) {
         if (!order.paymentId) {
           order.checkoutId ||= checkoutId;
@@ -220,6 +239,13 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     const checkout = event.checkout;
     if (checkout.invalidReference || !sameCheckout(order, checkout.id, checkout.reference) ||
         checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'DETACHED') return;
+    if (order.removed) {
+      if (checkout.status !== CHECKOUT_STATES.get(event.type)) return;
+      const current = markRemovedCheckout(order.id, checkout, event);
+      if (checkout.status === 'PAID' && current?.status === 'awaiting-payment') await recoverRemovedCheckout(order.id, event);
+      if (checkout.status === 'ACTIVE' && current?.status === 'closing') continueRemovedCheckout(order.id);
+      return;
+    }
     if (event.type !== 'CHECKOUT_PAID') {
       updateOrder(order.id, (draft, orders) => {
         if (!sameCheckout(draft, checkout.id, checkout.reference) || orders.some(item => item.id !== order.id && item.checkoutId === checkout.id)) return;
@@ -238,17 +264,21 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       draft.checkoutId ||= checkout.id;
       if (!draft.paymentId && draft.status !== 'review') draft.status = 'pending';
     });
-    const current = store.read().orders.find(draft => draft.id === order.id);
+    const current = orderBy(order.id);
     if (!current || current.checkoutId !== checkout.id) return;
-    let paymentId = current.paymentId;
+    await verifyCheckoutPayment(current, event);
+  }
+
+  async function verifyCheckoutPayment(order, event) {
+    let paymentId = order.paymentId;
     if (!paymentId) {
-      const linked = await asaas.listCheckoutPayments(checkout.id);
-      const candidates = linked.filter(item => item.checkoutId === checkout.id && paymentState(item));
+      const linked = await asaas.listCheckoutPayments(order.checkoutId);
+      const candidates = linked.filter(item => item.checkoutId === order.checkoutId && paymentState(item));
       if (!candidates.length) throw retry();
       if (candidates.length !== 1) {
         updateOrder(order.id, draft => {
           if (draft.paymentId) return;
-          draft.status = 'review';
+          draft.status = draft.removed ? 'payment-conflict' : 'review';
           draft.paymentConflict = true;
         }, event);
         return;
@@ -257,8 +287,45 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     }
     const payment = await asaas.lookupPayment(paymentId);
     if (!payment) throw retry();
-    if (payment.id === paymentId && payment.checkoutId === checkout.id) observe(order.id, event, payment, checkout.id);
+    if (payment.id === paymentId && payment.checkoutId === order.checkoutId) observe(order.id, event, payment, order.checkoutId);
   }
+
+  function markRemovedCheckout(id, checkout, event) {
+    return updateOrder(id, (order, orders) => {
+      if (!order.removed || !sameCheckout(order, checkout.id, checkout.reference) ||
+          orders.some(item => item.id !== id && item.checkoutId === checkout.id)) return null;
+      order.checkoutId ||= checkout.id;
+      if (checkout.status === 'PAID' && !['payment-review', 'payment-conflict', 'refunded'].includes(order.status)) {
+        order.status = 'awaiting-payment';
+      } else if (order.status === 'closing' && ['CANCELED', 'EXPIRED'].includes(checkout.status)) {
+        order.status = checkout.status === 'CANCELED' ? 'cancelled' : 'expired';
+      }
+      return order;
+    }, checkout.status === 'PAID' ? null : event);
+  }
+
+  async function recoverRemovedCheckout(id, event = { type: 'CHECKOUT_PAID' }) {
+    if (!asaas) return;
+    if (closing.has(id)) return closing.get(id);
+    const order = orderBy(id);
+    if (!order?.removed || !order.checkoutId) return;
+    const operation = (async () => {
+      if (order.status === 'closing') {
+        const result = await asaas.cancelCheckout(order.checkoutId);
+        if (result?.id !== order.checkoutId || (result.externalReference != null && result.externalReference !== id) ||
+            !['CANCELED', 'EXPIRED', 'PAID'].includes(result.status)) throw retry();
+        markRemovedCheckout(id, { id: result.id, reference: result.externalReference, status: result.status });
+      }
+      const current = orderBy(id);
+      if (current?.status === 'awaiting-payment') await verifyCheckoutPayment(current, event);
+    })();
+    closing.set(id, operation);
+    try { await operation; }
+    finally { closing.delete(id); }
+  }
+
+  const reportPending = () => onError('Could not finish a pending Sandbox Buddy top-up closure');
+  const continueRemovedCheckout = id => { void recoverRemovedCheckout(id).catch(reportPending); };
 
   async function paymentEvent(order, event) {
     const target = event.payment;
@@ -268,6 +335,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     try { current = await asaas.lookupPayment(target.id); }
     catch (error) { lookupError = error; }
     if (!current) {
+      if (orderBy(order.id)?.removed) throw lookupError || retry();
       if (FINAL_REFUNDS.has(event.type) && order.paymentId === target.id && order.checkoutId) {
         observe(order.id, event, { id: target.id, reference: order.id }, order.checkoutId);
         return;
@@ -282,8 +350,10 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
   }
 
   async function handleWebhook(event) {
+    if (!asaas) return false;
     const order = findOrder(event);
     if (!order) return !!tagged(event.checkout || event.payment);
+    if (!cfg && !order.removed) return true;
     if (store.read().events.includes(event.id)) return true;
     if (processing) throw retry();
     processing = true;
@@ -296,7 +366,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     }
   }
 
-  const routes = {
+  const routes = cfg ? {
     'GET /api/billing/buddy/topups': (req, res) => {
       const user = actor(req);
       if (!user) return failure(res, 404, 'billing-unavailable');
@@ -344,22 +414,28 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
         const created = await asaas.createCheckout({ kind: 'topup', reference: order.id, amountCents: pack.amountCents,
           name: pack.label, callback, minutesToExpire: CHECKOUT_MINUTES });
         updateOrder(order.id, (draft, orders) => {
-          if (draft.status !== 'creating') return;
+          if (draft.status !== 'creating' && !draft.removed) return;
           if (!sameCheckout(draft, created.id, draft.id) || orders.some(item => item.id !== draft.id && item.checkoutId === created.id)) {
-            draft.status = 'review';
+            if (!draft.removed) draft.status = 'review';
             return;
           }
           draft.checkoutId = created.id;
-          draft.checkoutUrl = created.url;
-          draft.status = 'ready';
+          if (!draft.removed) {
+            draft.checkoutUrl = created.url;
+            draft.status = 'ready';
+          }
         });
       } catch (error) {
         // A timeout might already have created the Checkout; retain the reference until expiry.
         if ([400, 401, 403, 422].includes(error.upstreamStatus)) {
-          try { updateOrder(order.id, draft => { if (!draft.checkoutId) draft.status = 'failed'; }); }
+          try { updateOrder(order.id, draft => { if (!draft.removed && !draft.checkoutId) draft.status = 'failed'; }); }
           catch { /* The reserved checkout can still expire normally. */ }
         }
         return failure(res, 503, 'billing-provider-unavailable');
+      }
+      if (orderBy(order.id)?.removed) {
+        continueRemovedCheckout(order.id);
+        return failure(res, 404, 'billing-unavailable');
       }
       if (actor(req)?.id !== user.id) return failure(res, 404, 'billing-unavailable');
       try {
@@ -368,9 +444,42 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
         return currentTarget && sameTarget(order, currentTarget) ? json(res, 201, snapshot(user.id, currentTargets)) : unavailable();
       } catch { return failure(res, 503, 'billing-provider-unavailable'); }
     },
-  };
+  } : {};
 
-  return { routes, available, sources, groupLocked, hasTargetReview, handleWebhook, removeUser(uid) {
-    if (ordersOf(uid).length) store.write(state => { state.orders = state.orders.filter(order => order.userId !== uid); });
-  } };
+  function removeUser(uid) {
+    if (!uid || !ordersOf(uid).length) return;
+    store.write(state => {
+      state.orders = state.orders.flatMap(order => {
+        if (order.userId !== uid) return [order];
+        if (!UNRESOLVED.has(order.status) && order.status !== 'suspended') return [];
+        // The provider correlation remains pseudonymous. Neither the account nor its destination survives here.
+        const marker = { id: order.id, removed: true, amountCents: order.pack.amountCents,
+          status: order.paymentConflict ? 'payment-conflict' : order.targetUnavailable ? 'payment-review' :
+            (order.paymentId || order.status === 'pending') ? 'awaiting-payment' : 'closing',
+          ...(order.checkoutId ? { checkoutId: order.checkoutId } : {}), ...(order.paymentId ? { paymentId: order.paymentId } : {}),
+          ...(order.paymentConflict ? { paymentConflict: true } : {}) };
+        return [marker];
+      });
+    });
+    void retryRemovedCheckouts();
+  }
+
+  async function sweepRemovedCheckouts() {
+    try {
+      for (const order of store.read().orders.filter(item => item.removed && item.checkoutId &&
+          ['closing', 'awaiting-payment'].includes(item.status))) {
+        try { await recoverRemovedCheckout(order.id); }
+        catch { reportPending(); }
+      }
+    } catch { reportPending(); }
+  }
+  let recoveryRun;
+  async function retryRemovedCheckouts() {
+    if (!asaas) return;
+    return (recoveryRun ||= sweepRemovedCheckouts().finally(() => { recoveryRun = null; }));
+  }
+  const sweep = asaas && setInterval(() => { void retryRemovedCheckouts(); }, 5 * 60_000);
+  sweep?.unref();
+  return { routes, available, sources, groupLocked, hasTargetReview, handleWebhook, removeUser, retryRemovedCheckouts,
+    stop() { clearInterval(sweep); budgets?.stop(); } };
 }

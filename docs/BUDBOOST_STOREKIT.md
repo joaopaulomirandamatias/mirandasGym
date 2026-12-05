@@ -33,6 +33,8 @@ Com as credenciais da App Store Server API, a recuperação roda na inicializaç
 3. Trate `Transaction.updates` e `Transaction.unfinished` ao abrir o app ou retomar o pareamento. Um replay usa o mesmo ID e a quantidade de créditos registrada na primeira confirmação. Nunca persista o JWS em métricas, logs ou relatórios de erro. [Atualizações da transação no StoreKit](https://developer.apple.com/documentation/storekit/transaction/updates)
 4. Use `recoveryProductIds` para concluir produtos retirados do catálogo cuja concessão ou revogação já estava registrada. Esses IDs não aparecem à venda. Mantenha a oferta ativa até confirmar as compras do piloto que ainda não chegaram à API.
 
+Se o catálogo de ofertas falhar, verifique uma compra já iniciada e depois reconecte o iPhone com a tela de recargas aberta. A lista de produtos e os preços devem voltar sem reabrir a compra. Repita usando o botão **Verificar compras** após restabelecer a conexão.
+
 ## Concessões, estornos e privacidade
 
 A API valida ambiente, bundle, produto permitido, tipo consumível, quantidade unitária, identificador, datas e `appAccountToken`. O valor dos créditos só vem do catálogo do servidor. A API guarda a intenção antes de alterar a carteira. O mesmo identificador de concessão permite repetir a operação em caso de falha de armazenamento. O diário mantém somente a associação necessária, o identificador pseudonimizado e o estado financeiro da concessão.

@@ -71,6 +71,43 @@ it('requires cancellation confirmation and sends the current revision', async ()
   expect(card('Grupo de amigos').querySelector('time')?.dateTime).toBe(new Date(active.expiresAt).toISOString())
 })
 
+it('cancels the checkout without asking to cancel a renewal', async () => {
+  api.mockResolvedValueOnce(payload({ individual: {
+    status: 'ready', canCancelCheckout: true, revision: 'checkout-version',
+    checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show?id=test',
+  }, group: none })).mockResolvedValueOnce(payload({ individual: {
+    status: 'checkout-cancelled', canStartCheckout: true,
+  }, group: none }))
+  await render()
+  const individual = card('Individual')
+  expect(individual.textContent).not.toContain('Cancelar renovação')
+  await act(async () => individual.querySelector('button').click())
+  expect(confirmSheet.mock.calls[0][0].confirmText).toBe('Cancelar checkout')
+  await act(async () => confirmSheet.mock.calls[0][0].onConfirm())
+  expect(api.mock.calls[1][0]).toBe(endpoint + '/cancel')
+  expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({ kind: 'individual', revision: 'checkout-version', action: 'checkout' })
+  expect(individual.textContent).toContain('Checkout cancelado')
+  expect(checkout()).toBeUndefined()
+})
+
+it('keeps the old payment link hidden while checkout cancellation is unconfirmed', async () => {
+  const response = Promise.withResolvers()
+  const ready = { status: 'ready', canCancelCheckout: true, revision: 'checkout-version',
+    checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show?id=test' }
+  api.mockResolvedValueOnce(payload({ individual: ready, group: none })).mockReturnValueOnce(response.promise)
+  await render()
+  expect(checkout()).toBeDefined()
+  await act(async () => card('Individual').querySelector('button').click())
+  await act(async () => { void confirmSheet.mock.calls[0][0].onConfirm() })
+  expect(checkout()).toBeUndefined()
+  await act(async () => response.reject({ status: 503, data: { code: 'billing-provider-unavailable' } }))
+  expect(checkout()).toBeUndefined()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Atualize a situação')
+  api.mockResolvedValueOnce(payload({ individual: ready, group: none }))
+  await act(async () => host.querySelector('section button').click())
+  expect(checkout()).toBeDefined()
+})
+
 it('omits ineligible group offers and rejects any checkout link outside the Sandbox', async () => {
   api.mockResolvedValueOnce(payload({
     individual: { status: 'ready', checkoutUrl: 'https://sandbox.asaas.com.example.org/pay' },

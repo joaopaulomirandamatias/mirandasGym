@@ -75,12 +75,17 @@ export default function BuddyAppleStore({ userId }) {
       } finally {
         session.checking = false
         change({ checking: false })
-        if (session.checkAgain) { session.checkAgain = false; void check() }
+        if (session.reloadCatalog) {
+          session.checkAgain = false
+          void catalog()
+        } else if (session.checkAgain) { session.checkAgain = false; void check() }
       }
     }
 
     async function catalog() {
-      if (!active() || !online() || session.loading || session.launching || session.checking) return
+      if (!active() || !online() || session.loading) return
+      if (session.launching || session.checking) { session.reloadCatalog = true; return }
+      session.reloadCatalog = false
       session.loading = true
       session.needsCheck = true
       change({ loading: true, error: '', unsupported: false })
@@ -115,9 +120,11 @@ export default function BuddyAppleStore({ userId }) {
           event = await bridge.addListener('transactionsChanged', () => { void check() })
           if (!active()) { void event.remove().catch(() => {}); return }
         }
+        session.catalogIncomplete = offersUnavailable
         change({ offers, offersUnavailable, unsupported: false })
         void balance()
       } catch {
+        session.catalogIncomplete = true
         change({ offers: [], error: 'Não foi possível consultar as recargas da App Store.' })
       } finally {
         session.loading = false
@@ -127,7 +134,10 @@ export default function BuddyAppleStore({ userId }) {
     }
 
     session.refresh = () => {
-      if (!session.recovery) { void catalog(); return }
+      if (session.loading) return
+      // A failed StoreKit product lookup still leaves a scope for unfinished transactions.
+      // Recover the offers as well when the connection returns or the user asks to retry.
+      if (session.catalogIncomplete || !session.recovery) { void catalog(); return }
       void check()
       void balance()
     }
@@ -155,7 +165,7 @@ export default function BuddyAppleStore({ userId }) {
         session.launching = false
         change({ launching: false })
       }
-      if (reload) await catalog()
+      if (reload || session.reloadCatalog) await catalog()
       else void check()
     }
 

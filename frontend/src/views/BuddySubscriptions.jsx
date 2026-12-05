@@ -20,6 +20,7 @@ const statuses = {
   review: 'O Asaas ainda precisa confirmar a cobrança.',
   active: 'Assinatura ativa.',
   cancelled: 'Renovação cancelada.',
+  'checkout-cancelled': 'Checkout cancelado.',
   expired: 'Ciclo encerrado.',
   reversed: 'Cobrança revertida pelo Asaas.',
 }
@@ -28,7 +29,7 @@ const errors = {
   'billing-checkout-pending': 'Já existe um checkout em andamento. Atualize a situação antes de tentar novamente.',
   'billing-active-subscription': 'Já existe uma assinatura para esta modalidade.',
   'billing-provider-unavailable': 'O Asaas está demorando para responder. Atualize a situação antes de tentar novamente.',
-  'billing-revision-changed': 'A assinatura foi atualizada. Consulte a situação antes de cancelar.',
+  'billing-subscription-changed': 'O checkout ou a assinatura mudou. Atualize a situação antes de cancelar.',
   'rate-limited': 'Aguarde alguns minutos antes de tentar novamente.',
 }
 
@@ -46,6 +47,11 @@ function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }
       {expires && <p className="small muted">Fim do ciclo em <time dateTime={expires.toISOString()}>{date.format(expires)}</time>.</p>}
     </div>
     {link && <a className="btn primary" href={link}>Abrir checkout no Asaas Sandbox</a>}
+    {subscription.canCancelCheckout === true && typeof subscription.revision === 'string' && <div>
+      <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel(kind, subscription.revision, 'checkout')}>
+        Cancelar checkout
+      </Button>
+    </div>}
     {subscription.canCancel === true && typeof subscription.revision === 'string' && <div>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel(kind, subscription.revision)}>
         Cancelar renovação
@@ -78,6 +84,14 @@ export default function BuddySubscriptions() {
     pending.current = controller
     setBusy(true)
     setError('')
+    if (body?.action === 'checkout') {
+      setData(previous => {
+        if (!previous) return previous
+        const subscriptions = { ...previous.subscriptions }
+        subscriptions[body.kind] = { ...subscriptions[body.kind], status: 'reconciling', checkoutUrl: undefined }
+        return { ...previous, subscriptions }
+      })
+    }
     const options = body ? { method: 'POST', body: JSON.stringify(body) } : {}
     try {
       const next = await api(endpoint + path, { ...options, signal: controller.signal })
@@ -103,13 +117,15 @@ export default function BuddySubscriptions() {
     return () => { mounted.current = false; pending.current?.abort(); pending.current = null }
   }, [])
 
-  function cancel(kind, revision) {
+  function cancel(kind, revision, action = 'renewal') {
+    const isCheckout = action === 'checkout'
     confirmSheet({
-      title: 'Cancelar a renovação?',
-      message: 'Se houver um ciclo pago em vigor, os créditos restantes ficam disponíveis até o vencimento.',
-      confirmText: 'Cancelar renovação',
+      title: isCheckout ? 'Cancelar o checkout?' : 'Cancelar a renovação?',
+      message: isCheckout ? 'Se o pagamento já tiver sido confirmado, o BudBoost mantém a compra.' :
+        'Se houver um ciclo pago em vigor, os créditos restantes ficam disponíveis até o vencimento.',
+      confirmText: isCheckout ? 'Cancelar checkout' : 'Cancelar renovação',
       danger: true,
-      onConfirm: () => request('/cancel', { kind, revision }),
+      onConfirm: () => request('/cancel', { kind, revision, ...(isCheckout ? { action } : {}) }),
     })
   }
 

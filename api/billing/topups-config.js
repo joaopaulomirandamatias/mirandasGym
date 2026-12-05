@@ -2,14 +2,20 @@ const ACCOUNT = /^[\w-]{1,64}$/;
 const PACK = /^[a-z0-9-]{1,36}$/;
 const SOURCES = new Set(['individual', 'group', 'trainer']);
 
-export function buddyTopupConfig(env, origin) {
-  if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
+export function buddyTopupRecoveryConfig(env) {
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
   const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
+  return apiKey && !/\s|^\$aact_prod_/i.test(apiKey) && /^[^\r\n]{32,4096}$/.test(webhookToken || '')
+    ? { apiKey, webhookToken } : null;
+}
+
+export function buddyTopupConfig(env, origin) {
+  if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
+  const credentials = buddyTopupRecoveryConfig(env);
   const accounts = (env.ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS || '').split(',').map(value => value.trim()).filter(Boolean);
   const packs = JSON.parse(env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS || '[]');
   const site = URL.parse(origin);
-  if (!site || site.protocol !== 'https:' || site.username || site.password || !apiKey || !webhookToken || webhookToken.length < 32 ||
+  if (!site || site.protocol !== 'https:' || site.username || site.password || !credentials ||
       !accounts.length || accounts.length > 25 || accounts.some(uid => !ACCOUNT.test(uid)) ||
       !Array.isArray(packs) || !packs.length || packs.length > 8) {
     throw new Error('invalid Buddy top-up sandbox configuration');
@@ -28,5 +34,5 @@ export function buddyTopupConfig(env, origin) {
       ...(pack.sources === undefined ? {} : { sources: pack.sources }) };
   });
   if (new Set(catalog.map(pack => pack.id)).size !== catalog.length) throw new Error('duplicate Buddy top-up sandbox pack');
-  return { apiKey, webhookToken, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/buddy/credits', site).href };
+  return { ...credentials, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/buddy/credits', site).href };
 }

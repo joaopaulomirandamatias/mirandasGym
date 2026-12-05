@@ -147,9 +147,16 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
       revoke(tokenKey, orderKey, existing, { userId: uid, productId: product.productId });
       return { status: 'revoked' };
     }
-    // The cancellation notice may precede the state change in the Publisher API.
-    // Keep it eligible for Pub/Sub redelivery without delivering the purchase.
-    if (requireRevocation) throw unavailable();
+    // A verified cancellation can reach Pub/Sub before Publisher updates the purchase.
+    // Record that intent so the app, another notice or a restart cannot deliver on stale data.
+    if (requireRevocation || existing?.cancellationPending) {
+      const row = existing || { tokenKey, status: 'cancelling', userId: uid, productId: product.productId };
+      if (!row.cancellationPending || (!row.orderKey && orderKey)) {
+        journal.save({ ...row, orderKey: row.orderKey || orderKey, cancellationPending: true });
+      }
+      if (!requireRevocation && purchase.status === 'pending' && !row.credits) return { status: 'pending' };
+      throw unavailable();
+    }
     if (purchase.status === 'pending') {
       if (existing) throw unavailable();
       return { status: 'pending' };

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
-import { buddyTopupConfig } from '../billing/topups-config.js';
+import { buddyTopupConfig, buddyTopupRecoveryConfig } from '../billing/topups-config.js';
 import { createBuddyTopups } from '../billing/topups-routes.js';
 
 const origin = 'https://budboost.example';
@@ -26,11 +26,10 @@ const at = min => `2026-12-05 11:${String(min).padStart(2, '0')}:00`;
 function setup(t, packs = [fixture]) {
   const cfg = buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify(packs) }, origin);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-topups-'));
-  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'orders.json');
   const s = { calls: [], grants: new Map(), changes: 0, sharedGrants: new Map(), sharedChanges: 0, targets: new Map(),
     eligible: new Set(['ana', 'caio']), lookup: new Map(), list: [], checkoutHook: null, failAfterGrant: false, failAfterSharedGrant: false,
-    lookupUnavailable: false,
+    lookupUnavailable: false, cancelHook: null,
     now: Date.parse('2026-12-05T12:00:00Z') };
   const provider = createAsaasSandbox({ ...cfg, fetchImpl: async (url, options) => {
     const request = new URL(url);
@@ -42,6 +41,10 @@ function setup(t, packs = [fixture]) {
       if (s.checkoutHook) return s.checkoutHook(body);
       return Response.json({ id: checkoutId, link: 'https://www.asaas.com/invalid' });
     }
+    if (request.pathname.startsWith('/v3/checkouts/') && request.pathname.endsWith('/cancel')) {
+      assert.equal(options.method, 'POST');
+      return s.cancelHook?.(request.pathname.split('/')[3]) ?? new Response(null, { status: 404 });
+    }
     if (request.pathname === '/v3/payments') {
       assert.equal(request.searchParams.get('checkoutSession'), checkoutId);
       return Response.json({ hasMore: false, data: s.list });
@@ -50,7 +53,7 @@ function setup(t, packs = [fixture]) {
     const row = s.lookup.get(request.pathname.split('/').at(-1));
     return row ? Response.json(row) : new Response(null, { status: 404 });
   } });
-  const make = () => createBuddyTopups({
+  const make = options => createBuddyTopups({
     cfg, file, provider, now: () => s.now,
     readSession: req => req.web && req.userId ? { id: req.userId } : null,
     readBody: async req => req.body || {},
@@ -74,8 +77,14 @@ function setup(t, packs = [fixture]) {
         return true;
       }
     },
+    onError: () => {}, ...options,
   });
-  s.reopen = () => { s.api = make(); };
+  s.reopen = options => { s.api?.stop(); s.api = make(options); };
+  t.after(async () => {
+    s.api.stop();
+    await s.api.retryRemovedCheckouts();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
   s.reopen();
   s.call = async (method = 'GET', userId = 'ana', body, web = true) => {
     const res = {};
@@ -85,6 +94,7 @@ function setup(t, packs = [fixture]) {
   s.begin = (body = { packId: fixture.id }) => s.call('POST', 'ana', body);
   s.status = async () => (await s.call()).body.checkout?.status;
   s.reference = () => s.calls.find(call => call.request.pathname === '/v3/checkouts')?.body.externalReference;
+  s.orders = () => JSON.parse(fs.readFileSync(file, 'utf8')).orders;
   s.payment = (overrides = {}) => ({ id, value: fixture.amountCents / 100, checkoutSession: checkoutId, billingType: 'CREDIT_CARD',
     status: 'CONFIRMED', ...overrides });
   s.paymentEvent = (type, name, min, overrides = {}) => s.api.handleWebhook(normalizeAsaasWebhook({
@@ -102,6 +112,10 @@ test('top-up sandbox config is explicitly enabled with its own HTTPS checkout ca
   assert.equal(buddyTopupConfig({ ASAAS_PERSONAL_SANDBOX: '1' }, origin), null);
   assert.equal(createBuddyTopups({ cfg: null }).hasTargetReview('ana'), false);
   assert.equal(buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX: '0' }, origin), null);
+  const disabled = { ...env, ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: '[' };
+  assert.deepEqual(buddyTopupRecoveryConfig(disabled), { apiKey: env.ASAAS_SANDBOX_API_KEY, webhookToken: env.ASAAS_SANDBOX_WEBHOOK_TOKEN });
+  assert.equal(buddyTopupRecoveryConfig({ ...env, ASAAS_SANDBOX_API_KEY: '$aact_prod_fixture' }), null);
+  assert.equal(buddyTopupRecoveryConfig({ ...env, ASAAS_SANDBOX_WEBHOOK_TOKEN: '' }), null);
   assert.throws(() => buddyTopupConfig(env, 'http://budboost.example'));
   assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: '' }, origin));
   assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([fixture, fixture]) }, origin));
@@ -544,4 +558,120 @@ test('grants survive interrupted acknowledgement without double credit and accou
   assert.equal(await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_late', 5, { externalReference: s.reference() }), true);
   assert.equal(await s.status(), undefined);
   assert.equal(s.changes, 1);
+});
+
+test('a checkout returned after account removal is closed without restoring its owner, target or URL', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [trainerTarget]);
+  s.checkoutHook = () => {
+    s.api.removeUser('ana');
+    assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: sharedPack.amountCents, status: 'closing' }]);
+    return Response.json({ id: checkoutId });
+  };
+  s.cancelHook = id => Response.json({ id, status: 'CANCELED', externalReference: s.reference() });
+  assert.equal((await s.begin(purchase(trainerTarget))).status, 404);
+  await s.api.retryRemovedCheckouts();
+  assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: sharedPack.amountCents,
+    status: 'cancelled', checkoutId }]);
+  assert.equal(s.calls.filter(call => call.request.pathname.endsWith('/cancel')).length, 1);
+
+  // A successful cancellation observation cannot swallow a canonically confirmed late charge.
+  s.list = [s.payment()];
+  s.lookup.set(id, s.payment());
+  const checkoutPaid = () => s.checkoutEvent('CHECKOUT_PAID', 'evt_removed_checkout_paid', 2);
+  assert.equal(await checkoutPaid(), true);
+  assert.equal(await checkoutPaid(), true);
+  const paymentConfirmed = () => s.paymentEvent('PAYMENT_CONFIRMED', 'evt_removed_payment_confirmed', 3);
+  assert.equal(await paymentConfirmed(), true);
+  s.reopen();
+  assert.equal(await paymentConfirmed(), true);
+  assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: sharedPack.amountCents,
+    status: 'payment-review', checkoutId, paymentId: id }]);
+  assert.equal(s.calls.filter(call => call.request.pathname.includes('/payments')).length, 3);
+  assert.equal(s.grants.size + s.sharedGrants.size, 0);
+});
+
+test('a disabled pilot erases the link locally without credentials, then resumes only witnessed closures', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  s.reopen({ cfg: null, recoveryCfg: null, provider: undefined });
+  assert.deepEqual(s.api.routes, {});
+  s.api.removeUser('ana');
+  await s.api.retryRemovedCheckouts();
+  assert.equal(s.calls.length, 1);
+  assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: fixture.amountCents,
+    status: 'closing', checkoutId }]);
+  assert.equal(await s.checkoutEvent('CHECKOUT_PAID', 'evt_no_credentials', 1), false);
+
+  s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
+  assert.deepEqual(s.api.routes, {});
+  assert.deepEqual(s.api.sources('ana'), []);
+  s.cancelHook = () => Response.json({ id: 'another-checkout', status: 'CANCELED' });
+  await s.api.retryRemovedCheckouts();
+  assert.equal(s.orders()[0].status, 'closing');
+  s.cancelHook = () => new Response(null, { status: 404 });
+  await s.api.retryRemovedCheckouts();
+  s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
+  assert.equal(s.orders()[0].status, 'closing');
+
+  // The POST can say PAID before the canonical charge is available. Keep it retryable after restart.
+  s.cancelHook = checkout => Response.json({ id: checkout, status: 'PAID' });
+  await s.api.retryRemovedCheckouts();
+  assert.equal(s.orders()[0].status, 'awaiting-payment');
+  s.lookup.set(id, s.payment({ value: 1, externalReference: 'other-order' }));
+  assert.equal(await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_wrong_reference', 1), true);
+  assert.equal(s.orders()[0].paymentId, undefined);
+  s.lookup.set(id, s.payment());
+  s.list = [s.payment()];
+  await s.api.retryRemovedCheckouts();
+  assert.equal(s.orders()[0].status, 'payment-review');
+  assert.equal(s.orders()[0].paymentId, id);
+  assert.equal(s.grants.size + s.sharedGrants.size, 0);
+});
+
+test('after a create timeout only a matching webhook can bind the removed checkout', async t => {
+  const s = setup(t);
+  s.checkoutHook = () => new Response(null, { status: 503 });
+  assert.equal((await s.begin()).status, 503);
+  s.api.removeUser('ana');
+  s.reopen();
+  await s.api.retryRemovedCheckouts();
+  assert.equal(s.calls.length, 1);
+  assert.equal(s.orders()[0].checkoutId, undefined);
+  assert.equal(await s.checkoutEvent('CHECKOUT_CREATED', 'evt_missing_reference', 1, { status: 'ACTIVE', externalReference: null }), false);
+  assert.equal(s.calls.length, 1);
+  assert.equal(await s.checkoutEvent('CHECKOUT_CREATED', 'evt_valid_reference', 1, { status: 'ACTIVE' }), true);
+  await s.api.retryRemovedCheckouts();
+  assert.equal(s.orders()[0].checkoutId, checkoutId);
+  assert.equal(s.orders()[0].status, 'closing');
+  s.reopen();
+  assert.equal(await s.checkoutEvent('CHECKOUT_EXPIRED', 'evt_checkout_expired', 2, { status: 'EXPIRED' }), true);
+  assert.equal(s.orders()[0].status, 'expired');
+  assert.equal(await s.checkoutEvent('CHECKOUT_CREATED', 'evt_started_late', 3, { status: 'ACTIVE' }), true);
+  assert.equal(s.orders()[0].status, 'expired');
+});
+
+test('closing a removed shared checkout does not touch an already paid lot in another wallet', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('caio', [groupTarget]);
+  assert.equal((await s.call('POST', 'caio', purchase())).status, 201);
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_group_caio_received', 1);
+  const lot = [...s.sharedGrants.values()][0];
+  assert.equal(lot.userId, 'caio');
+
+  s.targets.set('ana', [trainerTarget]);
+  const nextId = 'sandbox-checkout-account-removed';
+  s.checkoutHook = () => Response.json({ id: nextId });
+  assert.equal((await s.begin(purchase(trainerTarget))).status, 201);
+  s.cancelHook = id => {
+    assert.equal(id, nextId);
+    return Response.json({ id, status: 'CANCELED' });
+  };
+  s.api.removeUser('ana');
+  await s.api.retryRemovedCheckouts();
+  assert.equal((await s.call('GET', 'caio')).body.checkout.status, 'paid');
+  assert.equal(s.sharedChanges, 1);
+  assert.deepEqual([...s.sharedGrants.values()], [lot]);
+  assert.equal(s.orders().find(order => order.removed).status, 'cancelled');
 });

@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { boundPort } from './helpers.mjs';
 
 test('the HTTP checkout and verified Asaas webhook grant and refund group credits once', async t => {
@@ -104,4 +105,74 @@ test('the HTTP checkout and verified Asaas webhook grant and refund group credit
   assert.equal((await signedEvent(refund)).status, 200);
   assert.equal((await call(base, owner)).body.checkout.status, 'refunded');
   assert.equal(await groupCredits(), 1);
+});
+
+test('after disabling the pilot, deleting an account still closes and reconciles its known checkout', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-shared-topup-closure-'));
+  const secret = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex');
+  const origin = 'https://budboost.test';
+  const id = 'buddy_topup_removed_fixture';
+  const checkoutId = 'checkout_removed_fixture';
+  const paymentId = 'pay_removed_fixture';
+  fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
+  const users = [{ id: 'admin', name: 'Admin', admin: true }, { id: 'ana', name: 'Ana' }];
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+  fs.mkdirSync(path.join(dir, 'billing'));
+  const file = path.join(dir, 'billing', 'buddy-topups-sandbox.json');
+  fs.writeFileSync(file, JSON.stringify({ v: 1, events: [], orders: [
+    { id, userId: 'ana', status: 'ready', checkoutId, checkoutUntil: Date.now() + 60_000,
+      checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show?id=checkout_removed_fixture',
+      pack: { id: 'private', label: 'Private fixture', credits: 10, amountCents: 1500 }, target: { source: 'group', scopeId: 'private' } }
+  ] }));
+
+  const shim = path.join(dir, 'provider.mjs');
+  fs.writeFileSync(shim, `
+    const [checkoutId, orderId, paymentId] = ${JSON.stringify([checkoutId, id, paymentId])};
+    const payment = { id: paymentId, externalReference: orderId, checkoutSession: checkoutId,
+      status: 'CONFIRMED', value: 15, billingType: 'CREDIT_CARD' };
+    globalThis.fetch = async (url, options) => {
+      const parsed = new URL(url);
+      if (parsed.origin !== 'https://api-sandbox.asaas.com') throw Error('Network disabled in checkout fixture.');
+      if (options.method === 'POST' && parsed.pathname === '/v3/checkouts/' + checkoutId + '/cancel') {
+        return Response.json({ id: checkoutId, status: 'CANCELED' });
+      }
+      if (options.method === 'GET' && parsed.pathname === '/v3/payments' && parsed.searchParams.get('checkoutSession') === checkoutId) {
+        return Response.json({ data: [payment], hasMore: false });
+      }
+      if (options.method === 'GET' && parsed.pathname === '/v3/payments/' + paymentId) return Response.json(payment);
+      throw Error('Unexpected fixture request.');
+    };
+  `);
+  const child = spawn(process.execPath, ['--import', shim, 'server.js'], {
+    cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', ADMIN_UIDS: '',
+      TRAINERS: 'off', BUDDY_ENABLED: '0', ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '0',
+      ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '0', ASAAS_PERSONAL_SPLIT_SANDBOX: '0',
+      ASAAS_SANDBOX_API_KEY: 'synthetic-key-unused', ASAAS_SANDBOX_WEBHOOK_TOKEN: token },
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.kill();
+    await closed;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  let logs = '';
+  child.stderr.on('data', data => { logs += data; });
+  const address = `http://127.0.0.1:${await boundPort(child, () => logs)}`;
+  const payload = `admin:${Date.now() + 60_000}:0`;
+  const signed = payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
+  const post = (endpoint, body, headers) => fetch(address + endpoint, { method: 'POST', body: JSON.stringify(body),
+    headers: { Origin: origin, 'Content-Type': 'application/json', ...headers } });
+  const orders = () => JSON.parse(fs.readFileSync(file, 'utf8')).orders;
+
+  assert.equal((await post('/api/admin/user/delete', { id: 'ana' }, { Cookie: `__Host-gymsid=${signed}` })).status, 200);
+  for (let attempts = 0; attempts < 50 && orders()[0]?.status === 'closing'; attempts++) await delay(20);
+  assert.deepEqual(orders(), [{ id, removed: true, amountCents: 1500, status: 'cancelled', checkoutId }]);
+  const paid = { id: 'evt_removed_checkout', event: 'CHECKOUT_PAID', checkout: { id: checkoutId, status: 'PAID', chargeTypes: ['DETACHED'] } };
+  const confirmed = { id: 'evt_removed_confirmed', event: 'PAYMENT_CONFIRMED', payment: { id: paymentId } };
+  for (const event of [paid, paid, confirmed, confirmed]) {
+    assert.equal((await post('/api/billing/asaas/webhook', event, { 'asaas-access-token': token })).status, 200);
+  }
+  assert.deepEqual(orders(), [{ id, removed: true, amountCents: 1500, status: 'payment-review', checkoutId, paymentId }]);
 });

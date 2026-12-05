@@ -37,6 +37,7 @@ function setup(t, overrides = {}) {
   const payments = new Map();
   const created = [];
   const cancelled = [];
+  const cancelledCheckouts = [];
   let subs;
   const provider = {
     async createCheckout(input) {
@@ -48,6 +49,10 @@ function setup(t, overrides = {}) {
     lookupSubscription: async id => variants.get(id),
     lookupPayment: async id => payments.get(id),
     listCheckoutPayments: async id => [...payments.values()].filter(item => item.checkoutId === id),
+    async cancelCheckout(id) {
+      cancelledCheckouts.push(id);
+      return overrides.cancelCheckout ? overrides.cancelCheckout(id) : { id, status: 'CANCELED' };
+    },
     async cancelSubscription(id) {
       cancelled.push(id);
       if (overrides.cancelSubscription) await overrides.cancelSubscription();
@@ -79,7 +84,7 @@ function setup(t, overrides = {}) {
   }
   const get = (uid = 'ana') => call('GET ' + base, uid).then(res => res.body);
   const start = (planId = catalog[0].id, uid = 'ana', extra) => call('POST ' + base, uid, { planId, ...extra });
-  const cancel = (kind, revision, uid = 'ana') => call('POST ' + base + '/cancel', uid, { kind, revision });
+  const cancel = (kind, revision, uid = 'ana', action) => call('POST ' + base + '/cancel', uid, { kind, revision, action });
   const consent = (uid = 'ana') => call('POST /api/buddy/consent', uid, { accepted: true, version: 1 });
   const account = (uid = 'ana') => call('GET /api/buddy', uid).then(res => res.body);
   const chat = (uid = 'ana', params) => call('POST /api/buddy/chat', uid, {
@@ -104,10 +109,98 @@ function setup(t, overrides = {}) {
   function paymentHook(type, payment, at = '2026-01-31T12:00:00', key = `evt_${++nextEvent}`) {
     return subs.handleWebhook({ id: key, type, at, payment });
   }
-  return { call, get, start, cancel, consent, account, chat, setGroup, created, cancelled, payments, variants,
+  return { call, get, start, cancel, consent, account, chat, setGroup, created, cancelled, cancelledCheckouts, payments, variants,
     canonical, checkoutHook, paymentHook, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
-    cycle: (...args) => subs.cycle(...args), advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid) };
+    cycle: (...args) => subs.cycle(...args), advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
+    retryCancellations: () => subs.retryCancellations() };
 }
+
+test('only the checkout owner can cancel and concurrent requests close the same checkout once', async t => {
+  const s = setup(t);
+  const { subscriptions } = (await s.start()).body;
+  const ready = subscriptions.individual;
+  assert.equal(ready.canCancelCheckout, true);
+  assert.equal(ready.canCancel, false);
+  assert.equal((await s.cancel('individual', ready.revision, 'caio', 'checkout')).status, 409);
+  assert.equal((await s.cancel('individual', ready.revision)).status, 409);
+  const attempt = () => s.cancel('individual', ready.revision, 'ana', 'checkout');
+  const results = await Promise.all([attempt(), attempt()]);
+  for (const { status, body } of results) {
+    assert.equal(status, 200);
+    assert.equal(body.subscriptions.individual.status, 'checkout-cancelled');
+    assert.equal(body.subscriptions.individual.checkoutUrl, undefined);
+  }
+  assert.deepEqual(s.cancelledCheckouts, [s.created[0].id]);
+  assert.equal((await s.start()).status, 201);
+  assert.equal((await attempt()).status, 409);
+  assert.deepEqual(s.cancelledCheckouts, [s.created[0].id]);
+});
+
+test('an unconfirmed checkout cancellation stays pending until an authorized retry verifies it', async t => {
+  let confirmed = false;
+  const s = setup(t, { cancelCheckout: id => confirmed ? { id, status: 'EXPIRED' } : null });
+  const ready = (await s.start()).body.subscriptions.individual;
+  const attempt = () => s.cancel('individual', ready.revision, 'ana', 'checkout');
+  assert.equal((await attempt()).status, 503);
+  s.initialize();
+  const pending = (await s.get()).subscriptions.individual;
+  assert.equal(pending.status, 'reconciling');
+  assert.equal(pending.checkoutUrl, undefined);
+  assert.equal((await s.start()).status, 409);
+  confirmed = true;
+  assert.equal((await attempt()).body.subscriptions.individual.status, 'expired');
+  assert.equal((await s.start()).status, 201);
+});
+
+test('a checkout paid during cancellation preserves the verified subscription and its credits', async t => {
+  const response = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const s = setup(t, { cancelCheckout(id) { started.resolve(id); return response.promise; } });
+  const ready = (await s.start()).body.subscriptions.individual;
+  const result = s.cancel('individual', ready.revision, 'ana', 'checkout');
+  const id = await started.promise;
+  const payment = s.canonical();
+  await s.paymentHook('PAYMENT_CONFIRMED', payment);
+  response.resolve({ id, status: 'CANCELED' });
+  assert.equal((await result).body.subscriptions.individual.status, 'active');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, catalog[0].credits);
+  assert.deepEqual(s.cancelled, []);
+});
+
+test('a paid checkout reported by the cancel endpoint only unlocks credits after payment verification', async t => {
+  const s = setup(t, { cancelCheckout: id => ({ id, status: 'PAID' }) });
+  const ready = (await s.start()).body.subscriptions.individual;
+  const result = await s.cancel('individual', ready.revision, 'ana', 'checkout');
+  assert.equal(result.body.subscriptions.individual.status, 'review');
+  assert.equal(result.body.subscriptions.individual.checkoutUrl, undefined);
+  assert.equal(result.body.subscriptions.individual.canCancelCheckout, undefined);
+  assert.equal(s.cycle('ana', 'individual'), null);
+  s.initialize();
+  s.canonical();
+  await s.retryCancellations();
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, catalog[0].credits);
+});
+
+test('account deletion closes a known subscription checkout without releasing credits', async t => {
+  const s = setup(t);
+  await s.start();
+  s.removeUser('ana');
+  assert.deepEqual(s.cancelledCheckouts, [s.created[0].id]);
+  assert.equal(s.cycle('ana', 'individual'), null);
+});
+
+test('a checkout created concurrently with account deletion is closed without exposing its URL', async t => {
+  const response = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const s = setup(t, { createCheckout() { started.resolve(); return response.promise; } });
+  const result = s.start();
+  await started.promise;
+  s.removeUser('ana');
+  response.resolve();
+  assert.equal((await result).status, 404);
+  assert.deepEqual(s.cancelledCheckouts, [s.created[0].id]);
+  assert.equal(s.cycle('ana', 'individual'), null);
+});
 
 test('recurring Sandbox is opt-in and validates account allowlist and plan entries', () => {
   assert.equal(buddySubscriptionConfig({}, 'https://budboost.test'), null);

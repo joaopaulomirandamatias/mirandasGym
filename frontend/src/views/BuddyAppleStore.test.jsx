@@ -125,6 +125,58 @@ it('recovers an earlier transaction after reconnecting without launching a new p
   }
 })
 
+it('recovers a purchase despite a failed offer lookup and restores the offers on reconnection', async () => {
+  purchases = [proof]
+  h.plugin.queryProducts.mockRejectedValueOnce(new Error('StoreKit catalog temporarily unavailable'))
+  await mount()
+  expect(host.textContent).toContain('Algumas ofertas estão indisponíveis')
+  expect(button('Comprar')).toBeUndefined()
+  expect(submissions()).toHaveLength(1)
+  expect(h.plugin.finishTransaction).toHaveBeenCalledOnce()
+
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(h.plugin.queryProducts).toHaveBeenCalledTimes(2)
+  expect(button('Comprar').disabled).toBe(false)
+  expect(host.textContent).not.toContain('Algumas ofertas estão indisponíveis')
+  await click('Verificar compras')
+  expect(h.plugin.queryProducts).toHaveBeenCalledTimes(2)
+  expect(submissions()).toHaveLength(1)
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+})
+
+it('coalesces catalog recovery events during an unfinished purchase check', async () => {
+  h.plugin.queryProducts.mockResolvedValueOnce({ products: [] })
+  let finishCheck
+  h.plugin.queryUnfinished.mockImplementationOnce(() => new Promise(resolve => { finishCheck = resolve }))
+  await mount()
+  expect(host.textContent).toContain('Verificando compras…')
+  await act(async () => {
+    window.dispatchEvent(new Event('online'))
+    window.dispatchEvent(new Event('online'))
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  expect(h.plugin.queryProducts).toHaveBeenCalledOnce()
+  await act(async () => finishCheck({ purchases: [] }))
+  expect(h.plugin.queryProducts).toHaveBeenCalledTimes(2)
+  expect(button('Comprar').disabled).toBe(false)
+  expect(h.plugin.queryUnfinished).toHaveBeenCalledTimes(2)
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+})
+
+it('discards recovering offers if the paired bearer changes during the retry', async () => {
+  h.plugin.queryProducts.mockResolvedValueOnce({ products: [] })
+  let finishCatalog
+  h.plugin.queryProducts.mockImplementationOnce(() => new Promise(resolve => { finishCatalog = resolve }))
+  await mount()
+  await act(async () => { window.dispatchEvent(new Event('online')) })
+  expect(h.plugin.queryProducts).toHaveBeenCalledTimes(2)
+  h.auth = { ...h.auth, headers: { Authorization: 'Bearer new-account' } }
+  await act(async () => finishCatalog({ products: [offer] }))
+  expect(button('Comprar')).toBeUndefined()
+  expect(h.plugin.queryUnfinished).toHaveBeenCalledOnce()
+  expect(submissions()).toHaveLength(0)
+})
+
 it('finishes an earlier grant after its offer leaves the catalog and only sells the current product', async () => {
   const currentProduct = 'credits.sandbox.replacement'
   const replacement = { productId: currentProduct, title: 'Recarga atual', displayPrice: 'R$ 9,00' }

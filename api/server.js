@@ -19,7 +19,7 @@ import { createBuddyRoutes } from './coach/buddy/routes.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
-import { buddyTopupConfig } from './billing/topups-config.js';
+import { buddyTopupConfig, buddyTopupRecoveryConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
@@ -2696,6 +2696,8 @@ catch { console.warn('Personal billing sandbox configuration is invalid'); }
 let topupsConfig;
 try { topupsConfig = buddyTopupConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
+const topupsFile = path.join(DATA, 'billing', 'buddy-topups-sandbox.json');
+const topupsRecoveryConfig = topupsConfig || (fs.existsSync(topupsFile) ? buddyTopupRecoveryConfig(process.env) : null);
 let subscriptionConfig;
 try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy subscription sandbox configuration is invalid'); }
@@ -2718,7 +2720,7 @@ const personalSplit = createPersonalSplitRoutes({
 });
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
-  webhookCfg: billingConfig || topupsConfig || subscriptionConfig || splitConfig,
+  webhookCfg: billingConfig || topupsRecoveryConfig || subscriptionConfig || splitConfig,
   handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
     await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {
@@ -2740,7 +2742,7 @@ const buddyApi = createBuddyRoutes({
   paidGroupLocked: (uid, groupId) => buddySubscriptions.groupLocked(uid, groupId)
 });
 const buddyTopups = createBuddyTopups({
-  cfg: topupsConfig, file: path.join(DATA, 'billing', 'buddy-topups-sandbox.json'),
+  cfg: topupsConfig, recoveryCfg: topupsRecoveryConfig, file: topupsFile,
   readSession(req) {
     if (!cookieToken(req)) return null;
     return readSession(req);

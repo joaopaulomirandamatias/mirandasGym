@@ -181,6 +181,9 @@ for (const confirmedState of ['CANCELLED', 'PURCHASED with no refundable units']
     assert.equal(f.saved().notices.includes(delivery.id), false);
 
     f.restart();
+    assert.equal((await f.submit(token)).status, 503);
+    assert.equal(f.total(), 10, 'an earlier grant stays active until Publisher confirms its revocation');
+    assert.deepEqual(f.effects.map(effect => effect.active), [true]);
     const current = f.verified.get(token);
     if (confirmedState === 'CANCELLED') current.purchaseStateContext.purchaseState = confirmedState;
     else current.productLineItem[0].productOfferDetails.refundableQuantity = 0;
@@ -208,21 +211,45 @@ test('a one-time cancellation waits for a pending or unprocessed payment to beco
   const delivery = { id: 'pending-cancellation' };
 
   assert.equal((await f.rtdn(cancelled, delivery)).status, 503);
+  const [awaiting] = f.saved().purchases;
+  assert.equal(awaiting.cancellationPending, true);
+  assert.equal(awaiting.token, undefined);
+  assert.equal(awaiting.credits, undefined);
   assert.deepEqual(await f.submit(token), { status: 202, body: { status: 'pending' } });
   const paid = { ...pending, purchaseStateContext: { purchaseState: 'PURCHASED' }, purchaseCompletionTime: '2026-02-28T12:30:00Z' };
   f.verified.set(token, paid);
   assert.equal((await f.rtdn(cancelled, delivery)).status, 503);
+  f.restart();
+  assert.equal((await f.submit(token)).status, 503, 'a stale paid response cannot bypass the cancellation from the app');
+  assert.equal((await f.submit(token, 'caio')).body.code, 'store-purchase-invalid');
+  const purchased = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 1, purchaseToken: token } };
+  assert.equal((await f.rtdn(purchased)).status, 503, 'a purchase notice cannot bypass an earlier cancellation');
   assert.equal(f.total(), 0);
+  assert.equal(f.consumeCalls.length, 0);
 
   f.verified.set(token, { ...pending, purchaseStateContext: { purchaseState: 'CANCELLED' } });
   assert.equal((await f.rtdn(cancelled, delivery)).status, 200);
   f.restart();
   f.verified.set(token, paid);
-  const purchased = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 1, purchaseToken: token } };
   assert.equal((await f.rtdn(purchased)).status, 200);
   assert.deepEqual((await f.submit(token)).body, { status: 'revoked' });
   assert.equal(f.consumeCalls.length, 0);
   assert.deepEqual(f.effects, []);
+});
+
+test('a cancellation without a verified matching receipt cannot block a later legitimate delivery', async t => {
+  const f = fixture(t);
+  const token = 'receipt-cancellation-unverified';
+  const cancellation = sku => ({ oneTimeProductNotification: { sku, notificationType: 2, purchaseToken: token } });
+  assert.equal((await f.rtdn(cancellation(PRODUCT))).status, 503, 'Publisher has not confirmed this token');
+  await f.receipt(token);
+  const otherProduct = 'other_fixture_pack';
+  f.cfg.products.push({ productId: otherProduct, credits: 20 });
+  assert.equal((await f.rtdn(cancellation(otherProduct))).status, 503, 'Publisher confirms the token for a different product');
+  f.restart();
+  assert.deepEqual((await f.submit(token)).body, { status: 'granted', credits: 10 });
+  assert.equal(f.total(), 10);
+  assert.equal(f.consumeCalls.length, 1);
 });
 
 test('cancellation leaves an in-progress grant untouched until the same account and order are canonically revoked', async t => {

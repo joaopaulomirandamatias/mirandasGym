@@ -8146,8 +8146,8 @@ paths:
     post:
       tags: [coach]
       operationId: sandboxCancelBuddySubscription
-      summary: Cancel future monthly renewal for the authenticated subscriber
-      description: A confirmed, unrefunded period continues until its original expiry, and existing credit debits remain recorded.
+      summary: Cancel an open checkout or future monthly renewal for the authenticated subscriber
+      description: Select checkout to end the hosted payment session. A confirmed payment still goes through reconciliation. When cancelling a renewal, a confirmed, unrefunded period continues until its original expiry and existing credit debits remain recorded.
       security: [{ cookieAuth: [] }]
       requestBody:
         required: true
@@ -8158,7 +8158,8 @@ paths:
               required: [kind, revision]
               properties:
                 kind: { type: string, enum: [individual, group] }
-                revision: { type: string, description: Opaque revision of the subscription to cancel. }
+                revision: { type: string, description: Opaque revision of the checkout or subscription to cancel. }
+                action: { type: string, enum: [checkout, renewal], default: renewal }
       responses:
         '200':
           description: Current status, including when the same cancellation has already been processed.
@@ -8898,9 +8899,10 @@ components:
       type: object
       required: [status, canStartCheckout, canCancel, revision]
       properties:
-        status: { type: string, enum: [none, creating, ready, reconciling, review, active, cancelled, expired, reversed] }
+        status: { type: string, enum: [none, creating, ready, reconciling, review, active, cancelled, checkout-cancelled, expired, reversed] }
         canStartCheckout: { type: boolean }
         canCancel: { type: boolean }
+        canCancelCheckout: { type: boolean, description: The caller may request cancellation of the current hosted checkout. }
         revision: { type: [string, 'null'] }
         checkoutUrl: { type: string, format: uri, description: Hosted Asaas Sandbox checkout only while resumable. }
         planId: { type: string }
