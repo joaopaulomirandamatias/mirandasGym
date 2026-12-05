@@ -18,7 +18,7 @@ vi.mock('../store/useStore.js', async () => {
 })
 
 import { useStore } from '../store/useStore.js'
-import ReminderPolicy from './ReminderPolicy.jsx'
+import ReminderPolicy, { ReminderDestination } from './ReminderPolicy.jsx'
 import { bindUI } from './ui.jsx'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -40,7 +40,7 @@ const changeTime = (input, value) => act(async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   vi.setSystemTime(new Date(2026, 11, 5, 23, 50))
-  useStore.setState({ S: structuredClone(channels) })
+  useStore.setState({ user: { id: 'account' }, S: structuredClone(channels) })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -130,5 +130,17 @@ describe('preferências de lembretes', () => {
     await click(button('Fechar prévia'))
     expect(region.hidden).toBe(true)
     expect(profile()).toEqual(channels)
+  })
+
+  it('mantém o destino ao alterar a pausa e o horário e permite limpar pelo app', async () => {
+    const preferredBrowserId = 'workout-browser'
+    useStore.setState({ S: { ...channels, reminderPolicy: { preferredBrowserId } } })
+    await act(async () => root.render(<><ReminderDestination /><ReminderPolicy /></>))
+    await click(byLabel('Horário silencioso'))
+    await click(button('Pausar por 7 dias'))
+    expect(policy().preferredBrowserId).toBe(preferredBrowserId)
+    await click(button('Receber em todos os dispositivos'))
+    expect(policy()).toEqual({ quiet: { on: true, from: '22:00', to: '07:00', timeZone: 'America/Belem' },
+      pauseUntil: Date.now() + 7 * 24 * 60 * 60 * 1000, preferredBrowserId: null })
   })
 })

@@ -238,6 +238,14 @@ export const SEARCH = [
   { page: 'reminders', title: 'Your year in openGym', icon: 'sparkles', tint: 'var(--acc)', mod: 'motivation', kw: 'year recap wrapped review december notification', when: remind, via: PUSH },
   { page: 'reminders', title: 'Gym reminder', icon: 'mapPin', tint: 'var(--green)', kw: 'gym location arrive arrival geofence place map nearby', when: c => !!c.mobile && c.gymReminder !== false },
   { page: 'reminders', title: 'Send test notification', icon: 'bell', tint: 'var(--red)', kw: 'test push notification try', when: c => !c.mobile && c.pushOK, via: PUSH },
+  // ReminderPolicy uses these Brazilian Portuguese labels directly in the BudBoost interface.
+  { page: 'reminders', title: 'Navegador preferido', literalTitle: true, icon: 'globe', tint: 'var(--blue)', kw: 'destino dispositivo receber browser preferred notifications', when: c => !!c.user && (c.pushOK || c.reminderDestinationSelected) },
+  { page: 'reminders', title: 'Horário silencioso', literalTitle: true, icon: 'moon', tint: 'var(--indigo)', kw: 'silenciar quiet hours notificações' },
+  { page: 'reminders', title: 'Início do horário silencioso', literalTitle: true, icon: 'clock', tint: 'var(--purple)', kw: 'silêncio início começo', when: c => c.reminderQuietOn },
+  { page: 'reminders', title: 'Fim do horário silencioso', literalTitle: true, icon: 'clock', tint: 'var(--purple)', kw: 'silêncio fim término', when: c => c.reminderQuietOn },
+  { page: 'reminders', title: 'Fuso do horário silencioso', literalTitle: true, icon: 'globe', tint: 'var(--blue)', kw: 'zona fuso horário timezone', when: c => c.reminderQuietOn },
+  { page: 'reminders', title: 'Pausa dos lembretes', literalTitle: true, icon: 'pause', tint: 'var(--red)', kw: 'pausar retomar suspender lembrete' },
+  { page: 'reminders', title: 'Exemplo de lembrete', literalTitle: true, icon: 'bell', tint: 'var(--red)', kw: 'prévia exemplo visual alerta' },
   // Plan & schedule
   { page: 'plan', title: 'How you train', icon: 'repeat', tint: 'var(--orange)', kw: 'scheduling schedule rotation fixed week split loop round cycle', opts: ['Fixed Week', 'Rotation'] },
   { page: 'plan', title: 'Workouts per week', icon: 'target', tint: 'var(--green)', kw: 'target goal sessions per week rotation left countdown remaining', when: c => c.rotation },
@@ -418,7 +426,7 @@ export function searchSettings(query, ctx, tr = t) {
   const q = words.join(' ')
   const hits = []
   const consider = (entry, isPage) => {
-    const title = tr(entry.title)
+    const title = entry.literalTitle ? entry.title : tr(entry.title)
     const opts = entry.opts || []
     // What the screen says, in the app's language: anywhere in a word, since German and others
     // build long compounds ("Wochenstart", "Pausentimer").

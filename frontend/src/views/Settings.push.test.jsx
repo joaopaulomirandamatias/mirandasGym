@@ -40,6 +40,7 @@ vi.mock('../lib/api.js', () => ({
 // The switch is what this file is about, so push.js is a supported browser whose sync with the
 // server each test decides.
 vi.mock('../lib/push.js', () => ({
+  deviceId: () => 'settings-browser',
   pushSupported: () => true,
   enablePush: vi.fn(async () => {}),
   disablePush: vi.fn(async () => {}),
@@ -115,5 +116,28 @@ describe('Settings — what the Notifications switch shows when it opens', () =>
     await mount()
     expect(switchState()).toBe('false')
     expect(mocks.toast).toHaveBeenCalledWith('this subscription belongs to another account')
+  })
+
+  it('verifica a inscrição antes de escolher o navegador atual', async () => {
+    await mount()
+    const select = [...host.querySelectorAll('button')].find(el => el.textContent === 'Receber só neste navegador')
+    expect(select).toBeTruthy()
+    vi.mocked(syncPushSubscription).mockResolvedValueOnce(false)
+    await act(async () => { select.click() })
+    expect(mocks.S.reminderPolicy).toBeUndefined()
+    expect(host.querySelector('[role="alert"]').textContent).toContain('Ative as notificações deste navegador')
+    await act(async () => { select.click() })
+    expect(mocks.S.reminderPolicy.preferredBrowserId).toBe('settings-browser')
+  })
+
+  it('mostra como reativar ou limpar a preferência se a inscrição selecionada sumir', async () => {
+    mocks.S.reminderPolicy = { preferredBrowserId: 'settings-browser', pauseUntil: null }
+    vi.mocked(syncPushSubscription).mockResolvedValueOnce(false)
+    await mount()
+    const destination = rowTitled('Navegador preferido')
+    expect(destination.textContent).toContain('Ative as notificações deste navegador')
+    const clear = [...host.querySelectorAll('button')].find(el => el.textContent === 'Receber em todos os dispositivos')
+    await act(async () => { clear.click() })
+    expect(mocks.S.reminderPolicy).toEqual({ preferredBrowserId: null, pauseUntil: null })
   })
 })

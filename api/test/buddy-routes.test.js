@@ -309,6 +309,65 @@ test('a committed sponsored reply is charged once after a ledger write fails and
   assert.equal(s.calls.length, 1);
 });
 
+test('an individual recarga survives plan expiry and spends after the included balance, once', async t => {
+  const s = setup(t, { routes: { topupsOffered: () => true } });
+  await s.provision({ credits: 1, expiresAt: s.now() + 5000 });
+  await s.consent();
+  const grant = { userId: 'ana', orderId: 'buddy_topup_paid', credits: 3, active: true };
+  assert.equal(s.api.wallet.eligible('ana'), true);
+  assert.equal(s.api.wallet.eligible('caio'), false);
+  s.api.wallet.setGrant(grant);
+  s.api.wallet.setGrant(grant);
+  assert.throws(() => s.api.wallet.setGrant({ ...grant, credits: 4 }));
+  assert.equal((await s.status()).credits, 4);
+  assert.deepEqual((await s.status()).topups, { available: 3, canBuy: true });
+  assert.equal((await s.chat()).body.credits, 3);
+  assert.equal((await s.status()).topups.available, 3);
+  const requestId = s.id();
+  assert.equal((await s.chat({ requestId })).body.credits, 2);
+  assert.equal((await s.chat({ requestId })).body.replayed, true);
+  assert.equal((await s.status()).topups.available, 2);
+  assert.deepEqual((await s.status('caio')).history, []);
+  assert.equal((await s.status('caio')).credits, 0);
+
+  s.advance(6000);
+  assert.equal(s.api.wallet.eligible('ana'), false);
+  assert.equal((await s.chat()).body.code, 'plan-required');
+  assert.deepEqual((await s.status()).topups, { available: 2, canBuy: false });
+  await s.provision({ credits: 0 });
+  const restored = await s.on(s.make())('GET /api/buddy', 'ana');
+  assert.equal(restored.body.credits, 2);
+  await s.call('DELETE /api/buddy/history');
+  assert.equal((await s.status()).topups.available, 2);
+});
+
+test('a top-up reversal cancels that reserved reply and restoration preserves prior debits', async t => {
+  let provide;
+  const s = setup(t, { answer: () => new Promise(resolve => { provide = resolve; }) });
+  const grant = { userId: 'ana', orderId: 'buddy_topup_first', credits: 2, active: true };
+  const other = { ...grant, orderId: 'buddy_topup_other', credits: 4 };
+  await s.provision({ credits: 0 });
+  await s.consent();
+  s.api.wallet.setGrant(grant);
+  s.api.wallet.setGrant(other);
+  const first = s.chat();
+  await Promise.resolve();
+  provide(answer);
+  assert.equal((await first).body.credits, 5);
+
+  const blocked = s.chat();
+  await Promise.resolve();
+  assert.equal((await s.status()).credits, 4);
+  s.api.wallet.setGrant({ ...grant, active: false });
+  s.api.wallet.setGrant({ ...grant, active: false });
+  provide(answer);
+  assert.equal((await blocked).body.code, 'cancelled');
+  assert.equal((await s.status()).credits, 4);
+  assert.equal((await s.status()).history.length, 1);
+  s.api.wallet.setGrant(grant);
+  assert.equal((await s.status()).credits, 5);
+});
+
 test('an interrupted reservation is released after its lease without a duplicate call', async t => {
   let provide;
   let signalStarted;

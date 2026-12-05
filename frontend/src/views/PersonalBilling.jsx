@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { api } from '../lib/api.js'
+import { asaasSandboxLink } from '../lib/asaas-checkout.js'
 import { Button } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 
@@ -13,11 +14,6 @@ const errors = {
   'billing-active-subscription': 'Já existe uma assinatura ativa para esta conta.',
   'billing-provider-unavailable': 'O Asaas não confirmou a criação. Consulte o status antes de tentar novamente.',
   'rate-limited': 'Aguarde alguns minutos antes de tentar de novo.',
-}
-
-function sandboxLink(value) {
-  const url = value && URL.parse(value)
-  return url?.origin === 'https://sandbox.asaas.com' && !url.username && !url.password ? url.href : null
 }
 
 export default function PersonalBilling() {
@@ -65,7 +61,7 @@ export default function PersonalBilling() {
     }
   }, [])
 
-  const link = sandboxLink(status?.checkout?.url)
+  const link = asaasSandboxLink(status?.checkout?.url)
   const active = status?.plan?.limit > 0
   return <>
     <div className="hdr">

@@ -19,12 +19,14 @@ import { createBuddyRoutes } from './coach/buddy/routes.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
+import { buddyTopupConfig } from './billing/topups-config.js';
+import { createBuddyTopups } from './billing/topups-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
 import { reminderOf as checkinReminderOf, dueKeys as checkinDueKeys, dueKind as checkinDueKind, checkinPush } from './checkin-reminder.js';
-import { reminderAllowedAt, reminderQuietStartsWithin } from './reminder-policy.js';
+import { browserDeviceId as deviceIdOf, preferredReminderBrowser, reminderAllowedAt, reminderQuietStartsWithin } from './reminder-policy.js';
 import { verifyError, isMisconfigured, originHint } from './verify-error.js';
 import {
   hashPassword, verifyPassword, needsRehash, passwordProblem, passwordLength, nameKey, BusyError,
@@ -357,9 +359,13 @@ if (Array.isArray(db.subs)) {
 // older client) still gets everything, as before. A resting device with no subscription of its
 // own gets nothing: the phone in the bag must not ring for a rest timed on the desktop. The
 // client re-sends its subscription with its id on every boot, so an id that changed heals there.
-async function sendPush(userId, payload, deviceId, ttl) {
+// Scheduled reminders with an explicit browser choice use its latest subscription only.
+async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
   let subs = db.subs.filter(s => s.userId === userId);
-  if (deviceId) subs = subs.filter(s => !s.deviceId || s.deviceId === deviceId);
+  if (preferred) {
+    const latest = deviceId && subs.findLast(s => s.deviceId === deviceId);
+    subs = latest ? [latest] : [];
+  } else if (deviceId) subs = subs.filter(s => !s.deviceId || s.deviceId === deviceId);
   if (!subs.length) return;
   const body = JSON.stringify(payload);
   let dirty = false;
@@ -435,17 +441,13 @@ function cancelRestTimer(userId, deviceId) {
     if (deviceId ? k === restKey(userId, deviceId) : k.startsWith(userId + ':')) { clearTimeout(t); restTimers.delete(k); }
   }
 }
-// A device id is what the browser made up for itself (lib/push.js): one short token per browser
-// profile, nothing identifying. Anything else is treated as absent.
-const deviceIdOf = v => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v) ? v : undefined);
-
 // "Workout planned today" reminder — one per user per day, at their chosen time.
 // effectiveRoutineId (queue-aware) lives in ./queue.js — see there for the DONE RULE.
 // Computes "now" in an arbitrary IANA zone (e.g. "Europe/Lisbon") instead of the server's own —
 // each user's reminder fires by their own clock, wherever they and their phone actually are.
 function userNow(tz) {
   try {
-    const instant = new Date();
+    const instant = new Date(Date.now());
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz, hour12: false,
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
@@ -479,7 +481,9 @@ function sendScheduledPush(userId, state, local, lateMinutes, timeZone, payload)
   const ttl = state?.reminderPolicy?.quiet?.on === true
     ? reminderQuietStartsWithin(state, local.at, 3600, timeZone) ?? 3600
     : undefined;
-  sendPush(userId, payload, undefined, ttl);
+  const preferred = preferredReminderBrowser(state);
+  if (preferred && !db.subs.some(s => s.userId === userId && s.deviceId === preferred)) return false;
+  sendPush(userId, payload, preferred, ttl, !!preferred);
   return true;
 }
 // The tick reads every subscribed user's state file every 10 s. Most of those files do not
@@ -1668,6 +1672,7 @@ function removeAccount(u) {
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
+  try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
@@ -2622,8 +2627,12 @@ const groupChallenges = createChallengeRoutes({
 let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
+let topupsConfig;
+try { topupsConfig = buddyTopupConfig(process.env, ORIGIN); }
+catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
+  webhookCfg: billingConfig || topupsConfig, handleTopup: event => buddyTopups.handleWebhook(event),
   canTrain: uid => {
     const user = userById(uid);
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
@@ -2631,7 +2640,17 @@ const personalBilling = createPersonalBilling({
 });
 const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
-  enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org)
+  enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
+  topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.available(uid)
+});
+const buddyTopups = createBuddyTopups({
+  cfg: topupsConfig, file: path.join(DATA, 'billing', 'buddy-topups-sandbox.json'),
+  readSession(req) {
+    if (!cookieToken(req)) return null;
+    const user = readSession(req);
+    return user && buddyApi.wallet.eligible(user.id) ? user : null;
+  },
+  readBody, json, wallet: buddyApi.wallet
 });
 
 const routes = {
@@ -3715,6 +3734,7 @@ const routes = {
   ...buddyApi.routes,
   ...groupChallenges.routes,
   ...personalBilling.routes,
+  ...buddyTopups.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty

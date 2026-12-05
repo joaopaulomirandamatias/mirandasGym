@@ -40,6 +40,8 @@
 //      restored) bringing an entry back, and that cannot be told apart from a deliberate re-add:
 //      a deleted entry that comes back is one tap to remove again, a wanted one dropped is lost.
 
+import { browserDeviceId } from './reminder-policy.js';
+
 const isMap = v => !!v && typeof v === 'object' && !Array.isArray(v);
 const list = v => (Array.isArray(v) ? v : []);
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
@@ -554,6 +556,20 @@ export function keepUnknown(cur, next) {
   return next;
 }
 
+// An older BudBoost app could rebuild quiet and pause preferences without the browser choice.
+// A client clears that choice by sending null. Preserve the value and its stamp on omission.
+function keepReminderDestination(cur, next) {
+  const saved = cur.reminderPolicy?.preferredBrowserId;
+  const submitted = next.reminderPolicy?.preferredBrowserId;
+  if ((saved !== null && !browserDeviceId(saved)) || submitted === null || browserDeviceId(submitted)) return false;
+  const policy = isMap(next.reminderPolicy) ? next.reminderPolicy : {};
+  next.reminderPolicy = { ...policy, preferredBrowserId: saved };
+  const key = 'reminderPolicy.preferredBrowserId';
+  if (cur.edited?.[key]) next.edited = { ...next.edited, [key]: cur.edited[key] };
+  else if (next.edited) delete next.edited[key];
+  return true;
+}
+
 // Step 3: an entry held while a removal on record says it was deleted after its last edit is
 // kept, and marked as added back.
 function keepHeld(next, now) {
@@ -608,6 +624,7 @@ export function stampPut(cur, next, { overRead = false, stamped = false, now = D
     if (e && Object.keys(e).length) next.edited = e; else delete next.edited;
     const before = !stamped && report ? content(next) : null;
     if (!stamped) keepUnknown(cur, next);
+    if (keepReminderDestination(cur, next) && report) report.changed = true;
     if (!stamped && overRead) {
       const fp = fingerprint(sent);
       const own = isMap(cur._unstamped) && cur._unstamped.fp === fp ? cur._unstamped : null;

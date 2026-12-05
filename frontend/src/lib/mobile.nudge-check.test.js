@@ -93,6 +93,28 @@ describe('local reminder policy', () => {
     expect(scheduled().every(n => n.schedule.at.getTime() > Date.now())).toBe(true)
   })
 
+  it('a synced preferred browser cancels all three local types and clearing it restores scheduling', async () => {
+    const state = withCheckins(S({ on: true, nudge: true, time: '08:00' }))
+    await syncReminder(state)
+    const previous = scheduled().map(n => n.id)
+    expect(new Set(previous.map(kind))).toEqual(new Set(['workout', 'nudge', 'checkin']))
+    const browserOnly = { ...state, reminderPolicy: { preferredBrowserId: 'workout-browser' } }
+    mocks.schedule.mockClear()
+    mocks.perm = 'prompt'
+    expect(await syncReminder(browserOnly, true)).toBe(true)
+    expect(mocks.schedule).not.toHaveBeenCalled()
+    expect(mocks.request).not.toHaveBeenCalled()
+    expect(mocks.arm).toHaveBeenLastCalledWith(browserOnly, [])
+    const cancelIds = mocks.cancel.mock.calls.at(-1)[0].notifications.map(n => n.id)
+    expect(cancelIds).toEqual(expect.arrayContaining(previous))
+    expect(cancelIds).not.toContain(42) // Rest timer
+    expect(cancelIds).not.toContain(3000) // Gym geofence
+
+    mocks.perm = 'granted'
+    await syncReminder({ ...state, reminderPolicy: { preferredBrowserId: null } })
+    expect(new Set(scheduled().map(n => kind(n.id)))).toEqual(new Set(['workout', 'nudge', 'checkin']))
+  })
+
   it('cancels an already running old schedule before a newer pause can complete', async () => {
     let finishOld
     let pending = []

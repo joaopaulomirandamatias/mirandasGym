@@ -47,6 +47,7 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const idOf = value => typeof value === 'string' && ID.test(value) ? value : null;
 const stateOf = value => typeof value === 'string' && STATES.test(value) ? value : null;
 const referenceOf = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
+const eventTimeOf = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(value) ? value.replace(' ', 'T') : null;
 
 function dateOf(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -77,17 +78,24 @@ function refundedCentsOf(refunds) {
 }
 
 function normalizeCheckout(raw) {
+  const reference = referenceOf(raw.externalReference);
   return {
-    id: idOf(raw.id), status: stateOf(raw.status), reference: referenceOf(raw.externalReference),
+    id: idOf(raw.id), status: stateOf(raw.status), reference,
+    ...(raw.externalReference && !reference ? { invalidReference: true } : {}),
     chargeTypes: Array.isArray(raw.chargeTypes) ? raw.chargeTypes.map(stateOf).filter(Boolean) : [],
   };
 }
 
 function normalizePayment(raw) {
+  const reference = referenceOf(raw.externalReference);
   return {
     id: idOf(raw.id), status: stateOf(raw.status), billingType: stateOf(raw.billingType),
-    amountCents: centsOf(raw.value), reference: referenceOf(raw.externalReference),
+    amountCents: centsOf(raw.value), reference,
+    ...(raw.externalReference && !reference ? { invalidReference: true } : {}),
     refundedAmountCents: refundedCentsOf(raw.refunds),
+    refundPending: Array.isArray(raw.refunds) && raw.refunds.some(refund => refund?.status === 'PENDING'),
+    refundsValid: raw.refunds == null || (Array.isArray(raw.refunds) && raw.refunds.every(refund => ['DONE', 'PENDING', 'CANCELLED'].includes(refund?.status))),
+    detached: raw.subscription == null && raw.installment == null,
     checkoutId: idOf(raw.checkoutSession), subscriptionId: idOf(raw.subscription),
     dueDate: dateOf(raw.dueDate), originalDueDate: dateOf(raw.originalDueDate),
     paymentDate: dateOf(raw.paymentDate), deleted: raw.deleted === true,
@@ -110,7 +118,8 @@ export function normalizeAsaasWebhook(body) {
   if (!resource && typeof body?.event === 'string' && STATES.test(body.event)) return null;
   if (resource && typeof body.id === 'string' && EVENT_ID.test(body.id) && object(body[resource])) {
     const item = normalizeResource[resource](body[resource]);
-    if (item.id) return { id: body.id, type: body.event, [resource]: item };
+    const at = eventTimeOf(body.dateCreated);
+    if (item.id) return { id: body.id, type: body.event, ...(at ? { at } : {}), [resource]: item };
   }
   throw new AsaasError('Invalid Asaas event.', 'asaas-invalid-event', 400);
 }

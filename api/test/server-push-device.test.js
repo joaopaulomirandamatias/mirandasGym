@@ -25,13 +25,13 @@ const sub = (endpoint, deviceId) => ({
   userId: 'u_test_1', endpoint, keys: { p256dh: 'p', auth: 'a' }, ...(deviceId ? { deviceId } : {}), created: new Date().toISOString()
 });
 
-async function startServer(t, subs) {
+async function startServer(t, subs, reminderPolicy) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-pushdev-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({
     users: [{ id: 'u_test_1', name: 'One', created: new Date().toISOString() }], creds: [], invites: [], subs
   }));
-  fs.writeFileSync(path.join(dataDir, 'state-u_test_1.json'), JSON.stringify({ _rev: 1, lang: 'en', workouts: [], routines: [] }));
+  fs.writeFileSync(path.join(dataDir, 'state-u_test_1.json'), JSON.stringify({ _rev: 1, lang: 'en', workouts: [], routines: [], reminderPolicy }));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', AUDIT_LOG: '0', REMINDER_TICK_MS: '100000' }
@@ -61,7 +61,9 @@ test('a rest on a device without a subscription rings no other device', async t 
   assert.deepEqual(await restOn(h, 'desktopAAAA'), ['https://10.0.0.2/phone']);
 });
 
-test('a rest on a subscribed device rings that device and nobody else', async t => {
-  const h = await startServer(t, [sub('https://10.0.0.2/phone', 'phoneBBBBBB'), sub('https://10.0.0.4/desk', 'desktopAAAA')]);
+test('a rest on a subscribed device rings that device even when a different browser is preferred for reminders', async t => {
+  const h = await startServer(t, [sub('https://10.0.0.2/phone', 'phoneBBBBBB'), sub('https://10.0.0.4/desk', 'desktopAAAA')], {
+    preferredBrowserId: 'phoneBBBBBB'
+  });
   assert.deepEqual(await restOn(h, 'desktopAAAA'), ['https://10.0.0.2/phone']);
 });

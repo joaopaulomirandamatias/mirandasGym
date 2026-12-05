@@ -30,6 +30,28 @@ it('combines reminder quiet hours and a pause set from different devices', () =>
   })
 })
 
+it('joins the browser choice and other reminder preferences across devices, including an explicit reset', () => {
+  const prev = base({ reminderPolicy: { pauseUntil: null } })
+  const browser = clone(prev)
+  browser.reminderPolicy.preferredBrowserId = 'workout-browser'
+  browser._ts = stampChange(prev, browser, 100)
+  const phone = clone(prev)
+  phone.reminderPolicy.pauseUntil = 100000
+  phone._ts = stampChange(prev, phone, 200)
+  const synced = mergeStates(browser, phone)
+  expect(synced.reminderPolicy).toEqual({ preferredBrowserId: 'workout-browser', pauseUntil: 100000 })
+
+  const cleared = clone(synced)
+  cleared.reminderPolicy.preferredBrowserId = null
+  cleared._ts = stampChange(synced, cleared, 300)
+  const staleBrowser = clone(browser)
+  staleBrowser.reminderPolicy.quiet = { on: true, from: '22:00', to: '07:00', timeZone: 'UTC' }
+  staleBrowser._ts = stampChange(browser, staleBrowser, 400)
+  const expected = { preferredBrowserId: null, pauseUntil: 100000, quiet: staleBrowser.reminderPolicy.quiet }
+  expect(mergeStates(staleBrowser, cleared).reminderPolicy).toEqual(expected)
+  expect(mergeStates(cleared, staleBrowser).reminderPolicy).toEqual(expected)
+})
+
 describe('newerOf / unionById / mergeBodyweight', () => {
   it('picks the later _ts, first argument on a tie or missing stamps', () => {
     const a = { _ts: 5 }, b = { _ts: 9 }

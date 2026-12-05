@@ -15,6 +15,22 @@ import { createBudgets, BUDGETS } from '../budgets.js';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'gym-org-'));
 
+test('a legacy org store gains a private template list and removes templates with their owner', t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'org.json');
+  fs.writeFileSync(file, JSON.stringify({ v: 1, trainers: [{ userId: 'tr', since: 1 }], grants: [] }));
+  const old = createOrgStore({ file });
+  assert.deepEqual(old.templatesOf('tr'), []);
+  const made = old.createTrainerTemplate('tr', { name: 'Starter', folder: '', routine: { name: 'Starter', ex: [{ id: 'squat' }] }, customEx: [] });
+  const reopened = createOrgStore({ file });
+  assert.equal(reopened.isFreeTrainer('tr'), true);
+  assert.equal(reopened.trainerTemplate('tr', made.id).name, 'Starter');
+  assert.equal(reopened.trainerTemplate('other', made.id), null);
+  reopened.removeUser('tr');
+  assert.deepEqual(createOrgStore({ file }).templatesOf('tr'), []);
+});
+
 test('scopes: unknown keys dropped, levels capped per category and per cap', () => {
   const s = cleanScopes({ workouts: 'apply', photos: 'apply', notes: 'suggest', evil: 'apply', plans: 'nonsense' });
   assert.deepEqual(Object.keys(s), CATEGORY_IDS);

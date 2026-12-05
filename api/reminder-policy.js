@@ -4,8 +4,12 @@ const MINUTE = 60 * SECOND;
 const DAY = 24 * 60 * MINUTE;
 const MAX_EPOCH = 8_640_000_000_000_000;
 const TIME_ZONE_NAME = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
+const BROWSER_DEVICE_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const mod = (value, divisor) => ((value % divisor) + divisor) % divisor;
 const validEpoch = value => Number.isSafeInteger(value) && Math.abs(value) <= MAX_EPOCH;
+
+export const browserDeviceId = value => typeof value === 'string' && BROWSER_DEVICE_ID.test(value) ? value : undefined;
+export const preferredReminderBrowser = state => browserDeviceId(state?.reminderPolicy?.preferredBrowserId);
 
 function parseClock(value) {
   if (typeof value !== 'string' || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) return null;

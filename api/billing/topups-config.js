@@ -1,0 +1,27 @@
+const ACCOUNT = /^[\w-]{1,64}$/;
+const PACK = /^[a-z0-9-]{1,36}$/;
+
+export function buddyTopupConfig(env, origin) {
+  if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
+  const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
+  const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
+  const accounts = (env.ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS || '').split(',').map(value => value.trim()).filter(Boolean);
+  const packs = JSON.parse(env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS || '[]');
+  const site = URL.parse(origin);
+  if (!site || site.protocol !== 'https:' || site.username || site.password || !apiKey || !webhookToken || webhookToken.length < 32 ||
+      !accounts.length || accounts.length > 25 || accounts.some(uid => !ACCOUNT.test(uid)) ||
+      !Array.isArray(packs) || !packs.length || packs.length > 8) {
+    throw new Error('invalid Buddy top-up sandbox configuration');
+  }
+  const catalog = packs.map(pack => {
+    if (!pack || typeof pack.id !== 'string' || !PACK.test(pack.id) || typeof pack.label !== 'string' ||
+        !pack.label.trim() || pack.label.length > 64 || /[\u0000-\u001f\u007f]/.test(pack.label) ||
+        !Number.isSafeInteger(pack.credits) || pack.credits < 1 || pack.credits > 100_000 ||
+        !Number.isSafeInteger(pack.amountCents) || pack.amountCents < 500 || pack.amountCents > 1_000_000) {
+      throw new Error('invalid Buddy top-up sandbox pack');
+    }
+    return { id: pack.id, label: pack.label.trim(), credits: pack.credits, amountCents: pack.amountCents };
+  });
+  if (new Set(catalog.map(pack => pack.id)).size !== catalog.length) throw new Error('duplicate Buddy top-up sandbox pack');
+  return { apiKey, webhookToken, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/buddy/credits', site).href };
+}

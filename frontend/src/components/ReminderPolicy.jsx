@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react'
+import { browserDeviceId, preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { localTZ } from '../lib/format.js'
 import { useStore } from '../store/useStore.js'
 import { Button, Row, Section, SelectRow, Switch } from './ui.jsx'
@@ -67,6 +68,50 @@ function useActivePause(expires) {
   return active
 }
 
+export function ReminderDestination({ browserId, subscribed = false, verifyBrowser } = {}) {
+  const userId = useStore(s => s.user?.id)
+  const preferred = useStore(s => preferredReminderBrowser(s.S))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const id = browserDeviceId(browserId)
+  if (!userId || (!id && !preferred)) return null
+  const chosenHere = !!id && preferred === id
+  const save = value => {
+    const current = useStore.getState()
+    if (current.user?.id !== userId) return
+    current.update(s => { s.reminderPolicy = { ...s.reminderPolicy, preferredBrowserId: value } })
+  }
+  const choose = async () => {
+    setError('')
+    setBusy(true)
+    try {
+      const confirmed = browserDeviceId(await verifyBrowser())
+      if (confirmed) save(confirmed)
+      else setError('Ative as notificações deste navegador para escolhê-lo.')
+    } catch {
+      setError('Não foi possível confirmar a inscrição deste navegador. Tente novamente.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  const status = chosenHere
+    ? (subscribed ? 'Este navegador é o destino escolhido.' : 'Ative as notificações deste navegador para voltar a receber aqui.')
+    : (preferred ? 'Outro navegador é o destino escolhido.' : 'Os lembretes seguem as configurações de cada dispositivo.')
+
+  return <Section title="Destino dos lembretes" footer="Vale para treino, incentivo e check-in. Os apps recebem a escolha quando sincronizam com a conta.">
+    <Row icon="globe" title="Navegador preferido" subtitle={<span role="status">{status}</span>} />
+    {((id && subscribed && !chosenHere) || preferred) && <div className="intg-chips" role="group" aria-label="Escolher destino dos lembretes">
+      {id && subscribed && !chosenHere && <Button type="button" variant="tinted" disabled={busy || !verifyBrowser} onClick={choose}>
+        {busy ? 'Verificando…' : 'Receber só neste navegador'}
+      </Button>}
+      {preferred && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setError(''); save(null) }}>
+        Receber em todos os dispositivos
+      </Button>}
+    </div>}
+    {error && <p className="intg-problem" role="alert">{error}</p>}
+  </Section>
+}
+
 export default function ReminderPolicy() {
   const stored = useStore(s => s.S.reminderPolicy)
   const update = useStore(s => s.update)
@@ -86,14 +131,14 @@ export default function ReminderPolicy() {
       return
     }
     setHourError(false)
-    update(s => { s.reminderPolicy = { ...current, quiet: next } })
+    update(s => { s.reminderPolicy = { ...s.reminderPolicy, ...current, quiet: next } })
   }
   const changeTime = name => event => {
     const value = event.currentTarget.value
     if (validClock(value)) saveQuiet({ [name]: value })
   }
   const savePause = value => update(s => {
-    s.reminderPolicy = { ...policyOf(s.reminderPolicy, deviceZone), pauseUntil: value }
+    s.reminderPolicy = { ...s.reminderPolicy, ...policyOf(s.reminderPolicy, deviceZone), pauseUntil: value }
   })
   const untilTomorrow = () => {
     const tomorrow = new Date()
@@ -132,7 +177,7 @@ export default function ReminderPolicy() {
       </Button>
     </Row>
     <div id={previewId} hidden={!preview} role="region" aria-label="Prévia do lembrete de treino">
-      <Row icon="bell" iconTint="var(--acc-ink)" title="BudBoost · Lembrete de treino" subtitle="Seu treino de hoje está no plano. Abra o BudBoost para começar." />
+      {preview && <Row icon="bell" iconTint="var(--acc-ink)" title="BudBoost · Lembrete de treino" subtitle="Seu treino de hoje está no plano. Abra o BudBoost para começar." />}
     </div>
   </Section>
 }

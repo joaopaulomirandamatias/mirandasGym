@@ -7,12 +7,14 @@ import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { fmtDate, todayISO, weekOrder, weekStartOf } from '../lib/format.js'
 import { renderQrToCanvas } from '../lib/qr.js'
-import { assignRoutine, assignOutcome, assignResult, commentOn, makeCode, makeGymCode, sendOps, trainerError, weekdayName, exName } from '../lib/trainer-api.js'
+import { assignRoutine, assignOutcome, assignResult, commentOn, getTrainerTemplates, makeCode, makeGymCode, sendOps, trainerError, weekdayName, exName } from '../lib/trainer-api.js'
 import { MEASUREMENT_FIELDS } from '../lib/measurements.js'
 import { CATALOGUE, searchExercises } from '../lib/exercises.js'
 import { Section, Row, SelectRow, Button, TextArea, TextField, NumberField, SearchField } from './ui.jsx'
 import DateField from './DateField.jsx'
 import Icon from './Icon.jsx'
+import { TemplatePreview, templateError } from './TrainerTemplates.jsx'
+import { templateText as tt } from './trainer-template-text.js'
 
 async function copyText(s, toast) {
   try { await navigator.clipboard.writeText(s); toast(t('Copied')) } catch { toast(s) }
@@ -86,30 +88,61 @@ export function GymCodeSheet({ gym, close }) {
 export function AssignSheet({ members, close, done }) {
   const toast = useUI(s => s.toast)
   const S = useStore(s => s.S)
+  const uid = useStore(s => s.user?.id)
+  const server = useStore(s => s.sync?.server)
+  const owner = useRef({ uid, server })
   const routines = (S.routines || []).filter(r => r && r.ex?.length)
-  const [rid, setRid] = useState(routines[0]?.id ?? null)
+  const [templates, setTemplates] = useState(null)
+  const [selected, setSelected] = useState(null)
+  const [sendError, setSendError] = useState(null)
   const [day, setDay] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
+  const loadTemplates = () => getTrainerTemplates().then(r => setTemplates(r.templates || [])).catch(() => setTemplates([]))
+  useEffect(() => { loadTemplates() }, [])
+  const choices = [
+    ...routines.map(r => ({ value: `routine:${r.id}`, label: r.name, routineId: r.id })),
+    ...(templates || []).map(model => ({ value: `template:${model.id}`, label: tt('Template · {0}', [model.folder, model.name].filter(Boolean).join(' / ')), model })),
+  ]
+  const choice = selected === null ? choices[0] : choices.find(o => o.value === selected)
   const order = weekOrder(weekStartOf(S))
   const plan = members.map(m => ({ ...m, outcome: assignOutcome(m.levels) }))
   const n = plan.filter(p => p.outcome !== 'skipped').length
   const go = () => {
+    if (!choice || busy) return
+    setSelected(choice.value)
     setBusy(true)
-    assignRoutine({ memberIds: members.map(m => m.member.id), routineId: rid, day: day === '' ? null : +day, message: msg.trim() || undefined })
-      .then(r => { toast(assignResult(r)); close(); done?.(r) })
-      .catch(e => { setBusy(false); toast(trainerError(e)) })
+    setSendError(null)
+    const source = choice.model ? { templateId: choice.model.id, templateRevision: choice.model.revision } : { routineId: choice.routineId }
+    assignRoutine({ memberIds: members.map(m => m.member.id), ...source, day: day === '' ? null : +day, message: msg.trim() || undefined })
+      .then(r => {
+        const full = choice.model && r.results?.some(row => row.reason === 'week-full')
+        if (full) {
+          const message = tt('This day already has four routines for at least one student. Choose another day or send without a day.')
+          if (r.applied === 0 && r.suggested === 0) { setSendError(message); setBusy(false); return }
+          toast(`${assignResult(r)}. ${message}`)
+        } else toast(assignResult(r))
+        close(); done?.(r)
+      })
+      .catch(e => {
+        setBusy(false)
+        setSendError(templateError(e))
+        if (e?.data?.code === 'template-changed' || e?.data?.code === 'no-template') loadTemplates()
+      })
   }
-  if (!routines.length) return <><h3>{t('Assign a routine')}</h3>
+  if (uid !== owner.current.uid || server !== owner.current.server) return null
+  if (templates === null && !choices.length) return <><h3>{t('Assign a routine')}</h3><p>{t('Loading…')}</p></>
+  if (!choices.length) return <><h3>{t('Assign a routine')}</h3>
     <p className="intg-lead">{t('Build the routine in your own Plan tab first. It goes out as a copy, yours stays yours.')}</p>
     <Button onClick={close}>{t('Close')}</Button></>
   return <>
     <h3>{t('Assign a routine')}</h3>
     <Section>
-      <SelectRow icon="dumbbell" iconTint="var(--acc)" title={t('Routine')} value={rid} options={routines.map(r => ({ value: r.id, label: r.name }))} onChange={setRid} />
+      <SelectRow icon="dumbbell" iconTint="var(--acc)" title={templates?.length ? tt('Routine or template') : t('Routine')} value={choice?.value} options={choices} onChange={key => { setSelected(key); setSendError(null) }} />
       <SelectRow icon="calendar" iconTint="var(--orange)" title={t('On their week')} value={day}
         options={[{ value: '', label: t('Not on a day') }, ...order.map(d => ({ value: String(d), label: t('Every {0}', weekdayName(d)) }))]} onChange={setDay} />
     </Section>
+    {choice?.model && <TemplatePreview template={choice.model} />}
     <div className="intg-field" style={{ margin: '0 0 14px' }}>
       <label className="intg-label" htmlFor="tr-msg">{t('A word with it (optional)')}</label>
       <TextArea id="tr-msg" rows={2} maxLength={300} value={msg} onChange={e => setMsg(e.target.value)} placeholder={t('Focus on form, the weight can wait.')} />
@@ -120,7 +153,8 @@ export function AssignSheet({ members, close, done }) {
         icon={p.outcome === 'applied' ? 'checkCircle' : p.outcome === 'suggested' ? 'lightbulb' : 'xmark'}
         iconTint={p.outcome === 'applied' ? 'var(--green)' : p.outcome === 'suggested' ? 'var(--orange)' : 'var(--grey)'} />)}
     </Section>
-    <Button variant="primary" disabled={busy || !n || rid == null} onClick={go}>{n ? t('Send to {0}', n) : t('Nobody can take it')}</Button>
+    {sendError && <p role="alert" className="intg-lead">{sendError}</p>}
+    <Button variant="primary" disabled={busy || !n || !choice} onClick={go}>{n ? t('Send to {0}', n) : t('Nobody can take it')}</Button>
     <div style={{ height: 8 }} />
     <Button onClick={close}>{t('Cancel')}</Button>
   </>

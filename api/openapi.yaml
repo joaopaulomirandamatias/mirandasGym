@@ -5457,13 +5457,92 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /api/trainer/templates:
+    get:
+      tags: [trainers]
+      operationId: trainerListTemplates
+      summary: List the active trainer's own reusable workout templates
+      responses:
+        '200':
+          description: Templates owned by the caller, including routine snapshots and revisions.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: An active trainer role is required. }
+        '404': { description: Trainer feature disabled. }
+    post:
+      tags: [trainers]
+      operationId: trainerCreateTemplate
+      summary: Save a reusable snapshot of the caller's own routine
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [routineId, name]
+              properties:
+                routineId: { type: string }
+                name: { type: string }
+                folder: { type: string }
+      responses:
+        '201': { description: Saved template with its revision. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: An active trainer role is required. }
+        '404': { description: Routine unavailable to the caller. }
+
+  /api/trainer/templates/update:
+    post:
+      tags: [trainers]
+      operationId: trainerUpdateTemplate
+      summary: Rename or move a private template using its current revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, revision, name]
+              properties:
+                id: { type: string }
+                revision: { type: integer, minimum: 1 }
+                name: { type: string }
+                folder: { type: string }
+      responses:
+        '200': { description: Updated template with a new revision. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Template unavailable to the caller. }
+        '409': { description: The template changed since the requested revision. }
+
+  /api/trainer/templates/delete:
+    post:
+      tags: [trainers]
+      operationId: trainerDeleteTemplate
+      summary: Delete a private template using its current revision
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, revision]
+              properties:
+                id: { type: string }
+                revision: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: Template deleted. Assigned copies stay with the students. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Template unavailable to the caller. }
+        '409': { description: The template changed since the requested revision. }
+
   /api/trainer/assign:
     post:
       tags: [trainers]
       operationId: trainerAssign
-      summary: 'The trainer: assign one of their routines'
+      summary: Assign an owned routine or a reusable template
       description: >-
-        Copies one of the trainer's own routines (with the custom exercises it needs, without media) to up to 50 members, optionally onto a weekday (`day`, 0 is Sunday). Per member the outcome is `applied`, `suggested` or `skipped` with a reason. The copy carries `origin` (kind trainer, sourceId); assigning it again replaces that copy.
+        Copies a routine or template to up to 50 members with the needed custom exercises and without media. Use routineId or templateId and templateRevision. Optionally schedule a weekday (day, 0 is Sunday). Each member has an applied, suggested or skipped result. A routine can update its earlier copy. Templates create new copies and preserve scheduled sessions.
       requestBody:
         required: true
         content:
@@ -5473,6 +5552,8 @@ paths:
               properties:
                 memberIds: { type: array, items: { type: string }, maxItems: 50 }
                 routineId: { type: string }
+                templateId: { type: string }
+                templateRevision: { type: integer, minimum: 1 }
                 day: { type: integer, minimum: 0, maximum: 6 }
                 message: { type: string, maxLength: 300 }
       responses:
@@ -5488,7 +5569,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '404':
-          description: Not found, or `trainers-off`.
+          description: Routine, template or trainer feature unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6770,6 +6851,43 @@ paths:
           description: Checkout request budget reached.
         '503':
           description: The provider did not confirm the creation.
+
+  /api/billing/buddy/topups:
+    get:
+      tags: [coach]
+      operationId: sandboxBuddyTopups
+      summary: Read available Buddy top-up packs and the current Sandbox checkout
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: Test catalog and checkout status for the signed-in account.
+          content:
+            application/json:
+              schema: { type: object }
+        '404':
+          description: Sandbox disabled or the web account lacks access.
+    post:
+      tags: [coach]
+      operationId: sandboxBuddyTopupCheckout
+      summary: Create an Asaas Sandbox checkout for an individual Buddy top-up
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [packId]
+              properties:
+                packId: { type: string }
+      responses:
+        '200': { description: Pending checkout for this pack. }
+        '201': { description: Checkout created and awaiting confirmed payment. }
+        '400': { description: Unknown Sandbox pack. }
+        '404': { description: Sandbox disabled or the web account lacks access. }
+        '409': { description: Another checkout is in progress. }
+        '429': { description: Checkout request budget reached. }
+        '503': { description: Provider or storage temporarily unavailable. }
 
   /api/billing/asaas/webhook:
     post:

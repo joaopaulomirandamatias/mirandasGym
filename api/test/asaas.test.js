@@ -107,7 +107,8 @@ test('normalizes only supported event data, including official ids and inactive/
     assert.equal(event.type, type);
     assert.deepEqual(event.payment, {
       id: 'pay_123', status: 'CONFIRMED', billingType: 'CREDIT_CARD', amountCents: 1999,
-      refundedAmountCents: 0, reference: null, checkoutId, subscriptionId: 'sub_123', dueDate: '2026-12-06', originalDueDate: '2026-12-05', paymentDate: '2026-12-05', deleted: false,
+      refundedAmountCents: 0, refundPending: false, refundsValid: true, detached: false,
+      reference: null, checkoutId, subscriptionId: 'sub_123', dueDate: '2026-12-06', originalDueDate: '2026-12-05', paymentDate: '2026-12-05', deleted: false,
     });
   }
   for (const type of ['SUBSCRIPTION_INACTIVATED', 'SUBSCRIPTION_DELETED']) {

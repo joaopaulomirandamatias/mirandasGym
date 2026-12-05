@@ -33,7 +33,7 @@ vi.mock('../store/useUI.js', () => {
 })
 vi.mock('react-router-dom', () => ({ useNavigate: () => (...a) => mocks.navs.push(a), useLocation: () => ({ pathname: '/settings', search: '' }) }))
 vi.mock('../lib/api.js', () => ({ api: vi.fn(path => Promise.resolve(path === '/api/account/passkeys' ? { passkeys: [] } : {})), webauthnOK: () => false, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false }))
-vi.mock('../lib/push.js', () => ({ pushSupported: () => mocks.push, enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn(), syncPushSubscription: vi.fn(() => Promise.resolve(mocks.pushOn)) }))
+vi.mock('../lib/push.js', () => ({ deviceId: () => 'settings-browser', pushSupported: () => mocks.push, enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn(), syncPushSubscription: vi.fn(() => Promise.resolve(mocks.pushOn)) }))
 vi.mock('../lib/wakelock.js', () => ({ wakeLockSupported: () => true }))
 vi.mock('../lib/mobile.js', () => ({ get MOBILE() { return mocks.MOBILE }, isAndroid: () => Promise.resolve(false), shareExport: vi.fn(), shareExportBlob: vi.fn(), syncReminder: vi.fn() }))
 vi.mock('./MobileOnboarding.jsx', () => ({ ConnectSheet: () => null }))
@@ -269,11 +269,15 @@ describe('the search lands on a row', () => {
     'signed in, browser without push': () => { mocks.user = { id: 'u1', name: 'Dana' }; mocks.sync = { status: 'ok', server: 'https://gym.example' } },
     'phone, reminder off': () => { mocks.MOBILE = true },
     'phone, reminder and nudge on': () => { mocks.MOBILE = true; mocks.S.reminder = { on: true, time: '17:30', nudge: true }; mocks.S.autoBackup = true },
-    'phone paired with a server': () => { mocks.MOBILE = true; mocks.user = { id: 'u1', name: 'Dana' }; mocks.sync = { status: 'ok', server: 'https://gym.example' } },
+    'phone paired with a server': () => {
+      mocks.MOBILE = true; mocks.user = { id: 'u1', name: 'Dana' }; mocks.sync = { status: 'ok', server: 'https://gym.example' }
+      mocks.S.reminderPolicy = { preferredBrowserId: 'settings-browser', quiet: { on: true, from: '22:00', to: '07:00', timeZone: 'UTC' } }
+    },
   }
   const ctxNow = () => ({
     ...guestWeb, user: mocks.user, mobile: mocks.MOBILE, pushOK: !mocks.MOBILE && mocks.push,
     reminderOn: !!mocks.S.reminder?.on, nudge: !!mocks.S.reminder?.nudge, autoBackup: !!mocks.S.autoBackup,
+    reminderQuietOn: !!mocks.S.reminderPolicy?.quiet?.on, reminderDestinationSelected: !!mocks.S.reminderPolicy?.preferredBrowserId,
     synced: !!mocks.sync, installTip: !mocks.MOBILE, hasMedia: false, wakeOK: true,
   })
   for (const [name, setUp] of Object.entries(scenarios)) it(name, async () => {
@@ -321,6 +325,13 @@ describe('the search lands on a row', () => {
       for (const title of titles()) if (!known.has(title) && !NOT_SEARCHABLE.has(`${page}: ${title}`)) missing.push(`${page}: ${title}`)
     }
     expect(missing).toEqual([])
+  })
+
+  it('encontra pelo nome exibido o navegador preferido e o horário silencioso', () => {
+    const ctx = { ...guestWeb, user: { id: 'u1' }, reminderDestinationSelected: true }
+    const inEnglish = label => `translated ${label}`
+    expect(searchSettings('navegador preferido', ctx, inEnglish).some(hit => hit.page === 'reminders' && hit.label === 'Navegador preferido')).toBe(true)
+    expect(searchSettings('horário silencioso', ctx, inEnglish).some(hit => hit.page === 'reminders' && hit.label === 'Horário silencioso')).toBe(true)
   })
 
   // Settings → Look & Home → Text size (1.4.5): people ask for a bigger font in their own words.
@@ -679,8 +690,8 @@ describe('searchSettings', () => {
 
 describe('translations', () => {
   const packs = import.meta.glob('../locales/*.js', { eager: true, import: 'default' })
-  it('every page and searchable row title has a word in each pack', () => {
-    const keys = [...new Set([...PAGE_IDS.map(id => PAGES[id].title), ...SEARCH.map(e => e.title)])]
+  it('every localized page and searchable row title has a word in each pack', () => {
+    const keys = [...new Set([...PAGE_IDS.map(id => PAGES[id].title), ...SEARCH.filter(e => !e.literalTitle).map(e => e.title)])]
     for (const [file, pack] of Object.entries(packs)) {
       const missing = keys.filter(k => !Object.hasOwn(pack, k) || !String(pack[k]).trim())
       expect(missing, file).toEqual([])

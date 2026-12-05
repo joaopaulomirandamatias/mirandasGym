@@ -24,6 +24,8 @@ import { Section, Row, Button, SearchField, Segmented, Check, TextField, openSel
 import Icon from '../components/Icon.jsx'
 import TrainerMember, { Avatar, FlagPill } from '../components/TrainerMember.jsx'
 import { reviewText } from '../components/trainer-review-text.js'
+import TrainerTemplates from '../components/TrainerTemplates.jsx'
+import { templateText } from '../components/trainer-template-text.js'
 import { InviteSheet, GymCodeSheet, AssignSheet, CommentSheet, WeighSheet, WorkoutEditSheet, WorkoutAddSheet, MeasureSheet } from '../components/TrainerSheets.jsx'
 
 // Held for this visit of the dashboard only (never stored): going from the list to a member and
@@ -132,7 +134,7 @@ function SeatPlan({ seats }) {
   </Section>
 }
 
-function MemberList({ list, overview, reload, selected, setSelected, openMember, currentId, loading }) {
+function MemberList({ list, overview, reload, selected, setSelected, openMember, currentId, loading, canUseTemplates }) {
   const nav = useNavigate()
   const billing = useStore(s => s.config?.billing?.personalSandbox === true)
   const openSheet = useUI(s => s.openSheet)
@@ -164,6 +166,7 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
         <button className="iconbtn" onClick={invite} aria-label={t('Connect a member')}><Icon name="qr" /></button>
       </div>
     </div>
+    {canUseTemplates && <Button size="sm" variant="tinted" onClick={() => openSheet(close => <TrainerTemplates close={close} />)}>{templateText('Workout templates')}</Button>}
     {overview?.canInviteFree && overview.seats && <SeatPlan seats={overview.seats} />}
     {overview?.canInviteFree && billing && !MOBILE && <Button onClick={() => nav('/trainer/billing')}>Testar assinatura de vagas</Button>}
     <Requests overview={overview} reload={reload} />
@@ -341,7 +344,7 @@ function Dashboard({ cacheKey, config }) {
   const switcher = switchOpts > 1 && <Segmented className="tr-switch" value={view} onChange={v => nav(v === 'mine' ? '/trainer' : `/trainer?gym=${v}`, { replace: true })}
     options={[...(roles.trainer ? [{ value: 'mine', label: t('My members') }] : []), ...gyms.map(g => ({ value: g.id, label: g.name }))]} />
   const left = view === 'mine'
-    ? <MemberList list={list} overview={overview} reload={load} selected={selected} setSelected={setSelected} openMember={open} currentId={id} loading={loading} />
+    ? <MemberList list={list} overview={overview} reload={load} selected={selected} setSelected={setSelected} openMember={open} currentId={id} loading={loading} canUseTemplates={roles.trainer} />
     : <GymView gymId={view} openMember={open} />
   if (id && !wide) return <div className="tr-dash"><Detail key={id} id={id} onBack={back} reloadList={load} /></div>
   return <div className={'tr-dash' + (wide ? ' wide' : '')}>

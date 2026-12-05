@@ -19,14 +19,16 @@ const PAYMENT_EVENTS = new Set([
   'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL'
 ]);
 
-export function createPersonalBilling({ cfg, file, canTrain, readSession, readBody, json, now = Date.now, provider }) {
-  if (!cfg) return { routes: {}, available: () => false, testAccount: () => false, seatPlan: () => null, removeUser() {} };
-  const asaas = provider || createAsaasSandbox(cfg);
+export function createPersonalBilling({
+  cfg, webhookCfg = cfg, handleTopup = () => false, file, canTrain, readSession, readBody, json, now = Date.now, provider
+}) {
+  if (!webhookCfg) return { routes: {}, available: () => false, testAccount: () => false, seatPlan: () => null, removeUser() {} };
+  const asaas = provider || createAsaasSandbox(webhookCfg);
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: HOURS_2 } }, now });
   let processingEvent = false;
 
-  const testAccount = uid => cfg.accounts.has(uid);
+  const testAccount = uid => cfg?.accounts.has(uid) ?? false;
   const available = uid => testAccount(uid) && canTrain(uid);
   const seatPlan = uid => available(uid) ? seatCycle(store.read().orders, uid, now()) : null;
   const ordersOf = uid => store.read().orders.filter(order => order.userId === uid);
@@ -223,7 +225,7 @@ export function createPersonalBilling({ cfg, file, canTrain, readSession, readBo
       if (processingEvent) return failure(res, 503, 'billing-retry-event');
       processingEvent = true;
       try {
-        await reconcile(event);
+        if (!(await handleTopup(event)) && cfg) await reconcile(event);
         return json(res, 200, { ok: true });
       } catch {
         return failure(res, 503, 'billing-retry-event');
@@ -234,8 +236,12 @@ export function createPersonalBilling({ cfg, file, canTrain, readSession, readBo
   };
 
   function removeUser(uid) {
-    if (!ordersOf(uid).length) return;
+    if (!cfg || !ordersOf(uid).length) return;
     store.write(state => { state.orders = state.orders.filter(order => order.userId !== uid); });
+  }
+  if (!cfg) {
+    delete routes['GET /api/billing/personal'];
+    delete routes['POST /api/billing/personal'];
   }
   return { routes, available, testAccount, seatPlan, removeUser };
 }

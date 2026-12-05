@@ -16,7 +16,7 @@ import { NUDGE_COPY, lineIndex, nudgeFor, nudgeMinute, toneOf } from './nudge.js
 import { excusedOn } from './day-notes.js'
 import { stateJson } from './state-json.js'
 import { buildCheckinNotifications, checkinNames, reminderOf, CHECKIN_WINDOW_DAYS, CHECKIN_ID_BASE } from './checkin-reminder.js'
-import { reminderAllowedAt } from '../../../api/reminder-policy.js'
+import { preferredReminderBrowser, reminderAllowedAt } from '../../../api/reminder-policy.js'
 
 export const MOBILE = import.meta.env.VITE_MOBILE === '1'
 
@@ -255,7 +255,7 @@ async function replaceReminderSchedule(S, interactive, current) {
     const checkin = reminderOf(S).on
     // The background check (lib/nudge-check.js) follows what is scheduled: nothing, nothing to check.
     const check = notifications => import('./nudge-check.js').then(m => m.armNudgeCheck(S, notifications)).catch(() => {})
-    if (!r?.on && !checkin) {
+    if (preferredReminderBrowser(S) || (!r?.on && !checkin)) {
       if (current()) await check([])
       return true
     }

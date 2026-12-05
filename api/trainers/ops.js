@@ -198,12 +198,15 @@ export function applyOps(S, ops, { by, t, rand = crypto.randomBytes } = {}) {
         // The same trainer's routine again (a new version of an assigned one) replaces the copy.
         let id = o.id;
         const origin = o.origin && by ? { ...o.origin, id: String(by.id), by: label.name } : o.origin;
-        if (id == null && origin?.sourceId) {
+        if (id == null && origin?.sourceId && !o.newCopy) {
           const prev = list(S, 'routines').find(r => r?.origin?.kind === 'trainer' && r.origin.id === origin.id && r.origin.sourceId === origin.sourceId);
           if (prev) id = prev.id;
         }
         if (id != null && findIn(S, 'routines', id) < 0) throw new OpError(404, 'no-routine', 'no such routine');
-        if (id == null) id = newId('tr_', rand);
+        if (id == null) {
+          id = newId('tr_', rand);
+          if (findIn(S, 'routines', id) >= 0) throw new OpError(409, 'routine-conflict', 'could not create a distinct routine copy');
+        }
         const before = snapshot(S, 'routines', id);
         const value = { ...(before || {}), ...o.routine, id, ...(origin ? { origin } : {}), ...(label ? { _by: label } : {}) };
         delete value._ts; delete value._f; delete value._u;
@@ -245,6 +248,7 @@ export function applyOps(S, ops, { by, t, rand = crypto.randomBytes } = {}) {
         if (lastRoutine == null) throw bad('week.add follows a routine.put');
         const before = isMap(S.week) && S.week[o.day] != null ? clone(S.week[o.day]) : null;
         const ids = [].concat(before || []).filter(x => x !== lastRoutine);
+        if (o.keepExisting && ids.length >= 4) throw new OpError(409, 'week-full', 'that day already has four routines');
         rec.inverse.push({ list: 'week', key: String(o.day), value: before });
         setWeek(S, o.day, [...ids, lastRoutine].slice(-4), t);
         rec.summary = { kind: o.op, day: o.day, name: list(S, 'routines').find(r => r?.id === lastRoutine)?.name || '' };

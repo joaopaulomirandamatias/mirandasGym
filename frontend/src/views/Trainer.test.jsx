@@ -8,7 +8,7 @@ let TrainerPage   // imported fresh per test: the page keeps the last list for 1
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ answers: {}, calls: [], posts: [], sheets: [], toasts: [], navs: [], params: {}, search: '', config: null, uid: 'u_marco' }))
+const mocks = vi.hoisted(() => ({ answers: {}, calls: [], posts: [], sheets: [], toasts: [], navs: [], params: {}, search: '', config: null, uid: 'u_marco', routines: [] }))
 vi.mock('../lib/api.js', () => ({
   api: (path, opts) => {
     const key = path.split('?')[0]
@@ -22,7 +22,7 @@ vi.mock('../lib/api.js', () => ({
   }
 }))
 vi.mock('../store/useStore.js', () => {
-  const snap = () => ({ user: { id: mocks.uid, name: 'Marco' }, config: mocks.config, S: { lang: 'en', routines: [{ id: 'm1', name: 'Strong 5x5', ex: [{ id: '0025' }] }] } })
+  const snap = () => ({ user: { id: mocks.uid, name: 'Marco' }, config: mocks.config, S: { lang: 'en', routines: mocks.routines } })
   const useStore = selector => selector ? selector(snap()) : snap()
   useStore.getState = snap
   return { useStore }
@@ -61,6 +61,7 @@ beforeEach(async () => {
   for (const k of ['calls', 'posts', 'sheets', 'toasts', 'navs']) mocks[k].length = 0
   mocks.params = {}; mocks.search = ''
   mocks.uid = 'u_marco'
+  mocks.routines = [{ id: 'm1', name: 'Strong 5x5', ex: [{ id: '0025' }] }]
   mocks.config = { trainers: { on: true, roles: { trainer: true, lead: false } } }
   mocks.answers = {
     '/api/trainer/members': { today, leads: [], requests: 0, members: [
@@ -168,6 +169,69 @@ describe('the trainer list', () => {
     render(<TrainerPage />)
     expect(mocks.navs).toContain('redirect:/home')
     expect(mocks.calls.length).toBe(0)
+  })
+})
+
+describe('trainer workout templates', () => {
+  const model = {
+    id: 'tm_fixture', revision: 2, name: 'Foundation', folder: 'Strength',
+    routine: { name: 'Foundation', ex: [{ id: 'c_fixture', sets: 3, reps: 8 }] },
+    customEx: [{ id: 'c_fixture', n: 'Landmine press' }],
+  }
+
+  it('saves one of the trainer’s routines and opens its preserved preview from a folder', async () => {
+    mocks.answers['/api/trainer/templates'] = { templates: [] }
+    mocks.answers['POST /api/trainer/templates'] = () => {
+      mocks.answers['/api/trainer/templates'] = { templates: [model] }
+      return { template: model }
+    }
+    const page = render(<TrainerPage />)
+    await settle()
+    await click(byText(page, 'Workout templates'))
+    const sheet = render(mocks.sheets[0](() => {}))
+    await settle()
+    await click(byText(sheet, 'New template'))
+    await act(async () => { byText(sheet, 'Save template').click() })
+    expect(mocks.posts).toContainEqual(['/api/trainer/templates', { routineId: 'm1', name: 'Strong 5x5', folder: '' }])
+    expect(sheet.textContent).toContain('Strength')
+    await click([...sheet.querySelectorAll('button')].find(b => b.textContent.includes('Foundation')))
+    expect(sheet.textContent).toContain('Template preview')
+    expect(sheet.textContent).toContain('Landmine press')
+  })
+
+  it('reviews and sends a saved template without a source routine using the displayed revision', async () => {
+    mocks.routines = []
+    mocks.answers['/api/trainer/templates'] = { templates: [model] }
+    const page = render(<TrainerPage />)
+    await settle()
+    await click(byText(page, 'Select'))
+    await click(page.querySelector('.tr-row .chk'))
+    await click(byText(page, 'Assign a routine'))
+    const sheet = render(mocks.sheets[0](() => {}))
+    await settle()
+    expect(sheet.textContent).toContain('Template · Strength / Foundation')
+    expect(sheet.textContent).toContain('Template preview')
+    expect(sheet.textContent).toContain('Landmine press')
+    expect(sheet.textContent).toContain('As a suggestion')
+    await act(async () => { byText(sheet, 'Send to 1').click() })
+    expect(mocks.posts).toContainEqual(['/api/trainer/assign', { templateId: model.id, templateRevision: model.revision, memberIds: ['u_tim'], day: null }])
+  })
+
+  it('does not fall back to another routine if a reviewed template disappears', async () => {
+    mocks.routines = []
+    mocks.answers['/api/trainer/templates'] = { templates: [model] }
+    const { AssignSheet } = await import('../components/TrainerSheets.jsx')
+    const sheet = render(<AssignSheet members={[{ member: { id: 'u_tim', name: 'Tim' }, levels: lv() }]} close={() => {}} />)
+    await settle()
+    mocks.answers['POST /api/trainer/assign'] = () => {
+      mocks.answers['/api/trainer/templates'] = { templates: [] }
+      return Promise.reject(Object.assign(new Error('missing'), { data: { code: 'no-template' } }))
+    }
+    mocks.routines = [{ id: 'r_other', name: 'Other routine', ex: [{ id: '0025' }] }]
+    await act(async () => { byText(sheet, 'Send to 1').click() })
+    expect(sheet.querySelector('[role="alert"]')?.textContent).toBe('This template is unavailable.')
+    expect(byText(sheet, 'Send to 1')?.disabled).toBe(true)
+    expect(mocks.posts.filter(p => p[0] === '/api/trainer/assign')).toHaveLength(1)
   })
 })
 

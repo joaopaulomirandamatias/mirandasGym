@@ -11,7 +11,7 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 | Identidade BudBoost | Implementada na web e no código dos apps | Nome e logo BudBoost na entrada e na instalação, Buddy na entrada e na tela de treinos, português do Brasil como idioma inicial, coral `#FF6B35`, marinho `#101826` e branco-gelo `#F5F7FA`. |
 | Conta obrigatória | Ativa no servidor | Criar conta e entrar em `budboost.com.br` pelo Android e pelo navegador. O app já vem com o servidor configurado. Uma sessão anônima não pode consultar dados de perfil. |
 | Sincronização do perfil | Validada no navegador | O cadastro foi testado no Android e em navegadores com tela de computador e celular. Uma pesagem criada no computador apareceu no celular após entrar e recarregar. Outra pesagem ficou no navegador durante uma queda de rede simulada e chegou ao servidor quando a conexão voltou. |
-| Android | Build 62 validado no emulador | O APK assinado foi instalado sobre a versão anterior. Na abertura, exibiu a marca BudBoost e o Buddy em português. Uma conta criada pelo servidor de testes entrou no APK sem configurar o endereço. |
+| Android | Build 63 validado no emulador | O APK assinado foi instalado sobre a versão anterior. Uma conta criada no servidor entrou sem configurar o endereço, abriu a Central e sincronizou a pausa dos lembretes. |
 | iPhone | Aguarda assinatura da Apple | Renovar a sessão do Apple Developer, registrar um iPhone de teste e instalar o IPA gerado pelo Expo. |
 | Lembretes e metas | Configuração verificada | No emulador, o lembrete por dia de treino aceitou ativação e mostrou o campo de horário. Lembretes de academia e de registro aparecem no app. O menu web e a chave pública de notificações estão acessíveis. A entrega em segundo plano em aparelhos reais continua como teste de aceitação. |
 | Central semanal | Publicada no Railway | A mesma conta abriu a central no domínio do BudBoost em navegadores com tela de computador e celular. A tela mostra o progresso da semana, o próximo treino e o acesso aos lembretes. |
@@ -45,8 +45,8 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 ### 3. Central de metas e lembretes
 
 - O resumo semanal do Buddy separa o total de treinos registrados do progresso da meta e sugere o próximo passo sem gastar créditos. A pessoa pode abrir a sessão pendente, retomar um treino ou revisar o plano. Os incentivos permanecem vinculados à preferência de lembretes.
-- Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. Os aplicativos atualizam os agendamentos locais ao receber o perfil sincronizado. A versão nativa com esses controles fica para a próxima build.
-- Ajustar a frequência por tipo de aviso e evitar lembretes duplicados quando um treino já foi registrado ou mais de um dispositivo está conectado.
+- Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. O APK 63 foi validado no emulador com a preferência sincronizada.
+- O site permite escolher um navegador inscrito como destino exclusivo de treino, incentivo e check-in. Os aplicativos atualizados cancelam os avisos locais desses tipos na próxima sincronização. Ajustes de frequência e entrega em aparelhos reais seguem para validação.
 - Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.
 
 **Aceite do MVP.** A pessoa escolhe quando ser avisada, consegue pré-visualizar um alerta e pode desligar cada tipo de aviso. Treinos feitos no prazo ficam fora dos alertas de treino perdido.
@@ -58,7 +58,7 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 **Modelo inicial de revenda.** O personal contrata um pacote de vagas por aluno ativo e define o preço do acompanhamento que vende. Na primeira fase, ele cobra o aluno pelo próprio canal, e o BudBoost cobra a mensalidade do personal. A margem do personal depende da diferença entre o preço de venda e os custos de vaga, cobrança e atendimento. Preços e faixas de vagas ficam para validar no piloto.
 
 - **Ativação e controle de vagas.** O personal envia um convite. O aluno cria sua conta, aceita o vínculo e escolhe o que compartilha. Contabilizar a vaga após aceite, mostrar ocupação e vencimento, e liberar vagas encerradas no próximo ciclo definido pelo plano.
-- **Prescrição e acompanhamento.** Criar rotinas, duplicar treinos para alunos, programar dias e comentar sessões. A revisão semanal compara dois períodos de sete dias concluídos e permite filtrar baixa frequência quando o aluno compartilha estatísticas. Modelos reutilizáveis ficam para a próxima fase.
+- **Prescrição e acompanhamento.** Criar rotinas, duplicar treinos para alunos, programar dias e comentar sessões. A revisão semanal compara dois períodos de sete dias concluídos e permite filtrar baixa frequência quando o aluno compartilha estatísticas. O personal pode guardar rotinas próprias em pastas, revisar o modelo e atribuir uma cópia a cada aluno autorizado.
 - **Limites de acesso.** Separar a vaga comercial do consentimento de dados. Cada personal vê somente o que o aluno autorizou. Ao sair da relação, o aluno mantém sua conta e o histórico. O personal perde acesso aos dados revogados.
 - **Oferta comercial.** Usar o Asaas no piloto de mensalidades do personal pelo site. Manter a cobrança do aluno pelo personal no primeiro ciclo. A próxima fase pode permitir que o personal defina a mensalidade do aluno no BudBoost e receba sua parte pelo split do Asaas.
 
@@ -67,6 +67,8 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 ### 5. Cobrança pelo Asaas
 
 O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. O acesso a vagas reflete estornos e os vínculos dos alunos continuam sujeitos ao consentimento.
+
+O piloto de recargas individuais tem um saldo separado da franquia mensal. A API usa a franquia primeiro e concilia cada compra e estorno pela referência do pedido. O checkout é restrito ao navegador e às contas de teste autorizadas. A validação com o Asaas Sandbox e a compra de recargas compartilhadas continuam pendentes.
 
 | Oferta | Fluxo do piloto | Aceite |
 | --- | --- | --- |
@@ -77,6 +79,17 @@ O primeiro fluxo implementado é a assinatura de vagas do personal com checkout 
 - Testar no Sandbox com pagamentos simulados. O backend associa a referência interna à cobrança e valida o token do webhook. Registrar o ID de cada evento e confirmar cobrança, valor e ciclo antes de liberar vagas ou créditos. Cobrir reenvio, eventos fora de ordem, vencimento, cancelamento e estorno. [Sandbox e API](https://docs.asaas.com/docs/visao-geral) · [Webhooks](https://docs.asaas.com/docs/receba-eventos-do-asaas-no-seu-endpoint-de-webhook) · [Eventos de cobrança](https://docs.asaas.com/docs/webhook-para-cobrancas)
 - Usar o checkout hospedado para coleta de cartão. Em assinaturas comuns, Pix e boleto geram uma cobrança por ciclo. O Pix Automático exige autorização do pagador e segue outro fluxo. Testar o split recorrente com as contas dos recebedores e repasse calculado sobre o valor líquido quando percentual. [Checkout recorrente](https://docs.asaas.com/docs/checkout-com-assinatura-recorrente) · [Assinaturas](https://docs.asaas.com/docs/faq-assinaturas) · [Pix Automático](https://docs.asaas.com/docs/pix-automatico) · [Split](https://docs.asaas.com/docs/split-em-assinaturas)
 - Para oferta digital dentro da App Store brasileira, avaliar Compra no App e os requisitos do StoreKit para pagamento alternativo. No Google Play, conferir a inscrição e integração exigidas pelo programa de faturamento aplicável ao Brasil. A compra pelo site terá validação separada do fluxo nativo. [App Store no Brasil](https://developer.apple.com/br/support/payment-options-on-the-app-store-in-brazil/) · [Google Play no Brasil](https://support.google.com/googleplay/android-developer/answer/13821247?hl=pt-BR)
+
+### 6. Página pública do BudBoost
+
+**Prioridade alta.** Criar uma página profissional para apresentar o BudBoost no domínio oficial, com acesso direto ao cadastro e à entrada. A página funciona em computador e celular, em português do Brasil.
+
+- **Apresentação do produto.** Usar a marca coral e azul-marinho e o mascote Buddy. Mostrar telas reais do plano de treino, do chat, dos desafios e do painel do personal. Deixar claros os recursos disponíveis e o caminho para criar uma conta.
+- **Motion e efeitos.** Animar o Buddy, as transições entre seções e as demonstrações das telas. Usar efeitos que ajudem a entender os fluxos. Manter o conteúdo acessível por teclado e oferecer uma apresentação estática quando a pessoa preferir movimento reduzido.
+- **Imagens e vídeo.** Produzir imagens com Nano Banana ou ChatGPT a partir do logo e do Buddy fornecidos. Criar um vídeo curto de demonstração com gravações do BudBoost, motion, efeitos, legendas em português e narração Google, quando usada. Montar o vídeo no Google Vids ou com o editor e os recursos disponíveis no computador. Incluir um pôster e iniciar a reprodução sob controle da pessoa.
+- **Conversão e desempenho.** Usar **Criar conta** como ação principal e **Entrar** para quem já usa o produto. Oferecer atalhos para Android e iPhone conforme a disponibilidade de cada versão. Usar mídia otimizada para que a primeira tela e os botões carreguem antes do vídeo.
+
+**Aceite.** A página pública está publicada no domínio oficial. As animações, o vídeo com legendas e os controles passam pela revisão em computador e celular. O cadastro funciona a partir da página, e a entrada abre a conta existente. O acesso também funciona com movimento reduzido.
 
 ## Melhorias para diferenciar o BudBoost
 

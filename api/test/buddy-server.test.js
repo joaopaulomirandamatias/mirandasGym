@@ -84,3 +84,62 @@ test('Buddy uses API sessions, account isolation and origin checks with generati
   assert.equal(chat.status, 503);
   assert.equal(chat.body.code, 'buddy-off');
 });
+
+test('the top-up Sandbox can run alone and accepts only eligible web sessions', async t => {
+  const origin = 'https://budboost.test';
+  const secret = randomBytes(32).toString('hex');
+  const providerToken = randomBytes(24).toString('hex');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-topups-server-'));
+  fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
+  const users = [{ id: 'owner', name: 'Admin', admin: true }, { id: 'ana', name: 'Ana' }, { id: 'caio', name: 'Caio' }];
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', ADMIN_UIDS: '',
+      BUDDY_ENABLED: '1', OPENAI_API_KEY: 'test-dummy-key-not-used',
+      ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '1', ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: 'ana',
+      ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([{ id: 'trial', label: 'Teste', credits: 10, amountCents: 500 }]),
+      ASAAS_SANDBOX_API_KEY: 'test-dummy-key-not-used', ASAAS_SANDBOX_WEBHOOK_TOKEN: providerToken
+    }
+  });
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.kill();
+    await closed;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  let log = '';
+  child.stdout.on('data', data => { log += data; });
+  child.stderr.on('data', data => { log += data; });
+  const base = `http://127.0.0.1:${await boundPort(child, () => log)}`;
+  const token = uid => {
+    const payload = `${uid}:${Date.now() + 60_000}:0`;
+    return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
+  };
+  const cookie = uid => ({ Cookie: `__Host-gymsid=${token(uid)}` });
+  const request = async (endpoint, headers = {}, body) => {
+    const res = await fetch(base + endpoint, {
+      method: body ? 'POST' : 'GET', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+      body: body && JSON.stringify(body)
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const endpoint = '/api/billing/buddy/topups';
+  assert.equal((await request(endpoint, cookie('ana'))).status, 404);
+  await request('/api/admin/buddy/access', cookie('owner'), { userId: 'ana', plan: 'buddy', credits: 0 });
+  await request('/api/admin/buddy/access', cookie('owner'), { userId: 'caio', plan: 'buddy', credits: 0 });
+  assert.equal((await request(endpoint, cookie('caio'))).status, 404);
+  assert.equal((await request(endpoint, { Authorization: `Bearer ${token('ana')}` })).status, 404);
+  assert.deepEqual((await request(endpoint, cookie('ana'))).body.packs,
+    [{ id: 'trial', label: 'Teste', credits: 10, amountCents: 500 }]);
+  assert.equal((await request(endpoint, cookie('ana'), { packId: 'not-in-catalog' })).status, 400);
+  assert.equal((await request(endpoint, { ...cookie('ana'), Origin: 'https://other.example', 'Sec-Fetch-Site': 'cross-site' },
+    { packId: 'trial' })).status, 403);
+  assert.equal((await request('/api/buddy', cookie('ana'))).body.topups.canBuy, true);
+  assert.equal((await request('/api/billing/personal', cookie('ana'))).status, 404);
+  const webhook = '/api/billing/asaas/webhook';
+  const event = { id: 'evt_unrelated', event: 'CHECKOUT_EXPIRED', checkout: { id: 'checkout_unrelated' } };
+  assert.equal((await request(webhook, {}, event)).status, 401);
+  assert.equal((await request(webhook, { 'asaas-access-token': providerToken }, event)).status, 200);
+});

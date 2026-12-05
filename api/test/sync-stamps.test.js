@@ -65,6 +65,36 @@ test('the app stamps its own changes: only the records are joined', () => {
   assert.equal(next.edited.restSec, NOW - 100);
 });
 
+test('older reminder settings writes retain the browser choice while explicit clear and profile reset still apply', () => {
+  const key = 'reminderPolicy.preferredBrowserId';
+  const cur = stored();
+  cur.reminderPolicy = { preferredBrowserId: 'workout-browser', pauseUntil: null };
+  cur.edited[key] = NOW - 300;
+  const olderApp = clone(cur);
+  olderApp.reminderPolicy = { pauseUntil: NOW + 10000 };
+  olderApp.edited[key] = NOW + 10;
+  olderApp.edited['reminderPolicy.pauseUntil'] = NOW + 10;
+  const report = {};
+  stampPut(cur, olderApp, { overRead: true, stamped: true, now: NOW, report });
+  assert.deepEqual(olderApp.reminderPolicy, { preferredBrowserId: 'workout-browser', pauseUntil: NOW + 10000 });
+  assert.equal(olderApp.edited[key], NOW - 300);
+  assert.equal(olderApp.edited['reminderPolicy.pauseUntil'], NOW + 10);
+  assert.equal(report.changed, true);
+
+  const cleared = clone(olderApp);
+  cleared.reminderPolicy.preferredBrowserId = null;
+  cleared.edited[key] = NOW + 20;
+  stampPut(olderApp, cleared, { overRead: true, stamped: true, now: NOW + 20 });
+  const stale = clone(cleared);
+  delete stale.reminderPolicy.preferredBrowserId;
+  stampPut(cleared, stale, { overRead: true, now: NOW + 30 });
+  assert.equal(stale.reminderPolicy.preferredBrowserId, null);
+
+  const reset = { resetAt: NOW + 40, reminderPolicy: {} };
+  stampPut(cur, reset, { overRead: true, stamped: true, now: NOW + 40 });
+  assert.deepEqual(reset.reminderPolicy, {});
+});
+
 test('an entry held against a removal on record is kept, marked as added back', () => {
   const cur = stored();
   cur.deleted.favEx = { squat: NOW - 4000 };

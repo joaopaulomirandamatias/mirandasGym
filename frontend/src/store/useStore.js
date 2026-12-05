@@ -11,6 +11,7 @@ import { rememberDefaultLang } from '../lib/default-lang.js'
 import { guestAllowed } from '../lib/guest.js'
 import { stateJson } from '../lib/state-json.js'
 import { MOBILE, initReminderSync, nativeLoad, nativeSave, onAppActive, readJsonFile, syncReminder, writeAutoBackup, writeJsonFile } from '../lib/mobile.js'
+import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
 import { liftLegacy } from '../lib/sync-legacy.js'
@@ -775,12 +776,15 @@ export const useStore = create((set, get) => {
     // not enough there: the WebView writes it to disk on its own schedule, and an app killed within
     // that moment (or iOS ending it in the background before the page's timers run again) lost the
     // last set. A value typed into a set is not a move: it waits like any change (#1089).
-    const workoutMoved = MOBILE && workoutShape(get()?.S?.active) !== workoutShape(S.active)
+    const previous = get()?.S
+    const workoutMoved = MOBILE && workoutShape(previous?.active) !== workoutShape(S.active)
+    const reminderDestinationMoved = MOBILE && preferredReminderBrowser(previous) !== preferredReminderBrowser(S)
     set({ S })
     // A copy that replaces the last one wholesale and keeps an older stamp — adopted from the
     // server — goes to the file at once. Until it does, the file holds the copy it replaced,
     // which looks newer, and a start in between would take that one back (restoreFromMirror).
-    if (MOBILE) nativePersist(!stamp || workoutMoved)
+    // A changed reminder destination also updates the native schedule as soon as it is received.
+    if (MOBILE) nativePersist(!stamp || workoutMoved || reminderDestinationMoved)
     if (push && get().user) {
       // Before boot has pulled, the copy in hand may be older than the server's: a push now
       // would carry it with a stale (or no) baseRev. It waits for finishBoot.

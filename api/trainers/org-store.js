@@ -9,6 +9,7 @@
  *   staff[]        { gymId, userId, role: 'lead'|'trainer', since, until, source? }
  *   trainers[]     { userId, since, until, source? }          free trainers, allowed by an admin
  *   trainerSeats[] { userId, limit, expiresAt, heldMemberIds }  optional private trainer pilot
+ *   trainerTemplates[] { id, ownerId, name, folder, revision, createdAt, updatedAt, routine, customEx }
  *   memberships[]  { gymId, userId, since, until }
  *   grants[]       { id, memberId, kind: 'trainer'|'lead', granteeId, gymId, scopes, status,
  *                    pairId?, consentId, created, updated, endedAt?, endedBy? }
@@ -29,7 +30,7 @@ import { consentRecord } from '../consent.js';
 
 const DAY = 86400000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 symbols, no 0/O/1/I
-const empty = () => ({ v: 1, gyms: [], staff: [], trainers: [], trainerSeats: [], memberships: [], grants: [], consents: [], codes: [] });
+const empty = () => ({ v: 1, gyms: [], staff: [], trainers: [], trainerSeats: [], trainerTemplates: [], memberships: [], grants: [], consents: [], codes: [] });
 const id = prefix => prefix + crypto.randomBytes(9).toString('base64url');
 const LISTS = Object.keys(empty()).filter(k => k !== 'v');
 
@@ -91,6 +92,14 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
   const membership = (gid, uid) => org.memberships.find(m => m.gymId === gid && m.userId === uid && live(m)) || null;
   const grant = gid => org.grants.find(g => g.id === gid) || null;
   const seatPlan = uid => org.trainerSeats.find(p => p.userId === uid) || null;
+  const templatesOf = uid => org.trainerTemplates.filter(t => t.ownerId === uid);
+  const trainerTemplate = (uid, key) => org.trainerTemplates.find(t => t.ownerId === uid && t.id === key) || null;
+  const requireTemplateRevision = (uid, key, revision) => {
+    const row = trainerTemplate(uid, key);
+    if (!row) throw new OrgError(404, 'no-template', 'no such template');
+    if (row.revision !== revision) throw new OrgError(409, 'template-changed', 'that template has changed');
+    return row;
+  };
   const privateTrainerGrant = g => g.kind === 'trainer' && !g.gymId;
 
   function seatUsage(uid, at = now()) {
@@ -156,6 +165,34 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
     get: () => org,
     gym, activeGym, staffOf, isFreeTrainer, membership, grant,
     leadMode: LEAD,
+
+    /* ---------- trainer-owned templates ---------- */
+    templatesOf, trainerTemplate,
+    createTrainerTemplate(uid, { name, folder, routine, customEx }) {
+      return mutate(o => {
+        if (templatesOf(uid).length >= 40) throw new OrgError(409, 'template-limit', 'there are already 40 templates');
+        const at = now();
+        const row = { id: id('tm_'), ownerId: uid, name, folder, revision: 1, createdAt: at, updatedAt: at, routine, customEx };
+        o.trainerTemplates.push(row);
+        return row;
+      });
+    },
+    updateTrainerTemplate(uid, key, revision, { name, folder }) {
+      return mutate(() => {
+        const row = requireTemplateRevision(uid, key, revision);
+        row.name = row.routine.name = name;
+        row.folder = folder;
+        row.revision++;
+        row.updatedAt = now();
+        return row;
+      });
+    },
+    deleteTrainerTemplate(uid, key, revision) {
+      return mutate(o => {
+        const row = requireTemplateRevision(uid, key, revision);
+        o.trainerTemplates = o.trainerTemplates.filter(t => t !== row);
+      });
+    },
 
     /* ---------- admin: gyms and roles ---------- */
     createGym({ name, contact }) {
@@ -436,6 +473,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
         o.staff = o.staff.filter(s => s.userId !== uid);
         o.trainers = o.trainers.filter(t => t.userId !== uid);
         o.trainerSeats = o.trainerSeats.filter(p => p.userId !== uid);
+        o.trainerTemplates = o.trainerTemplates.filter(t => t.ownerId !== uid);
         for (const plan of o.trainerSeats) plan.heldMemberIds = plan.heldMemberIds.filter(memberId => memberId !== uid);
         o.codes = o.codes.filter(c => c.ownerId !== uid);
         touched.delete(uid);

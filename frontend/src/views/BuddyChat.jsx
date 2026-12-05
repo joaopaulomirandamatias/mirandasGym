@@ -4,6 +4,7 @@ import Buddy from '../components/Buddy.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
+import { MOBILE } from '../lib/mobile.js'
 import { confirmSheet } from '../sheets.jsx'
 import '../coach.css'
 
@@ -244,6 +245,10 @@ export default function BuddyChat() {
         !account.access ? <p className="small muted">Seu plano atual não inclui acesso ao chat.</p> :
           <p className="small muted">{account.funding === 'trainer' ? 'Saldo compartilhado do plano Personal.' : 'Plano Buddy ativo.'} Cada resposta usa {creditsText(account.price)}.</p>}
       {account.enabled && account.access && !canStart && <p className="small muted">Seus créditos acabaram.</p>}
+      {account.topups && (account.topups.available > 0 || account.topups.canBuy) && <p className="small muted">
+        {creditsText(account.topups.available)} no saldo de recargas individuais.
+      </p>}
+      {!MOBILE && account.topups?.canBuy && <Button type="button" onClick={() => nav('/buddy/credits')}>Recargas de teste</Button>}
     </section>}
     {canGrant && <section className="card" aria-labelledby={`${id}-privacy`}>
       <h2 id={`${id}-privacy`}>Privacidade da conversa</h2>

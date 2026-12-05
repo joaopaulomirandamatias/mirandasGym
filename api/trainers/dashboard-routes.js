@@ -25,6 +25,7 @@ import { CATEGORY_IDS, cleanScopes, rank } from './scopes.js';
 import { summarize, project, customNames, progressPhotos } from './projections.js';
 import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy } from './ops.js';
 import { originFor } from '../origin.js';
+import { publicTemplate, templateFromRoutine } from './templates.js';
 
 const DAY = 86400000;
 const isISO = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d + 'T00:00:00Z'));
@@ -120,6 +121,18 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     if (e instanceof OpError || e instanceof OrgError) { json(res, e.status, { error: e.message, code: e.code }); return true; }
     return false;
   };
+  function allowTemplates(user, res) {
+    const roles = org.rolesOf(user.id);
+    if (roles.freeTrainer || roles.staff.some(s => s.role === 'trainer' && org.activeGym(s.gymId))) return true;
+    json(res, 404, { error: 'workout templates are unavailable', code: 'no-template' });
+    return false;
+  }
+  const ownRoutine = (own, id) => id == null || !Array.isArray(own?.routines) ? null : own.routines.find(r => r?.id != null && String(r.id) === String(id));
+  function templateMetadata(body) {
+    const name = text(body?.name, 80);
+    if (!name) throw new OrgError(400, 'template-name', 'a template needs a name');
+    return { name, folder: text(body?.folder, 40) };
+  }
 
   return {
     /* ---------- the trainer ---------- */
@@ -229,27 +242,72 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       } catch (e) { if (opFail(res, e)) return; throw e; }
     }),
 
-    // One of the trainer's own routines, copied into each member's plans: directly where they said
+    'GET /api/trainer/templates': guard('trainer.list', (req, res, user) => {
+      if (!allowTemplates(user, res)) return;
+      json(res, 200, { templates: org.templatesOf(user.id).map(publicTemplate) });
+    }),
+
+    'POST /api/trainer/templates': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req, { limit: 8192 });
+      if (!sessionCurrent(req, res, user) || !allowTemplates(user, res)) return;
+      const { name, folder } = templateMetadata(body);
+      const own = state.read(user.id);
+      const src = ownRoutine(own, body?.routineId);
+      if (!src) return json(res, 404, { error: 'no such routine of yours', code: 'no-routine' });
+      let snapshot;
+      try { snapshot = templateFromRoutine(src, own.customEx, name, folder); }
+      catch (e) { if (opFail(res, e)) return; throw e; }
+      const row = org.createTrainerTemplate(user.id, snapshot);
+      audit(req, 'trainer.template.create', { user, msg: row.id });
+      json(res, 201, { template: publicTemplate(row) });
+    }),
+
+    'POST /api/trainer/templates/update': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req, { limit: 8192 });
+      if (!sessionCurrent(req, res, user) || !allowTemplates(user, res)) return;
+      const row = org.updateTrainerTemplate(user.id, idOf(body?.id), body?.revision, templateMetadata(body));
+      audit(req, 'trainer.template.update', { user, msg: row.id });
+      json(res, 200, { template: publicTemplate(row) });
+    }),
+
+    'POST /api/trainer/templates/delete': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req, { limit: 8192 });
+      if (!sessionCurrent(req, res, user) || !allowTemplates(user, res)) return;
+      const id = idOf(body?.id);
+      org.deleteTrainerTemplate(user.id, id, body?.revision);
+      audit(req, 'trainer.template.delete', { user, msg: id });
+      json(res, 200, { ok: true });
+    }),
+
+    // One of the trainer's own routines or templates: directly where they said
     // "Change directly", as a suggestion where "Suggest", skipped where plans are not shared.
     'POST /api/trainer/assign': guard('trainer.list', async (req, res, user) => {
       const body = await readBody(req);
       if (!sessionCurrent(req, res, user)) return;
       const ids = (Array.isArray(body.memberIds) ? body.memberIds : []).map(idOf).filter(Boolean);
       if (!ids.length || ids.length > 50) return json(res, 400, { error: 'one to 50 members', code: 'members' });
-      const own = state.read(user.id) || {};
-      const src = (Array.isArray(own.routines) ? own.routines : []).find(r => r && String(r.id) === String(body.routineId));
-      if (!src) return json(res, 404, { error: 'no such routine of yours', code: 'no-routine' });
       const day = body.day == null || body.day === '' ? null : Number(body.day);
       if (day != null && !(Number.isInteger(day) && day >= 0 && day <= 6)) return json(res, 400, { error: 'day is 0 (Sunday) to 6', code: 'day' });
+      let template = null, own = null;
+      if (body.templateId != null) {
+        if (body.routineId != null) return json(res, 400, { error: 'select one source', code: 'template-source' });
+        if (!allowTemplates(user, res)) return;
+        template = org.trainerTemplate(user.id, idOf(body.templateId));
+        if (!template) return json(res, 404, { error: 'no such template', code: 'no-template' });
+        if (template.revision !== body.templateRevision) return json(res, 409, { error: 'that template has changed', code: 'template-changed' });
+      } else own = state.read(user.id);
+      const src = template ? template.routine : ownRoutine(own, body.routineId);
+      if (!src) return json(res, 404, { error: 'no such routine of yours', code: 'no-routine' });
       let routine;
       try { routine = routineCopy(src); } catch (e) { if (opFail(res, e)) return; throw e; }
       const need = new Set(routine.ex.map(e => String(e.id)));
-      const customs = (Array.isArray(own.customEx) ? own.customEx : []).filter(c => c && need.has(String(c.id))).map(customCopy);
-      const origin_ = originFor({ kind: 'trainer', id: user.id, sourceId: String(src.id), version: Number.isFinite(src._ts) ? 1 : undefined, by: user.name, server: origin });
+      const sourceCustom = template?.customEx ?? own?.customEx;
+      const customs = (Array.isArray(sourceCustom) ? sourceCustom : []).filter(c => c && need.has(String(c.id))).map(customCopy);
+      const origin_ = originFor({ kind: 'trainer', id: user.id, sourceId: template?.id ?? String(src.id), version: template?.revision ?? (Number.isFinite(src._ts) ? 1 : undefined), by: user.name, server: origin });
       const ops = [
         ...customs.map(exercise => ({ op: 'custom.put', exercise })),
-        { op: 'routine.put', routine, origin: origin_ },
-        ...(day != null ? [{ op: 'week.add', day }] : []),
+        { op: 'routine.put', routine, origin: origin_, ...(template ? { newCopy: true } : {}) },
+        ...(day != null ? [{ op: 'week.add', day, ...(template ? { keepExisting: true } : {}) }] : []),
       ];
       const message = text(body.message, 300);
       const by = label(user);

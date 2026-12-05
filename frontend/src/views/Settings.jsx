@@ -49,7 +49,8 @@ import { sampleCue } from '../lib/spoken-cues.js'
 import { muscleTargetsSheet } from '../components/WeeklySets.jsx'
 import { aboutYouSheet } from '../components/StrengthLevel.jsx'
 import { api, webauthnOK, passkeyRegister, passkeyError, IS_ANDROID } from '../lib/api.js'
-import { pushSupported, enablePush, disablePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
+import { deviceId, pushSupported, enablePush, disablePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
+import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { wakeLockSupported } from '../lib/wakelock.js'
 import { t, tn, LANGS, EXERCISE_NAME_LANGS, baseLang, dateLocale } from '../lib/i18n.js'
 import { nameIn, said } from '../lib/a11y-name.js'
@@ -58,7 +59,7 @@ import { DEMO, REPO } from '../lib/demo.js'
 import { MOBILE, isAndroid, shareExport, shareExportBlob, syncReminder } from '../lib/mobile.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
 import { NUDGE_COPY, NUDGE_TONES, toneOf } from '../lib/nudge.js'
-import ReminderPolicy from '../components/ReminderPolicy.jsx'
+import ReminderPolicy, { ReminderDestination } from '../components/ReminderPolicy.jsx'
 import { referencedFiles } from '../lib/media-refs.js'
 import { mediaStore } from '../lib/media-store.js'
 import { syncMedia, fetchToStore } from '../lib/media-sync.js'
@@ -489,6 +490,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     recordHints: recordHintsOn(S), effortScale: effortOf(S) !== 'none',
     profiles: (S.equipProfiles || []).length > 0, nameLang: EXERCISE_NAME_LANGS.includes(baseLang(lang)),
     pushOK: !MOBILE && pushSupported(), reminderOn: !!S.reminder?.on, nudge: !!S.reminder?.nudge,
+    reminderQuietOn: S.reminderPolicy?.quiet?.on === true, reminderDestinationSelected: !!preferredReminderBrowser(S),
     nfc: nfcOK, gymReminder,
     globeShake: hasMotion() && shownThemes().some(theme => theme.shakeTitle),
     adventCalendar: activeSeason(S) === 'christmas' && adventOpenable(),
@@ -944,6 +946,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
 
     reminders: () => <>
       <NotificationsCard S={S} update={update} toast={toast} />
+      {MOBILE && <ReminderDestination />}
       <ReminderPolicy />
       {MOBILE && gymReminder && <Section footer={t('A nudge when you walk into your gym.')}>
         <Row icon="mapPin" iconTint="var(--green)" title={t('Gym reminder')} value={gymOn ? t('On') : t('Off')} accessory="chevron" onClick={() => nav('/settings/gym')} />
@@ -1861,11 +1864,12 @@ function PushCard({ S, update, toast }) {
     catch (e) { toast(e.message || t('Test failed')) }
   }
 
-  if (!supported) return (
+  if (!supported) return <>
     <Section title={t('Notifications')}>
       <Row icon="bellSlash" iconTint="var(--grey)" title={t('Not supported in this browser.')} />
     </Section>
-  )
+    <ReminderDestination />
+  </>
 
   return <>
     <Section
@@ -1897,6 +1901,7 @@ function PushCard({ S, update, toast }) {
       {on && <WrappedNotifyRow S={S} update={update} />}
     </Section>
     {on && <div style={{ marginTop: -12, marginBottom: 22 }}><Button size="sm" icon="bell" onClick={test}>{t('Send test notification')}</Button></div>}
+    <ReminderDestination browserId={deviceId()} subscribed={on} verifyBrowser={busy ? undefined : async () => (await syncPushSubscription() ? deviceId() : undefined)} />
   </>
 }
 

@@ -128,6 +128,93 @@ test('weekly frequency compares completed days and respects current stats, worko
   assert.equal(h.state('u_lea').routines.length, 1);
 });
 
+test('trainer templates are private snapshots and assignments add copies without replacing a routine or full weekday', async t => {
+  const existingIds = ['r1', 'r2', 'r3', 'r4'];
+  const h = await start(t, {}, {
+    week: { 1: existingIds }, routines: existingIds.map(id => ({ id, name: `Existing ${id}`, ex: [{ id: 'bench' }] })),
+  });
+  const { call } = h;
+  const file = path.join(h.dataDir, 'state-u_marco.json');
+  fs.writeFileSync(file, JSON.stringify({
+    _rev: 1, unit: 'lb', workouts: [{ id: 'owner-workout' }],
+    routines: [{ id: 7, name: 'My training', history: ['private-history'], ex: [{
+      id: 'c_mine', sets: 3, reps: 8, restSec: 90, weight: 140, note: 'private-note', warmup: 'own',
+      warmupRows: [{ r: 5, wp: 55, fromWorkout: 'private-workout' }], intensifier: { type: 'dropset', pct: 15, notes: 'private-intensity' },
+    }] }],
+    customEx: [{ id: 'c_mine', n: 'My landmine press', eq: 'barbell', media: { hash: 'private-media' } }],
+  }));
+  const { conn, consent } = await connected(h, { metrics: 'view', plans: 'apply' });
+  const endpoint = '/api/trainer/templates';
+  assert.equal((await call('u_lea', 'GET', endpoint)).status, 404);
+  assert.equal((await call('u_lena', 'GET', endpoint)).status, 404, 'a gym lead is not a trainer');
+  assert.deepEqual((await call('u_marco', 'GET', endpoint)).body.templates, []);
+  assert.equal((await call('u_marco', 'POST', endpoint, { routineId: 'r1', memberId: 'u_lea', name: 'Try to snapshot a member' })).status, 404);
+
+  const made = await call('u_marco', 'POST', endpoint, { routineId: 7, name: 'Base strength', folder: 'Strength' });
+  assert.equal(made.status, 201);
+  const template = made.body.template;
+  const custom = template.customEx[0];
+  assert.equal(custom.n, 'My landmine press');
+  assert.notEqual(custom.id, 'c_mine');
+  assert.equal(template.ownerId, undefined);
+  assert.deepEqual(template.routine.ex[0], {
+    id: custom.id, sets: 3, reps: 8, restSec: 90, warmup: 'own', warmupRows: [{ wp: 55, r: 5 }], intensifier: { type: 'dropset', pct: 15 },
+  });
+  assert.doesNotMatch(JSON.stringify(template), /private-|owner-workout/);
+
+  await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_tim', free: true });
+  assert.deepEqual((await call('u_tim', 'GET', endpoint)).body.templates, []);
+  assert.equal((await call('u_tim', 'POST', `${endpoint}/update`, { id: template.id, revision: 1, name: 'Steal' })).status, 404);
+  assert.equal((await call('u_tim', 'POST', `${endpoint}/delete`, { id: template.id, revision: 1 })).status, 404);
+  assert.equal((await call('u_tim', 'POST', '/api/trainer/assign', { templateId: template.id, templateRevision: 1, memberIds: ['u_lea'] })).status, 404);
+
+  fs.writeFileSync(file, JSON.stringify({ _rev: 2, unit: 'kg', routines: [] }));
+  const renamed = await call('u_marco', 'POST', `${endpoint}/update`, { id: template.id, revision: 1, name: 'Foundation', folder: 'Phase one' });
+  assert.equal(renamed.body.template.revision, 2);
+  assert.equal(renamed.body.template.routine.name, 'Foundation');
+  assert.equal(renamed.body.template.routine.ex[0].sets, 3);
+  assert.equal(renamed.body.template.folder, 'Phase one');
+
+  const assign = (templateRevision, day) => call('u_marco', 'POST', '/api/trainer/assign', { templateId: template.id, templateRevision, memberIds: ['u_lea'], day });
+  assert.equal((await assign(1)).body.code, 'template-changed');
+  assert.equal((await assign(2, 1)).body.results[0].reason, 'week-full');
+  assert.deepEqual(h.state('u_lea').week[1], existingIds);
+  assert.equal(h.state('u_lea').routines.length, existingIds.length);
+  assert.equal((await assign(2)).body.applied, 1);
+  assert.equal((await assign(2)).body.applied, 1);
+  const profile = h.state('u_lea');
+  const copies = profile.routines.filter(r => r.origin?.sourceId === template.id);
+  assert.equal(copies.length, 2);
+  assert.notEqual(copies[0].id, copies[1].id);
+  assert.equal(copies[0].origin.version, 2);
+  assert.equal(profile.customEx.filter(c => c.id === custom.id).length, 1);
+  assert.deepEqual(profile.routines.filter(r => existingIds.includes(r.id)).map(r => r.id), existingIds);
+  assert.equal(profile.workouts.length, 2);
+
+  await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes: { metrics: 'view' }, consent });
+  assert.equal((await assign(2)).body.skipped, 1);
+  assert.equal((await call('u_marco', 'POST', `${endpoint}/delete`, { id: template.id, revision: 1 })).status, 409);
+  assert.equal((await call('u_marco', 'POST', `${endpoint}/delete`, { id: template.id, revision: 2 })).status, 200);
+  assert.equal((await assign(2)).status, 404);
+  assert.equal(h.state('u_lea').routines.length, existingIds.length + 2);
+});
+
+test('a template suggested before consent is revoked cannot be accepted afterward', async t => {
+  const h = await start(t);
+  const { call } = h;
+  const { conn, consent } = await connected(h, { metrics: 'view', plans: 'suggest' });
+  const made = await call('u_marco', 'POST', '/api/trainer/templates', { routineId: 'm1', name: 'Starter' });
+  const template = made.body.template;
+  const result = await call('u_marco', 'POST', '/api/trainer/assign', { templateId: template.id, templateRevision: template.revision, memberIds: ['u_lea'] });
+  assert.equal(result.body.suggested, 1);
+  const item = (await call('u_lea', 'GET', '/api/sharing/inbox')).body.items.find(i => i.kind === 'suggest');
+  assert.ok(item);
+  assert.equal(h.state('u_lea').routines.length, 1);
+  await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, consent, scopes: { metrics: 'view' } });
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id: item.id, accept: true })).status, 410);
+  assert.equal(h.state('u_lea').routines.length, 1);
+});
+
 test('connect, share, read, assign, suggest, comment, undo, lead, disconnect: 403', async t => {
   const h = await start(t);
   const { call } = h;

@@ -52,7 +52,20 @@ const ERRORS = {
 const isPending = request => request.status === 'pending';
 const hasAccess = (state, time) => state.plan === 'buddy' && (state.expiresAt === null || state.expiresAt > time);
 const hasConsent = state => state.consent?.version === DISCLOSURE.version;
-const available = state => state.credits - PRICE * state.requests.filter(request => isPending(request) && !request.sponsor).length;
+const topupOf = (state, orderId) => state.topups?.find(lot => lot.orderId === orderId);
+const usableLot = lot => !!lot?.active && lot.credits - lot.spent >= PRICE;
+function personalBalance(state) {
+  const pending = state.requests.filter(request => isPending(request) && !request.sponsor);
+  const included = state.credits - PRICE * pending.filter(request => !request.topupId).length;
+  let extra = 0, nextLot;
+  for (const lot of state.topups || []) {
+    if (!usableLot(lot)) continue;
+    const remaining = lot.credits - lot.spent - PRICE * pending.filter(request => request.topupId === lot.orderId).length;
+    extra += remaining;
+    if (remaining >= PRICE) nextLot ??= lot;
+  }
+  return { included, extra, nextLot };
+}
 const fingerprint = question => createHash('sha256').update(question).digest('hex');
 const findRequest = (state, id) => state.requests.find(request => request.id === id);
 const finish = (request, status, time) => Object.assign(request, { status, settledAt: time });
@@ -69,7 +82,7 @@ const contextOf = history => history.slice(-3).flatMap(({ question, answer }) =>
  */
 export function createBuddyRoutes({
   dir, secret, json, readBody, readSession, requireAdmin, userById, audit, enabled = false,
-  memberCycle = () => null, ownerCycle = () => null,
+  memberCycle = () => null, ownerCycle = () => null, topupsOffered = () => false,
   answer = answerBuddy, now = Date.now
 }) {
   const store = createBuddyStore({ dir, secret, now });
@@ -107,10 +120,11 @@ export function createBuddyRoutes({
   function funding(uid, state, time = now()) {
     // Individual plans keep precedence so that an existing account never switches its billing
     // source as a side effect of accepting a trainer link.
-    if (hasAccess(state, time)) return { source: 'individual', cycle: null, credits: available(state) };
+    const balance = personalBalance(state);
+    if (hasAccess(state, time)) return { source: 'individual', cycle: null, balance, credits: balance.included + balance.extra };
     const cycle = memberCycle(uid);
     return cycle ? { source: 'trainer', cycle, credits: sponsors.balance(cycle).available }
-      : { source: null, cycle: null, credits: available(state) };
+      : { source: null, cycle: null, credits: balance.included };
   }
 
   function settleReceipt(uid, state) {
@@ -121,12 +135,14 @@ export function createBuddyRoutes({
   const fundingKey = (uid, cycle) => createHmac('sha256', secret)
     .update(JSON.stringify(['buddy-funding', uid, cycle.ownerId, cycle.startsAt])).digest('base64url');
 
-  function account(uid, state) {
-    const { source, cycle, credits } = funding(uid, state);
+  function account(req, uid, state) {
+    const { source, cycle, credits, balance } = funding(uid, state);
+    const canBuy = enabled && source === 'individual' && topupsOffered(req, uid);
     return {
       enabled, plan: state.plan, access: source !== null, expiresAt: cycle?.expiresAt ?? state.expiresAt,
       consent: hasConsent(state), credits, spentCredits: state.spentCredits, price: PRICE,
       ...(cycle ? { funding: 'trainer', fundingKey: fundingKey(uid, cycle) } : {}),
+      ...(canBuy || state.topups?.length > 0 ? { topups: { available: (balance || personalBalance(state)).extra, canBuy } } : {}),
       history: state.history, limits, disclosure: DISCLOSURE
     };
   }
@@ -145,7 +161,7 @@ export function createBuddyRoutes({
   }
 
   const routes = {
-    'GET /api/buddy': handle((req, res, uid) => json(res, 200, account(uid, store.read(uid)))),
+    'GET /api/buddy': handle((req, res, uid) => json(res, 200, account(req, uid, store.read(uid)))),
 
     'GET /api/buddy/personal-credits': handle((req, res, uid) => {
       const cycle = ownerCycle(uid);
@@ -162,7 +178,7 @@ export function createBuddyRoutes({
       if (!accepted) cancelPending(uid, state);
       state.consent = accepted ? { version, acceptedAt: now() } : null;
       store.write(uid, state);
-      return json(res, 200, account(uid, state));
+      return json(res, 200, account(req, uid, state));
     }),
 
     'DELETE /api/buddy/history': handle((req, res, uid) => {
@@ -170,7 +186,7 @@ export function createBuddyRoutes({
       cancelPending(uid, state);
       state.history = [];
       store.write(uid, state);
-      return json(res, 200, account(uid, state));
+      return json(res, 200, account(req, uid, state));
     }),
 
     'POST /api/buddy/chat': handle(async (req, res, uid) => {
@@ -198,7 +214,7 @@ export function createBuddyRoutes({
         return json(res, 200, { message, credits: funding(uid, state).credits, replayed: true });
       }
 
-      const { source, cycle, credits } = funding(uid, state, time);
+      const { source, cycle, credits, balance } = funding(uid, state, time);
       if (!source) return fail(res, 'plan-required');
       if (body.funding !== undefined && body.funding !== source) return fail(res, 'funding-changed');
       if (cycle && body.fundingKey !== fundingKey(uid, cycle)) return fail(res, 'funding-changed');
@@ -210,8 +226,10 @@ export function createBuddyRoutes({
       if (inFlight.size >= MAX_ACTIVE_REQUESTS) return fail(res, 'busy');
 
       const sponsor = cycle ? { ownerId: cycle.ownerId, startsAt: cycle.startsAt } : null;
+      const topupId = balance && balance.included < PRICE ? balance.nextLot?.orderId : null;
       if (cycle && !sponsors.reserve(cycle, uid, requestId)) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
-      state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending', ...(sponsor ? { sponsor } : {}) });
+      state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending',
+        ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) });
       try { store.write(uid, state); }
       catch (error) {
         if (sponsor) sponsors.settle(sponsor, uid, requestId, false);
@@ -239,8 +257,9 @@ export function createBuddyRoutes({
       const request = findRequest(current, requestId);
       // No new source is substituted after a renewal, disconnect or refund while waiting.
       const latestCycle = sponsor && memberCycle(uid);
+      const lot = topupId && topupOf(current, topupId);
       const validFunding = sponsor ? latestCycle?.ownerId === sponsor.ownerId && latestCycle.startsAt === sponsor.startsAt
-        : hasAccess(current, now());
+        : hasAccess(current, now()) && (!topupId || usableLot(lot));
       const release = () => { if (sponsor) sponsors.settle(sponsor, uid, requestId, false); };
       if (!request || !isPending(request)) {
         release();
@@ -264,6 +283,7 @@ export function createBuddyRoutes({
       const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time };
       finish(request, 'done', now());
       if (sponsor) current.sponsorReceipt = { ...sponsor, requestId };
+      else if (lot) lot.spent += PRICE;
       else {
         current.credits -= PRICE;
         current.spentCredits += PRICE;
@@ -313,8 +333,30 @@ export function createBuddyRoutes({
     }, { admin: true })
   };
 
+  const wallet = {
+    eligible(uid) {
+      const user = userById(uid);
+      return enabled && !!user && !user.disabled && hasAccess(store.read(uid), now());
+    },
+    setGrant({ userId, orderId, credits, active }) {
+      if (!validUserId(userId) || typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(orderId) ||
+          !Number.isSafeInteger(credits) || credits < 1 || credits > MAX_CREDITS || typeof active !== 'boolean') {
+        throw new Error('invalid Buddy top-up');
+      }
+      if (!userById(userId)) return; // Never recreate a balance for a deleted account.
+      const state = store.read(userId);
+      const lot = topupOf(state, orderId);
+      if (lot && lot.credits !== credits) throw new Error('Buddy top-up amount changed');
+      if (lot?.active === active) return;
+      if (lot) lot.active = active;
+      else (state.topups ||= []).push({ orderId, credits, active, spent: 0 });
+      store.write(userId, state);
+    }
+  };
+
   return {
     routes,
+    wallet,
     removeUser(uid) {
       inFlight.get(uid)?.abort();
       // Preserve a completed billing debit even when the student deletes their chat and account.
