@@ -2,8 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { ChallengeError, LIMITS, MAX_JSON_UPLOAD } from './limits.js';
 import { cleanPhoto } from './photo.js';
-import { createChallengeStore, withoutMember } from './store.js';
-import { dropInteractions, memberView, published, socialView, visibleThread } from './social.js';
+import { createChallengeStore, firstNewsPublication, withoutMember } from './store.js';
+import { dropInteractions, memberView, published, socialView, visibleComment, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
 
@@ -362,15 +362,15 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     catch { failed(); }
   }
   function publishIfChanged(group, previous, checkin) {
-    if (!published(previous) && published(checkin)) {
+    if (firstNewsPublication(previous, checkin)) {
       socialEvent({ id: `checkin:${checkin.id}`, kind: 'checkin-approved', challengeId: group.id, checkinId: checkin.id,
         actorId: checkin.userId, ownerId: checkin.userId });
     }
   }
-  function interaction(kind, group, checkin, actorId, commentId) {
-    const id = kind === 'comment' ? `comment:${commentId}` : `reaction:${checkin.id}:${actorId}`;
-    socialEvent({ id, kind, challengeId: group.id, checkinId: checkin.id, actorId, ownerId: checkin.userId,
-      ...(commentId ? { commentId } : {}) });
+  function interaction(kind, group, checkin, actorId, commentId, { parentId, ownerId = checkin.userId } = {}) {
+    const id = kind === 'reaction' ? `reaction:${checkin.id}:${actorId}` : `${kind}:${commentId}`;
+    socialEvent({ id, kind, challengeId: group.id, checkinId: checkin.id, actorId, ownerId,
+      ...(commentId ? { commentId } : {}), ...(parentId ? { parentId } : {}) });
   }
   function membershipRemoved(challengeId, actorId) {
     socialEvent({ id: `membership-removed:${token()}`, kind: 'membership-removed', challengeId, actorId });
@@ -382,6 +382,19 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     if (!on() || !eligible(viewerId)) return null;
     const group = store.read().find(entry => entry.id === challengeId);
     return group && alive(group.organizerId) && joined(group, viewerId) ? group : null;
+  }
+  function audienceFor(group, authorId) {
+    const author = viewerOf(group, authorId);
+    const followers = new Set((group.follows ?? []).filter(row => row.to === authorId).map(row => row.from));
+    return group.members.flatMap(({ userId }) => userId !== authorId && author.canSeeMember(userId)
+      ? [{ id: userId, following: followers.has(userId) }] : []);
+  }
+  function newsEpochAllows(group, viewerId, authorId, epoch) {
+    const joinedEpoch = group.members.find(member => member.userId === viewerId)?.newsJoinedEpoch ?? 0;
+    const authorEpoch = group.members.find(member => member.userId === authorId)?.newsJoinedEpoch ?? 0;
+    const pairEpoch = group.newsBlocks?.find(({ from, to }) =>
+      (from === viewerId && to === authorId) || (from === authorId && to === viewerId))?.epoch ?? 0;
+    return epoch >= Math.max(joinedEpoch, authorEpoch, pairEpoch);
   }
   const social = {
     canSeePairNotice({ viewerId, event }) {
@@ -399,24 +412,44 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const group = currentSocialGroup(challengeId, viewerId);
       return !!group?.collectiveMilestone?.recipients.includes(viewerId) && collectiveReached(group);
     },
-    canSee({ challengeId, viewerId, authorId, checkinId, commentId, reactionUserId, followingOnly }) {
+    canSee({ challengeId, viewerId, authorId, checkinId, commentId, parentId, reactionUserId, followingOnly, newsEpoch }) {
       const group = currentSocialGroup(challengeId, viewerId);
       if (!group) return false;
       const viewer = viewerOf(group, viewerId);
       if (!viewer.canSeeMember(authorId) || (followingOnly && !viewer.follows(authorId))) return false;
-      if (!checkinId) return !commentId && !reactionUserId;
+      if (newsEpoch !== undefined && !newsEpochAllows(group, viewerId, authorId, newsEpoch)) return false;
+      if (!checkinId) return !commentId && !parentId && !reactionUserId;
       const checkin = group.checkins.find(pic => pic.id === checkinId);
       if (!visibleThread(checkin, viewer)) return false;
-      if (commentId) return !!checkin.comments?.some(comment => comment.id === commentId && comment.userId === authorId);
+      if (newsEpoch !== undefined && checkin.newsPublication === 'withdrawn') return false;
+      if (commentId) {
+        const comment = visibleComment(checkin, viewer, commentId);
+        if (!comment || comment.userId !== authorId || comment.parentId !== parentId) return false;
+        return !parentId || checkin.comments.some(parent => parent.id === parentId && parent.userId === viewerId);
+      }
       if (reactionUserId) return reactionUserId === authorId && !!checkin.reactions?.some(row => row.userId === reactionUserId);
       return checkin.userId === authorId;
     },
     audience({ challengeId, authorId, followingOnly }) {
       const group = currentSocialGroup(challengeId, authorId);
       if (!group) return [];
-      const author = viewerOf(group, authorId);
-      const followers = new Set((group.follows ?? []).filter(row => row.to === authorId).map(row => row.from));
-      return group.members.map(member => member.userId).filter(id => id !== authorId && author.canSeeMember(id) && (!followingOnly || followers.has(id)));
+      return audienceFor(group, authorId).filter(member => !followingOnly || member.following).map(member => member.id);
+    },
+    newsAudience({ challengeId, authorId, checkinId }) {
+      const group = currentSocialGroup(challengeId, authorId);
+      if (!group) return null;
+      if (checkinId) {
+        const checkin = group.checkins.find(pic => pic.id === checkinId);
+        if (!published(checkin) || checkin.userId !== authorId || checkin.newsPublication === 'withdrawn') return null;
+      }
+      return { epoch: group.newsEpoch ?? 0, members: audienceFor(group, authorId) };
+    },
+    newsPeople({ challengeId, viewerId }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      if (!group) return [];
+      const viewer = viewerOf(group, viewerId);
+      return group.members.filter(({ userId }) => userId !== viewerId && viewer.canSeeMember(userId))
+        .map(({ userId }) => person(userId));
     },
     context({ challengeId, viewerId, includeAchievements = true }) {
       const group = currentSocialGroup(challengeId, viewerId);

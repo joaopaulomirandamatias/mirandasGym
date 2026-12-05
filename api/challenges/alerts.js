@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createBudgets } from '../budgets.js';
 import { atomicWrite } from '../durable.js';
 import { reminderAllowedAt, reminderQuietStartsWithin } from '../reminder-policy.js';
-import { ChallengeError } from './limits.js';
+import { ChallengeError, LIMITS } from './limits.js';
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -17,7 +17,8 @@ const KEY = /^[A-Za-z0-9_-]{1,80}$/;
 const isKey = value => typeof value === 'string' && KEY.test(value);
 const DELIVERY = new Set(['off', 'immediate', 'daily']);
 const PUSH_KINDS = Object.freeze(['checkin-approved', 'achievement', 'reaction', 'comment']);
-const PREFERENCE_FIELDS = new Set(['id', 'delivery', 'pushKinds']);
+const NEWS_AUDIENCES = new Set(['following', 'group', 'interactions']);
+const PREFERENCE_FIELDS = new Set(['id', 'delivery', 'pushKinds', 'newsAudience', 'mute']);
 const ACHIEVEMENTS = Object.freeze({
   days7: '7 dias de treino',
   days15: '15 dias de treino',
@@ -26,12 +27,13 @@ const ACHIEVEMENTS = Object.freeze({
   'individual-goal': 'Meta individual atingida',
   'collective-goal': 'Meta coletiva atingida',
 });
-const FOLLOWED_EVENTS = new Set(['checkin-approved', 'achievement']);
+const NEWS_EVENTS = new Set(['checkin-approved', 'achievement']);
 const COLLECTIVE_MILESTONE = 'collective-milestone';
 const PAIR_EVENTS = new Set(['pair-invite', 'pair-cheer']);
 function pushKind(event) {
   if (event.kind === COLLECTIVE_MILESTONE) return 'achievement';
   if (PAIR_EVENTS.has(event.kind)) return 'reaction';
+  if (event.kind === 'reply') return 'comment';
   return event.kind;
 }
 const eventId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
@@ -45,6 +47,29 @@ function canonicalPushKinds(values) {
 }
 
 const pushKindsOf = policy => policy.pushKinds === undefined ? PUSH_KINDS : canonicalPushKinds(policy.pushKinds) ?? [];
+const newsAudienceOf = policy => policy?.newsAudience ?? 'following';
+const muteFor = (policy, userId) => policy?.newsMutes?.find(row => row.userId === userId);
+
+function validMute(value) {
+  return value && Object.keys(value).length === 2 && isKey(value.userId) && typeof value.muted === 'boolean';
+}
+
+const validSeq = value => Number.isSafeInteger(value) && value >= 0;
+function validNewsPreference(policy) {
+  const { newsAudience, newsPushSince, newsMutes } = policy;
+  return (newsAudience === undefined || NEWS_AUDIENCES.has(newsAudience)) &&
+    (newsPushSince === undefined || validSeq(newsPushSince)) &&
+    (newsMutes === undefined || (Array.isArray(newsMutes) && newsMutes.length <= LIMITS.maxMembers &&
+      newsMutes.every(row => row && isKey(row.userId) && typeof row.muted === 'boolean' && validSeq(row.since)) &&
+      new Set(newsMutes.map(row => row.userId)).size === newsMutes.length));
+}
+
+function newEnoughForPush(event, policy) {
+  if (!NEWS_EVENTS.has(event.kind)) return true;
+  const mute = muteFor(policy, event.actorId);
+  return newsAudienceOf(policy) !== 'interactions' && !mute?.muted &&
+    event.seq > (policy.newsPushSince ?? 0) && event.seq > (mute?.since ?? 0);
+}
 
 const formatters = new Map();
 function localTime(ms, timeZone) {
@@ -67,7 +92,7 @@ function load(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (value?.version !== 1 || !Number.isSafeInteger(value.seq) || !Array.isArray(value.events) ||
-      !Array.isArray(value.policies) || (value.recordedMilestones !== undefined &&
+      !Array.isArray(value.policies) || !value.policies.every(validNewsPreference) || (value.recordedMilestones !== undefined &&
         (!Array.isArray(value.recordedMilestones) || !value.recordedMilestones.every(isKey)))) {
       throw new Error('invalid challenge activity store');
     }
@@ -84,6 +109,7 @@ const label = event => {
   if (event.kind === 'pair-cheer') return 'Enviou um incentivo para a dupla.';
   if (event.kind === 'checkin-approved') return 'Compartilhou um check-in aprovado.';
   if (event.kind === 'comment') return 'Comentou no seu check-in.';
+  if (event.kind === 'reply') return 'Respondeu ao seu comentário.';
   if (event.kind === 'reaction') return 'Seu check-in recebeu incentivo.';
   return ACHIEVEMENTS[event.achievement];
 };
@@ -125,12 +151,16 @@ export function createChallengeAlerts({
     }
     if (PAIR_EVENTS.has(event.kind)) return !!social.canSeePairNotice?.({ viewerId, event });
     if (event.actorId === viewerId || !userById(event.actorId) || userById(event.actorId)?.disabled) return false;
-    const { challengeId, actorId, checkinId, commentId, kind } = event;
+    const { challengeId, actorId, checkinId, commentId, parentId, ownerId, kind } = event;
     if (kind === 'achievement' && !isMember(challengeId, actorId)?.achievements.includes(event.achievement)) return false;
+    if (kind === 'reply' && (viewerId !== ownerId || !isKey(parentId))) return false;
+    const news = NEWS_EVENTS.has(kind);
     return social.canSee({
       challengeId, viewerId, authorId: actorId, checkinId, commentId,
+      ...(kind === 'reply' ? { parentId } : {}),
       ...(kind === 'reaction' ? { reactionUserId: actorId } : {}),
-      followingOnly: FOLLOWED_EVENTS.has(kind)
+      followingOnly: news && !event.groupRecipients?.includes(viewerId),
+      ...(news ? { newsEpoch: event.newsEpoch ?? 0 } : {})
     });
   }
 
@@ -159,6 +189,9 @@ export function createChallengeAlerts({
     const rows = [...grouped.values()];
     return {
       delivery: policy.delivery, pushKinds: pushKindsOf(policy), browserReady: !!browserTarget(userId, readState(userId)),
+      newsAudience: newsAudienceOf(policy),
+      newsPeople: social.newsPeople({ challengeId, viewerId: userId })
+        .map(person => ({ ...person, muted: !!muteFor(policy, person.id)?.muted })),
       unreadCount: rows.filter(row => !row.read).length,
       items: rows.slice(offset, offset + PAGE),
       nextOffset: offset + PAGE < rows.length ? offset + PAGE : null,
@@ -166,12 +199,30 @@ export function createChallengeAlerts({
     };
   }
 
+  function newsRecipients(event, store) {
+    const { challengeId, actorId, checkinId } = event;
+    if (event.kind === 'checkin-approved' && !isKey(checkinId)) return null;
+    const authorization = social.newsAudience({ challengeId, authorId: actorId, checkinId });
+    if (!authorization) return null;
+    const policies = new Map(store.policies.filter(row => row.challengeId === challengeId).map(row => [row.userId, row]));
+    const recipients = [];
+    const groupRecipients = [];
+    for (const { id, following } of authorization.members) {
+      const policy = policies.get(id);
+      if (muteFor(policy, actorId)?.muted) continue;
+      const mode = newsAudienceOf(policy);
+      if (mode === 'group') groupRecipients.push(id);
+      if (mode === 'group' || (mode === 'following' && following)) recipients.push(id);
+    }
+    return { recipients, newsEpoch: authorization.epoch, ...(groupRecipients.length ? { groupRecipients } : {}) };
+  }
+
   function append(event, store = state(), audience) {
     if (store.events.some(row => row.id === event.id)) return store;
-    const recipients = audience ?? (FOLLOWED_EVENTS.has(event.kind)
-      ? social.audience({ challengeId: event.challengeId, authorId: event.actorId, followingOnly: true })
-      : [event.ownerId]);
-    const entry = { ...event, seq: store.seq + 1, recipients: [...new Set(recipients.filter(uid => uid && uid !== event.actorId))] };
+    const admission = NEWS_EVENTS.has(event.kind) ? newsRecipients(event, store) : { recipients: audience ?? [event.ownerId] };
+    if (!admission) return store;
+    const entry = { ...event, ...admission, seq: store.seq + 1,
+      recipients: [...new Set(admission.recipients.filter(uid => uid && uid !== event.actorId))] };
     if (!entry.recipients.length) return store;
     const recent = store.events.filter(row => row.createdAt >= now() - RETENTION);
     const local = recent.filter(row => row.challengeId === entry.challengeId);
@@ -221,12 +272,14 @@ export function createChallengeAlerts({
       return;
     }
     const pairEvent = PAIR_EVENTS.has(event.kind);
-    if (!pairEvent && !['checkin-approved', 'reaction', 'comment'].includes(event.kind)) return;
+    if (!pairEvent && !['checkin-approved', 'reaction', 'comment', 'reply'].includes(event.kind)) return;
+    if (event.kind === 'reply' && ![event.checkinId, event.commentId, event.parentId, event.ownerId].every(isKey)) return;
     const current = state();
     const next = append({
       id: eventId(event.challengeId, event.id), kind: event.kind,
       challengeId: event.challengeId, actorId: event.actorId, ownerId: event.ownerId,
       ...(pairEvent ? { pairId: event.pairId, pairEventId: event.id } : { checkinId: event.checkinId, commentId: event.commentId }),
+      ...(event.kind === 'reply' ? { parentId: event.parentId } : {}),
       createdAt: event.createdAt
     }, current);
     if (next !== current) commit(next);
@@ -265,17 +318,36 @@ export function createChallengeAlerts({
     'PATCH /api/challenges/alerts/preference': guard('write', ({ id, userId, body, context, res }) => {
       const hasDelivery = Object.hasOwn(body, 'delivery');
       const hasKinds = Object.hasOwn(body, 'pushKinds');
+      const hasAudience = Object.hasOwn(body, 'newsAudience');
+      const hasMute = Object.hasOwn(body, 'mute');
       const kinds = hasKinds ? canonicalPushKinds(body.pushKinds) : null;
-      if ((!hasDelivery && !hasKinds) || Object.keys(body).some(field => !PREFERENCE_FIELDS.has(field)) ||
-        (hasDelivery && !DELIVERY.has(body.delivery)) || (hasKinds && !kinds)) throw badRequest();
+      if ((!hasDelivery && !hasKinds && !hasAudience && !hasMute) ||
+        Object.keys(body).some(field => !PREFERENCE_FIELDS.has(field)) ||
+        (hasDelivery && !DELIVERY.has(body.delivery)) || (hasKinds && !kinds) ||
+        (hasAudience && !NEWS_AUDIENCES.has(body.newsAudience)) ||
+        (hasMute && (!validMute(body.mute) || body.mute.userId === userId))) throw badRequest();
       // Pending milestones recorded under the previous preference belong before its new cursor.
       reconcileCollectiveMilestones(id);
       const policy = policyFor(id, userId) ?? newPolicy(id, userId);
+      if (hasMute && (body.mute.muted || !muteFor(policy, body.mute.userId)) &&
+        !social.canSee({ challengeId: id, viewerId: userId, authorId: body.mute.userId })) throw groupUnavailable();
       if (hasDelivery && body.delivery !== 'off' && !browserTarget(userId, readState(userId))) {
         throw new ChallengeError(409, 'challenge-alert-browser', 'Ative as notificações em um navegador, nas configurações do BudBoost.');
       }
       const store = state();
       const next = { ...policy };
+      const changedAudience = hasAudience && body.newsAudience !== newsAudienceOf(policy);
+      const changedMute = hasMute && body.mute.muted !== !!muteFor(policy, body.mute.userId)?.muted;
+      if (changedAudience) {
+        next.newsAudience = body.newsAudience;
+        next.newsPushSince = store.seq;
+      }
+      if (changedMute) {
+        if (!muteFor(policy, body.mute.userId) && (policy.newsMutes?.length ?? 0) >= LIMITS.maxMembers) {
+          throw new ChallengeError(409, 'challenge-alert-mute-limit', 'O limite de colegas silenciados foi atingido.');
+        }
+        next.newsMutes = [...(policy.newsMutes ?? []).filter(row => row.userId !== body.mute.userId), { ...body.mute, since: store.seq }];
+      }
       if (hasDelivery && policy.delivery !== body.delivery) {
         next.delivery = body.delivery;
         next.pushCursor = store.seq;
@@ -291,7 +363,7 @@ export function createChallengeAlerts({
           if (!previousKinds.includes(kind)) next.pushKindSince[kind] = store.seq;
         }
       }
-      if (changedKinds || next.delivery !== policy.delivery) {
+      if (changedAudience || changedMute || changedKinds || next.delivery !== policy.delivery) {
         commit(withPolicy(store, next));
       }
       return json(res, 200, inbox(id, userId, context, 0));
@@ -370,7 +442,8 @@ export function createChallengeAlerts({
         const kinds = pushKindsOf(policy);
         if (!candidates.some(event => {
           const kind = pushKind(event);
-          return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) && eventVisible(event, userId);
+          return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) &&
+            newEnoughForPush(event, policy) && eventVisible(event, userId);
         })) continue;
         const ttl = reminderQuietStartsWithin(profile, at, 300, context.timeZone) ?? 300;
         if (ttl < 1) continue;
@@ -394,12 +467,17 @@ export function createChallengeAlerts({
   function removeUser(userId, challengeId) {
     const store = state();
     const inScope = row => !challengeId || challengeId === row.challengeId;
-    const policies = store.policies.filter(row => !inScope(row) || row.userId !== userId);
+    const policies = store.policies.filter(row => !inScope(row) || row.userId !== userId)
+      .map(row => inScope(row) && muteFor(row, userId)
+        ? { ...row, newsMutes: row.newsMutes.filter(mute => mute.userId !== userId) } : row);
     const events = store.events.filter(row => !inScope(row) || (row.actorId !== userId && row.ownerId !== userId))
-      .map(row => inScope(row) ? { ...row, recipients: row.recipients.filter(uid => uid !== userId) } : row)
+      .map(row => inScope(row) && row.recipients.includes(userId) ? {
+        ...row, recipients: row.recipients.filter(uid => uid !== userId),
+        ...(row.groupRecipients ? { groupRecipients: row.groupRecipients.filter(uid => uid !== userId) } : {})
+      } : row)
       .filter(row => row.recipients.length);
     if (policies.length === store.policies.length && events.length === store.events.length &&
-      events.every((row, index) => row.recipients.length === store.events[index].recipients.length)) return;
+      policies.every((row, index) => row === store.policies[index]) && events.every((row, index) => row === store.events[index])) return;
     commit({ ...store, events, policies });
   }
 

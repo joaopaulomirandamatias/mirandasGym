@@ -62,6 +62,38 @@ test('publisher refreshes once after a rejected access token and hides upstream 
   await assert.rejects(app.consumePurchase(PRODUCT, 'testtoken-a'), error => error.message === 'store-provider-rejected' && error.status === 403);
 });
 
+test('Voided Purchases reads this package, requests complete one-time voids and follows the official token', async () => {
+  const calls = [];
+  const pageToken = 'continuation+/=?fixture';
+  const purchase = { purchaseToken: 'fixture-refund-token', orderId: 'GPA.1-2-3-4' };
+  const provider = createGooglePlayPublisher({ packageName: PACKAGE, getAccessToken: async () => CREDENTIAL, async fetchImpl(url, args) {
+    calls.push([new URL(url), args]);
+    if (calls.length === 1) return Response.json({ voidedPurchases: [purchase], tokenPagination: { nextPageToken: pageToken } });
+    if (calls.length === 2) return Response.json({});
+    return new Response('private provider reply', { status: 403 });
+  } });
+  const bounds = { startMs: NOW - 120_000, endMs: NOW };
+  assert.deepEqual(await provider.listVoidedPurchases(bounds), { purchases: [purchase], nextPageToken: pageToken });
+  assert.deepEqual(await provider.listVoidedPurchases({ ...bounds, pageToken }), { purchases: [], nextPageToken: null });
+  assert.equal(calls[0][0].searchParams.get('startTime'), String(bounds.startMs));
+  assert.equal(calls[0][0].searchParams.get('endTime'), String(bounds.endMs));
+  assert.equal(calls[1][0].searchParams.has('startTime'), false);
+  assert.equal(calls[1][0].searchParams.has('endTime'), false);
+  assert.equal(calls[1][0].searchParams.get('token'), pageToken);
+  for (const [url, request] of calls) {
+    assert.equal(url.origin, 'https://androidpublisher.googleapis.com');
+    assert.equal(url.pathname, `/androidpublisher/v3/applications/${PACKAGE}/purchases/voidedpurchases`);
+    assert.equal(url.searchParams.get('type'), '0');
+    assert.equal(url.searchParams.get('includeQuantityBasedPartialRefund'), 'false');
+    assert.equal(url.searchParams.get('maxResults'), '100');
+    assert.equal(request.method, 'GET');
+    assert.equal(request.body, undefined);
+    assert.equal(request.headers.Authorization, `Bearer ${CREDENTIAL}`);
+  }
+  await assert.rejects(provider.listVoidedPurchases(bounds), { code: 'store-provider-rejected', status: 403 });
+  await assert.rejects(provider.listVoidedPurchases({ ...bounds, pageToken: 'x'.repeat(4097) }), /invalid Google Play voided purchase window/);
+});
+
 test('service account OAuth uses an RS256 assertion with only the Android Publisher scope', async () => {
   let calls = 0;
   const get = createGooglePublisherTokenProvider({ clientEmail: CLIENT, now: () => NOW,

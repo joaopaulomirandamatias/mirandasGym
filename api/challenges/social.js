@@ -22,10 +22,20 @@ function optionalList(value, valid) {
 
 const itemId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value);
 const userIdOf = entry => typeof entry?.userId === 'string' && !!entry.userId;
+function validComments(rows) {
+  if (!optionalList(rows, row => userIdOf(row) && itemId(row.id) && typeof row.text === 'string' &&
+      row.text.length <= LIMITS.maxCommentLength && Number.isFinite(row.createdAt) &&
+      (row.parentId === undefined || itemId(row.parentId)))) return false;
+  if (!rows) return true;
+  const roots = new Set(rows.filter(row => row.parentId === undefined).map(row => row.id));
+  return new Set(rows.map(row => row.id)).size === rows.length &&
+    rows.every(row => row.parentId === undefined || roots.has(row.parentId));
+}
+
 export function validSocialData(group) {
   const validRelation = row => typeof row?.from === 'string' && typeof row.to === 'string' && row.from !== row.to;
   return optionalList(group.follows, validRelation) && optionalList(group.blocks, validRelation) && group.checkins.every(checkin =>
-    optionalList(checkin.comments, row => userIdOf(row) && itemId(row.id) && typeof row.text === 'string' && row.text.length <= LIMITS.maxCommentLength && Number.isFinite(row.createdAt)) &&
+    validComments(checkin.comments) &&
     optionalList(checkin.reactions, row => userIdOf(row) && reactions.includes(row.reaction)) &&
     optionalList(checkin.reports, row => userIdOf(row) && itemId(row.id) && (row.commentId === undefined || itemId(row.commentId)) &&
       reportReasons.includes(row.reason) && Number.isFinite(row.reportedAt)) &&
@@ -76,7 +86,14 @@ export function visibleThread(checkin, viewer) {
 }
 
 export function visibleComments(checkin, viewer) {
-  return (checkin.comments ?? []).filter(comment => viewer.canSeeMember(comment.userId));
+  if (!visibleThread(checkin, viewer)) return [];
+  const readable = (checkin.comments ?? []).filter(comment => viewer.canSeeMember(comment.userId));
+  const roots = new Set(readable.filter(comment => comment.parentId === undefined).map(comment => comment.id));
+  return readable.filter(comment => comment.parentId === undefined || roots.has(comment.parentId));
+}
+
+export function visibleComment(checkin, viewer, id) {
+  return visibleComments(checkin, viewer).find(comment => comment.id === id) ?? null;
 }
 
 export function socialView(checkin, viewer) {
@@ -130,21 +147,25 @@ export function dropInteractions(checkin) {
 }
 
 export function deleteComment(checkin, comment) {
+  const branch = checkin.comments.filter(item => item.id === comment.id || item.parentId === comment.id);
+  const removed = new Set(branch.map(item => item.id));
   return { ...checkin,
-    comments: checkin.comments.filter(item => item !== comment),
-    reports: (checkin.reports ?? []).filter(report => report.commentId !== comment.id),
-    commentTombstones: tombstones(checkin, [comment]) };
+    comments: checkin.comments.filter(item => !removed.has(item.id)),
+    reports: (checkin.reports ?? []).filter(report => !removed.has(report.commentId)),
+    commentTombstones: tombstones(checkin, branch) };
 }
 
 function withoutInteractionsBy(checkin, userId) {
   const { comments, reactions, reports, commentTombstones } = checkin;
   if (!comments && !reactions && !reports && !commentTombstones) return checkin;
-  const removed = new Set((comments ?? []).filter(comment => comment.userId === userId).map(comment => comment.id));
+  const authored = new Set((comments ?? []).filter(comment => comment.userId === userId).map(comment => comment.id));
+  const removedComments = (comments ?? []).filter(comment => authored.has(comment.id) || authored.has(comment.parentId));
+  const removed = new Set(removedComments.map(comment => comment.id));
   return { ...checkin,
     ...(comments ? { comments: comments.filter(comment => !removed.has(comment.id)) } : {}),
     ...(reactions ? { reactions: reactions.filter(reaction => reaction.userId !== userId) } : {}),
     ...(reports ? { reports: reports.filter(report => report.userId !== userId && !removed.has(report.commentId)) } : {}),
-    ...(commentTombstones ? { commentTombstones: commentTombstones.filter(row => row.userId !== userId) } : {}) };
+    ...(commentTombstones || removed.size ? { commentTombstones: tombstones(checkin, removedComments).filter(row => row.userId !== userId) } : {}) };
 }
 
 export function withoutMemberSocial(group, userId) {

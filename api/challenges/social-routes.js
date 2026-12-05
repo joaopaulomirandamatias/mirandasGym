@@ -2,7 +2,7 @@ import { ChallengeError, LIMITS } from './limits.js';
 import { withoutPairsBetween } from './pair-routes.js';
 import {
   changeRelationship, commentKey, deleteComment, dropInteractions, published, reactions, relationshipOperations, reportReasons,
-  reserveEntry, socialView, trimDismissedReports, visibleComments, visibleThread,
+  reserveEntry, socialView, trimDismissedReports, visibleComment, visibleComments, visibleThread,
 } from './social.js';
 
 const PAGE = 20;
@@ -26,7 +26,8 @@ export function withCheckin(group, checkin) {
 
 export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
   notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction }) {
-  const commentView = ({ id, userId, text, createdAt }) => ({ id, user: person(userId), text, createdAt });
+  const commentView = ({ id, userId, text, createdAt, parentId }) => ({ id, user: person(userId), text, createdAt,
+    ...(parentId ? { parentId } : {}) });
 
   function openThread(group, id, viewer) {
     const checkin = openCheckin(group, id);
@@ -111,22 +112,36 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
     }),
     'POST /api/challenges/comment': guard('comment', ({ user, res, body }) => {
       const group = groupOf(body?.id, user.id);
-      const checkin = openThread(group, body.checkinId, viewerOf(group, user.id));
-      const requestId = body.requestId;
-      if (requestId !== undefined && !validRequestId(requestId)) throw invalid('challenge-comment-request', 'O identificador do comentário é inválido.');
+      const viewer = viewerOf(group, user.id);
+      const checkin = openThread(group, body.checkinId, viewer);
+      const { requestId, parentId } = body;
+      if ((parentId !== undefined || requestId !== undefined) && !validRequestId(requestId)) {
+        throw invalid('challenge-comment-request', 'O identificador do comentário é inválido.');
+      }
+      let parent;
+      if (parentId !== undefined) {
+        if (typeof parentId !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(parentId)) throw invalid('challenge-comment-parent', 'Escolha um comentário válido.');
+        parent = visibleComment(checkin, viewer, parentId);
+        if (!parent) throw new ChallengeError(404, 'challenge-comment-parent', 'Este comentário não está disponível.');
+        if (parent.parentId !== undefined) throw invalid('challenge-comment-depth', 'Responda diretamente ao comentário original.');
+      }
       const content = text(body.text, LIMITS.maxCommentLength);
       const id = requestId ? commentKey(checkin.id, user.id, requestId) : token();
       const previous = checkin.comments?.find(comment => comment.id === id && comment.userId === user.id);
-      if (previous?.text === content) return json(res, 200, { comment: commentView(previous) });
+      if (previous?.text === content && previous.parentId === parentId) {
+        return json(res, 200, { comment: commentView(previous), commentCount: visibleComments(checkin, viewer).length });
+      }
       if (previous || checkin.commentTombstones?.some(comment => comment.id === id && comment.userId === user.id)) {
         throw new ChallengeError(409, 'challenge-comment-request', 'Este envio de comentário já foi usado.');
       }
       reserveEntry(group, checkin, 'comments');
-      const comment = { id, userId: user.id, text: content, createdAt: now(), ...(requestId ? { requested: true } : {}) };
+      const comment = { id, userId: user.id, text: content, createdAt: now(), ...(requestId ? { requested: true } : {}),
+        ...(parentId ? { parentId } : {}) };
       const next = { ...checkin, comments: [...(checkin.comments ?? []), comment] };
       store.save(withCheckin(group, next));
-      interaction('comment', group, next, user.id, comment.id);
-      return json(res, 201, { comment: commentView(comment) });
+      if (!parent) interaction('comment', group, next, user.id, comment.id);
+      else if (parent.userId !== user.id) interaction('reply', group, next, user.id, comment.id, { parentId, ownerId: parent.userId });
+      return json(res, 201, { comment: commentView(comment), commentCount: visibleComments(next, viewer).length });
     }, jsonBody),
     'DELETE /api/challenges/comment': guard('comment', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);
@@ -135,9 +150,13 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       const comment = checkin.comments?.find(row => row.id === query.get('commentId') && row.userId === user.id);
       // Deletion remains a privacy control if the post's author since blocked the commenter.
       // The response is a fixed acknowledgement whether or not this caller owned a comment.
-      if (comment) store.save(withCheckin(group, deleteComment(checkin, comment)));
-      else if (!visibleThread(checkin, viewer)) throw notFound();
-      return json(res, 200, { ok: true });
+      const canRead = visibleThread(checkin, viewer);
+      let next = checkin;
+      if (comment) {
+        next = deleteComment(checkin, comment);
+        store.save(withCheckin(group, next));
+      } else if (!canRead) throw notFound();
+      return json(res, 200, { ok: true, ...(canRead ? { commentCount: visibleComments(next, viewer).length } : {}) });
     }),
     'POST /api/challenges/report': guard('report', ({ user, res, body }) => {
       const group = groupOf(body?.id, user.id);
@@ -145,7 +164,7 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       const checkin = openThread(group, body.checkinId, viewer);
       if (!reportReasons.includes(body.reason)) throw invalid('challenge-report', 'Escolha um motivo para a denúncia.');
       const commentId = body.commentId ?? undefined;
-      if (commentId !== undefined && !visibleComments(checkin, viewer).some(comment => comment.id === commentId)) throw notFound();
+      if (commentId !== undefined && !visibleComment(checkin, viewer, commentId)) throw notFound();
       const list = checkin.reports ?? [];
       if (!list.some(report => report.userId === user.id && report.commentId === commentId)) {
         reserveEntry(group, checkin, 'reports');
@@ -164,7 +183,7 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
         const authorId = comment?.userId ?? checkin.userId;
         // Reports remain actionable across a block, without turning the queue into an
         // alternate reader for the post, its comment, or the identity of the reporter.
-        const canRead = visibleThread(checkin, viewer) && viewer.canSeeMember(authorId);
+        const canRead = comment ? !!visibleComment(checkin, viewer, comment.id) : visibleThread(checkin, viewer);
         return { id: report.id, checkinId: checkin.id, reason: report.reason, reportedAt: report.reportedAt,
           author: canRead ? person(authorId) : { id: '', name: 'Participante' },
           ...(canRead ? { day: checkin.day } : { restricted: true }),

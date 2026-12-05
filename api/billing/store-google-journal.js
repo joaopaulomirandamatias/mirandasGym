@@ -38,6 +38,18 @@ export function createGooglePurchaseJournal({ file, secret, packageName }) {
   const pending = () => read().purchases.filter(row => row.status === 'settling' || row.revocationPending);
   const noticeSeen = noticeId => read().notices.includes(noticeId);
   const remember = noticeId => write(state => { state.notices = [...state.notices, noticeId].slice(-MAX_NOTICES); });
+  const hasAttributedPurchase = () => read().purchases.some(row => row.credits && row.userId &&
+    (row.status === 'settling' || row.status === 'granted' || row.revocationPending));
+  function voidedProgress() {
+    const cursor = read().voidedProgress;
+    if (cursor === undefined) return { through: null, gapUntil: null };
+    if (!Number.isSafeInteger(cursor?.through) || cursor.through <= 0 ||
+        (cursor.gapUntil !== null && (!Number.isSafeInteger(cursor.gapUntil) || cursor.gapUntil <= 0 || cursor.gapUntil > cursor.through))) {
+      throw new Error('Google Play voided purchases checkpoint unavailable');
+    }
+    return cursor;
+  }
+  const saveVoidedProgress = cursor => write(state => { state.voidedProgress = cursor; });
   const save = row => write(state => {
     const index = state.purchases.findIndex(item => item.tokenKey === row.tokenKey);
     if (index < 0) state.purchases.push(row);
@@ -53,5 +65,5 @@ export function createGooglePurchaseJournal({ file, secret, packageName }) {
     });
   }
 
-  return { byToken, byOrder, pending, noticeSeen, remember, save, removeUser };
+  return { byToken, byOrder, pending, noticeSeen, remember, hasAttributedPurchase, voidedProgress, saveVoidedProgress, save, removeUser };
 }

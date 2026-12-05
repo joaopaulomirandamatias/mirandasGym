@@ -14,9 +14,12 @@ const allPushKinds = ['checkin-approved', 'achievement', 'reaction', 'comment'];
 const milestoneKind = 'collective-milestone';
 const at = hhmm => Date.parse(`${testDay}T${hhmm}:00Z`);
 
-async function fixture(t, { groups = [group] } = {}) {
+async function fixture(t, { groups = [group], extraUsers = [] } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'challenge-alerts-'));
-  const users = new Set(members);
+  const users = new Set([...members, ...extraUsers]);
+  const blocked = new Set();
+  const shareAccess = (viewerId, authorId) =>
+    users.has(viewerId) && users.has(authorId) && !blocked.has([viewerId, authorId].sort().join(':'));
   const following = new Set(['bia:ana']);
   const withdrawn = new Set();
   const earned = new Map([['ana', ['days7']]]);
@@ -42,12 +45,18 @@ async function fixture(t, { groups = [group] } = {}) {
         ? { id: challengeId, title: 'Grupo QA', timeZone: 'UTC', achievements: earned.get(viewerId) ?? [] } : null;
     },
     canSee({ challengeId, viewerId, authorId, checkinId, commentId, reactionUserId, followingOnly }) {
-      return groups.includes(challengeId) && users.has(viewerId) && users.has(authorId) &&
+      return groups.includes(challengeId) && shareAccess(viewerId, authorId) &&
         ![checkinId, commentId, reactionUserId].filter(Boolean).some(id => withdrawn.has(id)) &&
         (!followingOnly || following.has(`${viewerId}:${authorId}`));
     },
-    audience({ challengeId, authorId }) {
-      return groups.includes(challengeId) ? [...users].filter(uid => following.has(`${uid}:${authorId}`)) : [];
+    newsAudience({ challengeId, authorId, checkinId }) {
+      if (!groups.includes(challengeId) || !users.has(authorId) || withdrawn.has(checkinId)) return null;
+      return { epoch: 0, members: [...users].filter(uid => uid !== authorId && shareAccess(uid, authorId))
+        .map(id => ({ id, following: following.has(`${id}:${authorId}`) })) };
+    },
+    newsPeople({ challengeId, viewerId }) {
+      return groups.includes(challengeId) ? [...users].filter(uid => uid !== viewerId && shareAccess(uid, viewerId))
+        .map(id => ({ id, name: id.toUpperCase() })) : [];
     }
   };
   function restart() {
@@ -96,7 +105,7 @@ async function fixture(t, { groups = [group] } = {}) {
     return { status: res.status, data: await res.json() };
   }
   return {
-    acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned, belowGoal,
+    acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned, belowGoal, blocked,
     advance(hhmm, day = testDay) { now = Date.parse(`${day}T${hhmm}:00Z`); },
     reach(challengeId = group, recipients = [...members]) {
       milestones.set(challengeId, { challengeId, createdAt: now, recipients });
@@ -111,6 +120,101 @@ async function fixture(t, { groups = [group] } = {}) {
     },
   };
 }
+
+test('new group news is admitted for each of the three preferences and never contains private check-ins', async t => {
+  const f = await fixture(t, { extraUsers: ['dora'] });
+  f.following.add('dora:ana');
+  const patch = (uid, body) => f.call('/preference', { uid, method: 'PATCH', body });
+  assert.equal((await f.call()).data.newsAudience, 'following');
+  assert.equal((await patch('caio', { newsAudience: 'group' })).data.newsAudience, 'group');
+  assert.equal((await patch('dora', { newsAudience: 'interactions' })).data.newsAudience, 'interactions');
+  assert.equal((await patch('visitor', { newsAudience: 'group' })).status, 404);
+  assert.equal((await patch('bia', { newsAudience: 'other' })).status, 400);
+  assert.equal((await patch('bia', { mute: { userId: 'bia', muted: true } })).status, 400);
+  assert.equal((await patch('bia', { mute: { userId: 'visitor', muted: true } })).status, 404);
+  assert.equal((await patch('bia', { mute: { userId: 'ana', muted: true, extra: true } })).status, 400);
+
+  f.record('valid-checkin');
+  f.withdrawn.add('private-checkin');
+  f.record('private', { checkinId: 'private-checkin' });
+  assert.equal((await f.call('/share', { uid: 'ana', body: { achievement: 'days7' } })).status, 200);
+  f.record('direct-comment', { kind: 'comment', ownerId: 'dora', commentId: 'comment-id' });
+  const box = uid => f.call('', { uid }).then(({ data }) => data);
+  for (const uid of ['bia', 'caio']) {
+    const { items } = await box(uid);
+    assert.deepEqual(items.map(row => row.kind), ['achievement', 'checkin-approved']);
+    assert.equal(items[1].checkinId, item);
+    assert.equal(items.some(row => 'recipients' in row || 'groupRecipients' in row || 'newsEpoch' in row), false);
+  }
+  assert.deepEqual((await box('dora')).items.map(row => row.kind), ['comment']);
+  assert.deepEqual((await box('ana')).items, []);
+  f.restart();
+  assert.equal((await box('caio')).newsAudience, 'group');
+  f.following.delete('bia:ana');
+  assert.deepEqual((await box('bia')).items, []);
+  assert.equal((await box('caio')).items.length, 2);
+  f.blocked.add('ana:caio');
+  assert.deepEqual((await box('caio')).items, []);
+  assert.equal((await box('caio')).newsPeople.some(person => person.id === 'ana'), false);
+});
+
+test('switching the audience admits only new news in that mode and leaves direct push eligible', async t => {
+  const f = await fixture(t);
+  const patch = body => f.call('/preference', { method: 'PATCH', body });
+  const ids = async () => (await f.call()).data.items.map(row => row.checkinId);
+  assert.equal((await patch({ delivery: 'immediate' })).status, 200);
+  f.record('followed', { checkinId: 'old-followed' });
+  f.record('not-followed', { actorId: 'caio', checkinId: 'old-nonfollower' });
+  assert.deepEqual(await ids(), ['old-followed']);
+  assert.equal((await patch({ newsAudience: 'group' })).data.delivery, 'immediate');
+  await f.tick();
+  assert.deepEqual(await ids(), ['old-followed']);
+  assert.equal(f.sends.length, 0);
+
+  f.record('new-nonfollower', { actorId: 'caio', checkinId: 'new-nonfollower' });
+  assert.deepEqual(await ids(), ['new-nonfollower', 'old-followed']);
+  await f.tick();
+  assert.equal(f.sends.length, 1);
+  f.advance('17:00');
+  f.record('pending-before-new-mode', { checkinId: 'pending-news' });
+  f.record('pending-direct', { kind: 'reaction', ownerId: 'bia', checkinId: 'my-checkin' });
+  await patch({ newsAudience: 'interactions' });
+  await f.tick();
+  assert.equal(f.sends.length, 2, 'a direct notice still qualified');
+  assert.deepEqual(await ids(), ['my-checkin', 'pending-news', 'new-nonfollower', 'old-followed']);
+});
+
+test('muting one peer is private and local to the challenge, and unmuting sends no old news', async t => {
+  const other = 'other-group';
+  const f = await fixture(t, { groups: [group, other] });
+  const patch = body => f.call('/preference', { method: 'PATCH', body });
+  const setMute = muted => patch({ mute: { userId: 'ana', muted } });
+  await patch({ delivery: 'immediate', newsAudience: 'group' });
+  f.record('before-mute', { checkinId: 'before-mute' });
+  const muted = await setMute(true);
+  assert.deepEqual(muted.data.newsPeople.find(row => row.id === 'ana'), { id: 'ana', name: 'ANA', muted: true });
+  assert.equal((await f.call('', { params: { id: other } })).data.newsPeople.find(row => row.id === 'ana').muted, false);
+  assert.equal((await f.call('', { uid: 'ana' })).data.newsPeople.find(row => row.id === 'bia').muted, false);
+  f.record('while-muted', { checkinId: 'while-muted' });
+  await f.tick();
+  assert.equal(f.sends.length, 0);
+  f.restart();
+  assert.equal((await f.call()).data.newsPeople.find(row => row.id === 'ana').muted, true);
+  assert.deepEqual((await f.call()).data.items.map(row => row.checkinId), ['before-mute']);
+  assert.equal((await setMute(false)).status, 200);
+  await f.tick();
+  assert.equal(f.sends.length, 0);
+
+  await setMute(true);
+  f.record('other-person', { actorId: 'caio', checkinId: 'other-pending' });
+  f.record('direct-from-muted', { kind: 'comment', ownerId: 'bia', checkinId: 'own-checkin', commentId: 'comment-id' });
+  await f.tick();
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0].uid, 'bia');
+  assert.deepEqual((await f.call()).data.items.map(row => row.checkinId), ['own-checkin', 'other-pending', 'before-mute']);
+  f.record('ana-left', { kind: 'membership-removed', actorId: 'ana' });
+  assert.equal((await f.call()).data.newsPeople.find(row => row.id === 'ana').muted, false);
+});
 
 test('inbox checks membership and authorization when reading and when opening an item', async t => {
   const f = await fixture(t);

@@ -5,6 +5,7 @@ const OAUTH = 'https://oauth2.googleapis.com/token';
 const PUBLISHER = 'https://androidpublisher.googleapis.com/androidpublisher/v3';
 const SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 const EXPIRY_MARGIN_MS = 60_000;
+const VOIDED_PAGE_SIZE = 100;
 
 export class PlayProviderError extends Error {
   constructor(code, status) {
@@ -94,8 +95,32 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
     if (typeof purchaseToken !== 'string' || !PLAY_TOKEN.test(purchaseToken)) throw new Error('invalid Google Play purchase token');
     return encodeURIComponent(purchaseToken);
   };
+  async function listVoidedPurchases({ startMs, endMs, pageToken = null }) {
+    if (!Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) || startMs < 0 || endMs <= startMs ||
+        (pageToken != null && (typeof pageToken !== 'string' || !pageToken || pageToken.length > 4096))) {
+      throw new Error('invalid Google Play voided purchase window');
+    }
+    const query = new URLSearchParams({
+      type: '0', includeQuantityBasedPartialRefund: 'false', maxResults: String(VOIDED_PAGE_SIZE),
+      fields: 'voidedPurchases(purchaseToken,orderId,voidedQuantity),tokenPagination(nextPageToken)',
+    });
+    if (pageToken == null) {
+      query.set('startTime', String(startMs));
+      query.set('endTime', String(endMs));
+    } else query.set('token', pageToken);
+    const data = await request(`/voidedpurchases?${query}`, 'GET');
+    const purchases = data.voidedPurchases ?? [];
+    const next = data.tokenPagination?.nextPageToken ?? null;
+    if (!Array.isArray(purchases) || purchases.length > VOIDED_PAGE_SIZE ||
+        (data.tokenPagination != null && (typeof data.tokenPagination !== 'object' || Array.isArray(data.tokenPagination))) ||
+        (next !== null && (typeof next !== 'string' || next.length > 4096))) {
+      throw new PlayProviderError('store-provider-invalid-response', 502);
+    }
+    return { purchases, nextPageToken: next || null };
+  }
   return {
     packageName,
+    listVoidedPurchases,
     lookupPurchase: purchaseToken => request(`/productsv2/tokens/${safeToken(purchaseToken)}`, 'GET', true),
     consumePurchase(productId, purchaseToken) {
       if (typeof productId !== 'string' || !PLAY_PRODUCT.test(productId)) throw new Error('invalid Google Play product');

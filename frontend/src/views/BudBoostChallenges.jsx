@@ -14,6 +14,7 @@ import ChallengeAlerts from './ChallengeAlerts.jsx'
 import ChallengePair from './ChallengePair.jsx'
 
 const BASE = '/api/challenges'
+const checkinAudienceHint = 'Depois da aprovação, quem segue você ou recebe novidades da turma pode receber um aviso sobre o check-in compartilhado.'
 const PAGE = '/desafios'
 const PHASE = { upcoming: 'Agendado', open: 'Em andamento', ended: 'Encerrado' }
 const STATUS = { pending: 'Aguardando validação', approved: 'Aprovado', rejected: 'Rejeitado' }
@@ -265,6 +266,7 @@ function workoutsToday(workouts, challenge) {
 }
 
 function CheckinForm({ challenge, userId, initialWorkout, limits, done }) {
+  const audienceHint = useId()
   const allWorkouts = useStore(s => s.S?.workouts)
   const workouts = useMemo(() => workoutsToday(allWorkouts || [], challenge), [allWorkouts, challenge])
   const initial = workouts.some(workout => workout.id === initialWorkout) ? initialWorkout : ''
@@ -292,10 +294,11 @@ function CheckinForm({ challenge, userId, initialWorkout, limits, done }) {
       </select>
     </Field>}
     <p className="intg-lead">Você e quem organiza o desafio podem ver a foto.</p>
-    <label className="row" style={{ alignItems: 'start', marginBottom: 14 }}>
-      <input type="checkbox" name="share" disabled={action.busy} />
+    <label className="row" style={{ alignItems: 'start' }}>
+      <input type="checkbox" name="share" aria-describedby={audienceHint} disabled={action.busy} />
       <span>Mostrar a foto aos participantes após a aprovação</span>
     </label>
+    <p className="small muted" id={audienceHint}>{checkinAudienceHint}</p>
     <Problem>{action.error}</Problem>
     <Button type="submit" variant="primary" disabled={action.busy}>{action.busy ? 'Enviando…' : 'Enviar check-in'}</Button>
   </form>
@@ -321,7 +324,8 @@ function CheckinPhoto({ challengeId, checkinId, maxBytes, name }) {
   return <img src={photo.url} alt={`Foto do check-in de ${name}`} style={{ display: 'block', maxWidth: '100%', maxHeight: '55vh', borderRadius: 8, marginTop: 12 }} />
 }
 
-function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, userId, socialEnabled }) {
+function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, userId, socialEnabled, initialCommentsOpen }) {
+  const audienceHint = useId()
   const action = useAction()
   const [rejecting, setRejecting] = useState(false)
   const identity = { id: challenge.id, checkinId: entry.id }
@@ -362,10 +366,12 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, 
         {entry.status === 'approved' ? 'Reverter aprovação' : 'Rejeitar'}
       </Button>}
       {own && <Button type="button" variant="danger" disabled={action.busy} onClick={withdraw}>Retirar check-in</Button>}
-      {canChangeAudience && <Button type="button" variant="ghost" disabled={action.busy} onClick={changeAudience}>
+      {canChangeAudience && <Button type="button" variant="ghost" disabled={action.busy}
+        aria-describedby={!entry.shareWithGroup ? audienceHint : undefined} onClick={changeAudience}>
         {entry.shareWithGroup ? 'Tornar foto privada' : 'Compartilhar foto com o grupo'}
       </Button>}
     </div>
+    {canChangeAudience && !entry.shareWithGroup && <p className="small muted" id={audienceHint}>{checkinAudienceHint}</p>}
     {showing && <CheckinPhoto challengeId={challenge.id} checkinId={entry.id} maxBytes={maxBytes} name={person(entry.user)} />}
     {canReject && rejecting && <form onSubmit={reject} style={{ marginTop: 12 }}>
       <Field label="Motivo da rejeição"><TextArea name="reason" maxLength={240} rows={2} required /></Field>
@@ -373,7 +379,7 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, 
     </form>}
     {socialEnabled && own && entry.audienceLocked === true && <p className="small muted">A organização ocultou esta foto do grupo.</p>}
     {entry.status === 'approved' && entry.shareWithGroup === true && entry.social &&
-      <CheckinSocial identity={identity} value={entry.social} userId={userId} own={own}
+      <CheckinSocial identity={identity} value={entry.social} userId={userId} own={own} initialCommentsOpen={initialCommentsOpen}
         onUnavailable={() => done('As interações deste check-in não estão disponíveis.')} />}
     <Problem>{action.error}</Problem>
   </article>
@@ -571,7 +577,7 @@ function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabl
   })
   const renderEntry = entry => <CheckinEntry key={entry.id} entry={entry} challenge={challenge} userId={userId}
     own={entry.user.id === userId} showing={photo === entry.id} toggle={() => setPhoto(old => old === entry.id ? null : entry.id)}
-    done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} socialEnabled={socialEnabled} />
+    done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} socialEnabled={socialEnabled} initialCommentsOpen={entry.id === selectedId} />
   return <>
     {selectedId && <div className="challenge-notice-entry">
       {selected.loading && <p role="status">Carregando atividade do aviso…</p>}

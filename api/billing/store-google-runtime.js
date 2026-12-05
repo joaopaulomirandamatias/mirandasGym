@@ -46,5 +46,22 @@ export function createGooglePlayStoreRuntime({ env, dataDir, origin, secret, wal
     if (failed) throw new Error('Google Play account removal unavailable');
   }
 
-  return { ...billing, enabled: !!activePackage, removeUser };
+  let lastRecoveryStatus;
+  let lastReportedGap = 0;
+  async function retryUnfinished() {
+    const result = await billing.retryUnfinished();
+    const recovery = result?.voided;
+    if (!recovery) return result;
+    if (recovery.status !== lastRecoveryStatus) {
+      if (recovery.status === 'permission-unavailable') console.warn('Google Play Voided Purchases requires permission to view financial reports');
+      if (recovery.status === 'retry') console.warn('Google Play Voided Purchases reconciliation will retry');
+      lastRecoveryStatus = recovery.status;
+    }
+    if (recovery.gapUntil > lastReportedGap) {
+      console.warn('Google Play Voided Purchases history expired before the previous checkpoint was reconciled');
+      lastReportedGap = recovery.gapUntil;
+    }
+    return result;
+  }
+  return { ...billing, enabled: !!activePackage, removeUser, retryUnfinished };
 }

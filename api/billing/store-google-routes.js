@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createWindow } from '../rate-limit.js';
 import { PLAY_ORDER, PLAY_PRODUCT, PLAY_TOKEN } from './store-google-config.js';
 import { createGooglePurchaseJournal } from './store-google-journal.js';
+import { createGoogleVoidedRecovery } from './store-google-voided.js';
 
 const YET = 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED';
 const CONSUMED = 'CONSUMPTION_STATE_CONSUMED';
@@ -105,6 +106,25 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
       journal.save({ ...row, revocationPending: false });
     }
   }
+
+  function revokeKnown(purchase) {
+    const { purchaseToken, orderId, voidedQuantity } = purchase || {};
+    if (typeof purchaseToken !== 'string' || !PLAY_TOKEN.test(purchaseToken) || voidedQuantity != null ||
+        (orderId != null && (typeof orderId !== 'string' || !PLAY_ORDER.test(orderId)))) return false;
+    const tokenKey = tokenHash(purchaseToken);
+    const orderKey = orderHash(orderId);
+    if (!journal.byToken(tokenKey)) return false;
+    return locked(tokenKey, () => {
+      const prior = journal.byToken(tokenKey);
+      const orderOwner = journal.byOrder(orderKey);
+      if (!prior?.userId || !prior.credits || (prior.orderKey && prior.orderKey !== orderKey) ||
+          (orderOwner && orderOwner.tokenKey !== tokenKey)) return false;
+      revoke(tokenKey, orderKey, prior);
+      return true;
+    });
+  }
+
+  const voidedRecovery = createGoogleVoidedRecovery({ provider, journal, revokeKnown, now });
 
   async function process(tokenKey, token, uid, product, canonical) {
     let existing = journal.byToken(tokenKey);
@@ -264,7 +284,10 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
     return { attempted: work.length, failed };
   }
 
-  const retryUnfinished = () => (retrying ||= sweep().finally(() => { retrying = null; }));
+  const retryUnfinished = () => (retrying ||= (async () => {
+    const result = await sweep();
+    return voidedRecovery ? { ...result, voided: await voidedRecovery.run() } : result;
+  })().finally(() => { retrying = null; }));
 
   return { routes, available, removeUser: journal.removeUser, retryUnfinished };
 }

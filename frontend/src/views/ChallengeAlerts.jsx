@@ -8,7 +8,7 @@ const base = '/api/challenges/alerts'
 const stamp = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 const iconFor = {
   'checkin-approved': 'camera', achievement: 'medal', 'collective-milestone': 'trophy',
-  reaction: 'heart', comment: 'chat', 'pair-invite': 'personCircle', 'pair-cheer': 'heart'
+  reaction: 'heart', comment: 'chat', reply: 'chat', 'pair-invite': 'personCircle', 'pair-cheer': 'heart'
 }
 const sectionFor = { 'collective-milestone': 'feed', 'pair-invite': 'pair', 'pair-cheer': 'pair' }
 const pushOptions = [
@@ -17,11 +17,57 @@ const pushOptions = [
   ['reaction', 'Curtidas e incentivos'],
   ['comment', 'Comentários']
 ]
+const audienceOptions = [
+  ['following', 'Quem eu sigo'],
+  ['group', 'Toda a turma'],
+  ['interactions', 'Só interações comigo']
+]
+const nameOrder = new Intl.Collator('pt-BR', { sensitivity: 'base' })
 const route = (id, offset) => base + '?' + new URLSearchParams({ id, offset })
 const post = (suffix, body, method = 'POST') => api(base + suffix, { method, body: JSON.stringify(body) })
 
 function failure(error) {
   return error?.status > 0 && error.message ? error.message : 'Não foi possível atualizar os avisos. Tente novamente.'
+}
+
+function NewsPreferences({ entry, busy, saveAudience, saveMute, useDaily }) {
+  const [personId, setPersonId] = useState('')
+  const people = [...entry.newsPeople].sort((a, b) => nameOrder.compare(a.name, b.name))
+  const person = people.find(row => row.id === personId)
+
+  return <section className="card challenge-card" aria-labelledby="challenge-news-heading">
+    <h2 id="challenge-news-heading">Novidades da turma</h2>
+    <p className="intg-lead" id="challenge-news-help">
+      Escolha de quem receber novos check-ins e conquistas compartilhados. Comentários e incentivos aos seus check-ins continuam na caixa de avisos.
+    </p>
+    {entry.browserReady && <p className="small muted" id="challenge-news-digest">
+      Para acompanhar a turma toda, o resumo diário reúne as novidades em um aviso.
+    </p>}
+    <label className="intg-field">
+      <span className="intg-label">De quem você quer receber novidades?</span>
+      <select className="field" id="challenge-news-audience" value={entry.newsAudience} onChange={event => saveAudience(event.currentTarget.value)}
+        disabled={busy} aria-describedby={entry.browserReady ? 'challenge-news-help challenge-news-digest' : 'challenge-news-help'}>
+        {audienceOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+      </select>
+    </label>
+    {entry.browserReady && entry.newsAudience === 'group' && entry.delivery !== 'daily' &&
+      <Button type="button" variant="tinted" disabled={busy} onClick={useDaily}>Usar resumo diário</Button>}
+
+    {people.length > 0 && <div className="challenge-news-people">
+      <p className="intg-lead" id="challenge-mute-help">Silencie os check-ins e as conquistas de um colega só neste desafio. Você continua vendo as publicações e seguindo a pessoa.</p>
+      <label className="intg-field">
+        <span className="intg-label">Silenciar novidades por colega</span>
+        <select className="field" id="challenge-mute-person" value={person?.id ?? ''} onChange={event => setPersonId(event.currentTarget.value)}
+          disabled={busy} aria-describedby="challenge-mute-help">
+          <option value="">Escolher colega</option>
+          {people.map(row => <option key={row.id} value={row.id}>{row.name}{row.muted ? ' (silenciado)' : ''}</option>)}
+        </select>
+      </label>
+      <Button type="button" variant="tinted" disabled={busy || !person} onClick={() => saveMute(person.id, !person.muted)}>
+        {person?.muted ? 'Voltar a receber novidades' : 'Silenciar novidades'}
+      </Button>
+    </div>}
+  </section>
 }
 
 export default function ChallengeAlerts({ challengeId, openActivity }) {
@@ -94,12 +140,15 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
   })
   const share = achievement => run(() => post('/share', { id: challengeId, achievement }), value => {
     setEntry(value)
-    setNotice('Conquista compartilhada com quem segue você neste desafio.')
+    setNotice('Conquista compartilhada neste desafio.')
   })
-  const delivery = value => run(
-    () => post('/preference', { id: challengeId, delivery: value }, 'PATCH'),
-    response => { setEntry(response); setNotice('Preferência de avisos salva.') }
+  const savePreference = (fields, success) => run(
+    () => post('/preference', { id: challengeId, ...fields }, 'PATCH'),
+    response => { setEntry(response); setNotice(success) }
   )
+  const delivery = value => savePreference({ delivery: value }, 'Preferência de avisos salva.')
+  const changeAudience = newsAudience => savePreference({ newsAudience }, 'Preferência de novidades salva.')
+  const changeMute = (userId, muted) => savePreference({ mute: { userId, muted } }, muted ? 'Novidades silenciadas.' : 'Novidades reativadas.')
   const setPushKind = (kind, enabled) => {
     const pushKinds = pushOptions.map(([id]) => id)
       .filter(id => id === kind ? enabled : entry.pushKinds.includes(id))
@@ -134,12 +183,15 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
               <Icon name="chevronRight" />
             </button>
           </li>)}
-        </ul> : <p className="intg-lead">As atividades compartilhadas por quem você segue e os incentivos aos seus check-ins vão aparecer aqui.</p>}
+        </ul> : <p className="intg-lead">As novidades que você escolheu receber e os incentivos aos seus check-ins vão aparecer aqui.</p>}
         <div className="challenge-alerts-actions">
           {entry.unreadCount > 0 && <Button type="button" variant="tinted" disabled={busy} onClick={markRead}>Marcar todos como lidos</Button>}
           {entry.nextOffset != null && <Button type="button" disabled={busy} onClick={loadMore}>Mais avisos</Button>}
         </div>
       </section>
+      {audienceOptions.some(([id]) => id === entry.newsAudience) && Array.isArray(entry.newsPeople) &&
+        <NewsPreferences key={challengeId} entry={entry} busy={busy} saveAudience={changeAudience} saveMute={changeMute}
+          useDaily={() => delivery('daily')} />}
       <section className="card challenge-card" aria-labelledby="challenge-delivery-heading">
         <h2 id="challenge-delivery-heading">Avisos no navegador</h2>
         <p className="intg-lead" id="challenge-delivery-help">{entry.browserReady
@@ -170,7 +222,9 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
       </section>
       {entry.achievements.length > 0 && <section className="card challenge-card" aria-labelledby="challenge-share-heading">
         <h2 id="challenge-share-heading">Compartilhar conquistas</h2>
-        <p className="intg-lead">Você escolhe o que compartilhar. Quem segue você vê o nome da conquista.</p>
+        <p className="intg-lead">{entry.newsAudience
+          ? 'Quem segue você ou recebe novidades da turma pode receber o nome da conquista que você compartilhar.'
+          : 'Você escolhe o que compartilhar. Quem segue você vê o nome da conquista.'}</p>
         <ul className="challenge-alerts-list">
           {entry.achievements.map(item => <li key={item.key} className="challenge-share-row">
             <span><Icon name="medal" />{item.label}</span>

@@ -3,13 +3,63 @@ import path from 'node:path';
 import { atomicWrite } from '../durable.js';
 import { ChallengeError, LIMITS } from './limits.js';
 import { validPairData, withoutMemberPairs } from './pair-routes.js';
-import { validSocialData, withoutMemberSocial } from './social.js';
+import { published, validSocialData, withoutMemberSocial } from './social.js';
 
 const MIB = 1024 * 1024;
 const PHOTO_NAME = /^([A-Za-z0-9_-]{22})\.png(?:\.tmp)?$/;
 const PHOTO_ID = /^[A-Za-z0-9_-]{22}$/;
 const unavailable = () => new ChallengeError(503, 'challenge-storage', 'O armazenamento dos desafios está indisponível.');
 const retainedIds = groups => new Set(groups.flatMap(group => group.checkins.map(checkin => checkin.id)));
+const publicationStates = new Set(['unseen', 'published', 'withdrawn']);
+const pairKey = ({ from, to }) => JSON.stringify(from < to ? [from, to] : [to, from]);
+
+export function firstNewsPublication(previous, next) {
+  return published(next) && !published(previous) && (!previous || previous.newsPublication === 'unseen' ||
+    (previous.newsPublication === undefined && previous.status === 'pending'));
+}
+
+function withNewsPublication(previous, checkin) {
+  if (previous === checkin || previous?.newsPublication === 'withdrawn') return checkin;
+  if (firstNewsPublication(previous, checkin)) return { ...checkin, newsPublication: 'published' };
+  if (!previous) return { ...checkin, newsPublication: 'unseen' };
+  if (published(previous) && !published(checkin)) return { ...checkin, newsPublication: 'withdrawn' };
+  // A legacy check-in that was already reviewed in private may have been shared and then hidden
+  // before the journal recorded publication history. It can still be shared in the group's feed.
+  if (!published(previous) && published(checkin)) return { ...checkin, newsPublication: 'withdrawn' };
+  return checkin;
+}
+
+function trackNewsChanges(previous, group) {
+  let next = group;
+  if (previous.checkins !== group.checkins) {
+    const before = new Map(previous.checkins.map(checkin => [checkin.id, checkin]));
+    next = { ...next, checkins: group.checkins.map(checkin => withNewsPublication(before.get(checkin.id), checkin)) };
+  }
+  const currentMembers = new Set(previous.members.map(member => member.userId));
+  const joined = group.members.filter(member => !currentMembers.has(member.userId));
+  const currentBlocks = previous.blocks ?? [];
+  const oldPairs = previous.blocks === group.blocks ? null : new Set(currentBlocks.map(pairKey));
+  const blocked = oldPairs ? (group.blocks ?? []).filter(row => !oldPairs.has(pairKey(row))) : [];
+  if (!joined.length && !blocked.length) return next;
+
+  const newsEpoch = (previous.newsEpoch ?? 0) + 1;
+  const boundaries = new Map((group.newsBlocks ?? []).map(row => [pairKey(row), row]));
+  for (const { from, to } of blocked) boundaries.set(pairKey({ from, to }), { from, to, epoch: newsEpoch });
+  return { ...next, newsEpoch, newsBlocks: [...boundaries.values()],
+    members: group.members.map(member => currentMembers.has(member.userId) ? member : { ...member, newsJoinedEpoch: newsEpoch }) };
+}
+
+function validNewsHistory(group) {
+  const epoch = group.newsEpoch ?? 0;
+  const validEpoch = value => Number.isSafeInteger(value) && value >= 0 && value <= epoch;
+  if (!validEpoch(epoch)) return false;
+  const members = new Set(group.members.map(member => member?.userId));
+  const { newsBlocks } = group;
+  return group.members.every(member => member?.newsJoinedEpoch === undefined || validEpoch(member.newsJoinedEpoch)) &&
+    group.checkins.every(checkin => checkin.newsPublication === undefined || publicationStates.has(checkin.newsPublication)) &&
+    (newsBlocks === undefined || (Array.isArray(newsBlocks) && newsBlocks.length <= members.size * (members.size - 1) / 2 &&
+      newsBlocks.every(row => row && row.from !== row.to && members.has(row.from) && members.has(row.to) && validEpoch(row.epoch))));
+}
 
 function validTeams(group) {
   const { teams, members, checkins } = group;
@@ -63,7 +113,7 @@ export function createChallengeStore(dataDir) {
     if (state?.version !== 1 || !Array.isArray(state.groups) || state.groups.some(group =>
       !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
       group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) ||
-      !validTeams(group) || !validSocialData(group) || !validPairData(group) || !validCollectiveMilestone(group))) {
+      !validTeams(group) || !validSocialData(group) || !validPairData(group) || !validCollectiveMilestone(group) || !validNewsHistory(group))) {
       throw unavailable();
     }
     // A crash after moving an upload into place but before committing its reference leaves an
@@ -92,7 +142,10 @@ export function createChallengeStore(dataDir) {
 
   function save(group) {
     const all = read();
-    commit(all.some(g => g.id === group.id) ? all.map(g => g.id === group.id ? group : g) : [...all, group]);
+    const previous = all.find(entry => entry.id === group.id);
+    if (!previous) return commit([...all, group]);
+    const next = trackNewsChanges(previous, group);
+    commit(all.map(entry => entry === previous ? next : entry));
   }
 
   function savePhoto(group, checkin, data) {
@@ -141,6 +194,7 @@ export function createChallengeStore(dataDir) {
 export function withoutMember(group, userId) {
   return {
     ...withoutMemberPairs(withoutMemberSocial(group, userId), userId),
+    ...(group.newsBlocks ? { newsBlocks: group.newsBlocks.filter(row => row.from !== userId && row.to !== userId) } : {}),
     members: group.members.filter(member => member.userId !== userId),
   };
 }

@@ -7450,7 +7450,7 @@ paths:
         - { name: checkinId, in: query, required: true, schema: { type: string } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
-        '200': { description: Comment page and next offset if another page exists. }
+        '200': { description: Comment page and next offset if another page exists. Replies include the visible root comment's parentId. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Shared check-in unavailable. }
 
@@ -7459,6 +7459,7 @@ paths:
       tags: [shared]
       operationId: createGroupCheckinComment
       summary: Comment on an approved and shared check-in
+      description: Replies must target a visible root comment on the same check-in and include a requestId for retries.
       requestBody:
         required: true
         content:
@@ -7471,11 +7472,13 @@ paths:
                 checkinId: { type: string }
                 text: { type: string, minLength: 1 }
                 requestId: { type: string, minLength: 8, maxLength: 80 }
+                parentId: { type: string, description: Omit this field for a root comment. }
       responses:
-        '200': { description: Existing comment for the same request. }
-        '201': { description: Comment created. }
+        '200': { description: Existing comment for the same request and the caller's visible comment count. }
+        '201': { description: Comment created and the caller's visible comment count. }
+        '400': { description: Invalid comment or reply depth. }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { description: Shared check-in unavailable. }
+        '404': { description: Shared check-in or parent comment unavailable. }
         '409': { description: Request ID was already used for a different or deleted comment. }
     delete:
       tags: [shared]
@@ -7486,7 +7489,7 @@ paths:
         - { name: checkinId, in: query, required: true, schema: { type: string } }
         - { name: commentId, in: query, required: true, schema: { type: string } }
       responses:
-        '200': { description: Acknowledged. }
+        '200': { description: Acknowledged. Deleting a root removes its replies. The visible comment count is returned when the caller can still read the check-in thread. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Check-in unavailable. }
 
@@ -7553,7 +7556,7 @@ paths:
       tags: [shared]
       operationId: listGroupChallengeAlerts
       summary: List the signed-in member's challenge alerts
-      description: The page includes current browser delivery preference, unread count and earned milestones that the member may choose to share. Private content is excluded.
+      description: Read the caller's preferences, visible news and earned milestones they can choose to share. News scope and muted colleagues are private to the caller.
       parameters:
         - { name: id, in: query, required: true, schema: { type: string } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
@@ -7564,9 +7567,24 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [delivery, browserReady, unreadCount, items, nextOffset, achievements]
+                required: [delivery, pushKinds, newsAudience, newsPeople, browserReady, unreadCount, items, nextOffset, achievements]
                 properties:
                   delivery: { enum: [off, immediate, daily] }
+                  pushKinds:
+                    type: array
+                    uniqueItems: true
+                    maxItems: 4
+                    items: { enum: [checkin-approved, achievement, reaction, comment] }
+                  newsAudience: { enum: [following, group, interactions], default: following }
+                  newsPeople:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, muted]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        muted: { type: boolean }
                   browserReady: { type: boolean }
                   unreadCount: { type: integer, minimum: 0 }
                   nextOffset: { type: [integer, 'null'] }
@@ -7576,7 +7594,7 @@ paths:
                       type: object
                       properties:
                         id: { type: string }
-                        kind: { enum: [checkin-approved, achievement, reaction, comment] }
+                        kind: { enum: [checkin-approved, achievement, reaction, comment, reply, collective-milestone, pair-invite, pair-cheer] }
                         createdAt: { type: integer }
                         actor: { type: string }
                         checkinId: { type: string }
@@ -7597,23 +7615,43 @@ paths:
     patch:
       tags: [shared]
       operationId: setGroupChallengeAlertPreference
-      summary: Set browser delivery for one challenge
-      description: Off keeps the inbox. Immediate and daily require a registered browser and observe the account pause and quiet hours.
+      summary: Update the caller's inbox and browser preferences for one challenge
+      description: News preferences apply to new publications. Existing memberships and follows stay in place. Browser push delivery is optional and observes the account pause and quiet hours.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [id, delivery]
+              additionalProperties: false
+              required: [id]
+              anyOf:
+                - required: [delivery]
+                - required: [pushKinds]
+                - required: [newsAudience]
+                - required: [mute]
               properties:
                 id: { type: string }
                 delivery: { enum: [off, immediate, daily] }
+                pushKinds:
+                  type: array
+                  uniqueItems: true
+                  maxItems: 4
+                  items: { enum: [checkin-approved, achievement, reaction, comment] }
+                newsAudience: { enum: [following, group, interactions] }
+                mute:
+                  type: object
+                  required: [userId, muted]
+                  additionalProperties: false
+                  properties:
+                    userId: { type: string }
+                    muted: { type: boolean }
       responses:
         '200': { description: Current inbox and preferences. }
+        '400': { description: Invalid preference or mute selection. }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { description: Challenge unavailable. }
-        '409': { description: No eligible browser is registered. }
+        '404': { description: Challenge or colleague unavailable. }
+        '409': { description: No eligible browser is registered or the mute limit was reached. }
 
   /api/challenges/alerts/read:
     post:

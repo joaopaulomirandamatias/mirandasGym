@@ -27,6 +27,14 @@ async function render(openActivity = vi.fn(), challengeId = 'group-a') {
 }
 
 const pushInputs = () => [...container.querySelectorAll('.challenge-push-kinds input[type="checkbox"]')]
+const button = label => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === label)
+async function select(id, value) {
+  await act(async () => {
+    const node = container.querySelector(`#${id}`)
+    node.value = value
+    node.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+}
 
 it('marks the visible alert read before opening a check-in', async () => {
   api.mockResolvedValueOnce(initial).mockResolvedValueOnce({ ok: true })
@@ -98,6 +106,66 @@ it('keeps the legacy frequency control when the API omits push categories', asyn
   })
   expect(container.querySelector('select').value).toBe('daily')
   expect(pushInputs()).toHaveLength(0)
+  expect(container.querySelector('#challenge-news-audience')).toBeNull()
+})
+
+it('keeps the browser frequency when expanding news and offers the daily digest as an explicit choice', async () => {
+  const model = { ...initial, delivery: 'immediate', newsAudience: 'following', newsPeople: [] }
+  api.mockResolvedValueOnce(model)
+    .mockResolvedValueOnce({ ...model, newsAudience: 'group' })
+    .mockResolvedValueOnce({ ...model, newsAudience: 'group', delivery: 'daily' })
+  await render()
+  expect(container.querySelector('#challenge-news-digest').textContent).toContain('resumo diário')
+  expect([...container.querySelector('#challenge-news-audience').options].map(option => option.textContent)).toEqual([
+    'Quem eu sigo', 'Toda a turma', 'Só interações comigo'
+  ])
+  await select('challenge-news-audience', 'group')
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', newsAudience: 'group' })
+  })
+  expect(container.querySelector('.challenge-alert')).not.toBeNull()
+  expect(container.querySelector('option[value="immediate"]').selected).toBe(true)
+  await act(async () => button('Usar resumo diário').click())
+  expect(api).toHaveBeenNthCalledWith(3, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', delivery: 'daily' })
+  })
+  expect(container.querySelector('option[value="daily"]').selected).toBe(true)
+  expect(button('Usar resumo diário')).toBeUndefined()
+})
+
+it('silences and reactivates a specific colleague privately without requiring browser push', async () => {
+  const newsPeople = [{ id: 'bia', name: 'Bia', muted: false }, { id: 'ana', name: 'Ana', muted: false }]
+  const model = { ...initial, browserReady: false, newsAudience: 'group', newsPeople }
+  api.mockResolvedValueOnce(model)
+    .mockResolvedValueOnce({ ...model, newsPeople: [newsPeople[0], { ...newsPeople[1], muted: true }] })
+    .mockResolvedValueOnce(model)
+  await render()
+  expect(button('Silenciar novidades').disabled).toBe(true)
+  expect(button('Usar resumo diário')).toBeUndefined()
+  await select('challenge-mute-person', 'ana')
+  await act(async () => button('Silenciar novidades').click())
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', mute: { userId: 'ana', muted: true } })
+  })
+  expect(container.querySelector('#challenge-mute-person').value).toBe('ana')
+  expect(container.querySelector('#challenge-mute-person option[value="ana"]').textContent).toBe('Ana (silenciado)')
+  await act(async () => button('Voltar a receber novidades').click())
+  expect(api).toHaveBeenNthCalledWith(3, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', mute: { userId: 'ana', muted: false } })
+  })
+  expect(container.querySelector('#challenge-mute-person option[value="ana"]').textContent).toBe('Ana')
+})
+
+it('keeps the confirmed news settings and colleague selection when a save fails', async () => {
+  const model = { ...initial, newsAudience: 'group', newsPeople: [{ id: 'ana', name: 'Ana', muted: false }] }
+  api.mockResolvedValueOnce(model).mockRejectedValueOnce(new Error('offline'))
+  await render()
+  await select('challenge-mute-person', 'ana')
+  await act(async () => button('Silenciar novidades').click())
+  expect(container.querySelector('#challenge-news-audience').value).toBe('group')
+  expect(container.querySelector('#challenge-mute-person').value).toBe('ana')
+  expect(button('Silenciar novidades').disabled).toBe(false)
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/Não foi possível atualizar os avisos/)
 })
 
 it('saves only categories in canonical order and keeps the paginated inbox and frequency', async () => {

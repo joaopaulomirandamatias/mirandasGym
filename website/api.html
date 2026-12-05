@@ -8937,7 +8937,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Comment page and next offset if another page exists.</span>
+    <span class="p-desc">Comment page and next offset if another page exists. Replies include the visible root comment's parentId.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -8959,7 +8959,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Comment on an approved and shared check-in</span>
   </summary>
   <div class="ep-body">
-
+<p>Replies must target a visible root comment on the same check-in and include a requestId for retries.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -8983,16 +8983,25 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">string <span class="p-hint">(&le; 80 chars)</span></span>
     <span class="p-desc"></span>
   </div>
+  <div class="prow">
+    <span class="p-name">parentId</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Omit this field for a root comment.</span>
+  </div>
 </div>
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Existing comment for the same request.</span>
+    <span class="p-desc">Existing comment for the same request and the caller's visible comment count.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s2">201</span>
-    <span class="p-desc">Comment created.</span>
+    <span class="p-desc">Comment created and the caller's visible comment count.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid comment or reply depth.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -9000,7 +9009,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Shared check-in unavailable.</span>
+    <span class="p-desc">Shared check-in or parent comment unavailable.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">409</span>
@@ -9042,7 +9051,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Acknowledged.</span>
+    <span class="p-desc">Acknowledged. Deleting a root removes its replies. The visible comment count is returned when the caller can still read the check-in thread.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -9210,7 +9219,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">List the signed-in member's challenge alerts</span>
   </summary>
   <div class="ep-body">
-<p>The page includes current browser delivery preference, unread count and earned milestones that the member may choose to share. Private content is excluded.</p>
+<p>Read the caller's preferences, visible news and earned milestones they can choose to share. News scope and muted colleagues are private to the caller.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -9229,7 +9238,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Inbox page and preferences.<span class="r-sig">{ delivery: &quot;off&quot; | &quot;immediate&quot; | &quot;daily&quot;, browserReady: boolean, unreadCount: integer <span class="p-hint">(0&ndash;)</span>, nextOffset: integer | null, items: object[], achievements: object[] }</span></span>
+    <span class="p-desc">Inbox page and preferences.<span class="r-sig">{ delivery: &quot;off&quot; | &quot;immediate&quot; | &quot;daily&quot;, pushKinds: (&quot;checkin-approved&quot; | &quot;achievement&quot; | &quot;reaction&quot; | &quot;comment&quot;)[], newsAudience: &quot;following&quot; | &quot;group&quot; | &quot;interactions&quot;, newsPeople: object[], browserReady: boolean, unreadCount: integer <span class="p-hint">(0&ndash;)</span>, nextOffset: integer | null, items: object[], achievements: object[] }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -9248,10 +9257,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="m patch">PATCH</span>
     <span class="ep-path"><code>/api/challenges/alerts/preference</code></span>
     <span class="ep-chev" aria-hidden="true"></span>
-    <span class="ep-sum">Set browser delivery for one challenge</span>
+    <span class="ep-sum">Update the caller's inbox and browser preferences for one challenge</span>
   </summary>
   <div class="ep-body">
-<p>Off keeps the inbox. Immediate and daily require a registered browser and observe the account pause and quiet hours.</p>
+<p>News preferences apply to new publications. Existing memberships and follows stay in place. Browser push delivery is optional and observes the account pause and quiet hours.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -9261,8 +9270,33 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc"></span>
   </div>
   <div class="prow">
-    <span class="p-name">delivery<em class="p-req" title="required">required</em></span>
+    <span class="p-name">delivery</span>
     <span class="p-type">&quot;off&quot; | &quot;immediate&quot; | &quot;daily&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">pushKinds</span>
+    <span class="p-type">(&quot;checkin-approved&quot; | &quot;achievement&quot; | &quot;reaction&quot; | &quot;comment&quot;)[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">newsAudience</span>
+    <span class="p-type">&quot;following&quot; | &quot;group&quot; | &quot;interactions&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">mute</span>
+    <span class="p-type">object</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">mute.userId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">mute.muted<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
     <span class="p-desc"></span>
   </div>
 </div>
@@ -9273,16 +9307,20 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">Current inbox and preferences.</span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid preference or mute selection.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Challenge unavailable.</span>
+    <span class="p-desc">Challenge or colleague unavailable.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">409</span>
-    <span class="p-desc">No eligible browser is registered.</span>
+    <span class="p-desc">No eligible browser is registered or the mute limit was reached.</span>
   </div>
     </div>
   </div>

@@ -43,6 +43,10 @@ const preload = `
       if (url.pathname.includes('/productsv2/') && options.method === 'GET') {
         state.calls.push('lookup');
         result = state.receipts[token] ? Response.json(state.receipts[token]) : new Response(null, { status: 404 });
+      } else if (url.pathname === '/androidpublisher/v3/applications/${PACKAGE}/purchases/voidedpurchases' &&
+          options.method === 'GET' && !options.body && url.searchParams.get('type') === '0') {
+        state.calls.push('voided');
+        result = Response.json({ voidedPurchases: state.voidedPurchases || [] });
       } else if (url.pathname.endsWith(':consume') && options.method === 'POST' && !options.body) {
         state.calls.push('consume');
         const target = state.receipts[token];
@@ -133,6 +137,12 @@ function fixture(t) {
         productOfferDetails: { quantity: 1, refundableQuantity: 1, consumptionState: 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED' } }] };
     write(current);
   }
+  function putVoid(token, orderId) {
+    const current = state();
+    delete current.receipts[token];
+    current.voidedPurchases = [{ purchaseToken: token, orderId }];
+    write(current);
+  }
   function googleToken(additionalClaims = {}) {
     const now = Math.floor(Date.now() / 1000);
     const json = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -143,7 +153,7 @@ function fixture(t) {
   const journalFile = path.join(dir, 'billing', 'google-play', PACKAGE + '.enc');
   const readJournal = () => createGooglePurchaseJournal({ file: journalFile, secret, packageName: PACKAGE });
   const tokenKey = token => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', PACKAGE, 'purchase-token', token])).digest('base64url');
-  return { start, stop, call, web, bearer, putReceipt, state, googleToken, readJournal, tokenKey, logs: () => logs };
+  return { start, stop, call, web, bearer, putReceipt, putVoid, state, googleToken, readJournal, tokenKey, logs: () => logs };
 }
 
 test('Google Play pilot stays quiescent with the flag off or invalid push identity', async t => {
@@ -228,4 +238,31 @@ test('the live pilot has isolated auth, recovers consumption on restart, and rem
   assert.deepEqual(f.state().calls, before);
   assert.ok(!before.includes('blocked'));
   assert.equal((await f.call('/api/me', { headers: native })).status, 401);
+});
+
+test('the startup job recovers a missed void for a consumed grant without a product lookup', async t => {
+  const f = fixture(t);
+  await f.start('1');
+  const headers = f.bearer('ana');
+  assert.equal((await f.call('/api/admin/buddy/access', { headers: f.web('admin'),
+    body: { userId: 'ana', plan: 'buddy', credits: 0 } })).status, 200);
+  const { body: offer } = await f.call(BASE, { headers });
+  const token = 'fixture-consumed-before-void';
+  const order = 'GPA.1111-1111-1119';
+  const submit = () => f.call(BASE + '/purchases', { headers, body: { productId: PRODUCT, purchaseToken: token } });
+  const balance = () => f.call('/api/buddy', { headers }).then(reply => reply.body.credits);
+  f.putReceipt(token, offer.obfuscatedAccountId, order);
+  assert.deepEqual((await submit()).body, { status: 'granted', credits: 7 });
+  assert.equal(await balance(), 7);
+  const record = () => f.readJournal().byToken(f.tokenKey(token));
+  assert.equal(Object.hasOwn(record(), 'token'), false);
+  await f.stop();
+  f.putVoid(token, order);
+  await f.start('1');
+  for (let attempt = 0; attempt < 50 && (record().status !== 'revoked' || record().revocationPending); attempt++) await delay(20);
+  assert.equal(record().status, 'revoked');
+  assert.equal(record().revocationPending, false);
+  assert.equal(await balance(), 0);
+  assert.deepEqual((await submit()).body, { status: 'revoked' });
+  assert.deepEqual(f.state().calls, ['oauth', 'lookup', 'consume', 'oauth', 'voided']);
 });

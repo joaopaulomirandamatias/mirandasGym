@@ -44,7 +44,7 @@ function useSocialAction(onUnavailable) {
       if (live.current) done(result)
     } catch (error) {
       if (live.current) {
-        if (onUnavailable && [401, 403, 404].includes(error?.status)) onUnavailable()
+        if (onUnavailable && [401, 403, 404].includes(error?.status)) onUnavailable(error)
         else setError(formatError(error, 'Não foi possível concluir. Tente novamente.'))
       }
     } finally {
@@ -87,15 +87,16 @@ function useSocialPages(route, params, field) {
   }, [])
   const include = item => setPage(old => old.items.some(entry => entry.id === item.id)
     ? old : { ...old, items: [...old.items, item] })
-  return { ...page, load, include }
+  const excludeBranch = id => setPage(old => ({ ...old, items: old.items.filter(item => item.id !== id && item.parentId !== id) }))
+  return { ...page, load, include, excludeBranch }
 }
 
-function ReportButton({ identity, commentId, onUnavailable }) {
+function ReportButton({ identity, commentId, reply = false, onUnavailable }) {
   const [open, setOpen] = useState(false)
   const [sent, setSent] = useState(false)
   const id = useId()
   const action = useSocialAction(onUnavailable)
-  const label = commentId ? 'Denunciar comentário' : 'Denunciar check-in'
+  const label = reply ? 'Denunciar resposta' : commentId ? 'Denunciar comentário' : 'Denunciar check-in'
   const submit = event => {
     event.preventDefault()
     const reason = new FormData(event.currentTarget).get('reason')
@@ -121,82 +122,124 @@ function ReportButton({ identity, commentId, onUnavailable }) {
   </div>
 }
 
-function Comments({ identity, userId, countBy, hideSocial }) {
+function CommentComposer({ id, draft, setDraft, submit, busy, reply = false, cancel }) {
+  return <form id={id} className="challenge-comment-form" onSubmit={submit}>
+    <label className="intg-field">
+      <span className="intg-label">{reply ? 'Escreva uma resposta' : 'Escreva um comentário'}</span>
+      <TextArea name="text" rows={2} value={draft} onChange={event => setDraft(event.target.value)} required
+        maxLength={280} disabled={busy} autoFocus={reply} />
+    </label>
+    <div className="challenge-social-actions">
+      <Button type="submit" variant="tinted" disabled={busy || !draft.trim()}>{reply ? 'Publicar resposta' : 'Comentar'}</Button>
+      {cancel && <Button type="button" variant="ghost" disabled={busy} onClick={cancel}>Cancelar resposta</Button>}
+    </div>
+  </form>
+}
+
+const requestId = () => globalThis.crypto.randomUUID?.() || Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
+  byte => byte.toString(16).padStart(2, '0')).join('')
+
+function Comments({ identity, userId, updateCount, hideSocial }) {
   const pages = useSocialPages('/comments', identity, 'comments')
-  const action = useSocialAction(hideSocial)
   const [draft, setDraft] = useState('')
+  const [reply, setReply] = useState(null)
   const [notice, setNotice] = useState('')
-  const attempt = useRef(null)
-  const sendComment = event => {
+  const replyFormId = useId()
+  const attempts = useRef(new Map())
+  const action = useSocialAction(error => {
+    if (error?.status === 404 && error.data?.code === 'challenge-comment-parent') {
+      setReply(null)
+      setNotice('Este comentário não está mais disponível.')
+      pages.load()
+    } else hideSocial?.()
+  })
+  const sendComment = (event, parentId = null) => {
     event.preventDefault()
-    const text = draft.trim()
+    const text = (parentId ? reply?.draft : draft)?.trim()
     if (!text) return
-    if (attempt.current?.text !== text) attempt.current = { text, requestId: globalThis.crypto?.randomUUID?.() }
-    action.run(() => send('/comment', { ...identity, ...attempt.current }), result => {
+    let attempt = attempts.current.get(parentId)
+    if (attempt?.text !== text) {
+      attempt = { text, requestId: requestId(), ...(parentId ? { parentId } : {}) }
+      attempts.current.set(parentId, attempt)
+    }
+    setNotice('')
+    action.run(() => send('/comment', { ...identity, ...attempt }), result => {
       if (!result?.comment) return
-      if (!pages.items.some(item => item.id === result.comment.id)) countBy(1)
+      updateCount(result.commentCount, pages.items.some(item => item.id === result.comment.id) ? 0 : 1)
       pages.include(result.comment)
-      setDraft('')
-      attempt.current = null
-      setNotice('Comentário publicado.')
+      if (parentId) setReply(null)
+      else setDraft('')
+      attempts.current.delete(parentId)
+      setNotice(parentId ? 'Resposta publicada.' : 'Comentário publicado.')
     })
   }
-  const remove = commentId => confirmSheet({
-    title: 'Apagar seu comentário?', message: 'O comentário será removido do check-in.',
-    confirmText: 'Apagar comentário', cancelText: 'Cancelar', danger: true,
-    onConfirm: () => action.run(() => api(url('/comment', { ...identity, commentId }), { method: 'DELETE' }), () => {
-      countBy(-1)
+  const remove = comment => confirmSheet({
+    title: comment.parentId ? 'Apagar sua resposta?' : 'Apagar seu comentário?',
+    message: comment.parentId ? 'A resposta será removida do check-in.' : 'O comentário e as respostas serão removidos do check-in.',
+    confirmText: comment.parentId ? 'Apagar resposta' : 'Apagar comentário', cancelText: 'Cancelar', danger: true,
+    onConfirm: () => action.run(() => api(url('/comment', { ...identity, commentId: comment.id }), { method: 'DELETE' }), result => {
+      updateCount(result?.commentCount, -pages.items.filter(item => item.id === comment.id || item.parentId === comment.id).length)
+      pages.excludeBranch(comment.id)
+      if (reply?.id === comment.id) setReply(null)
       pages.load()
-      setNotice('Comentário apagado.')
+      setNotice(comment.parentId ? 'Resposta apagada.' : 'Comentário apagado.')
     }),
   })
-  useEffect(() => { if (pages.unavailable) hideSocial() }, [pages.unavailable])
+  useEffect(() => { if (pages.unavailable) hideSocial?.() }, [pages.unavailable])
   if (pages.unavailable) return null
+  const sorted = [...pages.items].sort((a, b) => a.createdAt - b.createdAt)
+  const roots = sorted.filter(comment => !comment.parentId)
+  const busy = action.busy || pages.busy
+  const renderComment = (comment, answers = []) => {
+    const own = comment.user?.id === userId
+    const replyOpen = reply?.id === comment.id
+    return <li key={comment.id} className="challenge-comment">
+      <strong>{own ? 'Você' : nameOf(comment.user)}</strong>
+      <p>{comment.text}</p>
+      <div className="challenge-social-actions">
+        {!comment.parentId && <Button type="button" variant="ghost" disabled={busy} aria-expanded={replyOpen}
+          aria-controls={replyOpen ? replyFormId : undefined} onClick={() => setReply(replyOpen ? null : { id: comment.id, draft: '' })}>Responder</Button>}
+        {own
+          ? <Button type="button" variant="ghost" disabled={busy} onClick={() => remove(comment)}>{comment.parentId ? 'Apagar resposta' : 'Apagar comentário'}</Button>
+          : <ReportButton identity={identity} commentId={comment.id} reply={!!comment.parentId} onUnavailable={hideSocial} />}
+      </div>
+      {answers.length > 0 && <ul className="challenge-social-list" aria-label="Respostas" style={{ marginInlineStart: 12 }}>
+        {answers.map(answer => renderComment(answer))}
+      </ul>}
+      {replyOpen && <CommentComposer id={replyFormId} reply draft={reply.draft} busy={busy}
+        setDraft={value => setReply({ id: comment.id, draft: value })} submit={event => sendComment(event, comment.id)} cancel={() => setReply(null)} />}
+      {replyOpen && <Problem>{action.error}</Problem>}
+    </li>
+  }
   return <div className="challenge-comments">
     {notice && <p className="small muted" role="status">{notice}</p>}
     {pages.busy && <p className="small muted" role="status">Carregando comentários…</p>}
     <Problem>{pages.error}</Problem>
     {pages.error && <Button type="button" onClick={() => pages.load()}>Recarregar comentários</Button>}
-    {pages.loaded && !pages.items.length && !pages.busy && <p className="small muted">Nenhum comentário neste check-in.</p>}
-    {pages.items.length > 0 && <ul className="challenge-social-list">
-      {[...pages.items].sort((a, b) => a.createdAt - b.createdAt).map(comment => {
-        const own = comment.user.id === userId
-        return <li key={comment.id} className="challenge-comment">
-          <strong>{own ? 'Você' : nameOf(comment.user)}</strong>
-          <p>{comment.text}</p>
-          {own
-            ? <Button type="button" variant="ghost" disabled={action.busy} onClick={() => remove(comment.id)}>Apagar comentário</Button>
-            : <ReportButton identity={identity} commentId={comment.id} onUnavailable={hideSocial} />}
-        </li>
-      })}
+    {pages.loaded && !roots.length && !pages.busy && <p className="small muted">Nenhum comentário neste check-in.</p>}
+    {roots.length > 0 && <ul className="challenge-social-list">
+      {roots.map(comment => renderComment(comment, sorted.filter(answer => answer.parentId === comment.id)))}
     </ul>}
-    {pages.nextOffset != null && <Button type="button" disabled={pages.busy} onClick={() => pages.load(pages.nextOffset)}>
+    {pages.nextOffset != null && <Button type="button" disabled={busy} onClick={() => pages.load(pages.nextOffset)}>
       Ver mais comentários
     </Button>}
-    {pages.loaded && <form className="challenge-comment-form" onSubmit={sendComment}>
-      <label className="intg-field">
-        <span className="intg-label">Escreva um comentário</span>
-        <TextArea name="text" rows={2} value={draft} onChange={event => setDraft(event.target.value)} required
-          maxLength={280} disabled={action.busy || pages.busy} />
-      </label>
-      <Button type="submit" variant="tinted" disabled={action.busy || pages.busy || !draft.trim()}>
-        {action.busy ? 'Enviando…' : 'Comentar'}
-      </Button>
-      <Problem>{action.error}</Problem>
-    </form>}
+    {pages.loaded && <CommentComposer draft={draft} setDraft={setDraft} submit={sendComment} busy={busy} />}
+    {action.busy && <p className="small muted" role="status">Salvando alterações…</p>}
+    {!roots.some(comment => comment.id === reply?.id) && <Problem>{action.error}</Problem>}
   </div>
 }
 
-export function CheckinSocial({ identity, value, userId, own, onUnavailable }) {
+export function CheckinSocial({ identity, value, userId, own, onUnavailable, initialCommentsOpen = false }) {
   const action = useSocialAction(onUnavailable)
   const [social, setSocial] = useState(value)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(initialCommentsOpen)
   const commentsId = useId()
   useEffect(() => { setSocial(value) }, [value])
   const react = reaction => action.run(() => send('/reaction', { ...identity,
     reaction: social.myReaction === reaction ? null : reaction,
   }), result => { if (result?.social) setSocial(result.social) })
-  const countBy = difference => setSocial(current => ({ ...current, commentCount: Math.max(0, current.commentCount + difference) }))
+  const updateCount = (total, difference) => setSocial(current => ({ ...current,
+    commentCount: Number.isSafeInteger(total) && total >= 0 ? total : Math.max(0, current.commentCount + difference) }))
   return <div className="challenge-social">
     <div className="challenge-social-actions" role="group" aria-label="Interações deste check-in">
       {reactions.map(({ id, label, icon }) => <Button type="button" key={id} icon={icon}
@@ -211,7 +254,7 @@ export function CheckinSocial({ identity, value, userId, own, onUnavailable }) {
       {!own && <ReportButton identity={identity} onUnavailable={onUnavailable} />}
     </div>
     <Problem>{action.error}</Problem>
-    {open && <div id={commentsId}><Comments identity={identity} userId={userId} countBy={countBy} hideSocial={onUnavailable} /></div>}
+    {open && <div id={commentsId}><Comments identity={identity} userId={userId} updateCount={updateCount} hideSocial={onUnavailable} /></div>}
   </div>
 }
 
@@ -272,7 +315,7 @@ export function ChallengeReports({ challengeId, done }) {
     () => done(selection === 'hide' ? 'Conteúdo ocultado no grupo.' : 'Denúncia encerrada.'))
   const hide = report => confirmSheet({
     title: report.commentId ? 'Ocultar o comentário?' : 'Ocultar esta publicação?',
-    message: report.commentId ? 'O comentário sairá da conversa do grupo.' : 'A foto e as interações deste check-in saem do feed do grupo.',
+    message: report.commentId ? 'O comentário e as respostas vinculadas sairão da conversa do grupo.' : 'A foto e as interações deste check-in saem do feed do grupo.',
     confirmText: 'Ocultar conteúdo', cancelText: 'Cancelar', danger: true,
     onConfirm: () => moderate(report.id, 'hide'),
   })

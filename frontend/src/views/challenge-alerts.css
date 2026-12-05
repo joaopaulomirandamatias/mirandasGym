@@ -34,6 +34,7 @@
 .challenge-alert-new { font-size: var(--fs-caption); color: var(--acc-ink); font-weight: 700; }
 .challenge-alerts-actions:not(:empty) { margin-top: 12px; }
 .challenge-alerts .intg-field:last-child { margin-bottom: 0; }
+.challenge-news-people { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--sep); }
 .challenge-push-kinds {
   min-inline-size: 0;
   margin: 0;

@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { createGooglePlayBilling } from '../billing/store-google-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
+import { deriveKey, open } from '../integrations/crypto.js';
 
 const BASE = '/api/billing/store/google-play';
 const PACKAGE = 'com.example.playtest';
@@ -15,6 +16,7 @@ const ACKNOWLEDGED = 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED';
 const NEW = 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED';
 const CONSUMED = 'CONSUMPTION_STATE_CONSUMED';
 const NOW = Date.parse('2026-02-28T13:00:00Z');
+const SECRET = 'mock-journal-secret-long';
 
 function fixture(t, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'google-store-test-'));
@@ -28,6 +30,7 @@ function fixture(t, options = {}) {
   const lookupCalls = [];
   const consumeCalls = [];
   const effects = [];
+  let time = NOW;
   let failWallet = false;
   let nextNotice = 0;
   const provider = {
@@ -37,7 +40,8 @@ function fixture(t, options = {}) {
       consumeCalls.push([product, token]);
       if (options.consume) await options.consume({ token, calls: consumeCalls.length, markConsumed });
       markConsumed(token);
-    }
+    },
+    ...(options.listVoidedPurchases ? { listVoidedPurchases: options.listVoidedPurchases } : {}),
   };
   function markConsumed(token) {
     const prior = verified.get(token);
@@ -56,7 +60,7 @@ function fixture(t, options = {}) {
       grants.set(input.orderId, input);
     }
   };
-  const construct = () => createGooglePlayBilling({ cfg, file, secret: 'mock-journal-secret-long', provider, now: () => NOW, wallet: options.wallet || wallet,
+  const construct = () => createGooglePlayBilling({ cfg, file, secret: SECRET, provider, now: () => time, wallet: options.wallet || wallet,
     readSession: req => users.has(req.uid) ? { id: req.uid } : null, readBody: async req => req.body,
     accountExists: uid => users.has(uid), pushSubscription: PACKAGE_SUBSCRIPTION, verifyPushToken: async token => token === 'fake.google.jwt',
     json: (res, status, body) => Object.assign(res, { status, body }) });
@@ -86,6 +90,9 @@ function fixture(t, options = {}) {
   const total = uid => [...grants.values()].filter(data => data.userId === (uid || 'ana') && data.active).reduce((sum, row) => sum + row.credits, 0);
   return { catalog, submit, receipt, verified, rtdn, voided, total, lookupCalls, consumeCalls, effects, file, cfg, users, enabled,
     construct, restart: () => { current = construct(); }, retry: () => current.retryUnfinished(), remove: uid => current.removeUser(uid),
+    advanceTime: ms => { time += ms; },
+    saved: () => JSON.parse(open(deriveKey(`budboost-play-checkout:${SECRET}`), fs.readFileSync(file, 'utf8'),
+      `budboost-play-checkout:v1:${PACKAGE}`)),
     setWalletFailure: value => { failWallet = value; } };
 }
 
@@ -229,6 +236,148 @@ test('a void before client delivery and canonical refundable quantity zero canno
   assert.deepEqual((await f.submit('receipt-zero-left')).body, { status: 'revoked' });
   assert.equal(f.effects.length, 0);
   assert.equal(f.consumeCalls.length, 0);
+});
+
+test('a missed Play refund revokes a consumed grant without storing raw tokens or unknown orders', async t => {
+  const token = 'receipt-missed-void';
+  const orderId = 'GPA.2-2-3-4';
+  const untouchedToken = 'receipt-other-credit';
+  const untouchedOrder = 'GPA.2-2-3-5';
+  const f = fixture(t, { async listVoidedPurchases() {
+    return { nextPageToken: null, purchases: [
+      { purchaseToken: 'receipt-unattributed', orderId: 'GPA.2-2-3-6' },
+      { purchaseToken: token, orderId: untouchedOrder },
+      { purchaseToken: untouchedToken, orderId, voidedQuantity: 1 },
+      { purchaseToken: token, orderId },
+    ] };
+  } });
+  await f.receipt(token, { orderId });
+  await f.receipt(untouchedToken, { orderId: untouchedOrder });
+  await f.submit(token);
+  await f.submit(untouchedToken);
+  assert.equal(f.total(), 20);
+  assert.ok(f.saved().purchases.every(row => !Object.hasOwn(row, 'token')));
+  f.verified.clear();
+  f.restart();
+
+  const { voided } = await f.retry();
+  assert.deepEqual([voided.status, voided.matched, voided.skipped], ['completed', 1, 3]);
+  assert.equal(f.total(), 10);
+  assert.equal(f.saved().purchases.length, 2);
+  assert.doesNotMatch(JSON.stringify(f.saved()), /receipt-|GPA\./);
+  assert.deepEqual((await f.submit(token)).body, { status: 'revoked' });
+  assert.equal((await f.voided(token, orderId)).status, 200);
+  assert.equal(f.effects.filter(grant => !grant.active).length, 1);
+  assert.equal(f.lookupCalls.length, 2);
+  assert.equal(f.consumeCalls.length, 2);
+});
+
+test('a failed continuation never advances the journal and restart safely replays successful pages', async t => {
+  const calls = [];
+  const first = { purchaseToken: 'paginated-consumed-one', orderId: 'GPA.2-2-4-1' };
+  const second = { purchaseToken: 'paginated-consumed-two', orderId: 'GPA.2-2-4-2' };
+  let failSecond = true;
+  const f = fixture(t, { async listVoidedPurchases(query) {
+    calls.push(query);
+    if (query.pageToken === null) return { purchases: [first], nextPageToken: 'fixture-page-two' };
+    assert.equal(query.pageToken, 'fixture-page-two');
+    if (failSecond) throw new Error('temporarily unavailable');
+    return { purchases: [second], nextPageToken: null };
+  } });
+  for (const { purchaseToken, orderId } of [first, second]) {
+    await f.receipt(purchaseToken, { orderId });
+    await f.submit(purchaseToken);
+  }
+  const failed = await f.retry();
+  assert.equal(failed.voided.status, 'retry');
+  assert.equal(f.saved().voidedProgress, undefined);
+  assert.doesNotMatch(JSON.stringify(f.saved()), /fixture-page-two/);
+  assert.equal(f.total(), 10);
+
+  f.restart();
+  failSecond = false;
+  assert.equal((await f.retry()).voided.status, 'completed');
+  assert.deepEqual(calls.map(call => call.pageToken), [null, 'fixture-page-two', null, 'fixture-page-two']);
+  assert.equal(calls[0].startMs, calls[2].startMs);
+  assert.equal(f.saved().voidedProgress.through, calls[0].endMs);
+  assert.equal(f.total(), 0);
+  assert.equal(f.effects.filter(grant => !grant.active).length, 2);
+});
+
+test('pagination remains bounded and the next windows overlap or mark missing history', async t => {
+  const day = 24 * 60 * 60_000;
+  const calls = [];
+  const f = fixture(t, { async listVoidedPurchases(query) {
+    calls.push(query);
+    return { purchases: [], nextPageToken: calls.length < 5 ? `page-${calls.length + 1}` : null };
+  } });
+  assert.equal((await f.retry()).voided.status, 'idle');
+  assert.equal(calls.length, 0);
+  await f.receipt('receipt-known-checkpoint', { orderId: 'GPA.2-2-5-3' });
+  await f.submit('receipt-known-checkpoint');
+
+  const first = await f.retry();
+  assert.deepEqual([first.voided.status, first.voided.pages, f.saved().voidedProgress], ['continuing', 4, undefined]);
+  assert.equal((await f.retry()).voided.status, 'completed');
+  assert.equal(calls[4].pageToken, 'page-5');
+  assert.equal(calls[0].endMs, f.saved().voidedProgress.through);
+  assert.equal(NOW - calls[0].startMs < 30 * day, true);
+
+  f.advanceTime(day);
+  assert.equal((await f.retry()).voided.status, 'completed');
+  assert.equal(calls[5].startMs, calls[0].endMs - 60 * 60_000);
+  const prior = f.saved().voidedProgress.through;
+  assert.equal(f.saved().voidedProgress.gapUntil, null);
+
+  f.advanceTime(31 * day);
+  const recovery = await f.retry();
+  assert.equal(recovery.voided.status, 'completed');
+  assert.equal(recovery.voided.gapUntil, calls[6].startMs);
+  assert.ok(recovery.voided.gapUntil > prior);
+  assert.deepEqual(f.saved().voidedProgress, { through: recovery.voided.through, gapUntil: recovery.voided.gapUntil });
+});
+
+test('void recovery defers when the existing purchase lock is held during consumption', async t => {
+  let begin, release;
+  const consumeStarted = new Promise(resolve => { begin = resolve; });
+  const consumeWait = new Promise(resolve => { release = resolve; });
+  const purchaseToken = 'receipt-void-in-flight';
+  const orderId = 'GPA.2-2-7-1';
+  const f = fixture(t, {
+    async consume() { begin(); await consumeWait; },
+    async listVoidedPurchases() { return { purchases: [{ purchaseToken, orderId }], nextPageToken: null }; },
+  });
+  await f.receipt(purchaseToken, { orderId });
+  const pending = f.submit(purchaseToken);
+  await consumeStarted;
+  assert.equal((await f.retry()).voided.status, 'retry');
+  assert.equal(f.saved().voidedProgress, undefined);
+  release();
+  assert.equal((await pending).body.status, 'granted');
+
+  f.advanceTime(60_001);
+  assert.equal((await f.retry()).voided.status, 'completed');
+  assert.equal(f.total(), 0);
+  assert.equal(f.effects.filter(grant => !grant.active).length, 1);
+  assert.ok(f.saved().purchases.every(row => !Object.hasOwn(row, 'token')));
+});
+
+test('denial from the separate financial-read API leaves purchases and Play notifications available', async t => {
+  let polls = 0;
+  const f = fixture(t, { async listVoidedPurchases() {
+    polls++;
+    throw Object.assign(new Error('permission'), { status: 403 });
+  } });
+  await f.receipt('financial-read-missing', { orderId: 'GPA.2-2-5-1' });
+  await f.submit('financial-read-missing');
+  assert.equal((await f.retry()).voided.status, 'permission-unavailable');
+  assert.equal((await f.retry()).voided.status, 'permission-unavailable');
+  assert.equal(polls, 1);
+  assert.equal(f.saved().voidedProgress, undefined);
+  await f.receipt('financial-read-not-needed', { orderId: 'GPA.2-2-5-2' });
+  assert.equal((await f.submit('financial-read-not-needed')).body.status, 'granted');
+  assert.equal((await f.voided('financial-read-missing', 'GPA.2-2-5-1')).status, 200);
+  assert.equal(f.total(), 10);
 });
 
 test('deleting a BudBoost account removes the associated journal identity and keeps the receipt unusable', async t => {

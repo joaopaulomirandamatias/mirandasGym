@@ -6,6 +6,7 @@ import path from 'node:path';
 import { once } from 'node:events';
 import { crc32, deflateSync } from 'node:zlib';
 import { test } from 'node:test';
+import { createChallengeAlerts } from '../challenges/alerts.js';
 import { createChallengeRoutes } from '../challenges/routes.js';
 import { cleanPhoto } from '../challenges/photo.js';
 
@@ -32,20 +33,21 @@ function image({ extra = [], trailer = null, width = 1, pixels = [0, 84, 32, 10,
   ]);
 }
 
-async function fixture(t, { activityAlerts = false } = {}) {
+async function fixture(t, { activityAlerts = false, withInbox = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'group-challenges-'));
   const users = new Map(['organizer', 'alice', 'bob', 'visitor'].map(id => [id, { id, name: id }]));
   const sessions = new Set(users.keys());
   const events = [];
+  const sends = [];
   const workouts = new Map([['alice', { workouts: [{ id: 'alice-workout', d: '2026-07-31' }] }]]);
-  let at = Date.parse('2026-08-01T02:40:00Z'), enabled = true, app;
+  let at = Date.parse('2026-08-01T02:40:00Z'), enabled = true, app, alerts;
   const json = (res, status, data, extra) => {
     res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra });
     res.end(JSON.stringify(data));
   };
   const options = {
     dataDir: dir, json, now: () => at, on: () => enabled, userById: id => users.get(id), readState: id => workouts.get(id),
-    ...(activityAlerts ? { onSocialEvent: event => events.push(event) } : {}),
+    ...(activityAlerts || withInbox ? { onSocialEvent: event => { events.push(event); alerts?.record(event); } } : {}),
     readSession: req => sessions.has(req.headers.authorization) && users.get(req.headers.authorization),
     readBody: async req => {
       let body = '';
@@ -55,11 +57,19 @@ async function fixture(t, { activityAlerts = false } = {}) {
       return JSON.parse(body);
     }
   };
-  const restart = () => { app?.stop(); app = createChallengeRoutes(options); };
+  const restart = () => {
+    app?.stop();
+    alerts?.stop();
+    app = createChallengeRoutes(options);
+    if (withInbox) alerts = createChallengeAlerts({ ...options, social: app.social, enabled: options.on,
+      browserTarget: uid => `browser-${uid}`, sendPush: (uid, payload) => sends.push({ uid, payload }),
+      onError(error) { assert.fail(error); } });
+  };
   restart();
   const server = http.createServer(async (req, res) => {
     try {
-      const handle = app.routes[`${req.method} ${new URL(req.url, 'http://localhost').pathname}`];
+      const key = `${req.method} ${new URL(req.url, 'http://localhost').pathname}`;
+      const handle = app.routes[key] ?? alerts?.routes[key];
       if (!handle) return json(res, 404, { code: 'no-route' });
       await handle(req, res);
     } catch (error) { json(res, 500, { error: error.message }); }
@@ -68,6 +78,7 @@ async function fixture(t, { activityAlerts = false } = {}) {
   await once(server, 'listening');
   t.after(async () => {
     app.stop();
+    alerts?.stop();
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -80,7 +91,7 @@ async function fixture(t, { activityAlerts = false } = {}) {
     const data = res.headers.get('content-type') === 'image/png' ? Buffer.from(await res.arrayBuffer()) : await res.json();
     return { status: res.status, data, headers: res.headers };
   }
-  return { dir, call, restart, events, get social() { return app.social; }, setTime: iso => { at = Date.parse(iso); }, setWorkouts: (uid, value) => { workouts.set(uid, { workouts: value }); },
+  return { dir, call, restart, events, sends, tickAlerts: () => alerts.tick(), get social() { return app.social; }, setTime: iso => { at = Date.parse(iso); }, setWorkouts: (uid, value) => { workouts.set(uid, { workouts: value }); },
     setEnabled: v => { enabled = v; }, eraseUser: uid => {
     users.delete(uid); app.removeUser(uid);
   } };
@@ -96,6 +107,140 @@ async function create(call, definition = challenge) {
   const { challenge: { id }, invite: { code } } = response.data;
   return { id, code };
 }
+
+test('news publications and their authorization survive restart, unblocking and rejoining without reissuing', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { call, events } = f;
+  const { id, code } = await create(call);
+  const join = actor => call('/join', { actor, body: { code } });
+  await join('alice');
+  await join('bob');
+  const submit = await call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: false } });
+  assert.equal(submit.status, 201);
+  const checkinId = submit.data.checkin.id;
+  const share = shareWithGroup => call('/audience', {
+    actor: 'alice', method: 'PATCH', body: { id, checkinId, shareWithGroup }
+  });
+  const audience = () => f.social.newsAudience({ challengeId: id, authorId: 'alice', checkinId });
+  const people = viewerId => f.social.newsPeople({ challengeId: id, viewerId });
+  const canSee = (viewerId, epoch) => f.social.canSee({ challengeId: id, viewerId, authorId: 'alice', checkinId, newsEpoch: epoch });
+  const read = actor => call(`/checkin?id=${id}&checkinId=${checkinId}`, { actor });
+  await call('/review', { body: { id, checkinId, status: 'approved' } });
+  assert.deepEqual(events, []);
+  assert.equal(audience(), null);
+  assert.equal((await read('bob')).status, 404);
+  assert.equal((await share(true)).status, 200);
+  assert.deepEqual(events.map(event => event.kind), ['checkin-approved']);
+  const first = audience();
+  assert.deepEqual(first.members, [{ id: 'organizer', following: false }, { id: 'bob', following: false }]);
+  assert.equal(canSee('bob', first.epoch), true);
+  assert.equal(Object.hasOwn((await read('bob')).data.checkin, 'newsPublication'), false);
+
+  const relationship = operation => call('/relationship', { actor: 'alice', body: { id, userId: 'bob', operation } });
+  assert.equal((await relationship('block')).status, 200);
+  assert.equal(people('bob').some(person => person.id === 'alice'), false);
+  assert.equal(canSee('bob', first.epoch), false);
+  f.restart();
+  assert.equal((await relationship('unblock')).status, 200);
+  assert.equal(canSee('bob', first.epoch), false);
+  assert.equal((await read('bob')).status, 200);
+  assert.equal(canSee('organizer', first.epoch), true);
+
+  assert.equal((await call('/leave', { actor: 'bob', body: { id } })).status, 200);
+  assert.equal((await join('bob')).status, 200);
+  assert.equal(canSee('bob', first.epoch), false);
+  assert.equal((await share(false)).status, 200);
+  f.restart();
+  assert.equal((await share(true)).status, 200);
+  assert.equal((await read('bob')).status, 200);
+  assert.equal(canSee('organizer', first.epoch), false);
+  assert.equal(audience(), null);
+  assert.equal(events.filter(event => event.kind === 'checkin-approved').length, 1, 'an empty following list did not erase the first publication');
+});
+
+test('legacy pending check-ins can publish news and ambiguous legacy publication history fails closed', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { id, code } = await create(f.call);
+  await f.call('/join', { actor: 'alice', body: { code } });
+  await f.call('/join', { actor: 'bob', body: { code } });
+  const submit = async (actor, shareWithGroup) => {
+    const response = await f.call('/checkin', { actor, body: { id, photo: file, shareWithGroup } });
+    assert.equal(response.status, 201);
+    return response.data.checkin.id;
+  };
+  const oldPrivate = await submit('alice', false);
+  const oldPending = await submit('bob', true);
+  const review = checkinId => f.call('/review', { body: { id, checkinId, status: 'approved' } });
+  assert.equal((await review(oldPrivate)).status, 200);
+  const state = path.join(f.dir, 'challenges/state.json');
+  const saved = JSON.parse(fs.readFileSync(state));
+  for (const checkin of saved.groups[0].checkins) delete checkin.newsPublication;
+  fs.writeFileSync(state, JSON.stringify(saved));
+  f.restart();
+  assert.equal((await f.call('/audience', { method: 'PATCH', actor: 'alice', body: { id, checkinId: oldPrivate, shareWithGroup: true } })).status, 200);
+  assert.deepEqual(f.events, []);
+  assert.equal((await review(oldPending)).status, 200);
+  assert.deepEqual(f.events.map(event => event.checkinId), [oldPending]);
+});
+
+test('replies notify only the parent author and use the comment push category and ancestral visibility', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { call, events, sends } = f;
+  const { id, code } = await create(call);
+  for (const actor of ['alice', 'bob']) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
+  const submitted = await call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+  assert.equal(submitted.status, 201);
+  const checkinId = submitted.data.checkin.id;
+  assert.equal((await call('/review', { body: { id, checkinId, status: 'approved' } })).status, 200);
+
+  const patch = body => call('/alerts/preference', { actor: 'alice', method: 'PATCH', body: { id, ...body } });
+  const inbox = actor => call(`/alerts?id=${id}`, { actor });
+  const send = (actor, requestId, parentId) => call('/comment', {
+    actor, body: { id, checkinId, text: `Texto privado no aviso ${requestId}`, requestId, ...(parentId ? { parentId } : {}) }
+  });
+  assert.equal((await patch({ delivery: 'immediate', newsAudience: 'interactions', pushKinds: ['reaction'] })).status, 200);
+  const top = await send('alice', 'first-root');
+  assert.equal(top.status, 201);
+  const parentId = top.data.comment.id;
+  const reply = await send('bob', 'first-reply', parentId);
+  assert.equal(reply.status, 201);
+  assert.equal((await send('bob', 'first-reply', parentId)).status, 200);
+  const replyId = reply.data.comment.id;
+  assert.deepEqual(events.filter(event => event.kind === 'reply').map(({ createdAt, ...event }) => event), [{
+    id: `reply:${replyId}`, kind: 'reply', challengeId: id, checkinId, actorId: 'bob', ownerId: 'alice', commentId: replyId, parentId
+  }]);
+  const alice = await inbox('alice');
+  const firstNotice = alice.data.items[0];
+  assert.deepEqual(firstNotice, { id: firstNotice.id, kind: 'reply', checkinId, actor: 'bob',
+    read: false, createdAt: events.at(-1).createdAt, text: 'Respondeu ao seu comentário.' });
+  assert.deepEqual((await inbox('organizer')).data.items.map(item => item.kind), ['comment']);
+  assert.deepEqual((await inbox('bob')).data.items, []);
+  assert.equal((await inbox('visitor')).status, 404);
+  await f.tickAlerts();
+  assert.equal(sends.length, 0, 'reply follows the opted-out comment category');
+  await patch({ pushKinds: ['comment'] });
+  await f.tickAlerts();
+  assert.equal(sends.length, 0, 'old replies do not push after enabling the category');
+
+  assert.equal((await send('bob', 'fresh-reply', parentId)).status, 201);
+  await f.tickAlerts();
+  assert.deepEqual(sends, [{ uid: 'alice', payload: { title: 'BudBoost', body: 'Você tem novidade em um desafio.',
+    tag: `budboost-challenge-${id}`, challengeId: id } }]);
+  const removeParent = commentId => call(`/comment?id=${id}&checkinId=${checkinId}&commentId=${commentId}`, { actor: 'alice', method: 'DELETE' });
+  assert.equal((await removeParent(parentId)).status, 200);
+  assert.deepEqual((await inbox('alice')).data.items, []);
+  assert.equal((await call('/alerts/read', { actor: 'alice', body: { id, alertId: firstNotice.id } })).status, 404);
+
+  f.setTime('2026-08-01T03:10:00Z');
+  const second = await send('alice', 'next-root');
+  assert.equal(second.status, 201);
+  assert.equal((await send('bob', 'next-reply', second.data.comment.id)).status, 201);
+  assert.equal((await call('/audience', { method: 'PATCH', body: { id, checkinId, shareWithGroup: false } })).status, 200);
+  f.restart();
+  await f.tickAlerts();
+  assert.equal(sends.length, 1, 'privatizing the post invalidates replies queued before the next push');
+  assert.deepEqual((await inbox('alice')).data.items, []);
+});
 
 test('a collective milestone counts a private member-day once and snapshots eligible members', async t => {
   const f = await fixture(t, { activityAlerts: true });
