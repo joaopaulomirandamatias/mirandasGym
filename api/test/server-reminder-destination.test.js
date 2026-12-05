@@ -110,6 +110,30 @@ test('old profiles still reach every subscribed browser of the account', async t
   assert.deepEqual(h.read(), [otherAccount.endpoint]);
 });
 
+test('each kind uses its own chosen weekdays in the reminder time zone and keeps the browser destination', async t => {
+  const kinds = [['workout', 'workoutDays', 'lastReminder'], ['nudge', 'nudgeDays', 'lastNudge'], ['checkin', 'checkinDays', 'lastCheckin']];
+  for (const [kind, field, marker] of kinds) {
+    await t.test(kind, async t => {
+      const h = await server(t, [unsubscribed, other, chosen]);
+      const preference = { preferredBrowserId, workoutDays: [1], nudgeDays: [1], checkinDays: [1], [field]: [2] };
+      const state = due(kind, preference);
+      const configured = kind === 'checkin' ? state.checkinReminder : state.reminder;
+      configured.tz = 'America/Belem';
+      if (kind !== 'nudge') configured.time = '21:01';
+      // Tuesday in UTC is still Monday in the zone that owns the reminder.
+      await h.at('2026-06-09T00:05:00Z');
+      h.write(state);
+      await until(h, () => h.recorded(marker) === '2026-06-08');
+      assert.deepEqual(h.read(), [unsubscribed.endpoint, other.endpoint, chosen.endpoint]);
+
+      await h.at('2026-06-10T00:05:00Z');
+      await until(h, () => !h.read().includes(chosen.endpoint));
+      assert.equal(h.recorded(marker), '2026-06-09');
+      assert.deepEqual(h.read(), [unsubscribed.endpoint, other.endpoint]);
+    });
+  }
+});
+
 test('the preferred browser respects quiet hours; unsubscribing it does not redirect delivery until the choice is cleared', async t => {
   const h = await server(t, [unsubscribed, other, chosen, otherAccount]);
   await h.at(`${DAY}T20:05:00Z`);

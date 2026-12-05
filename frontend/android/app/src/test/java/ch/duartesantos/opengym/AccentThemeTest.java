@@ -15,20 +15,20 @@ public class AccentThemeTest {
     public void ownColourTakesTheClosestPreset() {
         assertEquals(2, AccentTheme.presetFor("#0066ff"));   // a blue: sky
         assertEquals(1, AccentTheme.presetFor("#22cc55"));   // a green: lime
-        assertEquals(0, AccentTheme.presetFor("#B0F040"));   // a light lime: the brand's green
+        assertEquals(0, AccentTheme.presetFor("#FF703A"));   // a coral: brand
         assertEquals(8, AccentTheme.presetFor("#FFE000"));   // a yellow: gold, case does not matter
     }
 
     @Test
-    public void theBrandGreenComesFirst() {
+    public void theBrandCoralComesFirst() {
         assertEquals("brand", AccentTheme.NAMES[0]);
-        assertEquals(0xa3e635, AccentTheme.COLORS[0]);
+        assertEquals(0xff6b35, AccentTheme.COLORS[0]);
         assertEquals("lime", AccentTheme.NAMES[1]);
     }
 
     @Test
     public void widgetDarkensALightAccentOnWhiteOnly() {
-        int brand = 0xFFA3E635, white = 0xFFFFFFFF, card = 0xFF1C1C1E;
+        int brand = 0xFFFF6B35, white = 0xFFFFFFFF, card = 0xFF1C1C1E;
         int onWhite = OpenGymWidgetProvider.readableOn(brand, white);
         assertTrue(OpenGymWidgetProvider.contrast(onWhite, white) >= 3.0);
         assertEquals(brand, OpenGymWidgetProvider.readableOn(brand, card));

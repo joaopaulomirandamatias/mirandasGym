@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Buddy from '../components/Buddy.jsx'
+import BuddyFriendsOwner from '../components/BuddyFriendsOwner.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
@@ -40,6 +41,22 @@ const post = (path, payload) => api(ENDPOINT + path, { method: 'POST', body: JSO
 const numberFormat = new Intl.NumberFormat('pt-BR')
 const creditsText = value => `${numberFormat.format(value)} ${value === 1 ? 'crédito' : 'créditos'}`
 const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+const fundingLabels = { individual: 'Conta individual', trainer: 'Plano Personal', group: 'Grupo de amigos' }
+
+function withBalances(account, result, source) {
+  if (Array.isArray(result.fundingOptions)) {
+    const primary = result.fundingOptions[0]
+    return { ...account, access: !!primary, credits: primary?.credits ?? result.credits ?? account.credits,
+      funding: primary?.source === 'individual' ? undefined : primary?.source,
+      fundingKey: primary?.fundingKey, fundingOptions: result.fundingOptions }
+  }
+  const defaultSource = account.funding || 'individual'
+  const options = account.fundingOptions?.map(option =>
+    option.source === source && Number.isSafeInteger(result.credits) ? { ...option, credits: result.credits } : option)
+  const credits = options?.find(option => option.source === defaultSource)?.credits ??
+    (source === defaultSource && Number.isSafeInteger(result.credits) ? result.credits : account.credits)
+  return { ...account, credits, ...(options ? { fundingOptions: options } : {}) }
+}
 
 function newRequestId() {
   if (crypto.randomUUID) return `${Date.now()}-${crypto.randomUUID()}`
@@ -104,6 +121,7 @@ export default function BuddyChat() {
   const [account, setAccount] = useState(null)
   const [draft, setDraft] = useState('')
   const [retry, setRetry] = useState(null)
+  const [selectedFunding, setSelectedFunding] = useState('')
   const [busy, setBusy] = useState('load')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -204,15 +222,33 @@ export default function BuddyChat() {
     })
   })
 
-  const canStart = account?.access && account.credits >= account.price
+  const leaveFriends = () => confirmSheet({
+    title: 'Sair do grupo de amigos?',
+    message: 'Você deixará de usar o saldo compartilhado. Seu histórico do Buddy fica na sua conta. O administrador pode adicionar você novamente.',
+    confirmText: 'Sair do grupo',
+    cancelText: 'Continuar no grupo',
+    onConfirm: () => run('privacy', async current => {
+      const next = validatedAccount(await post('/friends/leave', { fundingKey: groupFunding.fundingKey }))
+      if (!current()) return
+      setAccount(next)
+      setSelectedFunding('')
+      setNotice('Você saiu do grupo de amigos.')
+    })
+  })
+
+  const fundingOptions = account?.fundingOptions || (account?.access ? [{ source: account.funding || 'individual',
+    credits: account.credits, fundingKey: account.fundingKey, expiresAt: account.expiresAt }] : [])
+  const activeFunding = fundingOptions.find(option => option.source === selectedFunding) || fundingOptions[0]
+  const groupFunding = fundingOptions.find(option => option.source === 'group')
+  const canStart = account?.access && activeFunding?.credits >= account.price
   const canCompose = account?.enabled && account.consent && (canStart || retry)
   const send = event => {
     event.preventDefault()
     if (!canCompose || !draft.trim()) return
     void run('chat', async current => {
       const request = retry || {
-        requestId: newRequestId(), question: draft.trim(), funding: account.funding || 'individual',
-        ...(account.fundingKey ? { fundingKey: account.fundingKey } : {}),
+        requestId: newRequestId(), question: draft.trim(), funding: activeFunding.source,
+        ...(activeFunding.fundingKey ? { fundingKey: activeFunding.fundingKey } : {}),
       }
       setRetry(request)
       try {
@@ -220,7 +256,7 @@ export default function BuddyChat() {
         if (!current()) return
         if (result?.message?.requestId !== request.requestId) throw new Error('invalid Buddy reply')
         setAccount(previous => ({
-          ...previous, credits: result.credits,
+          ...withBalances(previous, result, request.funding),
           history: [...previous.history.filter(message => message.requestId !== request.requestId), result.message]
             .sort((a, b) => a.createdAt - b.createdAt).slice(-(previous.limits?.history || 50))
         }))
@@ -235,8 +271,9 @@ export default function BuddyChat() {
         // API transport timeouts have no server code and can arrive after the debit. Reuse this
         // exact request ID and text until the server reports a definitive response.
         setRetry(settled ? null : request)
-        const credits = cause?.data?.credits
-        if (Number.isSafeInteger(credits)) setAccount(previous => ({ ...previous, credits }))
+        if (Number.isSafeInteger(cause?.data?.credits) || Array.isArray(cause?.data?.fundingOptions)) {
+          setAccount(previous => withBalances(previous, cause.data, request.funding))
+        }
         if (code === 'consent-required') setAccount(previous => ({ ...previous, consent: false,
           ...(previous.personalization ? { personalization: { ...previous.personalization, enabled: false } } : {}) }))
         if (code === 'plan-required') setAccount(previous => ({ ...previous, access: false }))
@@ -268,18 +305,34 @@ export default function BuddyChat() {
       <Button type="button" onClick={() => load()}>Tentar novamente</Button>)}
     {account && <section className="card" aria-label="Plano e créditos">
       <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
-        <div><strong>{creditsText(account.credits)}</strong> <span className="small muted">disponíveis</span></div>
+        <div><strong>{creditsText(activeFunding?.credits ?? account.credits)}</strong> <span className="small muted">disponíveis</span></div>
         <Button type="button" variant="plain" size="sm" disabled={!!busy} onClick={() => load(retry)}>Atualizar conversa</Button>
       </div>
       {offline ? <p className="small muted">O chat do Buddy está temporariamente indisponível.</p> :
         !account.access ? <p className="small muted">Seu plano atual não inclui acesso ao chat.</p> :
-          <p className="small muted">{account.funding === 'trainer' ? 'Saldo compartilhado do plano Personal.' : 'Plano Buddy ativo.'} Cada resposta usa {creditsText(account.price)}.</p>}
-      {account.enabled && account.access && !canStart && <p className="small muted">Seus créditos acabaram.</p>}
+          <p className="small muted">{fundingLabels[activeFunding?.source] || 'Plano Buddy ativo'}. Cada resposta usa {creditsText(account.price)}.</p>}
+      {fundingOptions.length > 1 && <label className="small">
+        Usar créditos de
+        <select className="field" value={activeFunding?.source} disabled={!!busy || !!retry}
+          onChange={event => setSelectedFunding(event.target.value)}>
+          {fundingOptions.map(option => <option key={option.source} value={option.source}>
+            {fundingLabels[option.source]} · {creditsText(option.credits)}
+          </option>)}
+        </select>
+      </label>}
+      {account.enabled && account.access && !canStart && <p className="small muted">
+        {fundingOptions.length > 1 ? 'Os créditos desta origem acabaram.' : 'Seus créditos acabaram.'}
+      </p>}
+      {groupFunding && <div className="small">
+        <p>O grupo de amigos tem um saldo único até {formatDate.format(groupFunding.expiresAt)}. O responsável pode remover participantes. O administrador do BudBoost inclui contas e pode encerrar o grupo. Só você vê a sua conversa.</p>
+        <Button type="button" variant="plain" size="sm" disabled={privacyLocked} onClick={leaveFriends}>Sair do grupo</Button>
+      </div>}
       {account.topups && (account.topups.available > 0 || account.topups.canBuy) && <p className="small muted">
         {creditsText(account.topups.available)} no saldo de recargas individuais.
       </p>}
       {!MOBILE && account.topups?.canBuy && <Button type="button" onClick={() => nav('/buddy/credits')}>Recargas de teste</Button>}
     </section>}
+    {account?.friendGroupOwner && <BuddyFriendsOwner onChanged={() => load(retry)} />}
     {canGrant && <section className="card" aria-labelledby={`${id}-privacy`}>
       <h2 id={`${id}-privacy`}>Privacidade da conversa</h2>
       <p className="small">{disclosure.text}</p>

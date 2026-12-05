@@ -19,6 +19,7 @@
 /* ---------------------------------------------------------------- tokens -- */
 :root {
   --brand-coral:#ff6b35;
+  --brand-coral-pressed:#df4c20;
   --brand-navy:#101826;
   --brand-ice:#f5f7fa;
   --brand-wordmark:var(--brand-ice);
@@ -54,7 +55,7 @@
 
   /* accent (per-account, synced) */
   --acc:var(--brand-coral);
-  --acc-2:#df4c20;
+  --acc-2:var(--brand-coral-pressed);
   --on-acc:var(--brand-navy);
   --acc-soft: color-mix(in srgb, var(--acc) 16%, transparent);
   --acc-line: color-mix(in srgb, var(--acc) 38%, transparent);
@@ -141,12 +142,11 @@
   --blue:#007aff; --green:#34c759; --red:#ff3b30; --orange:#ff9500;
   --yellow:#ffcc00; --teal:#30b0c7; --indigo:#5856d6; --pink:#ff2d55;
   --purple:#af52de; --mint:#00c7be; --brown:#a2845e; --grey:#8e8e93;
-  --acc-2:#248a3d;
-  --on-acc:#ffffff;
+  --acc-ink:#a73413;
 }
 
 /* Coral is the default action colour. Its navy label is legible in both themes. */
-:root[data-accent="brand"] { --acc:var(--brand-coral); --acc-2:#df4c20; --on-acc:var(--brand-navy); --knob-ring:rgba(0,0,0,.28) }
+:root[data-accent="brand"] { --acc:var(--brand-coral); --acc-2:var(--brand-coral-pressed); --on-acc:var(--brand-navy); --knob-ring:rgba(0,0,0,.28) }
 /* the other accents: Apple's system colours, so a recolour never looks off-system */
 :root[data-accent="lime"]  { --acc:var(--green);  --acc-2:#248a3d; --on-acc:#000 }
 :root[data-accent="sky"]   { --acc:var(--blue);   --acc-2:#0060df; --on-acc:#fff }
@@ -170,8 +170,7 @@
 :root[data-theme="light"][data-accent="gold"]  { --acc-ink:#8f5e00 }
 /* Label colour on a filled accent button is picked per accent by measured contrast,
    not by taste. Button text is 17px/600, so the AA bar is 3:1 (large text). White on
-   the light-theme green is 2.22:1 and on teal 2.57:1 — both fail, and green is the
-   DEFAULT accent, so every primary button in light mode was failing. Black scores
+   the light-theme green is 2.22:1 and on teal 2.57:1 — both fail. Black scores
    9.46 / 8.16 there. Blue, purple, pink and red keep white (3.5–4.1:1), which both
    passes and matches the platform convention. */
 :root[data-theme="light"][data-accent="lime"],
@@ -212,8 +211,7 @@ input,textarea,[contenteditable]{caret-color:var(--acc-ink)}
     --label-dim:var(--label-2);
     --sep:rgba(60,60,67,.6); --sep-op:rgba(60,60,67,.5);
   }
-  /* The brand's green keeps its own shades; its words go one step deeper (7:1 on white). */
-  :root[data-theme="light"][data-accent="brand"]{ --green-ink:#3f6212; --acc-ink:#3f6212; --win-ink:#3f6212 }
+  :root[data-theme="light"][data-accent="brand"]{ --acc-ink:#86260d }
 }
 
 /* ---------------------------------------------------------------- reset -- */

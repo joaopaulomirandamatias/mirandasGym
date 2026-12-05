@@ -12,7 +12,7 @@ const L = await import('./live-activity.js')
 
 const set = (over = {}) => ({ w: 60, r: 8, done: false, ...over })
 const entry = (id, sets, over = {}) => ({ id, target: { mode: 'reps', restSec: 120 }, sets, ...over })
-const S = (active, over = {}) => ({ unit: 'kg', restSec: 90, accent: 'lime', active, ...over })
+const S = (active, over = {}) => ({ unit: 'kg', restSec: 90, accent: 'lime', edited: { accent: 10 }, active, ...over })
 
 describe('upcomingSets', () => {
   it('goes through the current exercise first, then the ones after it, then the ones before', () => {

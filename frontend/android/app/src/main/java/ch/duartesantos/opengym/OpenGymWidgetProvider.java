@@ -236,7 +236,7 @@ public class OpenGymWidgetProvider extends AppWidgetProvider {
         }
     }
 
-    /** The app's accent (Settings → Look & Home), or its green when the snapshot has none. */
+    /** The app's accent (Settings → Look & Home), with coral as the default. */
     static int accentOf(JSONObject snap) {
         try {
             String hex = snap == null ? null : snap.optString("accent", null);
@@ -244,13 +244,12 @@ public class OpenGymWidgetProvider extends AppWidgetProvider {
         } catch (Exception e) {
             // the default below
         }
-        return 0xFFA3E635;
+        return 0xFFFF6B35;
     }
 
     /**
      * `accent` as text on `bg`: as it is while it reads at 3:1 (large text, an icon), otherwise
-     * darkened in steps until it does. The brand's green (#a3e635) is 1.5:1 on the light widget's
-     * white and comes out a deep lime there; on the dark card every accent stays as it is.
+     * darkened in steps until it does. Coral needs a darker shade on the light widget's white.
      */
     static int readableOn(int accent, int bg) {
         int c = accent;

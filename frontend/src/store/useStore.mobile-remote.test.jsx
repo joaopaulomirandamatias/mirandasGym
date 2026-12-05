@@ -103,7 +103,7 @@ const sleep = ms => vi.advanceTimersByTimeAsync(ms)
 const ids = xs => (xs || []).map(x => x.id)
 
 // Server rev 5 holds w1 and the push-day routine at 10 reps; the phone is paired and in step.
-const SERVER_STATE = { _ts: 1000, _rev: 5, unit: 'kg', restSec: 90, workouts: [workout('w1', '2026-09-10')], routines: [routine('push', 10)], bodyweight: [] }
+const SERVER_STATE = { _ts: 1000, _rev: 5, unit: 'kg', restSec: 90, accent: 'lime', workouts: [workout('w1', '2026-09-10')], routines: [routine('push', 10)], bodyweight: [] }
 // At collection, not in a hook: the cold transform of the store's imports (the 1 MB exercise
 // table among them) takes seconds, and under a parallel run it went past the hook's timeout.
 const { DEF } = await import('./useStore.js')

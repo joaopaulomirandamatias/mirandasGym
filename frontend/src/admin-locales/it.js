@@ -2,6 +2,7 @@
 // fallback for every other language until a complete admin pack exists.
 export default {
   'Buddy access and credits': 'Accesso e crediti di Buddy',
+  'Buddy friends group': 'Gruppo di amici di Buddy',
   'never': 'mai', 'just now': 'proprio ora', '{0} min ago': '{0} min fa', '{0} h ago': '{0} h fa', '{0} d ago': '{0} g fa',
   'Copied': 'Copiato', 'Done': 'Fatto', 'Loading…': 'Caricamento…', 'Reset code for {0}': 'Codice di reimpostazione per {0}', 'copy code': 'copia codice',
   'admin': 'amministratore', 'disabled': 'disabilitato', 'password': 'password', 'sign-in e-mail': 'e-mail di accesso',

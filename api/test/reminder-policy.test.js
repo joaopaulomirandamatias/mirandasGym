@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reminderAllowedAt, reminderQuietStartsWithin } from '../reminder-policy.js';
+import { reminderAllowedAt, reminderOccursOn, reminderQuietStartsWithin } from '../reminder-policy.js';
 
 const at = value => Date.parse(value);
 const policy = (from, to, timeZone = 'UTC', pauseUntil = null) => ({
@@ -17,6 +17,18 @@ test('older profiles and malformed or disabled quiet hours leave reminders enabl
   for (const state of cases) {
     assert.equal(reminderAllowedAt(state, when, 'Invalid/Zone'), true);
     assert.equal(reminderQuietStartsWithin(state, when, 3600, 'Invalid/Zone'), null);
+  }
+});
+
+test('weekday preferences are independent and absent, blank, or malformed values retain the default', () => {
+  const state = { reminderPolicy: { workoutDays: [1, 4], nudgeDays: [2], checkinDays: [0, 6] } };
+  for (const weekday of [0, 1, 2, 3, 4, 5, 6]) {
+    assert.equal(reminderOccursOn(state, 'workout', weekday), [1, 4].includes(weekday));
+    assert.equal(reminderOccursOn(state, 'nudge', weekday), weekday === 2);
+    assert.equal(reminderOccursOn(state, 'checkin', weekday), [0, 6].includes(weekday));
+  }
+  for (const workoutDays of [undefined, null, '', [], ['1'], [1, 1], [6, 7], new Array(1), { Monday: true }]) {
+    assert.equal(reminderOccursOn({ reminderPolicy: { workoutDays } }, 'workout', 3), true);
   }
 });
 

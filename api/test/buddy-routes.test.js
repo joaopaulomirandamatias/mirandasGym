@@ -351,6 +351,164 @@ test('the last sponsored credit can be reserved by only one student and never gr
   assert.equal((await s.call('GET /api/buddy/personal-credits', 'admin')).body.credits.used, 1);
 });
 
+test('the trainer allocates only to active students and can redistribute around existing usages and holds', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 1, expiresAt: 9e12, buddyCredits: 4 };
+  const links = new Map([['ana', 'ana-first'], ['caio', 'caio-first']]);
+  let block = false;
+  let provide;
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const routes = {
+    ownerCycle: uid => uid === 'admin' ? cycle : null,
+    memberCycle: uid => uid === 'admin' ? cycle : links.has(uid) ? { ...cycle, grantId: links.get(uid) } : null,
+    personalMembers: owner => owner === 'admin' ? [...links].map(([uid, grantId]) => ({ uid, grantId })) : []
+  };
+  const s = setup(t, { routes, answer: () => {
+    if (!block) return answer;
+    markStarted();
+    return new Promise(resolve => { provide = resolve; });
+  } });
+  const path = '/api/buddy/personal-credits/allocations';
+  const get = (uid = 'admin') => s.call('GET ' + path, uid);
+  const save = (revision, inputs, user = 'admin') => s.call('PUT ' + path, user, { revision,
+    allocations: inputs.map(([userId, limit]) => ({ userId, limit })) });
+  const send = async (uid = 'ana', data) => s.chat({ fundingKey: (await s.status(uid)).fundingKey, ...data }, uid);
+  await s.consent();
+  await s.consent({}, 'admin');
+  assert.equal((await get('unknown')).status, 401);
+  assert.equal((await get('ana')).body.code, 'personal-cycle-required');
+  assert.equal((await send()).status, 200);
+  const legacy = (await get()).body;
+  assert.deepEqual(legacy.students.map(({ userId, used, limit }) => [userId, used, limit]), [['ana', 1, null], ['caio', 0, null]]);
+  assert.equal((await save(legacy.revision, [['caio', 1]], 'ana')).body.code, 'personal-cycle-required');
+  assert.equal((await save(legacy.revision, [['admin', 1]])).body.code, 'invalid-allocations');
+  assert.equal((await save(legacy.revision, [['ana', 2], ['ana', 2]])).body.code, 'invalid-allocations');
+
+  const saved = (await save(legacy.revision, [['ana', 2], ['caio', 2]])).body;
+  assert.equal(saved.managed, true);
+  assert.equal(saved.ownerAvailable, 0);
+  assert.equal((await s.status()).credits, 1);
+  assert.equal((await send('admin')).body.code, 'insufficient-credits');
+  assert.equal((await s.status('caio')).credits, 2);
+  block = true;
+  const pending = send();
+  await started;
+  const held = (await get()).body;
+  assert.equal(held.students[0].pending, 1);
+  assert.equal((await save(saved.revision, [['ana', 1], ['caio', 2]])).body.code, 'allocations-changed');
+  assert.equal((await save(held.revision, [['ana', 1], ['caio', 2]])).body.code, 'allocation-below-use');
+  assert.equal((await save(held.revision, [['ana', 2], ['caio', 3]])).body.code, 'allocation-over-budget');
+
+  links.set('ana', 'ana-reconnected');
+  assert.equal((await save(held.revision, [['ana', 2], ['caio', 1]])).body.code, 'allocations-changed');
+  provide(answer);
+  assert.equal((await pending).body.code, 'cancelled');
+  assert.equal((await s.status()).credits, 0);
+  const fresh = (await get()).body;
+  assert.equal(fresh.used, 1);
+  assert.equal(fresh.ownerAvailable, 1);
+  assert.equal((await save(fresh.revision, [['ana', 2], ['caio', 1]])).body.ownerAvailable, 1);
+  const reopened = s.on(s.make(routes));
+  const restored = (await reopened('GET ' + path, 'admin')).body;
+  assert.equal(restored.managed, true);
+  assert.equal(restored.students[0].available, 1);
+  assert.equal(restored.students[1].available, 1);
+  assert.equal(restored.history, undefined);
+});
+
+test('friends groups have an isolated shared pool and only the owner can manage already enrolled members', async t => {
+  let block = true;
+  let provide;
+  let markStarted;
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const personal = { ownerId: 'admin', startsAt: 1, expiresAt: 9e12, buddyCredits: 7 };
+  const s = setup(t, { routes: { memberCycle: uid => uid === 'ana' ? personal : null }, answer: () => {
+    if (!block) return answer;
+    markStarted();
+    return new Promise(resolve => { provide = resolve; });
+  } });
+  s.users.set('dora', { id: 'dora', name: 'Dora' });
+  const adminGroup = '/api/admin/buddy/friends';
+  const ownGroup = '/api/buddy/friends';
+  const get = (uid = 'ana', viewer = 'admin') => s.call('GET ' + adminGroup, viewer, undefined, adminGroup + '?ownerId=' + uid);
+  const update = (detail = {}, viewer = 'admin') => s.call('PUT ' + adminGroup, viewer, { ownerId: 'ana', action: 'start', revision: null,
+    limit: 2, expiresAt: s.now() + DAY, memberIds: ['ana', 'caio'], ...detail });
+  const groupKey = uid => s.status(uid).then(result => result.fundingOptions.find(option => option.source === 'group')?.fundingKey);
+  const remove = (ownerId, memberId, revision) => s.call('DELETE ' + ownGroup + '/members', ownerId, { memberId, revision });
+  assert.equal((await update({}, 'ana')).status, 403);
+  assert.equal((await get('ana', 'caio')).status, 403);
+  assert.equal((await update({ memberIds: ['ghost'] })).body.code, 'invalid-group');
+  assert.equal((await update({ memberIds: ['caio', 'caio'] })).body.code, 'invalid-group');
+  const created = (await update()).body.group;
+  assert.equal(created.available, 2);
+  assert.equal((await update()).body.code, 'group-changed');
+  assert.equal((await update({ ownerId: 'dora' })).body.code, 'group-member-assigned');
+  await s.provision();
+  await s.consent();
+  await s.consent({}, 'caio');
+  const viewer = (await s.call('GET ' + ownGroup)).body.group;
+  assert.deepEqual(viewer.members.map(member => member.userId), ['ana', 'caio']);
+  assert.equal(viewer.history, undefined);
+  assert.deepEqual((await s.call('GET ' + ownGroup, 'caio')).body, { group: null });
+  assert.equal((await s.status('dora')).access, false);
+  assert.equal((await s.status('caio')).friendGroupOwner, undefined);
+  assert.deepEqual((await s.status()).fundingOptions.map(option => [option.source, option.credits]),
+    [['individual', 3], ['trainer', 7], ['group', 2]]);
+  const caioKey = await groupKey('caio');
+  assert.equal((await s.chat({ funding: 'group', fundingKey: caioKey })).body.code, 'funding-changed');
+  const victim = s.chat({ funding: 'group', fundingKey: caioKey }, 'caio');
+  await started;
+  assert.equal((await update({ action: 'update', revision: created.revision, limit: 0 })).body.code, 'group-below-use');
+  assert.equal((await remove('caio', 'ana', created.revision)).body.code, 'group-not-found');
+  const removed = (await remove('ana', 'caio', created.revision)).body.group;
+  assert.deepEqual(removed.members.map(member => member.userId), ['ana']);
+  assert.equal((await update({ action: 'update', revision: created.revision })).body.code, 'group-changed');
+  assert.equal((await update({ action: 'update', revision: removed.revision })).status, 200);
+  assert.notEqual(await groupKey('caio'), caioKey);
+  assert.equal((await s.call('POST ' + ownGroup + '/leave', 'caio', { fundingKey: caioKey })).body.code, 'funding-changed');
+  provide(answer);
+  assert.equal((await victim).body.code, 'cancelled');
+  assert.equal((await get()).body.group.available, 2);
+
+  block = false;
+  const id = s.id();
+  assert.equal((await s.chat({ requestId: id, funding: 'group', fundingKey: await groupKey('ana') })).body.credits, 1);
+  assert.equal((await s.status()).credits, 3);
+  assert.equal((await s.chat({ requestId: id, funding: 'individual' })).body.replayed, true);
+  assert.equal((await get()).body.group.used, 1);
+  assert.equal((await s.status('caio')).history.length, 0);
+  const leave = { fundingKey: await groupKey('ana') };
+  assert.equal((await s.call('POST ' + ownGroup + '/leave', 'ana', leave)).body.friendGroupOwner, true);
+  assert.equal((await s.call('POST ' + ownGroup + '/leave', 'ana', leave)).status, 200);
+  assert.equal(await groupKey('ana'), undefined);
+  assert.equal((await s.status()).history.length, 1);
+  assert.equal((await get()).body.group.used, 1);
+  const reopened = s.on(s.make());
+  assert.equal((await reopened('GET /api/buddy', 'caio')).body.credits, 1);
+  const current = (await get()).body.group;
+  assert.equal((await update({ action: 'close', revision: current.revision })).body.group.status, 'closed');
+  assert.equal(await groupKey('caio'), undefined);
+  const retired = (await get()).body.group;
+  assert.equal(retired.used, 1);
+  const newGroup = (await update({ revision: retired.revision })).body.group;
+  assert.equal(newGroup.used, 0);
+  s.users.delete('ana');
+  assert.equal(await groupKey('caio'), undefined);
+  s.api.removeUser('ana');
+  assert.equal(await groupKey('caio'), undefined);
+});
+
+test('an unavailable group entitlement does not block an independent balance', async t => {
+  const s = setup(t);
+  await s.provision();
+  await s.consent();
+  fs.writeFileSync(path.join(s.dir, 'friends.enc'), 'not an entitlement', { mode: 0o600 });
+  assert.deepEqual((await s.status()).fundingOptions.map(option => option.source), ['individual']);
+  assert.equal((await s.chat({ funding: 'group' })).body.code, 'storage-error');
+  assert.equal((await s.chat()).body.credits, balance - 1);
+  assert.equal((await s.status('caio')).code, 'storage-error');
+});
+
 test('a revoked sponsor or a failed reply releases its hold and renewal never borrows from the old cycle', async t => {
   let cycle = { ownerId: 'admin', startsAt: 1, expiresAt: 9e12, buddyCredits: 2 };
   let connected = true;

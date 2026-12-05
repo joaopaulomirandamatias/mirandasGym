@@ -31,6 +31,8 @@ let host, root, sheet, sheetRoot, openPicker
 const render = () => act(async () => root.render(<ReminderPolicy />))
 const click = element => act(async () => element.click())
 const button = text => [...host.querySelectorAll('button')].find(el => el.textContent.trim() === text)
+const frequency = title => [...host.querySelectorAll('button.lrow')].find(el => el.querySelector('.lrow-t')?.textContent === title)
+const choice = text => [...host.querySelectorAll('form label')].find(el => el.textContent.trim() === text)?.querySelector('input')
 const byLabel = label => host.querySelector(`[aria-label="${label}"]`)
 const changeTime = (input, value) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
@@ -59,6 +61,58 @@ afterEach(() => {
 })
 
 describe('preferências de lembretes', () => {
+  it('permite escolher dias para cada tipo sem alterar as outras preferências', async () => {
+    const saved = { preferredBrowserId: 'workout-browser', pauseUntil: null }
+    useStore.setState({ S: { ...channels, reminderPolicy: saved } })
+    await render()
+    const workout = 'Frequência do lembrete de treino'
+    const nudge = 'Frequência do incentivo'
+    const checkin = 'Frequência do check-in'
+    for (const title of [workout, nudge, checkin]) expect(frequency(title).textContent).toContain('Quando previsto')
+
+    await click(frequency(workout))
+    await click(choice('Escolher dias'))
+    expect(button('Salvar frequência').disabled).toBe(true)
+    expect(host.textContent).toContain('Selecione pelo menos um dia.')
+    await click(choice('Segunda-feira'))
+    await click(choice('Sábado'))
+    await click(button('Salvar frequência'))
+    expect(policy()).toEqual({ ...saved, workoutDays: [1, 6] })
+    expect(frequency(workout).textContent).toContain('Seg · Sáb')
+
+    await click(frequency(nudge))
+    await click(choice('Dias úteis (segunda a sexta)'))
+    await click(button('Salvar frequência'))
+    expect(policy()).toMatchObject({ workoutDays: [1, 6], nudgeDays: [1, 2, 3, 4, 5] })
+    expect(frequency(nudge).textContent).toContain('Dias úteis')
+
+    await click(frequency(checkin))
+    await click(choice('Escolher dias'))
+    await click(choice('Domingo'))
+    await click(button('Salvar frequência'))
+    expect(policy().checkinDays).toEqual([0])
+    expect(frequency(checkin).textContent).toContain('Dom')
+
+    await click(frequency(workout))
+    await click(choice('Quando previsto'))
+    await click(button('Salvar frequência'))
+    expect(policy()).toEqual({ ...saved, workoutDays: null, nudgeDays: [1, 2, 3, 4, 5], checkinDays: [0] })
+    expect(profile()).toMatchObject(channels)
+  })
+
+  it('mantém a frequência padrão ao carregar valores em branco e cancelar a edição', async () => {
+    const saved = { workoutDays: [], nudgeDays: '', checkinDays: null }
+    useStore.setState({ S: { ...channels, reminderPolicy: saved } })
+    await render()
+    const checkin = frequency('Frequência do check-in')
+    expect(checkin.textContent).toContain('Quando previsto')
+    await click(checkin)
+    expect(choice('Quando previsto').checked).toBe(true)
+    await click(choice('Dias úteis (segunda a sexta)'))
+    await click(button('Cancelar'))
+    expect(policy()).toEqual(saved)
+  })
+
   it('ativa o horário silencioso no fuso do aparelho e grava apenas horários distintos', async () => {
     await render()
     const toggle = byLabel('Horário silencioso')

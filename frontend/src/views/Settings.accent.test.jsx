@@ -55,7 +55,7 @@ vi.mock('../lib/rest-alert.js', () => ({ setRestAccent: vi.fn() }))
 
 let host, root
 beforeEach(() => {
-  mocks.S = { unit: 'kg', theme: 'dark', accent: 'lime', workouts: [], routines: [], exWeights: {} }
+  mocks.S = { unit: 'kg', theme: 'dark', accent: 'lime', edited: { accent: 10 }, workouts: [], routines: [], exWeights: {} }
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -171,7 +171,7 @@ describe('Settings: your own accent colour', () => {
   it('ignores a value that is not a colour', () => {
     mocks.S.accent = 'custom'; mocks.S.accentCustom = 'red;}'
     mount()
-    expect(host.querySelector('.lrow-v').textContent).toBe('Classic green')
+    expect(host.querySelector('.lrow-v').textContent).toBe('openGym green')
     expect(own().classList.contains('unset')).toBe(true)
   })
 

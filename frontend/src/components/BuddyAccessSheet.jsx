@@ -5,7 +5,7 @@ import { Button } from './ui.jsx'
 
 const path = '/api/admin/buddy/access'
 
-function localDateTime(ms) {
+export function localDateTime(ms) {
   if (ms == null) return ''
   const date = new Date(ms)
   const local = new Date(ms - date.getTimezoneOffset() * 60_000)

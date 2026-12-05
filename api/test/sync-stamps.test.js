@@ -95,6 +95,22 @@ test('older reminder settings writes retain the browser choice while explicit cl
   assert.deepEqual(reset.reminderPolicy, {});
 });
 
+test('a writer can change one reminder cadence without clearing another cadence it did not send', () => {
+  const cur = stored();
+  cur.reminderPolicy = { workoutDays: [1, 3], nudgeDays: [2], checkinDays: [6] };
+  cur.edited['reminderPolicy.workoutDays'] = NOW - 500;
+  const next = clone(cur);
+  next.reminderPolicy = { nudgeDays: null, checkinDays: [0], pauseUntil: NOW + 30000 };
+  next.edited['reminderPolicy.workoutDays'] = NOW + 100;
+  next.edited['reminderPolicy.checkinDays'] = NOW + 100;
+  const report = {};
+  stampPut(cur, next, { overRead: true, stamped: true, now: NOW, report });
+  assert.deepEqual(next.reminderPolicy, { workoutDays: [1, 3], nudgeDays: null, checkinDays: [0], pauseUntil: NOW + 30000 });
+  assert.equal(next.edited['reminderPolicy.workoutDays'], NOW - 500);
+  assert.equal(next.edited['reminderPolicy.checkinDays'], NOW + 100);
+  assert.equal(report.changed, true);
+});
+
 test('an entry held against a removal on record is kept, marked as added back', () => {
   const cur = stored();
   cur.deleted.favEx = { squat: NOW - 4000 };

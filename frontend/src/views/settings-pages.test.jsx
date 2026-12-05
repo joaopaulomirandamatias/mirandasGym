@@ -640,11 +640,13 @@ describe('searchSettings', () => {
   it('names Fine-tuning under Workout, and keeps to the rows this device shows', () => {
     expect(pageTrail('advanced', tr)).toBe('Workout › Fine-tuning')
     expect(searchSettings('overtime', guestWeb, tr)[0].trail).toBe('Workout › Fine-tuning')
-    expect(searchSettings('nudge', guestWeb, tr)).toEqual([])                              // no Reminders for a web guest
-    expect(searchSettings('nudge', { ...guestWeb, user: { id: 'u' } }, tr)).toEqual([])         // no push in this browser
-    expect(searchSettings('nudge', { ...guestWeb, user: { id: 'u' }, pushOK: true }, tr)).toEqual([])   // the reminder is off
-    expect(searchSettings('nudge', { ...guestWeb, user: { id: 'u' }, pushOK: true, reminderOn: true }, tr).map(h => h.title)).toEqual(['Nudge me when I skip a planned workout'])
-    expect(searchSettings('nudge', { ...guestWeb, mobile: true, reminderOn: true }, tr).map(h => h.title)).toEqual(['Nudge me when I skip a planned workout'])
+    const nudgeSettings = ctx => searchSettings('nudge', { ...guestWeb, ...ctx }, tr).map(h => h.title)
+    const cadence = 'Frequência do incentivo'
+    expect(nudgeSettings({})).toEqual([]) // no Reminders for a signed-out browser
+    expect(nudgeSettings({ user: { id: 'u' } })).toEqual([cadence]) // account preferences are still editable here
+    expect(nudgeSettings({ user: { id: 'u' }, pushOK: true })).toEqual([cadence]) // reminder off
+    expect(nudgeSettings({ user: { id: 'u' }, pushOK: true, reminderOn: true })).toEqual(['Nudge me when I skip a planned workout', cadence])
+    expect(nudgeSettings({ mobile: true, reminderOn: true })).toEqual(['Nudge me when I skip a planned workout', cadence])
     // the AI Coach module's own row on Settings → Modules is the one AI Coach hit a web guest gets
     // (the voice style "Calm coach" is a hit of its own)
     expect(searchSettings('coach', guestWeb, tr).filter(h => h.page !== 'modules' && h.page !== 'voice')).toEqual([])

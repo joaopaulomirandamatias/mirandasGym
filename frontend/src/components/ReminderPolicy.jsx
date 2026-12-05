@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react'
-import { browserDeviceId, preferredReminderBrowser } from '../../../api/reminder-policy.js'
+import { browserDeviceId, preferredReminderBrowser, REMINDER_DAY_FIELDS, reminderDaysOf } from '../../../api/reminder-policy.js'
 import { localTZ } from '../lib/format.js'
 import { useStore } from '../store/useStore.js'
 import { Button, Row, Section, SelectRow, Switch } from './ui.jsx'
@@ -10,6 +10,27 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 const MAX_TIMER_MS = 2 ** 31 - 1
 const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 const BRAZIL_ZONES = ['America/Sao_Paulo', 'America/Belem', 'America/Manaus', 'America/Rio_Branco', 'America/Noronha']
+const FREQUENCIES = {
+  workout: { title: 'Frequência do lembrete de treino', icon: 'calendar', hint: 'O lembrete depende do treino previsto no plano.' },
+  nudge: { title: 'Frequência do incentivo', icon: 'bell', hint: 'O incentivo depende de um treino previsto que ficou pendente.' },
+  checkin: { title: 'Frequência do check-in', icon: 'ruler', hint: 'O aviso depende de um check-in pendente.' },
+}
+const WEEKDAYS = [1, 2, 3, 4, 5]
+const DAYS = [
+  [1, 'Segunda-feira', 'Seg'], [2, 'Terça-feira', 'Ter'], [3, 'Quarta-feira', 'Qua'],
+  [4, 'Quinta-feira', 'Qui'], [5, 'Sexta-feira', 'Sex'], [6, 'Sábado', 'Sáb'], [0, 'Domingo', 'Dom'],
+]
+const fullWeek = days => days?.length === 7
+const weekdaysOnly = days => days?.length === WEEKDAYS.length && WEEKDAYS.every(day => days.includes(day))
+const modeOf = days => !days || fullWeek(days) ? 'auto' : weekdaysOnly(days) ? 'weekdays' : 'chosen'
+
+function frequencySummary(days) {
+  const mode = modeOf(days)
+  if (mode === 'auto') return 'Quando previsto'
+  if (mode === 'weekdays') return 'Dias úteis'
+  return DAYS.filter(([day]) => days.includes(day)).map(([, , short]) => short).join(' · ')
+}
+
 const pauseDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' })
 const zoneSearch = {
   placeholder: 'Buscar fuso horário',
@@ -112,7 +133,67 @@ export function ReminderDestination({ browserId, subscribed = false, verifyBrows
   </Section>
 }
 
-export default function ReminderPolicy() {
+function FrequencyEditor({ kind, days, close, save }) {
+  const [mode, setMode] = useState(() => modeOf(days))
+  const [chosen, setChosen] = useState(days || [])
+  const id = useId()
+  const empty = mode === 'chosen' && chosen.length === 0
+  const toggleDay = day => setChosen(previous => previous.includes(day) ? previous.filter(value => value !== day) : [...previous, day])
+  const submit = event => {
+    event.preventDefault()
+    if (empty) return
+    const filtered = mode === 'weekdays' ? WEEKDAYS : DAYS.filter(([day]) => chosen.includes(day)).map(([day]) => day)
+    save(mode === 'auto' || fullWeek(filtered) ? null : filtered)
+  }
+  return <form className="card" onSubmit={submit} aria-labelledby={id}>
+    <h3 id={id}>{FREQUENCIES[kind].title}</h3>
+    <p className="intg-lead">{FREQUENCIES[kind].hint} As ocorrências fora dos dias selecionados são puladas.</p>
+    <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
+      <legend className="intg-label">Dias de envio</legend>
+      {[['auto', 'Quando previsto'], ['weekdays', 'Dias úteis (segunda a sexta)'], ['chosen', 'Escolher dias']].map(([value, label]) =>
+        <label key={value} className="row" style={{ paddingBlock: 8 }}>
+          <input type="radio" name={`frequency-${id}`} checked={mode === value} onChange={() => setMode(value)} />
+          <span>{label}</span>
+        </label>)}
+    </fieldset>
+    {mode === 'chosen' && <fieldset style={{ border: 0, padding: 0, margin: '12px 0 0' }}>
+      <legend className="intg-label">Dias escolhidos</legend>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        {DAYS.map(([day, label]) => <label key={day} className="row" style={{ paddingBlock: 8 }}>
+          <input type="checkbox" checked={chosen.includes(day)} onChange={() => toggleDay(day)} />
+          <span>{label}</span>
+        </label>)}
+      </div>
+      {empty && <p className="intg-problem" role="status">Selecione pelo menos um dia.</p>}
+    </fieldset>}
+    <div className="row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
+      <Button type="submit" variant="primary" disabled={empty}>Salvar frequência</Button>
+      <Button type="button" variant="ghost" onClick={close}>Cancelar</Button>
+    </div>
+  </form>
+}
+
+function ReminderFrequency() {
+  const stored = useStore(s => s.S.reminderPolicy)
+  const update = useStore(s => s.update)
+  const [editing, setEditing] = useState(null)
+  const daysFor = kind => reminderDaysOf({ reminderPolicy: stored }, kind)
+  const close = () => setEditing(null)
+  const save = days => {
+    const field = REMINDER_DAY_FIELDS[editing]
+    update(s => { s.reminderPolicy = { ...s.reminderPolicy, [field]: days } })
+    close()
+  }
+  return <>
+    <Section title="Frequência dos lembretes">
+      {Object.entries(FREQUENCIES).map(([kind, info]) => <Row key={kind} title={info.title} icon={info.icon}
+        subtitle={frequencySummary(daysFor(kind))} accessory="chevron" onClick={() => setEditing(current => current === kind ? null : kind)} />)}
+    </Section>
+    {editing && <FrequencyEditor key={editing} kind={editing} days={daysFor(editing)} close={close} save={save} />}
+  </>
+}
+
+function ReminderSchedulePolicy() {
   const stored = useStore(s => s.S.reminderPolicy)
   const update = useStore(s => s.update)
   const deviceZone = localTZ()
@@ -180,4 +261,11 @@ export default function ReminderPolicy() {
       {preview && <Row icon="bell" iconTint="var(--acc-ink)" title="BudBoost · Lembrete de treino" subtitle="Seu treino de hoje está no plano. Abra o BudBoost para começar." />}
     </div>
   </Section>
+}
+
+export default function ReminderPolicy() {
+  return <>
+    <ReminderFrequency />
+    <ReminderSchedulePolicy />
+  </>
 }

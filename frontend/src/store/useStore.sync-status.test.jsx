@@ -134,6 +134,26 @@ describe('the web boot', () => {
     await useStore.getState().boot()
   }
 
+  it('announces when a workout saved before an offline restart reaches the server', async () => {
+    useStore.setState({ S: { ...clone(DEF), _ts: 200, workouts: [workout('finished-offline')] } })
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 1, ts: 100 }))
+
+    await boot(() => { throw netError() })
+    expect(useStore.getState().sync).toMatchObject({ status: 'offline', pending: true })
+    expect(puts()).toHaveLength(0)
+    expect(toast).not.toHaveBeenCalled()
+
+    api.mockResolvedValueOnce({ state: { _ts: 100, workouts: [] }, rev: 1 })
+    api.mockResolvedValueOnce({ ok: true, rev: 2 })
+    window.dispatchEvent(new Event('online'))
+
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith('Back online and synced with the server.'))
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(puts()).toHaveLength(1)
+    expect(ids(puts()[0].state.workouts)).toEqual(['finished-offline'])
+    expect(useStore.getState().sync).toMatchObject({ status: 'ok', pending: false })
+  })
+
   it('a session that ended goes back to sign-in, keeps the copy with its owner, and says why', async () => {
     useStore.setState({ S: { ...clone(DEF), _ts: 100, workouts: [workout('w1')] } })
     await boot(() => { throw httpError(401) })

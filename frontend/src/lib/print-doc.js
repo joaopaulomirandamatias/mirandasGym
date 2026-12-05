@@ -74,7 +74,7 @@ export const PRINT_CSS = `
   :root {
     --ink: #15171c; --ink-2: #3b404b; --muted: #6b7180; --faint: #9aa0ad;
     --rule: #e3e6ec; --rule-soft: #eff1f5; --tint: #f6f7f9;
-    --lime: #ff6b35; --lime-ink: #a73413; --lime-soft: #fff0e9;
+    --brand-coral: #ff6b35; --brand-coral-ink: #a73413; --brand-coral-soft: #fff0e9;
   }
   * { box-sizing: border-box; }
   html { color-scheme: light; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -98,7 +98,7 @@ export const PRINT_CSS = `
   .logo-mark { width: 1.18em; height: 1.18em; object-fit: contain; flex: none; }
   .mast-meta { font-size: 8pt; color: var(--muted); text-align: end; line-height: 1.35; }
   .mast-meta b { color: var(--ink-2); font-weight: 600; }
-  .kicker { font-size: 7.5pt; letter-spacing: .12em; text-transform: uppercase; color: var(--lime-ink); font-weight: 700; margin-bottom: 2pt; }
+  .kicker { font-size: 7.5pt; letter-spacing: .12em; text-transform: uppercase; color: var(--brand-coral-ink); font-weight: 700; margin-bottom: 2pt; }
   h1 { font-size: 19pt; line-height: 1.15; letter-spacing: -.02em; margin: 0; font-weight: 700; overflow-wrap: anywhere; }
   .facts { color: var(--muted); font-size: 9pt; margin-top: 4pt; }
   .facts .dot { color: var(--faint); padding: 0 4pt; }

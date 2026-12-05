@@ -16,7 +16,7 @@ import { NUDGE_COPY, lineIndex, nudgeFor, nudgeMinute, toneOf } from './nudge.js
 import { excusedOn } from './day-notes.js'
 import { stateJson } from './state-json.js'
 import { buildCheckinNotifications, checkinNames, reminderOf, CHECKIN_WINDOW_DAYS, CHECKIN_ID_BASE } from './checkin-reminder.js'
-import { preferredReminderBrowser, reminderAllowedAt } from '../../../api/reminder-policy.js'
+import { preferredReminderBrowser, reminderAllowedAt, reminderOccursOn } from '../../../api/reminder-policy.js'
 
 export const MOBILE = import.meta.env.VITE_MOBILE === '1'
 
@@ -267,11 +267,12 @@ async function replaceReminderSchedule(S, interactive, current) {
     const [workoutCh, checkinCh] = await reminderChannels(S)
     const now = new Date()
     const timeZone = localTZ()
-    const allowed = notification => reminderAllowedAt(S, notification.schedule.at.getTime(), timeZone)
-    const scheduledWorkout = r?.on ? [...buildReminderNotifications(S, now), ...buildNudgeNotifications(S, now)] : []
+    const allowed = kind => ({ schedule: { at } }) => reminderOccursOn(S, kind, at.getDay()) && reminderAllowedAt(S, at.getTime(), timeZone)
+    const workouts = r?.on ? buildReminderNotifications(S, now).filter(allowed('workout')) : []
+    const nudges = r?.on ? buildNudgeNotifications(S, now).filter(allowed('nudge')) : []
     const scheduledCheckin = checkin ? buildCheckinNotifications(S, { now, t, names: keys => checkinNames(S, keys, t) }) : []
-    const notifications = onChannel(scheduledWorkout.filter(allowed), workoutCh)
-    const checkins = onChannel(scheduledCheckin.filter(allowed), checkinCh)
+    const notifications = onChannel([...workouts, ...nudges], workoutCh)
+    const checkins = onChannel(scheduledCheckin.filter(allowed('checkin')), checkinCh)
     // Exact when Android allows it; the "Alarms & reminders" screen only from the Settings switch (lib/exact-alarm.js).
     if (current() && (notifications.length || checkins.length)) {
       const { withoutAlarmPrompt } = await import('./exact-alarm.js')

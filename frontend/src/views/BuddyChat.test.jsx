@@ -212,3 +212,34 @@ it('keeps access and credit restrictions visible and hides the composer', async 
   expect(host.querySelector('textarea')).toBeNull()
   expect(sendCalls()).toEqual([])
 })
+
+it('shows funding choices and sends using only the selected source and its current cycle key', async () => {
+  const options = [
+    { source: 'individual', credits: 2, expiresAt: null },
+    { source: 'trainer', credits: 5, fundingKey: 'trainer-key', expiresAt: Date.now() + 60_000 },
+    { source: 'group', credits: 4, fundingKey: 'group-key', expiresAt: Date.now() + 60_000 }
+  ]
+  const initial = account({ fundingOptions: options })
+  mocks.api.mockResolvedValueOnce(initial)
+    .mockImplementationOnce(async (_, request) => ({ credits: 3, fundingOptions: options.map(item =>
+      item.source === 'group' ? { ...item, credits: 3 } : item), message: answer(JSON.parse(request.body)) }))
+    .mockResolvedValueOnce(account({ fundingOptions: options.slice(0, 2), history: [] }))
+  await mount()
+  const select = host.querySelector('select')
+  expect(select.value).toBe('individual')
+  expect(host.textContent).toContain('saldo único')
+  await act(async () => {
+    select.value = 'group'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await type('Quero treinar hoje.')
+  await click('Enviar mensagem')
+  expect(sendCalls()[0]).toMatchObject({ funding: 'group', fundingKey: 'group-key' })
+  expect(host.querySelector('[aria-label="Plano e créditos"] strong').textContent).toBe('3 créditos')
+  await click('Sair do grupo')
+  expect(mocks.confirm.mock.calls[0][0].title).toBe('Sair do grupo de amigos?')
+  await act(async () => { await mocks.confirm.mock.calls[0][0].onConfirm() })
+  expect(mocks.api.mock.calls.at(-1)).toEqual(['/api/buddy/friends/leave', { method: 'POST', body: '{"fundingKey":"group-key"}' }])
+  expect(select.value).toBe('individual')
+  expect(button('Sair do grupo')).toBeUndefined()
+})

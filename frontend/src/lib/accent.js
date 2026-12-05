@@ -2,9 +2,7 @@
 //
 // Stored as two synced settings: `accent` names the choice ('lime', 'sky', … or 'custom') and
 // `accentCustom` keeps the user's own colour as '#rrggbb', also while a preset is picked, so
-// going back to it brings the same colour back. An app from before this knows no 'custom' and
-// draws its default green (App.jsx falls back on any key it does not know), and leaves
-// `accentCustom` alone like any other key it does not read.
+// going back to it brings the same colour back.
 //
 // Nothing here trusts the stored value: it comes from other devices, backups and the server, and
 // the colour ends up in CSS custom properties and in the Android notification. Only a plain
@@ -16,22 +14,18 @@
 // A grey goes further, so it never looks like a switched-off button (THEMES below, accent.test.js).
 import { ACCENTS, ACCENT_INK } from './format.js'
 
-// New profiles use the brand's coral. Existing profiles retain their selected accent:
-// - NEW_ACCENT is what a profile started from nothing on a device wears (useStore freshState and
-//   restartedState, the demo). It is written into that copy, so it travels with it like a pick.
-// - DEFAULT_ACCENT is what every other copy draws when it carries no usable choice: one saved
-//   before accents existed, a server document, a backup, another profile, junk. Every loaded copy
-//   is laid over useStore's DEF, whose accent is this, so a profile that never picked one keeps the
-//   iOS green it always had and nothing changes under anyone on an update (accent.migration.test.js).
-//   An older app reading 'brand' does not know it and draws its own default, this same green.
-export const NEW_ACCENT = 'brand'
-export const DEFAULT_ACCENT = 'lime'
+export const DEFAULT_ACCENT = 'brand'
+export const NEW_ACCENT = DEFAULT_ACCENT
 export const CUSTOM = 'custom'
 
 const HEX = /^#[0-9a-f]{6}$/i
 // What a stored `accent` may be at all: a short lowercase word. One this version does not know
 // (a preset added later) is kept as it is and drawn as the default until the app learns it.
 const KEY = /^[a-z][a-z0-9-]{0,23}$/
+
+// The old default and the green swatch shared the same key. A saved edit stamp identifies
+// a deliberate choice, which should continue to sync between the user's devices.
+const hasLegacyDefault = s => s?.accent === 'lime' && !(s.edited?.accent > 0)
 
 /** '#rrggbb' in lowercase, or null for anything else ('#abc', 'red', 'url(…)', a number). */
 export function cleanHex(v) {
@@ -48,12 +42,13 @@ export function sanitizeAccent(s) {
     const hex = cleanHex(s.accentCustom)
     if (hex) s.accentCustom = hex; else delete s.accentCustom
   }
-  if ('accent' in s && !(typeof s.accent === 'string' && KEY.test(s.accent))) s.accent = DEFAULT_ACCENT
+  if ('accent' in s && (hasLegacyDefault(s) || typeof s.accent !== 'string' || !KEY.test(s.accent))) s.accent = DEFAULT_ACCENT
   return s
 }
 
 /** The choice to draw: a known preset key, 'custom' with a usable colour, or the default. */
 export function accentKey(S) {
+  if (hasLegacyDefault(S)) return DEFAULT_ACCENT
   const k = S?.accent
   if (typeof k === 'string' && Object.hasOwn(ACCENTS, k)) return k
   if (k === CUSTOM && cleanHex(S?.accentCustom)) return CUSTOM

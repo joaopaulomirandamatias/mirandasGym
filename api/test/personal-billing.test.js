@@ -115,6 +115,8 @@ test('only a confirmed paid Personal cycle and an active private link provide Bu
   const cycle = access.memberCycle('student');
   assert.equal(cycle.ownerId, uid);
   assert.equal(cycle.buddyCredits, 20);
+  assert.equal(cycle.grantId, grant.id);
+  assert.deepEqual(access.personalMembers(uid), [{ uid: 'student', grantId: grant.id }]);
   const otherCode = f.org.createCode({ ownerId: uid }).row;
   const outsider = f.org.connect({ memberId: 'outsider', code: otherCode, scopes: { plans: 'view' } }).grant;
   f.org.answer(uid, outsider.id, true);
@@ -130,7 +132,9 @@ test('only a confirmed paid Personal cycle and an active private link provide Bu
   assert.deepEqual(access.memberCycle('student'), cycle);
   f.org.endGrant(grant.id, 'member');
   assert.equal(access.memberCycle('student'), null);
-  assert.deepEqual(access.ownerCycle(uid), cycle);
+  assert.deepEqual(access.personalMembers(uid), []);
+  const { grantId, ...ownerCycle } = cycle;
+  assert.deepEqual(access.ownerCycle(uid), ownerCycle);
 });
 
 test('a browser cannot activate seats or create duplicate simultaneous checkouts', async t => {

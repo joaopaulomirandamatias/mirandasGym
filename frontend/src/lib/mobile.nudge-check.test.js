@@ -115,6 +115,20 @@ describe('local reminder policy', () => {
     expect(new Set(scheduled().map(n => kind(n.id)))).toEqual(new Set(['workout', 'nudge', 'checkin']))
   })
 
+  it('uses the local weekday for each type, together with the silent window and temporary pause', async () => {
+    const state = withCheckins(S({ on: true, nudge: true, time: '08:00' }))
+    const days = { workoutDays: [0], nudgeDays: [6], checkinDays: [1] }
+    await syncReminder({ ...state, reminderPolicy: days })
+    const expectedDays = { workout: 0, nudge: 6, checkin: 1 }
+    expect(new Set(scheduled().map(n => kind(n.id)))).toEqual(new Set(Object.keys(expectedDays)))
+    expect(scheduled().every(n => n.schedule.at.getDay() === expectedDays[kind(n.id)])).toBe(true)
+
+    const pauseUntil = new Date(2026, 11, 6, 8, 0).getTime()
+    await syncReminder({ ...state, reminderPolicy: { ...days, quiet: quiet('07:00', '08:00'), pauseUntil } })
+    expect(scheduled().length).toBeGreaterThan(0)
+    expect(scheduled().every(n => kind(n.id) === 'workout' && n.schedule.at.getDay() === 0 && n.schedule.at.getTime() >= pauseUntil)).toBe(true)
+  })
+
   it('cancels an already running old schedule before a newer pause can complete', async () => {
     let finishOld
     let pending = []

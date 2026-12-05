@@ -46,7 +46,10 @@ async function freshStore() {
 async function localPhone() {
   const { DEF } = await import('./useStore.js')
   const S = { ...JSON.parse(JSON.stringify(DEF)), _ts: 5000, workouts: [workout('w1'), workout('w2')],
-    active: { id: 'run', d: '2026-10-14', start: 4000, cur: 0, entries: [{ id: '0025', target: { mode: 'reps' }, sets: [{ w: 60, r: 8, done: false }, { w: 60, r: 8, done: false }] }] } }
+    active: { id: 'run', d: '2026-10-14', start: 4000, cur: 0, entries: [
+      { id: '0025', target: { mode: 'reps' }, sets: [{ w: 60, r: 8, done: false }, { w: 60, r: 8, done: false }] },
+      { id: '0001', target: { mode: 'reps' }, sets: [{ w: 32, r: 10, done: false }] },
+    ] } }
   h.files.clear()
   localStorage.clear()
   h.files.set('DATA/opengym-remote.json', JSON.stringify({ mode: 'local' }))
@@ -76,6 +79,24 @@ describe('a phone with no server', { timeout: 30000 }, () => {
     await tick()                                    // far less than the 800 ms of other changes
     expect(readFile('opengym-state.json').active.entries[0].sets.map(x => x.done)).toEqual([true, false])
     expect(h.files.has('DATA/opengym-state.next.json')).toBe(false)
+  })
+
+  it('the exercise position and pause survive a restart before the normal file debounce', async () => {
+    await localPhone()
+    const useStore = await freshStore()
+    await useStore.getState().boot()
+    useStore.getState().update(s => { s.active.cur = 1 })
+    await tick()
+    expect(readFile('opengym-state.json').active.cur).toBe(1)
+
+    useStore.getState().update(s => { s.active.pausedAt = 9000 })
+    await tick()
+    expect(readFile('opengym-state.json').active.pausedAt).toBe(9000)
+
+    localStorage.clear()
+    const reopened = await freshStore()
+    await reopened.getState().boot()
+    expect(reopened.getState().S.active).toMatchObject({ id: 'run', cur: 1, pausedAt: 9000 })
   })
 
   // #1089: a value typed into a set is not a move. Typing "102.5" used to write the whole

@@ -1,5 +1,6 @@
 export default {
   'Buddy access and credits': 'Acesso e créditos do Buddy',
+  'Buddy friends group': 'Grupo de amigos do Buddy',
   'Personal trainers': 'Personal trainers',
   'Configure seats for {0}': 'Configurar vagas de {0}',
   'Personal training seats updated.': 'Vagas de acompanhamento atualizadas.',

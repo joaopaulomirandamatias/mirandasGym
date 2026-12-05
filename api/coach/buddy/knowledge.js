@@ -11,7 +11,7 @@ export const KNOWLEDGE = [
   {
     id: 'br-atividade-rotina',
     title: 'Ministério da Saúde · Guia de atividade física',
-    url: 'https://ninho.inca.gov.br/jspui/handle/123456789/6567',
+    url: 'https://www.gov.br/saude/pt-br/centrais-de-conteudo/publicacoes/guias-e-manuais/2021/guia-de-atividade-fisica-para-a-populacao-brasileira.pdf/view',
     terms: ['comecar', 'iniciante', 'voltar', 'constancia', 'habito', 'rotina', 'tempo', 'treino curto', 'sem academia', 'em casa'],
     summary: 'A atividade física pode acontecer no lazer, no deslocamento, no trabalho e nas tarefas domésticas. O guia orienta a incluir atividades viáveis na rotina e avançar gradualmente. Caminhar, pedalar, dançar ou fazer exercícios acessíveis em casa são formas de começar de acordo com preferências e possibilidades.'
   },
@@ -25,7 +25,7 @@ export const KNOWLEDGE = [
   {
     id: 'br-alimentacao',
     title: 'Ministério da Saúde · Guia alimentar',
-    url: 'https://bvsms.saude.gov.br/bvs/publicacoes/guia_alimentar_populacao_brasileira_2ed_atualizada.pdf',
+    url: 'https://www.gov.br/saude/pt-br/assuntos/saude-brasil/publicacoes-para-promocao-a-saude/guia_alimentar_populacao_brasileira_2ed.pdf/view',
     terms: ['nutricao', 'alimentacao', 'alimentos', 'comer', 'refeicao', 'lanche', 'dieta', 'arroz', 'feijao', 'proteina', 'carboidrato', 'pre treino', 'pos treino', 'hidratacao', 'agua'],
     summary: 'O guia recomenda fazer de alimentos in natura ou minimamente processados a base da alimentação, variar as preparações e evitar que ultraprocessados substituam refeições. A água é a bebida de referência. O guia apoia educação alimentar geral e não define quantidades individuais, metas de macros ou doses de suplementos para treino.'
   }

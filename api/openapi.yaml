@@ -6256,7 +6256,7 @@ paths:
       summary: Read Buddy access, consent, credits and recent messages
       responses:
         '200':
-          description: Account status, disclosure and up to 50 exchanges. A paid trainer pool returns funding trainer, the pool balance and an opaque fundingKey to include when sending a message. Available even when generation is disabled.
+          description: Account status, disclosure and up to 50 exchanges. The default funding order is individual, Personal, then friends group. Available even when generation is disabled.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddyAccount' }
@@ -6288,6 +6288,128 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+
+  /api/buddy/personal-credits/allocations:
+    get:
+      tags: [coach]
+      operationId: getBuddyPersonalAllocations
+      summary: Read the current Personal Buddy credit allocations as the trainer
+      responses:
+        '200':
+          description: Current cycle and allocations for actively linked, eligible students. A null student limit means the pool is still shared.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyPersonalAllocations' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: No eligible cycle (`personal-cycle-required`).
+    put:
+      tags: [coach]
+      operationId: setBuddyPersonalAllocations
+      summary: Set or redistribute Buddy quotas for the current Personal cycle
+      description: Credits used or reserved by a student are still counted. A quota omitted from the update has no balance available for new messages. The trainer can spend the credits left unallocated.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, allocations]
+              properties:
+                revision: { type: string, description: Opaque revision from the current allocation snapshot. }
+                allocations:
+                  type: array
+                  items:
+                    type: object
+                    required: [userId, limit]
+                    properties:
+                      userId: { type: string }
+                      limit: { type: integer, minimum: 0, maximum: 100000 }
+      responses:
+        '200':
+          description: Updated allocations.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyPersonalAllocations' }
+        '400':
+          description: Invalid or duplicate quotas, or a student with no eligible active link (`invalid-allocations`).
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: No eligible cycle (`personal-cycle-required`).
+        '409':
+          description: Revision changed (`allocations-changed`), quota below used or reserved credits (`allocation-below-use`), or the proposed quotas exceed the pool (`allocation-over-budget`). Returns the latest projection in current.
+
+  /api/buddy/friends:
+    get:
+      tags: [coach]
+      operationId: getOwnedBuddyFriendGroup
+      summary: Read the signed-in owner’s active friends group, if any
+      responses:
+        '200':
+          description: Group totals and enrolled accounts for the owner alone, or null. Chat messages are private to their own account.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  group: { oneOf: [{ $ref: '#/components/schemas/BuddyFriendGroupOwner' }, { type: 'null' }] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/buddy/friends/members:
+    delete:
+      tags: [coach]
+      operationId: removeBuddyFriendGroupMember
+      summary: Remove an existing member from the signed-in owner’s active group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberId, revision]
+              properties:
+                memberId: { type: string }
+                revision: { type: string }
+      responses:
+        '200':
+          description: Updated group. Removing a member leaves credited usage and chat history intact.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  group: { $ref: '#/components/schemas/BuddyFriendGroupOwner' }
+        '400':
+          description: Invalid member or revision (`invalid-group`).
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: The caller has no active group to manage (`group-not-found`).
+        '409':
+          description: Group changed (`group-changed`). Includes the current group.
+
+  /api/buddy/friends/leave:
+    post:
+      tags: [coach]
+      operationId: leaveBuddyFriendGroup
+      summary: Leave the signed-in account’s active friends group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fundingKey]
+              properties:
+                fundingKey: { type: string, description: Current friends group funding key. }
+      responses:
+        '200':
+          description: Updated Buddy account. Leaving is safe to retry and does not alter other funding sources or delete history.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyAccount' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: A different membership has replaced the supplied reference (`funding-changed`).
 
   /api/buddy/consent:
     post:
@@ -6405,8 +6527,8 @@ paths:
               properties:
                 requestId: { type: string, description: Unix milliseconds followed by a hyphen and a UUID v4. Reuse for an ambiguous result. }
                 question: { type: string, minLength: 1, maxLength: 1400 }
-                funding: { type: string, enum: [individual, trainer], description: Optional expected source from the last account response. }
-                fundingKey: { type: string, description: Opaque reference from the last account response. Required when spending trainer credits. }
+                funding: { type: string, enum: [individual, trainer, group], description: Explicit source from the last account response. Omitting this uses the default. }
+                fundingKey: { type: string, description: Opaque reference from the last account response. Required when spending Personal or group credits. }
       responses:
         '200':
           description: Reply with curated references, remaining credits and replay status.
@@ -6418,6 +6540,7 @@ paths:
                 properties:
                   message: { $ref: '#/components/schemas/BuddyMessage' }
                   credits: { type: integer }
+                  fundingOptions: { type: array, items: { $ref: '#/components/schemas/BuddyFundingOption' } }
                   replayed: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '402':
@@ -6455,6 +6578,67 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/buddy/friends:
+    get:
+      tags: [admin]
+      operationId: getAdminBuddyFriendGroup
+      summary: Read the current or most recent friends group anchored to a pilot account
+      parameters:
+        - in: query
+          name: ownerId
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Group entitlement and account IDs, or null. Contains no chat data.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyAdminFriendGroupResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Admin access required.
+        '404':
+          description: Owner account not found.
+    put:
+      tags: [admin]
+      operationId: setAdminBuddyFriendGroup
+      summary: Start, update or close a pilot friends group cycle
+      description: Administrators assign accounts and the limit. This entitlement does not create a checkout. Changing an active cycle preserves usage and holds. Starting a cycle after expiry or closure creates a new balance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ownerId, action, revision]
+              properties:
+                ownerId: { type: string }
+                action: { type: string, enum: [start, update, close] }
+                revision: { type: [string, 'null'], description: Current revision or null for the first cycle. }
+                limit: { type: integer, minimum: 0, maximum: 100000, description: Required for start and update. }
+                expiresAt: { type: integer, description: Future UTC milliseconds. Required for start and update. }
+                memberIds:
+                  type: array
+                  maxItems: 50
+                  uniqueItems: true
+                  items: { type: string }
+                  description: Active pilot accounts for start and update. A new cycle requires at least one participant.
+      responses:
+        '200':
+          description: Updated entitlement.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyAdminFriendGroupResponse' }
+        '400':
+          description: Invalid owner, account, limit or dates (`invalid-user` or `invalid-group`).
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Admin access required.
+        '404':
+          description: The target account or group does not exist (`not-found` or `group-not-found`).
+        '409':
+          description: Revision or cycle changed (`group-changed`), an account is assigned to another current group (`group-member-assigned`), or the limit is below recorded or pending usage (`group-below-use`).
 
   /api/admin/buddy/access:
     get:
@@ -7523,6 +7707,80 @@ components:
               title: { type: string }
               url: { type: string, format: uri }
 
+    BuddyFundingOption:
+      type: object
+      required: [source, credits, expiresAt]
+      properties:
+        source: { type: string, enum: [individual, trainer, group] }
+        credits: { type: integer, description: Credits available to this sender from this source. }
+        expiresAt: { type: [integer, 'null'], description: UTC milliseconds. }
+        fundingKey: { type: string, description: Opaque cycle reference when funded by Personal or the friends group. }
+
+    BuddyPersonalAllocations:
+      type: object
+      required: [revision, managed, limit, used, available, ownerAvailable, expiresAt, students]
+      properties:
+        revision: { type: string }
+        managed: { type: boolean }
+        limit: { type: integer }
+        used: { type: integer }
+        available: { type: integer }
+        ownerAvailable: { type: integer }
+        expiresAt: { type: integer, description: UTC milliseconds. }
+        students:
+          type: array
+          items:
+            type: object
+            required: [userId, name, limit, used, pending, available]
+            properties:
+              userId: { type: string }
+              name: { type: string }
+              limit: { type: [integer, 'null'] }
+              used: { type: integer }
+              pending: { type: integer }
+              available: { type: integer }
+
+    BuddyFriendGroup:
+      type: object
+      required: [ownerId, status, revision, limit, used, available, expiresAt]
+      properties:
+        ownerId: { type: string }
+        status: { type: string, enum: [active, expired, closed] }
+        revision: { type: string }
+        limit: { type: integer }
+        used: { type: integer }
+        available: { type: integer }
+        expiresAt: { type: integer, description: UTC milliseconds. }
+
+    BuddyFriendGroupOwner:
+      allOf:
+        - $ref: '#/components/schemas/BuddyFriendGroup'
+        - type: object
+          required: [members]
+          properties:
+            members:
+              type: array
+              items:
+                type: object
+                required: [userId, name]
+                properties:
+                  userId: { type: string }
+                  name: { type: string }
+
+    BuddyAdminFriendGroupResponse:
+      type: object
+      required: [group]
+      properties:
+        group:
+          oneOf:
+            - type: 'null'
+            - allOf:
+                - $ref: '#/components/schemas/BuddyFriendGroup'
+                - type: object
+                  required: [memberIds]
+                  properties:
+                    memberIds: { type: array, items: { type: string } }
+
     BuddyAccount:
       type: object
       required: [enabled, plan, access, expiresAt, consent, credits, spentCredits, price, history, limits, disclosure]
@@ -7535,8 +7793,10 @@ components:
         credits: { type: integer }
         spentCredits: { type: integer }
         price: { type: integer }
-        funding: { type: string, enum: [trainer] }
+        funding: { type: string, enum: [trainer, group], description: Default shared source for clients that do not select an option. }
         fundingKey: { type: string }
+        fundingOptions: { type: array, items: { $ref: '#/components/schemas/BuddyFundingOption' } }
+        friendGroupOwner: { type: boolean, const: true, description: The signed-in user manages an active friends group. }
         topups:
           type: object
           properties:

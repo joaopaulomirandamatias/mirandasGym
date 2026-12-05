@@ -26,7 +26,7 @@ import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
 import { reminderOf as checkinReminderOf, dueKeys as checkinDueKeys, dueKind as checkinDueKind, checkinPush } from './checkin-reminder.js';
-import { browserDeviceId as deviceIdOf, preferredReminderBrowser, reminderAllowedAt, reminderQuietStartsWithin } from './reminder-policy.js';
+import { browserDeviceId as deviceIdOf, preferredReminderBrowser, reminderAllowedAt, reminderOccursOn, reminderQuietStartsWithin } from './reminder-policy.js';
 import { verifyError, isMisconfigured, originHint } from './verify-error.js';
 import {
   hashPassword, verifyPassword, needsRehash, passwordProblem, passwordLength, nameKey, BusyError,
@@ -475,7 +475,8 @@ const hhmmToMin = v => {
 // side does not parse. Same-day only — a 23:55 reminder is not owed at 00:05 the next day.
 const minutesLate = (time, now) => hhmmToMin(now.hhmm) - hhmmToMin(time);
 
-function sendScheduledPush(userId, state, local, lateMinutes, timeZone, payload) {
+function sendScheduledPush(userId, state, kind, local, lateMinutes, timeZone, payload) {
+  if (!reminderOccursOn(state, kind, local.weekday)) return false;
   const scheduledAt = (Math.floor(local.at / 60_000) - lateMinutes) * 60_000;
   if (!reminderAllowedAt(state, scheduledAt, timeZone) || !reminderAllowedAt(state, local.at, timeZone)) return false;
   const ttl = state?.reminderPolicy?.quiet?.on === true
@@ -628,7 +629,7 @@ function nudgeTick(user, S, now) {
   user.lastNudge = now.date;
   saveDb();
   const late = hhmmToMin(now.hhmm) - nudgeMinute(S.reminder.time);
-  if (sendScheduledPush(user.id, S, now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
+  if (sendScheduledPush(user.id, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
     console.log('nudge firing', user.id, rid);
   }
 }
@@ -674,7 +675,7 @@ function checkinTick(user, sum) {
   if (!kind) { sum.chkSettled = now.date; return; }
   user.lastCheckin = now.date;
   saveDb();
-  if (sendScheduledPush(user.id, S, now, late, timeZone, checkinPush(S?.lang, kind))) {
+  if (sendScheduledPush(user.id, S, 'checkin', now, late, timeZone, checkinPush(S?.lang, kind))) {
     console.log('checkin reminder firing', user.id, kind);
   }
 }
@@ -722,7 +723,7 @@ setInterval(() => {
       const routine = (S.routines || []).find(r => r?.id === rid);
       user.lastReminder = now.date;
       saveDb();
-      if (sendScheduledPush(user.id, S, now, late, timeZone, dayReminderPush(S.lang, routine))) {
+      if (sendScheduledPush(user.id, S, 'workout', now, late, timeZone, dayReminderPush(S.lang, routine))) {
         console.log('reminder firing', user.id, rid);
       }
     } catch (e) {

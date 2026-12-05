@@ -34,7 +34,7 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 ### 2. Chat com o Buddy
 
-- O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. Os testes usam respostas simuladas. A assinatura Personal no Sandbox pode financiar uma franquia de créditos compartilhados com alunos de teste vinculados. Divisão da franquia por aluno e oferta para grupos de amigos seguem no roadmap. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
+- O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. O GPT-6 Luna foi validado com perguntas fictícias. A franquia Personal do Sandbox aceita cotas por aluno e redistribuição do saldo disponível. Grupos de amigos do piloto têm saldo próprio e são ativados pela administração. Cada pessoa pode escolher o saldo disponível no chat. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
 - Transformar o mascote em um parceiro de conversa sobre academia, treino, recuperação e nutrição voltada à atividade física. Começar em português do Brasil, com sugestões como adaptar um treino ao tempo disponível ou entender como progredir nas cargas.
 - Com autorização específica, o Buddy considera a contagem semanal de treinos registrados e a meta numérica ativa. A pessoa pode desativar esse uso e apagar o histórico de chat. A interface identifica respostas que levaram o progresso em conta.
 - Definir o que cada plano inclui. Mostrar saldo e custo antes de enviar quando houver cobrança. O servidor verifica o acesso, reserva o crédito e registra um débito único por resposta concluída. Falhas e reenvios da mesma mensagem não cobram em duplicidade.
@@ -46,7 +46,7 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 - O resumo semanal do Buddy separa o total de treinos registrados do progresso da meta e sugere o próximo passo sem gastar créditos. A pessoa pode abrir a sessão pendente, retomar um treino ou revisar o plano. Os incentivos permanecem vinculados à preferência de lembretes.
 - Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. O APK 63 foi validado no emulador com a preferência sincronizada.
-- O site permite escolher um navegador inscrito como destino exclusivo de treino, incentivo e check-in. Os aplicativos atualizados cancelam os avisos locais desses tipos na próxima sincronização. Ajustes de frequência e entrega em aparelhos reais seguem para validação.
+- O site permite escolher um navegador inscrito como destino exclusivo de treino, incentivo e check-in. Os aplicativos atualizados cancelam os avisos locais desses tipos na próxima sincronização. Cada tipo aceita frequência padrão, segunda a sexta ou dias escolhidos. A entrega em segundo plano em aparelhos reais segue para validação.
 - Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.
 
 **Aceite do MVP.** A pessoa escolhe quando ser avisada, consegue pré-visualizar um alerta e pode desligar cada tipo de aviso. Treinos feitos no prazo ficam fora dos alertas de treino perdido.
@@ -84,12 +84,14 @@ O piloto de recargas individuais tem um saldo separado da franquia mensal. A API
 
 **Prioridade alta.** Criar uma página profissional para apresentar o BudBoost no domínio oficial, com acesso direto ao cadastro e à entrada. A página funciona em computador e celular, em português do Brasil.
 
-- **Apresentação do produto.** Usar a marca coral e azul-marinho e o mascote Buddy. Mostrar telas reais do plano de treino, do chat, dos desafios e do painel do personal. Deixar claros os recursos disponíveis e o caminho para criar uma conta.
+- **Apresentação do produto.** Usar a marca coral e azul-marinho e o mascote Buddy. Mostrar telas reais e explicar os recursos em seções para quem treina, para personal trainers e para desafios em grupo. Deixar claro o caminho para criar uma conta.
 - **Motion e efeitos.** Animar o Buddy, as transições entre seções e as demonstrações das telas. Usar efeitos que ajudem a entender os fluxos. Manter o conteúdo acessível por teclado e oferecer uma apresentação estática quando a pessoa preferir movimento reduzido.
 - **Imagens e vídeo.** Produzir imagens com Nano Banana ou ChatGPT a partir do logo e do Buddy fornecidos. Criar um vídeo curto de demonstração com gravações do BudBoost, motion, efeitos, legendas em português e narração Google, quando usada. Montar o vídeo no Google Vids ou com o editor e os recursos disponíveis no computador. Incluir um pôster e iniciar a reprodução sob controle da pessoa.
 - **Conversão e desempenho.** Usar **Criar conta** como ação principal e **Entrar** para quem já usa o produto. Oferecer atalhos para Android e iPhone conforme a disponibilidade de cada versão. Usar mídia otimizada para que a primeira tela e os botões carreguem antes do vídeo.
 
 **Aceite.** A página pública está publicada no domínio oficial. As animações, o vídeo com legendas e os controles passam pela revisão em computador e celular. O cadastro funciona a partir da página, e a entrada abre a conta existente. O acesso também funciona com movimento reduzido.
+
+A demonstração de 16 segundos traz narração em português do Brasil com a voz padrão do Google Cloud Text-to-Speech, legendas sincronizadas e trilha instrumental original. [Vozes do Google Cloud](https://cloud.google.com/text-to-speech/docs/list-voices-and-types?hl=pt-br)
 
 ## Melhorias para diferenciar o BudBoost
 

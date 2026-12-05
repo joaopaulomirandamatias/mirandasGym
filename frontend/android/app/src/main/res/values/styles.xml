@@ -32,7 +32,7 @@
         <item name="colorControlActivated">#ff6b35</item>
         <item name="android:colorAccent">#ff6b35</item>
         <item name="android:colorControlActivated">#ff6b35</item>
-        <item name="android:textColorHighlight">#66a3e635</item>
+        <item name="android:textColorHighlight">#66ff6b35</item>
     </style>
     <style name="Accent.Lime" parent="">
         <item name="colorAccent">#30d158</item>

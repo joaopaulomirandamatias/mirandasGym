@@ -197,9 +197,7 @@ export const localTZ = () => { try { return Intl.DateTimeFormat().resolvedOption
 
 export const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
 // What each accent is called, for a screen reader (Settings' swatches carry no text). The first
-// is the logo's coral, and what a new profile starts on (lib/accent.js
-// NEW_ACCENT); 'lime' is the iOS green every profile wore before 1.4.5, kept as "Classic green"
-// and still what a profile that never picked one draws (DEFAULT_ACCENT).
+// is the logo's coral. 'lime' keeps the original green available in the picker.
 export const ACCENT_NAMES = { brand: 'openGym green', lime: 'Classic green', sky: 'Blue', orange: 'Orange', violet: 'Purple', pink: 'Pink', red: 'Red', teal: 'Teal', gold: 'Yellow' }
 export const ACCENTS = { brand: '#ff6b35', lime: '#30d158', sky: '#0a84ff', orange: '#ff9f0a', violet: '#bf5af2', pink: '#ff375f', red: '#ff453a', teal: '#40c8e0', gold: '#ffd60a' }
 // Text drawn on top of that swatch. Matches the --on-acc values in index.css.

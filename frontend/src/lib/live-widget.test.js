@@ -15,7 +15,7 @@ const G = await import('./live-glance.js')
 
 const set = (over = {}) => ({ w: 60, r: 8, done: false, ...over })
 const entry = (id, sets, over = {}) => ({ id, target: { mode: 'reps', restSec: 120 }, sets, ...over })
-const S = (active, over = {}) => ({ unit: 'kg', restSec: 90, accent: 'lime', effort: 'rir', active, ...over })
+const S = (active, over = {}) => ({ unit: 'kg', restSec: 90, accent: 'lime', edited: { accent: 10 }, effort: 'rir', active, ...over })
 const bytes = o => new TextEncoder().encode(JSON.stringify(o)).length
 const finiteEverywhere = o => JSON.stringify(o, (k, v) => { if (typeof v === 'number' && !Number.isFinite(v)) throw new Error('not finite at ' + k); return v }) && true
 

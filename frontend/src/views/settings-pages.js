@@ -240,6 +240,9 @@ export const SEARCH = [
   { page: 'reminders', title: 'Send test notification', icon: 'bell', tint: 'var(--red)', kw: 'test push notification try', when: c => !c.mobile && c.pushOK, via: PUSH },
   // ReminderPolicy uses these Brazilian Portuguese labels directly in the BudBoost interface.
   { page: 'reminders', title: 'Navegador preferido', literalTitle: true, icon: 'globe', tint: 'var(--blue)', kw: 'destino dispositivo receber browser preferred notifications', when: c => !!c.user && (c.pushOK || c.reminderDestinationSelected) },
+  { page: 'reminders', title: 'Frequência do lembrete de treino', literalTitle: true, icon: 'calendar', tint: 'var(--orange)', kw: 'dias úteis treino agenda frequency schedule' },
+  { page: 'reminders', title: 'Frequência do incentivo', literalTitle: true, icon: 'bell', tint: 'var(--red)', kw: 'dias úteis incentivo treino pendente nudge frequency' },
+  { page: 'reminders', title: 'Frequência do check-in', literalTitle: true, icon: 'ruler', tint: 'var(--teal)', kw: 'dias úteis medidas peso foto checkin frequency' },
   { page: 'reminders', title: 'Horário silencioso', literalTitle: true, icon: 'moon', tint: 'var(--indigo)', kw: 'silenciar quiet hours notificações' },
   { page: 'reminders', title: 'Início do horário silencioso', literalTitle: true, icon: 'clock', tint: 'var(--purple)', kw: 'silêncio início começo', when: c => c.reminderQuietOn },
   { page: 'reminders', title: 'Fim do horário silencioso', literalTitle: true, icon: 'clock', tint: 'var(--purple)', kw: 'silêncio fim término', when: c => c.reminderQuietOn },

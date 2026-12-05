@@ -31,6 +31,12 @@ const LISTS = {
 // change the lists or the rest already count); the running workout never syncs.
 const NOT_CONTENT = new Set(['_ts', '_rev', 'active', 'deleted', 'edited', ...Object.values(LISTS).map(([f]) => f)])
 
+function settingsHash(S, accent = S?.accent) {
+  const rest = {}
+  for (const f of Object.keys(S || {}).sort()) if (!NOT_CONTENT.has(f)) rest[f] = f === 'accent' ? accent : S[f]
+  return hash(rest)
+}
+
 /** A fingerprint of `S`: per-entry hashes of the counted lists, one hash (`s`) for the rest. */
 export function syncFingerprint(S) {
   const fp = {}
@@ -41,9 +47,7 @@ export function syncFingerprint(S) {
       if (id != null) fp[k][id] = hash(x)
     }
   }
-  const rest = {}
-  for (const f of Object.keys(S || {}).sort()) if (!NOT_CONTENT.has(f)) rest[f] = S[f]
-  fp.s = hash(rest)
+  fp.s = settingsHash(S)
   return fp
 }
 
@@ -56,6 +60,8 @@ export function countChanges(S, fp) {
   if (!fp || typeof fp !== 'object') return null
   const now = syncFingerprint(S)
   let n = now.s !== fp.s ? 1 : 0
+  // Changing the site default can recolor a profile without any edit from the user.
+  if (n && S?.accent === 'brand' && !(S.edited?.accent > 0) && settingsHash(S, 'lime') === fp.s) n = 0
   for (const k of Object.keys(LISTS)) {
     const a = now[k] || {}
     const b = fp[k] || {}

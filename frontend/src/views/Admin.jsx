@@ -16,6 +16,7 @@ import AdminCoach from './AdminCoach.jsx'
 import AdminCommunity from './AdminCommunity.jsx'
 import AdminOidc from '../components/AdminOidc.jsx'
 import BuddyAccessSheet from '../components/BuddyAccessSheet.jsx'
+import BuddyFriendsSheet from '../components/BuddyFriendsSheet.jsx'
 import '../admin.css'
 
 // Admin-only operator dashboard (owner passkey + admin flag; guarded again server-side).
@@ -64,7 +65,7 @@ function RecoveryCodeSheet({ name, code, expires, close }) {
   </>
 }
 
-function UserDetail({ id, viewerOwner, onChanged, close }) {
+function UserDetail({ id, viewerOwner, buddyUsers, onChanged, close }) {
   const me = useStore(s => s.user)
   const buddyEnabled = useStore(s => !!s.config?.buddy?.enabled)
   useLang()
@@ -162,6 +163,8 @@ function UserDetail({ id, viewerOwner, onChanged, close }) {
     {d.roles && <TrainerRoles id={u.id} name={u.name} roles={d.roles} grants={d.grants} onChanged={onChanged} close={close} />}
     {buddyEnabled && !u.disabled && <Button style={{ margin: '12px 0 4px' }} icon="chat"
       onClick={() => openSheet(done => <BuddyAccessSheet user={u} close={done} />)}>{adminT('Buddy access and credits')}</Button>}
+    {buddyEnabled && <Button style={{ margin: '12px 0 4px' }} icon="personCircle"
+      onClick={() => openSheet(() => <BuddyFriendsSheet owner={u} users={buddyUsers} />)}>{adminT('Buddy friends group')}</Button>}
     {viewerOwner && !u.owner && !u.disabled && <>
       <button className="btn" style={{ margin: '12px 0 4px' }}
         onClick={() => u.admin
@@ -528,7 +531,7 @@ export default function Admin() {
 
   // From the list rather than the stored session, which may predate a handover.
   const viewerOwner = !!(users || []).find(u => u.id === user.id)?.owner
-  const openUser = id => openSheet(close => <UserDetail id={id} viewerOwner={viewerOwner} onChanged={loadUsers} close={close} />)
+  const openUser = id => openSheet(close => <UserDetail id={id} viewerOwner={viewerOwner} buddyUsers={users || []} onChanged={loadUsers} close={close} />)
   const liveUsers = (users || []).filter(u => u.live)
   const activeCount = (users || []).filter(u => u.lastSync && Date.now() - u.lastSync < 7 * 86400000).length
   const disabledCount = (users || []).filter(u => u.disabled).length

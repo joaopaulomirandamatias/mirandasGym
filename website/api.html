@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>214 endpoints</span>
+    <span>221 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -3342,7 +3342,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Account status, disclosure and up to 50 exchanges. A paid trainer pool returns funding trainer, the pool balance and an opaque fundingKey to include when sending a message. Available even when generation is disabled.<span class="r-sig"><a href="#schema-BuddyAccount">BuddyAccount</a></span></span>
+    <span class="p-desc">Account status, disclosure and up to 50 exchanges. The default funding order is individual, Personal, then friends group. Available even when generation is disabled.<span class="r-sig"><a href="#schema-BuddyAccount">BuddyAccount</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -3377,6 +3377,206 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">Credit storage is unavailable.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-getBuddyPersonalAllocations">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/buddy/personal-credits/allocations</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the current Personal Buddy credit allocations as the trainer</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Current cycle and allocations for actively linked, eligible students. A null student limit means the pool is still shared.<span class="r-sig"><a href="#schema-BuddyPersonalAllocations">BuddyPersonalAllocations</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">No eligible cycle (<code>personal-cycle-required</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-setBuddyPersonalAllocations">
+  <summary>
+    <span class="m put">PUT</span>
+    <span class="ep-path"><code>/api/buddy/personal-credits/allocations</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Set or redistribute Buddy quotas for the current Personal cycle</span>
+  </summary>
+  <div class="ep-body">
+<p>Credits used or reserved by a student are still counted. A quota omitted from the update has no balance available for new messages. The trainer can spend the credits left unallocated.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Opaque revision from the current allocation snapshot.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">allocations<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">allocations[].userId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">allocations[].limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;100000)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated allocations.<span class="r-sig"><a href="#schema-BuddyPersonalAllocations">BuddyPersonalAllocations</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid or duplicate quotas, or a student with no eligible active link (<code>invalid-allocations</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">No eligible cycle (<code>personal-cycle-required</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">Revision changed (<code>allocations-changed</code>), quota below used or reserved credits (<code>allocation-below-use</code>), or the proposed quotas exceed the pool (<code>allocation-over-budget</code>). Returns the latest projection in current.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-getOwnedBuddyFriendGroup">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/buddy/friends</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the signed-in owner’s active friends group, if any</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Group totals and enrolled accounts for the owner alone, or null. Chat messages are private to their own account.<span class="r-sig">{ group: <a href="#schema-BuddyFriendGroupOwner">BuddyFriendGroupOwner</a> | null }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-removeBuddyFriendGroupMember">
+  <summary>
+    <span class="m delete">DELETE</span>
+    <span class="ep-path"><code>/api/buddy/friends/members</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Remove an existing member from the signed-in owner’s active group</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">memberId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated group. Removing a member leaves credited usage and chat history intact.<span class="r-sig">{ group: <a href="#schema-BuddyFriendGroupOwner">BuddyFriendGroupOwner</a> }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid member or revision (<code>invalid-group</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">The caller has no active group to manage (<code>group-not-found</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">Group changed (<code>group-changed</code>). Includes the current group.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-leaveBuddyFriendGroup">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/buddy/friends/leave</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Leave the signed-in account’s active friends group</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">fundingKey<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Current friends group funding key.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated Buddy account. Leaving is safe to retry and does not alter other funding sources or delete history.<span class="r-sig"><a href="#schema-BuddyAccount">BuddyAccount</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">A different membership has replaced the supplied reference (<code>funding-changed</code>).</span>
   </div>
     </div>
   </div>
@@ -3534,20 +3734,20 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow">
     <span class="p-name">funding</span>
-    <span class="p-type">&quot;individual&quot; | &quot;trainer&quot;</span>
-    <span class="p-desc">Optional expected source from the last account response.</span>
+    <span class="p-type">&quot;individual&quot; | &quot;trainer&quot; | &quot;group&quot;</span>
+    <span class="p-desc">Explicit source from the last account response. Omitting this uses the default.</span>
   </div>
   <div class="prow">
     <span class="p-name">fundingKey</span>
     <span class="p-type">string</span>
-    <span class="p-desc">Opaque reference from the last account response. Required when spending trainer credits.</span>
+    <span class="p-desc">Opaque reference from the last account response. Required when spending Personal or group credits.</span>
   </div>
 </div>
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Reply with curated references, remaining credits and replay status.<span class="r-sig">{ message: <a href="#schema-BuddyMessage">BuddyMessage</a>, credits: integer, replayed: boolean }</span></span>
+    <span class="p-desc">Reply with curated references, remaining credits and replay status.<span class="r-sig">{ message: <a href="#schema-BuddyMessage">BuddyMessage</a>, credits: integer, fundingOptions: <a href="#schema-BuddyFundingOption">BuddyFundingOption</a>[], replayed: boolean }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -9049,6 +9249,119 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-getAdminBuddyFriendGroup">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/admin/buddy/friends</code><span class="ep-chip admin">admin</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the current or most recent friends group anchored to a pilot account</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin only: a signed-in session whose user is an admin (<code>ADMIN_UIDS</code> or <code>admin:true</code>), as the session cookie or a Bearer token.</span></p>
+<p class="ep-h">Query parameters</p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">ownerId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Group entitlement and account IDs, or null. Contains no chat data.<span class="r-sig"><a href="#schema-BuddyAdminFriendGroupResponse">BuddyAdminFriendGroupResponse</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Admin access required.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Owner account not found.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-setAdminBuddyFriendGroup">
+  <summary>
+    <span class="m put">PUT</span>
+    <span class="ep-path"><code>/api/admin/buddy/friends</code><span class="ep-chip admin">admin</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Start, update or close a pilot friends group cycle</span>
+  </summary>
+  <div class="ep-body">
+<p>Administrators assign accounts and the limit. This entitlement does not create a checkout. Changing an active cycle preserves usage and holds. Starting a cycle after expiry or closure creates a new balance.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin only: a signed-in session whose user is an admin (<code>ADMIN_UIDS</code> or <code>admin:true</code>), as the session cookie or a Bearer token.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">ownerId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">action<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;start&quot; | &quot;update&quot; | &quot;close&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string | null</span>
+    <span class="p-desc">Current revision or null for the first cycle.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">limit</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;100000)</span></span>
+    <span class="p-desc">Required for start and update.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt</span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Future UTC milliseconds. Required for start and update.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">memberIds</span>
+    <span class="p-type">string[]</span>
+    <span class="p-desc">Active pilot accounts for start and update. A new cycle requires at least one participant.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated entitlement.<span class="r-sig"><a href="#schema-BuddyAdminFriendGroupResponse">BuddyAdminFriendGroupResponse</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid owner, account, limit or dates (<code>invalid-user</code> or <code>invalid-group</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Admin access required.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">The target account or group does not exist (<code>not-found</code> or <code>group-not-found</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">Revision or cycle changed (<code>group-changed</code>), an account is assigned to another current group (<code>group-member-assigned</code>), or the limit is below recorded or pending usage (<code>group-below-use</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-getBuddyAccess">
   <summary>
     <span class="m get">GET</span>
@@ -9655,6 +9968,200 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep sch" id="schema-BuddyFundingOption">
+  <summary>
+    <span class="sch-name"><code>BuddyFundingOption</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">source<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;individual&quot; | &quot;trainer&quot; | &quot;group&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">credits<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Credits available to this sender from this source.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null</span>
+    <span class="p-desc">UTC milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">fundingKey</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Opaque cycle reference when funded by Personal or the friends group.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyPersonalAllocations">
+  <summary>
+    <span class="sch-name"><code>BuddyPersonalAllocations</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">managed<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">used<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">available<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">ownerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">UTC milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students[].userId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students[].name<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students[].limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students[].used<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students[].pending<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">students[].available<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyFriendGroup">
+  <summary>
+    <span class="sch-name"><code>BuddyFriendGroup</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">ownerId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">status<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;active&quot; | &quot;expired&quot; | &quot;closed&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">used<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">available<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">UTC milliseconds.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyFriendGroupOwner">
+  <summary>
+    <span class="sch-name"><code>BuddyFriendGroupOwner</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<p class="p-desc">Free-form object.</p>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyAdminFriendGroupResponse">
+  <summary>
+    <span class="sch-name"><code>BuddyAdminFriendGroupResponse</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">group<em class="p-req" title="required">required</em></span>
+    <span class="p-type">null | object</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
 <details class="ep sch" id="schema-BuddyAccount">
   <summary>
     <span class="sch-name"><code>BuddyAccount</code></span>
@@ -9706,13 +10213,23 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow">
     <span class="p-name">funding</span>
-    <span class="p-type">&quot;trainer&quot;</span>
-    <span class="p-desc"></span>
+    <span class="p-type">&quot;trainer&quot; | &quot;group&quot;</span>
+    <span class="p-desc">Default shared source for clients that do not select an option.</span>
   </div>
   <div class="prow">
     <span class="p-name">fundingKey</span>
     <span class="p-type">string</span>
     <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">fundingOptions</span>
+    <span class="p-type"><a href="#schema-BuddyFundingOption">BuddyFundingOption</a>[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">friendGroupOwner</span>
+    <span class="p-type">always true</span>
+    <span class="p-desc">The signed-in user manages an active friends group.</span>
   </div>
   <div class="prow">
     <span class="p-name">topups</span>

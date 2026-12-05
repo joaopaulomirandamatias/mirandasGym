@@ -33,7 +33,7 @@ import { RTL_LANGS } from '../lib/i18n-core.js'
 import { DEFAULT_TEMPLATE_ID } from '../lib/structuralBalanceTemplates.js'
 
 import { WC_DEFAULT } from '../lib/workout-controls.js'
-import { sanitizeAccent, NEW_ACCENT } from '../lib/accent.js'
+import { sanitizeAccent, DEFAULT_ACCENT, NEW_ACCENT } from '../lib/accent.js'
 import { registerExerciseAliases } from '../lib/exercise-aliases.js'
 import { pushSupported, disablePush } from '../lib/push.js'
 
@@ -95,10 +95,7 @@ const gainedWorkoutMedia = (prev, next) => {
 }
 export const DEF = {
   unit: 'kg', restSec: 90, restPauseSec: 15, sound: true, soundOnSilent: false, vibrateOnSilent: false, timerFlash: false, timedSetOvertime: false, keepAwake: true, lang: 'en',
-  // accent: the old iOS green on purpose. A loaded copy that never picked one (saved before accents,
-  // a server document, a backup) keeps the green it always had; a new profile starts on the
-  // brand's green instead (freshState, lib/accent.js NEW_ACCENT).
-  theme: 'dark', accent: 'lime', body: 'male', targetW: null,
+  theme: 'dark', accent: DEFAULT_ACCENT, body: 'male', targetW: null,
   // The weekly-rate corridor on the body-weight card (#759, lib/bodyweight.js rateCorridor).
   rateGoal: null,
   bodyweight: [], routines: [], week: {}, dayPlan: {},
@@ -402,9 +399,9 @@ export function restoredStateFor(local, remote, dirty = false) {
   return next
 }
 
-// What moves a running workout (persist): it starts or ends, an exercise or a set comes or goes, a
-// set or one side of it is ticked. Weights, reps and the rest of what is typed are left out.
-const workoutShape = a => a ? JSON.stringify([a.id, a.start, (a.entries || []).map(e => [e.id,
+// Changes that need the native file mirror right away: starting, ending or pausing the workout,
+// selecting an exercise, adding/removing rows or ticking a set. Typed weights and reps are debounced.
+const workoutShape = a => a ? JSON.stringify([a.id, a.start, a.cur, a.pausedAt, (a.entries || []).map(e => [e.id,
   (e.sets || []).map(x => [!!x.done, !!x.sides?.L?.done, !!x.sides?.R?.done])])]) : null
 
 export const useStore = create((set, get) => {
@@ -424,7 +421,7 @@ export const useStore = create((set, get) => {
   let importRead = null    // what importConflict last read: { uid, state, rev }
   let lastCheck = 0
   let pollTm = null
-  let offlineChanges = false   // a push failed for lack of network — the next one that lands says so
+  let offlineChanges = false   // work was waiting while offline — announce when it reaches the server
   let backupTm = null      // phone: the auto-backup after workout media changed, on its debounce
   let adoptHold = false    // a sign-in's adoption has not decided yet: no pull, no push (ADOPT_KEY)
   let adopting = null      // the adoptProfile in flight
@@ -564,7 +561,10 @@ export const useStore = create((set, get) => {
       }
       setSync({ auth: true, offline: false, lastError, ...extra })
     }
-    else if (isNetworkError(e)) setSync({ offline: true, lastError, ...extra })
+    else if (isNetworkError(e)) {
+      if (extra.pending || owesOwn()) offlineChanges = true
+      setSync({ offline: true, lastError, ...extra })
+    }
     else setSync({ offline: false, lastError, ...extra })
   }
   // This device and the server hold the same copy: a push landed, a pull adopted, or a check found
@@ -771,11 +771,8 @@ export const useStore = create((set, get) => {
     }
     meta.set(S, { base, owed: owed || !saved || (!!joined && storedOwed()) })
     if (!saved) saveOwed(true)
-    // The running workout moved (a set ticked, added or removed, a workout started or finished): on
-    // a phone it goes to the file at once rather than after the usual wait. localStorage alone is
-    // not enough there: the WebView writes it to disk on its own schedule, and an app killed within
-    // that moment (or iOS ending it in the background before the page's timers run again) lost the
-    // last set. A value typed into a set is not a move: it waits like any change (#1089).
+    // Save workout progress to the native file immediately. A WebView can be killed before
+    // localStorage reaches disk or before the file debounce fires in the background (#1089).
     const previous = get()?.S
     const workoutMoved = MOBILE && workoutShape(previous?.active) !== workoutShape(S.active)
     const reminderDestinationMoved = MOBILE && preferredReminderBrowser(previous) !== preferredReminderBrowser(S)
@@ -930,7 +927,7 @@ export const useStore = create((set, get) => {
       confirmed(S)
       // Back from offline with changes that were waiting: say so once — the banner that promised
       // "syncs when you're back online" has just kept its word.
-      if (offlineChanges) {
+      if (offlineChanges && get().S === S) {
         offlineChanges = false
         import('./useUI.js').then(({ useUI }) => useUI.getState().toast(t('Back online and synced with the server.'))).catch(() => {})
       }
@@ -953,7 +950,6 @@ export const useStore = create((set, get) => {
       // Whatever went wrong — no network, a refused token, a phone without a pairing, a server
       // error — the copy stays owed to the server and the next check retries it.
       markOwed(true)
-      if (isNetworkError(e)) offlineChanges = true
       failed(e, { pending: true })
       // A 413 comes from the proxy in front of the API (nginx: client_max_body_size), which
       // caps the request body. Every later push is at least as big, so nothing reaches the

@@ -9,8 +9,8 @@ import android.content.SharedPreferences;
  * by Android from the activity theme (colorAccent / colorControlActivated), where the page's CSS
  * cannot reach (#980). The page passes its accent here (lib/system-bars.js); it is kept in the
  * preferences and laid over the theme as one of nine overlays (styles.xml, Accent.*), now and at
- * every start. Nothing saved yet (a new install, before the page has said) is the brand's green, a
- * new profile's accent since 1.4.5. A colour of the user's own takes the preset closest to it: a theme is fixed in
+ * every start. With no saved choice, it uses the brand's coral. A colour of the user's own takes
+ * the preset closest to it: a theme is fixed in
  * resources, and the selection highlight drawn by the page itself is the exact colour anyway.
  */
 final class AccentTheme {
@@ -61,7 +61,7 @@ final class AccentTheme {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, accent).apply();
     }
 
-    /** Lays the saved accent over the activity's theme; nothing saved yet takes the brand's green. */
+    /** Lays the saved accent over the activity's theme, with coral as the default. */
     static void apply(Activity activity) {
         if (activity == null) return;
         SharedPreferences p = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);

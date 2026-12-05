@@ -4,6 +4,7 @@ import { api } from '../lib/api.js'
 import { asaasSandboxLink } from '../lib/asaas-checkout.js'
 import { Button } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
+import BuddyPersonalAllocations from '../components/BuddyPersonalAllocations.jsx'
 
 const endpoint = '/api/billing/personal'
 const reais = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' })
@@ -74,7 +75,7 @@ export default function PersonalBilling() {
       {active && <p>{status.plan.limit} vagas válidas até {date.format(status.plan.expiresAt)}.</p>}
       {pool?.unavailable && <p role="status">O saldo do Buddy está temporariamente indisponível.</p>}
       {pool && !pool.unavailable && <p>
-        Buddy · {pool.available} de {pool.limit} créditos do ciclo disponíveis. O saldo é compartilhado com seus alunos vinculados.
+        Buddy · {pool.available} de {pool.limit} créditos do ciclo disponíveis.
       </p>}
       {link && <p><a className="btn primary" href={link}>Abrir checkout no Asaas Sandbox</a></p>}
       {status?.checkout?.status === 'creating' && <p role="status">Aguardando a criação da cobrança de teste.</p>}
@@ -85,6 +86,7 @@ export default function PersonalBilling() {
       {error && <p role="alert">{error}</p>}
       <Button disabled={busy} onClick={() => load()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
     </section>
+    {active && status.plan.buddyCredits > 0 && <BuddyPersonalAllocations key={status.plan.startsAt} />}
     {status?.canStartCheckout && !link && status.checkout?.status !== 'creating' && <section className="card">
       <h2>Pacotes disponíveis</h2>
       {status.plans.map(plan => <div key={plan.id} className="row">

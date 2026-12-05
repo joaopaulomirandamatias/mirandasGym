@@ -30,6 +30,18 @@ it('combines reminder quiet hours and a pause set from different devices', () =>
   })
 })
 
+it('merges weekday restrictions for different reminder types and preserves a deliberate return to default', () => {
+  const previous = base({ reminderPolicy: { workoutDays: [1], checkinDays: [2] } })
+  const browser = clone(previous)
+  browser.reminderPolicy.workoutDays = null
+  browser.reminderPolicy.nudgeDays = [3]
+  browser._ts = stampChange(previous, browser, 100)
+  const phone = clone(previous)
+  phone.reminderPolicy.checkinDays = [5, 6]
+  phone._ts = stampChange(previous, phone, 200)
+  expect(mergeStates(browser, phone).reminderPolicy).toEqual({ workoutDays: null, checkinDays: [5, 6], nudgeDays: [3] })
+});
+
 it('joins the browser choice and other reminder preferences across devices, including an explicit reset', () => {
   const prev = base({ reminderPolicy: { pauseUntil: null } })
   const browser = clone(prev)

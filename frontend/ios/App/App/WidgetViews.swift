@@ -110,8 +110,8 @@ struct WidgetModel {
     }
     var weekPlanned: Int { snap?.week?.planned ?? 0 }
     var streak: Int { snap?.streak ?? 0 }
-    var accent: Color { Color(hex: snap?.accent) ?? .openGymGreen }
-    var ink: Color { Color(hex: snap?.ink) ?? .openGymInk }
+    var accent: Color { Color(hex: snap?.accent) ?? .budBoostCoral }
+    var ink: Color { Color(hex: snap?.ink) ?? .budBoostNavy }
     /// The set to log from the widget while a workout runs today (v1.4.5, WidgetLogger), or nil.
     var logger: WidgetLogger.Shown? { active != nil ? WidgetLogger.shown() : nil }
 }
@@ -130,11 +130,10 @@ extension Color {
     }
 }
 
-/// The brand's colours: the green (#a3e635), what every surface falls back on until the app has
-/// said which accent it wears (1.4.5), and the near-black (#0c0e12) that reads on it.
+/// The widget's default accent and the text color it uses on the accent.
 extension Color {
-    static let openGymGreen = Color(red: 0xa3 / 255, green: 0xe6 / 255, blue: 0x35 / 255)
-    static let openGymInk = Color(red: 0x0c / 255, green: 0x0e / 255, blue: 0x12 / 255)
+    static let budBoostCoral = Color(red: 0xff / 255, green: 0x6b / 255, blue: 0x35 / 255)
+    static let budBoostNavy = Color(red: 0x10 / 255, green: 0x18 / 255, blue: 0x26 / 255)
 }
 
 @available(iOS 17.0, *)
@@ -148,7 +147,7 @@ extension Color {
     }
 
     /// The colour as text on white: darkened in steps until it reads at 4.5:1 (a bright accent like
-    /// the brand's green or a yellow needs far more than the 28 % the system green got by on).
+    /// coral or a yellow needs far more than the 28 % the system green got by on).
     var readableOnWhite: Color {
         var by: CGFloat = 0.28
         var c = darker(by)
@@ -778,7 +777,7 @@ struct LiveRest: View {
     var align: TextAlignment = .trailing
 
     var body: some View {
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         // A hold (or its count-in) comes first: it is what is happening now.
         if let range = state.holdRange {
             Text(timerInterval: range, countsDown: true)
@@ -827,7 +826,7 @@ struct LiveDoneButton: View {
     var words: Bool = true
 
     var body: some View {
-        let ink = Color(hex: attributes.ink) ?? .openGymInk
+        let ink = Color(hex: attributes.ink) ?? .budBoostNavy
         Button(intent: DoneSetIntent(wid: attributes.wid, exId: cur.exId, entryIdx: cur.entryIdx, setIdx: cur.setIdx)) {
             if words {
                 Label(attributes.labels.done, systemImage: "checkmark")
@@ -841,7 +840,7 @@ struct LiveDoneButton: View {
             }
         }
         .buttonStyle(.borderedProminent)
-        .tint(Color(hex: attributes.accent) ?? .openGymGreen)
+        .tint(Color(hex: attributes.accent) ?? .budBoostCoral)
         .accessibilityLabel(Text(attributes.labels.done))
         .accessibilityHint(Text([cur.exName, cur.setLine].filter { !$0.isEmpty }.joined(separator: ", ")))
     }
@@ -855,7 +854,7 @@ struct LiveSecondaryButton: View {
     let state: WorkoutActivityAttributes.ContentState
 
     var body: some View {
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         if state.holding && state.auto == true {
             Button(intent: StopAutoIntent(wid: attributes.wid)) {
                 Image(systemName: "stop.fill").font(.subheadline.weight(.semibold))
@@ -888,7 +887,7 @@ struct LiveLockView: View {
     let state: WorkoutActivityAttributes.ContentState
 
     var body: some View {
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -930,7 +929,7 @@ struct LiveCompactTrailing: View {
             LiveRest(attributes: attributes, state: state, font: .caption).frame(width: 46)
         } else {
             Text("\(state.done)/\(state.total)").font(.caption.weight(.bold)).monospacedDigit()
-                .foregroundStyle(Color(hex: attributes.accent) ?? .openGymGreen)
+                .foregroundStyle(Color(hex: attributes.accent) ?? .budBoostCoral)
         }
     }
 }
@@ -945,7 +944,7 @@ struct LiveMinimal: View {
             Text(timerInterval: range, countsDown: true, showsHours: false)
                 .font(.caption2.weight(.bold)).monospacedDigit()
                 .multilineTextAlignment(.center)
-                .foregroundStyle(Color(hex: attributes.accent) ?? .openGymGreen)
+                .foregroundStyle(Color(hex: attributes.accent) ?? .budBoostCoral)
                 .frame(width: 34)
         } else {
             OpenGymMark()
@@ -1035,7 +1034,7 @@ struct LiveButtonsView: View {
     var logWords: Bool = true
 
     var body: some View {
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         HStack(spacing: 8) {
             if state.holding && state.auto == true {
                 Button(intent: StopAutoIntent(wid: attributes.wid)) { Image(systemName: "stop.fill") }
@@ -1331,7 +1330,7 @@ struct GlanceSteps: View {
     }
 
     private func row(withSub: Bool) -> some View {
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         return HStack(spacing: 6) {
             ForEach(steps, id: \.self) { s in
                 if s.f == "r" && steps.count > 1 {
@@ -1379,7 +1378,7 @@ struct GlanceLockView: View {
 
     var body: some View {
         let g = GlanceModel(attributes, state, room: 4)
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         VStack(alignment: .leading, spacing: 6) {
             if g.timed {
                 HStack(alignment: .center, spacing: 14) {
@@ -1479,7 +1478,7 @@ struct GlanceCompactTrailing: View {
     let state: WorkoutActivityAttributes.ContentState
 
     var body: some View {
-        let accent = Color(hex: attributes.accent) ?? .openGymGreen
+        let accent = Color(hex: attributes.accent) ?? .budBoostCoral
         if state.holding || state.resting {
             LiveRest(attributes: attributes, state: state, font: .caption).frame(maxWidth: 52)
         } else if let c = state.cur, !c.short.isEmpty {
@@ -1580,13 +1579,13 @@ struct OpenGymMarkShape: Shape {
     }
 }
 
-/// The mark in brand green (#A3E635), `width` points wide. The logo's colour, never the accent.
+/// The mark in brand coral, `width` points wide. The logo's colour, never the accent.
 struct OpenGymMark: View {
     var width: CGFloat = 20
 
     var body: some View {
         OpenGymMarkShape()
-            .fill(Color(red: 163 / 255, green: 230 / 255, blue: 53 / 255))
+            .fill(Color.budBoostCoral)
             .frame(width: width, height: width * 174 / 352)
             .accessibilityHidden(true)
     }

@@ -11,6 +11,24 @@ const validEpoch = value => Number.isSafeInteger(value) && Math.abs(value) <= MA
 export const browserDeviceId = value => typeof value === 'string' && BROWSER_DEVICE_ID.test(value) ? value : undefined;
 export const preferredReminderBrowser = state => browserDeviceId(state?.reminderPolicy?.preferredBrowserId);
 
+export const REMINDER_DAY_FIELDS = Object.freeze({ workout: 'workoutDays', nudge: 'nudgeDays', checkin: 'checkinDays' });
+
+export function reminderDaysValue(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 7 || new Set(value).size !== value.length) return null;
+  for (const day of value) if (!Number.isInteger(day) || day < 0 || day > 6) return null;
+  return value;
+}
+
+export function reminderDaysOf(state, kind) {
+  if (!Object.hasOwn(REMINDER_DAY_FIELDS, kind)) return null;
+  return reminderDaysValue(state?.reminderPolicy?.[REMINDER_DAY_FIELDS[kind]]);
+}
+
+export function reminderOccursOn(state, kind, weekday) {
+  const days = reminderDaysOf(state, kind);
+  return !days || days.includes(weekday);
+}
+
 function parseClock(value) {
   if (typeof value !== 'string' || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value)) return null;
   const [hours, minutes] = value.split(':').map(Number);
