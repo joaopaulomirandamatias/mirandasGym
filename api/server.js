@@ -23,6 +23,7 @@ import { buddyTopupConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
+import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig } from './billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
@@ -903,6 +904,7 @@ const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token'
 CSRF_EXEMPT.add('POST /api/billing/asaas/webhook');
 // Play RTDN authenticates the configured Google Pub/Sub identity and never reads a browser session.
 CSRF_EXEMPT.add('POST /api/billing/store/google-play/rtdn');
+CSRF_EXEMPT.add('POST /api/billing/store/apple/notifications');
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -1684,6 +1686,7 @@ function removeAccount(u) {
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
   try { googlePlayStore.removeUser(u.id); } catch { console.error('billing: could not remove Google Play pilot account data'); }
+  try { appleStore.removeUser(u.id); } catch { console.error('billing: could not remove Apple store pilot account data'); }
   try { personalSplit.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Personal split data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   try { challengeAlerts.removeUser(u.id); } catch { console.error('challenges: could not remove account alerts'); }
@@ -2715,13 +2718,19 @@ const buddySubscriptions = createBuddySubscriptions({
   onError: message => console.error(message)
 });
 
-function readPlaySession(req) {
+function readStoreSession(req) {
   const session = sessionOf(req);
   return session?.bearer && session.kind === 'b' ? session.user : null;
 }
+
+function storeAccountExists(uid) {
+  const user = userById(uid);
+  return !!user && !user.disabled;
+}
+
 const googlePlayStore = createGooglePlayStoreRuntime({
   env: process.env, dataDir: DATA, origin: ORIGIN, secret: SECRET, wallet: buddyApi.wallet,
-  readSession: readPlaySession, accountExists: uid => { const user = userById(uid); return !!user && !user.disabled; },
+  readSession: readStoreSession, accountExists: storeAccountExists,
   readBody, json, onConfigurationError: () => console.warn('Google Play pilot configuration is invalid')
 });
 if (googlePlayStore.enabled) {
@@ -2730,6 +2739,33 @@ if (googlePlayStore.enabled) {
   };
   reconcilePlayPurchases();
   setInterval(reconcilePlayPurchases, 60_000).unref();
+}
+
+const appleStore = createAppleStoreRuntime({
+  env: process.env, dataDir: DATA, origin: ORIGIN, secret: SECRET, wallet: buddyApi.wallet,
+  readSession: readStoreSession, accountExists: storeAccountExists,
+  readBody, json, onConfigurationError: () => console.warn('Apple store pilot configuration is invalid')
+});
+if (appleStore.enabled) {
+  const reconcileApplePurchases = () => {
+    try {
+      if (!appleStore.retryUnfinished().failed) return;
+    } catch { /* The pending journal entries are retried on the next run. */ }
+    console.error('billing: Apple store pilot reconciliation unavailable');
+  };
+  reconcileApplePurchases();
+  setInterval(reconcileApplePurchases, 60_000).unref();
+  if (appleStore.history.enabled) {
+    const recoverAppleNotices = async () => {
+      try {
+        const result = await appleStore.history.run();
+        if (!result.providerUnavailable && !result.retries && !result.retentionGap && !result.invalid) return;
+      } catch { /* Retry on the next history scan. */ }
+      console.error('billing: Apple store pilot notification history needs attention');
+    };
+    void recoverAppleNotices();
+    setInterval(recoverAppleNotices, 5 * 60_000).unref();
+  }
 }
 
 const routes = {
@@ -2750,7 +2786,9 @@ const routes = {
     const personalSandbox = personalBilling.available(uid);
     const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
     const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
-    const googlePlayStorePilot = googlePlayStore.available(readPlaySession(req)?.id);
+    const storeUser = readStoreSession(req);
+    const googlePlayStorePilot = googlePlayStore.available(storeUser?.id);
+    const appleStorePilot = appleStore.available(storeUser?.id);
     // The Coach block names the provider this instance is wired to — the same fact
     // /api/coach/disclosure refuses to hand out without a session, and for the same reason: on an
     // invite-only instance, which model this box talks to is nobody's business who has not been
@@ -2791,9 +2829,10 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalSandbox || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot ? { billing: {
+      ...(personalSandbox || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
-        ...(personalSplitSandbox ? { personalSplitSandbox: true } : {}), ...(googlePlayStorePilot ? { googlePlayStorePilot: true } : {})
+        ...(personalSplitSandbox ? { personalSplitSandbox: true } : {}), ...(googlePlayStorePilot ? { googlePlayStorePilot: true } : {}),
+        ...(appleStorePilot ? { appleStorePilot: true } : {})
       } } : {}),
       // The community library: only to a session and only with LIBRARY=on.
       ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
@@ -3826,6 +3865,7 @@ const routes = {
   ...buddySubscriptions.routes,
   ...personalSplit.routes,
   ...googlePlayStore.routes,
+  ...appleStore.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty

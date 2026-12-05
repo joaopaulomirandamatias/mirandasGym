@@ -105,6 +105,7 @@ const PersonalBilling = lazyView(() => import('./views/PersonalBilling.jsx'))
 const PersonalSplit = lazyView(() => import('./views/PersonalSplit.jsx'))
 const BuddyChat = lazyView(() => import('./views/BuddyChat.jsx'))
 const BuddyCredits = lazyView(() => import('./views/BuddyCredits.jsx'))
+const BuddyAppleStore = lazyView(() => import('./views/BuddyAppleStore.jsx'))
 const BuddyGooglePlayStore = lazyView(() => import('./views/BuddyGooglePlayStore.jsx'))
 const BuddySubscriptions = lazyView(() => import('./views/BuddySubscriptions.jsx'))
 const BudBoostChallenges = lazyView(() => import('./views/BudBoostChallenges.jsx'))
@@ -434,8 +435,11 @@ function Shell() {
           : ready ? <Navigate to="/settings/account" replace /> : null
       } />}
       {BUD_BRANDING && user && <Route path="/buddy" element={<BuddyChat key={user.id}
-        canManageSubscriptions={config?.billing?.buddySubscriptionsSandbox === true} googlePlayConfig={config} />} />}
+        canManageSubscriptions={config?.billing?.buddySubscriptionsSandbox === true} storeConfig={config} />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/buddy/credits" element={<BuddyCredits key={user.id} />} />}
+      {BUD_BRANDING && user && MOBILE && <Route path="/buddy/apple-store" element={
+        <BuddyAppleStore key={user.id} userId={user.id} />
+      } />}
       {BUD_BRANDING && user && MOBILE && <Route path="/buddy/google-play" element={
         <BuddyGooglePlayStore key={user.id} userId={user.id} />
       } />}

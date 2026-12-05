@@ -1,0 +1,51 @@
+# Recarga Buddy no StoreKit Sandbox
+
+O piloto vincula compras de consumíveis StoreKit 2 à conta BudBoost que está aberta no aplicativo iOS. O preço vem da App Store. O servidor define quantos créditos cada produto de teste concede. A configuração começa desativada e o verificador aceita somente o ambiente `Sandbox`.
+
+## Configuração do servidor
+
+Use o bundle iOS registrado no App Store Connect. A configuração do projeto usa `com.mirandastech.budboost`. Prepare produtos consumíveis e contas de teste dedicadas para evitar misturar créditos de teste com saldos de usuários.
+
+| Variável | Valor |
+| --- | --- |
+| `APPLE_STORE_PILOT` | `1` habilita o piloto em origem HTTPS. |
+| `APPLE_STORE_BUNDLE_ID` | Identificador do bundle iOS. |
+| `APPLE_STORE_ACCOUNTS` | IDs das contas de teste BudBoost, separados por vírgula. |
+| `APPLE_STORE_PRODUCTS` | Array JSON com `{ "productId": "buddy.credits.exemplo", "credits": 24 }`. O identificador e a quantidade são ilustrativos. |
+| `APPLE_STORE_ISSUER_ID`, `APPLE_STORE_KEY_ID`, `APPLE_STORE_PRIVATE_KEY` | Credenciais da App Store Server API para recuperar avisos perdidos. Configure as três juntas. Guarde a chave privada no gerenciador de segredos do servidor. |
+
+Os certificados raiz públicos do piloto acompanham a API em `api/billing/apple-certs/`. O SDK oficial verifica a cadeia e consulta o estado dos certificados via OCSP. Revise as raízes locais quando a Apple atualizar a cadeia de assinatura. O app usa a mesma origem HTTPS que recebe notificações V2 no App Store Connect. [Apple PKI](https://www.apple.com/certificateauthority/) · [SignedDataVerifier](https://apple.github.io/app-store-server-library-node/classes/SignedDataVerifier.html)
+
+A API usa a sessão Bearer pareada nas rotas do aplicativo e limita o indicador `billing.appleStorePilot` a contas elegíveis. A conciliação roda na inicialização da API e a cada minuto. A exclusão de conta remove o vínculo do diário, inclusive quando o piloto estiver desativado. O diário criptografado usa `DATA_DIR/billing/apple-store/<bundle>.enc` e uma chave derivada do segredo persistente da API. Preserve os dois juntos no backup e use um único processo escritor para o diário e a carteira.
+
+Com as credenciais da App Store Server API, a recuperação roda na inicialização e a cada cinco minutos. Ela consulta as notificações V2 já enviadas no Sandbox, valida novamente os avisos assinados e retoma páginas interrompidas pelo cursor criptografado `DATA_DIR/billing/apple-history/<bundle>.enc`. O cursor guarda as janelas ainda pendentes e os totais de falhas. Recibos e chaves ficam fora do cursor e dos logs. A Apple mantém o histórico do Sandbox por 30 dias. Lacunas fora desse prazo e casos que exigem revisão devem ser tratados antes de considerar a conciliação completa. [Histórico de notificações](https://developer.apple.com/documentation/appstoreserverapi/get-notification-history)
+
+## Contrato do aplicativo
+
+| Chamada | Entrada e resultado |
+| --- | --- |
+| `GET /api/billing/store/apple/products` | Bearer da conta BudBoost autorizada. Retorna `{ mode: "sandbox", appAccountToken, products: [{ productId, credits }], recoveryProductIds }`. |
+| `POST /api/billing/store/apple/purchase` | Mesmo Bearer e corpo `{ signedTransactionInfo }` com o JWS original do StoreKit. Retorna `200` com `{ status: "granted" }` ou `{ status: "revoked" }`. |
+| `POST /api/billing/store/apple/notifications` | Apple encaminha `{ signedPayload }` em V2. Após a verificação e conciliação, o servidor responde `200` com `{ ok: true }`. |
+
+1. Busque os produtos na Apple usando os IDs retornados e apresente o preço localizado do StoreKit. Passe `.appAccountToken(UUID)` no `Product.purchase` da conta que iniciou a compra. O catálogo e o UUID vêm do servidor e requerem sessão nativa elegível. [Opção appAccountToken](https://developer.apple.com/documentation/storekit/product/purchaseoption/appaccounttoken(_:))
+2. Envie `jwsRepresentation` de uma transação verificada. Chame `finish()` depois de receber `granted` ou `revoked`. Para falha temporária, mantenha a transação pendente e tente novamente com a conta que iniciou a compra. `400` indica prova inválida ou vínculo incompatível, `404` significa indisponível para a sessão e `429` informa o tempo de espera em `Retry-After`.
+3. Trate `Transaction.updates` e `Transaction.unfinished` ao abrir o app ou retomar o pareamento. Um replay usa o mesmo ID e a quantidade de créditos registrada na primeira confirmação. Nunca persista o JWS em métricas, logs ou relatórios de erro. [Atualizações da transação no StoreKit](https://developer.apple.com/documentation/storekit/transaction/updates)
+4. Use `recoveryProductIds` para concluir produtos retirados do catálogo cuja concessão ou revogação já estava registrada. Esses IDs não aparecem à venda. Mantenha a oferta ativa até confirmar as compras do piloto que ainda não chegaram à API.
+
+## Concessões, estornos e privacidade
+
+A API valida ambiente, bundle, produto permitido, tipo consumível, quantidade unitária, identificador, datas e `appAccountToken`. O valor dos créditos só vem do catálogo do servidor. A API guarda a intenção antes de alterar a carteira. O mesmo identificador de concessão permite repetir a operação em caso de falha de armazenamento. O diário mantém somente a associação necessária, o identificador pseudonimizado e o estado financeiro da concessão.
+
+O servidor verifica a assinatura do envelope V2 e a assinatura do JWS interno. O `signedDate` do envelope ordena notificações para a mesma transação. Um estorno recebido primeiro impede que uma confirmação posterior conceda créditos. Uma reversão de estorno posterior reativa a concessão original e conserva o total já gasto. Uma notificação positiva por si só aguarda confirmação nativa, e um produto desconhecido é ignorado. O piloto abrange consumíveis com estorno integral. Estorno proporcional exige revisão e devolve `503`. A Apple envia cada aviso do Sandbox uma vez, então esse código sinaliza a falha sem provocar uma nova tentativa de entrega. `CONSUMPTION_REQUEST` recebe uma resposta de entrega sem transmitir dados de consumo à Apple. [Ordem dos avisos](https://developer.apple.com/documentation/appstoreservernotifications/signeddate) · [Recebimento de notificações](https://developer.apple.com/documentation/appstoreservernotifications/responding-to-app-store-server-notifications)
+
+## Validação do piloto
+
+```sh
+cd api
+node --test --test-concurrency=1 test/store-apple.test.js
+```
+
+Os testes locais usam transações e notificações fictícias com os campos do contrato da Apple, repetição, estados fora de ordem, troca de conta, exclusão e retomada de escrita persistente. Também verificam que o SDK oficial rejeita um JWS sem assinatura válida, sem rede.
+
+Para homologar, use um build iOS conectado à App Store Sandbox ou TestFlight, os produtos consumíveis cadastrados, uma URL HTTPS de notificações V2 do Sandbox e as credenciais de histórico. Verifique a confirmação e a retomada após perda de rede em um dispositivo, a entrega de estorno e reversão, a recuperação de um aviso perdido e o saldo da conta de teste depois de cada etapa. [Testes no Sandbox](https://developer.apple.com/documentation/storekit/testing-in-app-purchases-with-sandbox)

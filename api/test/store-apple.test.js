@@ -1,0 +1,320 @@
+import assert from 'node:assert/strict';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createAppleHistoryRecovery } from '../billing/store-apple-history.js';
+import { AppleSignedDataError, createAppleStoreBilling } from '../billing/store-apple-routes.js';
+import { createAppleStoreRuntime } from '../billing/store-apple-runtime.js';
+import { atomicWrite } from '../durable.js';
+
+const BUNDLE = 'com.budboost.fixture';
+const PRODUCT = 'buddy.credits.fixture';
+const ID = '2000000200000001';
+const NOW = Date.parse('2026-12-01T10:00:00.000Z');
+const PURCHASE = { bundleId: BUNDLE, environment: 'Sandbox', transactionId: ID, originalTransactionId: ID,
+  productId: PRODUCT, quantity: 1, type: 'Consumable', inAppOwnershipType: 'PURCHASED', transactionReason: 'PURCHASE',
+  purchaseDate: NOW - 300_000, signedDate: NOW - 295_000 };
+
+const encode = data => Buffer.from(JSON.stringify(data)).toString('base64url');
+const headers = encode({ alg: 'HS256', kid: 'synthetic-test-only' });
+const io = {
+  readSession: req => req.bearer,
+  readBody: req => req.body,
+  json(_res, status, body) { return { status, body }; }
+};
+
+function setup(t) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-apple-store-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'billing', 'apple-store', `${BUNDLE}.enc`);
+  const walletFile = path.join(folder, 'wallet.json');
+  const secret = randomBytes(32).toString('hex');
+  const signingKey = randomBytes(32);
+  const accounts = new Set(['alice', 'bob', 'charlie']);
+  const pilot = new Set(['alice', 'bob']);
+  const eligible = new Set(['alice', 'bob']);
+  const cfg = { bundleId: BUNDLE, accounts: pilot, products: [{ productId: PRODUCT, credits: 24 }] };
+  const walletState = () => fs.existsSync(walletFile) ? JSON.parse(fs.readFileSync(walletFile, 'utf8')) : {};
+  let walletFailure;
+  let writes = 0;
+  const wallet = {
+    eligible: uid => eligible.has(uid),
+    setGrant({ userId, orderId, credits, active }) {
+      writes++;
+      if (walletFailure === 'before') throw new Error('temporary storage error');
+      const state = walletState();
+      const lot = state[orderId] || { userId, credits, spent: 0 };
+      assert.equal(lot.credits, credits);
+      assert.equal(lot.userId, userId);
+      state[orderId] = { ...lot, active };
+      atomicWrite(walletFile, JSON.stringify(state), 0o600);
+      if (walletFailure === 'after') throw new Error('lost acknowledgement after wallet write');
+    }
+  };
+  const sign = data => {
+    const content = `${headers}.${encode(data)}`;
+    return `${content}.${createHmac('sha256', signingKey).update(content).digest('base64url')}`;
+  };
+  const verify = input => {
+    const [, payload] = input.split('.');
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (sign(data) !== input) throw new AppleSignedDataError();
+    return data;
+  };
+  const verifier = { verifyAndDecodeTransaction: verify, verifyAndDecodeNotification: verify };
+  const make = (overrides = {}) => createAppleStoreBilling({ cfg, file, secret, verifier, wallet, ...io,
+    now: () => NOW, accountExists: uid => accounts.has(uid), ...overrides });
+  let app = make();
+  const route = (method, uid, body) => app.routes[method]({ bearer: uid ? { id: uid } : null, body }, {});
+  const products = uid => route('GET /api/billing/store/apple/products', uid);
+  const token = uid => products(uid).body.appAccountToken;
+  const buy = (uid, receipt) => route('POST /api/billing/store/apple/purchase', uid, { signedTransactionInfo: receipt });
+  const notification = (notificationType, receipt, fields, data) => sign({ version: '2.0', notificationType,
+    notificationUUID: randomUUID(), signedDate: NOW - 500, ...fields,
+    data: { environment: 'Sandbox', bundleId: BUNDLE, signedTransactionInfo: receipt, ...data } });
+  const notify = notice => route('POST /api/billing/store/apple/notifications', null, { signedPayload: notice });
+  const receipt = (uid, fields) => sign({ ...PURCHASE, appAccountToken: token(uid), ...fields });
+  const lots = () => Object.values(walletState());
+  const spend = count => {
+    const state = walletState();
+    Object.values(state)[0].spent = count;
+    atomicWrite(walletFile, JSON.stringify(state), 0o600);
+  };
+  return { products, token, buy, notify, receipt, notification, lots, sign, spend, file, folder, secret, cfg, wallet, accounts, pilot,
+    restart(overrides) { app = make(overrides); return app; }, writes: () => writes,
+    removeUser: uid => app.removeUser(uid), failWallet: phase => { walletFailure = phase; } };
+}
+
+test('pilot catalog is isolated by bearer account and keeps a stable UUID across restarts', async t => {
+  const f = setup(t);
+  assert.equal(f.products(null).status, 404);
+  assert.equal(f.products('charlie').status, 404);
+  const first = f.products('alice');
+  assert.equal(first.status, 200);
+  assert.equal(first.body.mode, 'sandbox');
+  assert.match(first.body.appAccountToken, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(first.body.products, [{ productId: PRODUCT, credits: 24 }]);
+  assert.notEqual(f.token('bob'), first.body.appAccountToken);
+  const signedTransaction = f.receipt('alice', { appAccountToken: first.body.appAccountToken.toUpperCase(), price: 23_499 });
+  const attempts = await Promise.all([f.buy('alice', signedTransaction), f.buy('alice', signedTransaction)]);
+  for (const result of attempts) assert.deepEqual(result, { status: 200, body: { status: 'granted' } });
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+  assert.equal(f.writes(), 1);
+  f.restart({ cfg: { ...f.cfg, products: [{ productId: PRODUCT, credits: 99 }] } });
+  assert.equal(f.token('alice'), first.body.appAccountToken);
+  assert.equal((await f.buy('alice', signedTransaction)).status, 200);
+  assert.equal(f.writes(), 1);
+  const sealed = fs.readFileSync(f.file, 'utf8');
+  for (const privateValue of [ID, first.body.appAccountToken, signedTransaction, 'alice']) assert.ok(!sealed.includes(privateValue));
+});
+
+test('a malformed, tampered, mismatched or unbound signed transaction cannot issue credits', async t => {
+  const f = setup(t);
+  const receipt = f.receipt('alice');
+  const [header, payload] = receipt.split('.');
+  const invalid = [
+    `${header}.${payload}.tampered`, f.sign(PURCHASE), f.receipt('alice', { environment: 'Production' }),
+    f.receipt('alice', { bundleId: 'com.other.app' }), f.receipt('alice', { productId: '__proto__' }),
+    f.receipt('alice', { productId: 'unconfigured' }), f.receipt('alice', { quantity: 2 }),
+    f.receipt('alice', { type: 'Auto-Renewable Subscription' }), f.receipt('alice', { transactionId: Number(ID) }),
+    f.receipt('alice', { originalTransactionId: '1000234545' }), f.receipt('alice', { inAppOwnershipType: 'FAMILY_SHARED' }),
+    f.receipt('alice', { revocationDate: null }), f.receipt('alice', { revocationReason: 0 }),
+    f.receipt('alice', { signedDate: NOW + 600_000 }), f.receipt('alice', { purchaseDate: null }),
+    f.receipt('alice', { appAccountToken: randomUUID() })
+  ];
+  for (const proof of invalid) assert.deepEqual(await f.buy('alice', proof), { status: 400, body: { code: 'apple-purchase-invalid' } });
+  assert.equal((await f.buy('bob', receipt)).status, 400);
+  assert.equal((await f.buy(null, receipt)).status, 404);
+  assert.deepEqual(f.lots(), []);
+});
+
+test('a retired product remains recoverable by its purchase owner without becoming a sale', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const unconfirmed = f.receipt('alice', { transactionId: '290000000000002', originalTransactionId: '290000000000002' });
+  const replacement = { productId: 'buddy.credits.next', credits: 36 };
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  f.restart({ cfg: { ...f.cfg, products: [replacement] } });
+  assert.deepEqual(f.products('alice').body.products, [replacement]);
+  assert.deepEqual(f.products('alice').body.recoveryProductIds, [PRODUCT]);
+  assert.deepEqual(f.products('bob').body.recoveryProductIds, []);
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  assert.equal((await f.buy('alice', unconfirmed)).status, 400);
+  assert.equal(f.writes(), 1);
+});
+
+test('the V2 envelope and nested transaction are checked before any wallet change', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000, revocationReason: 0 });
+  const invalid = [
+    f.notification('REFUND', refund).replace(/\.[^.]+$/, '.tampered'),
+    f.notification('REFUND', refund.replace(/\.[^.]+$/, '.tampered')),
+    f.notification('REFUND', refund, null, { bundleId: 'com.other.fixture' }),
+    f.notification('REFUND', refund, null, { environment: 'Production' }),
+    f.notification('REFUND', f.receipt('alice', { bundleId: 'com.other.fixture' })),
+    f.notification('REFUND', refund, { version: '1.0' }),
+    f.notification('REFUND', purchase)
+  ];
+  for (const notice of invalid) assert.equal((await f.notify(notice)).status, 400);
+  assert.equal((await f.notify(f.notification('ONE_TIME_CHARGE', purchase))).status, 200);
+  assert.equal((await f.notify(f.notification('REFUND_DECLINED', purchase))).status, 200);
+  const otherAccount = f.sign({ ...PURCHASE, appAccountToken: randomUUID(), revocationDate: NOW - 20_000 });
+  assert.equal((await f.notify(f.notification('REFUND', otherAccount))).status, 200);
+  assert.deepEqual(f.lots(), []);
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  const wrongOwner = f.notification('REFUND', f.receipt('bob', { revocationDate: NOW - 20_000 }));
+  assert.equal((await f.notify(wrongOwner)).status, 400);
+  assert.equal(f.lots()[0].active, true);
+});
+
+test('a refund before the purchase leaves a durable tombstone even after restart', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000, revocationReason: 0 });
+  const notice = f.notification('REFUND', refund);
+  assert.deepEqual(await f.notify(notice), { status: 200, body: { ok: true } });
+  f.restart();
+  assert.equal((await f.buy('alice', purchase)).body.status, 'revoked');
+  assert.equal((await f.buy('alice', refund)).body.status, 'revoked');
+  assert.equal((await f.notify(notice)).status, 200);
+  assert.equal(f.writes(), 0);
+});
+
+test('recovering a missed V2 refund applies it through the signed notification path once', async t => {
+  const f = setup(t);
+  assert.equal((await f.buy('alice', f.receipt('alice'))).body.status, 'granted');
+  const signedDate = NOW - 140_000;
+  const refund = f.receipt('alice', { revocationDate: signedDate - 30 });
+  const payload = f.notification('REFUND', refund, { signedDate });
+  const { replayNotification } = f.restart();
+  const history = createAppleHistoryRecovery({ dataDir: f.folder, bundleId: BUNDLE, secret: f.secret, replayNotification,
+    now: () => NOW, client: { async getNotificationHistory(_token, { startDate, endDate }) {
+      const notificationHistory = startDate <= signedDate && signedDate <= endDate ? [{ signedPayload: payload }] : [];
+      return { notificationHistory, hasMore: false };
+    } } });
+  for (let i = 0; i < 5; i++) await history.run();
+  const final = await history.run();
+  assert.equal(final.incomplete, false);
+  assert.equal(f.lots()[0].active, false);
+  assert.equal((await f.notify(payload)).status, 200);
+  assert.equal(f.writes(), 2);
+});
+
+test('a later signed refund reversal restores the same unspent credits across reordered deliveries', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  await f.buy('alice', purchase);
+  f.spend(7);
+  const refundTime = NOW - 20_000;
+  const refund = f.receipt('alice', { revocationDate: refundTime, revocationPercentage: 100_000 });
+  const originalRefund = f.notification('REFUND', refund, { signedDate: refundTime + 500 });
+  const earlierReversal = f.notification('REFUND_REVERSED', purchase, { signedDate: refundTime + 250 });
+  const newerReversal = f.notification('REFUND_REVERSED', purchase, { signedDate: refundTime + 1000 });
+  assert.equal((await f.notify(originalRefund)).status, 200);
+  assert.equal((await f.notify(earlierReversal)).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 7, active: false }]);
+  f.restart();
+  assert.equal((await f.notify(newerReversal)).status, 200);
+  assert.equal((await f.notify(originalRefund)).status, 200);
+  assert.equal((await f.notify(newerReversal)).status, 200);
+  assert.equal((await f.buy('alice', refund)).body.status, 'granted');
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 7, active: true }]);
+  assert.equal(f.writes(), 3);
+  const newestRefund = f.notification('REFUND', f.receipt('alice', { revocationDate: refundTime + 750 }),
+    { signedDate: refundTime + 2000 });
+  assert.equal((await f.notify(newestRefund)).status, 200);
+  assert.equal((await f.notify(newerReversal)).status, 200);
+  assert.equal(f.lots()[0].active, false);
+});
+
+test('standalone signed reversals wait for native confirmation and partial refunds require review', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000 });
+  await f.notify(f.notification('REFUND_REVERSED', purchase));
+  await f.notify(f.notification('REFUND', refund, { signedDate: NOW - 1000 }));
+  assert.deepEqual(f.lots(), []);
+  assert.equal((await f.buy('alice', refund)).body.status, 'revoked');
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  const partial = f.receipt('alice', { revocationDate: NOW - 100, revocationType: 'REFUND_PRORATED', revocationPercentage: 10_000 });
+  assert.equal((await f.notify(f.notification('REFUND', partial))).status, 503);
+  assert.equal(f.lots()[0].active, true);
+});
+
+test('retry after lost wallet acknowledgements restores grant and refund without duplicating credits', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  f.failWallet('after');
+  assert.equal((await f.buy('alice', purchase)).status, 503);
+  assert.equal(f.lots()[0].active, true);
+  f.failWallet(null);
+  const restarted = f.restart();
+  assert.deepEqual(restarted.retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.deepEqual(restarted.retryUnfinished(), { attempted: 0, failed: 0 });
+  const refund = f.notification('REFUND', f.receipt('alice', { revocationDate: NOW - 20_000 }));
+  f.failWallet('before');
+  assert.equal((await f.notify(refund)).status, 503);
+  assert.equal(f.lots()[0].active, true);
+  f.failWallet(null);
+  assert.deepEqual(f.restart().retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.equal((await f.notify(refund)).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: false }]);
+});
+
+test('erased and disabled accounts do not acquire credits through a late notification or signature wait', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 100 });
+  await f.buy('alice', purchase);
+  f.accounts.delete('alice');
+  f.removeUser('alice');
+  assert.equal((await f.notify(f.notification('REFUND', refund))).status, 200);
+  assert.equal(f.writes(), 1);
+  const bob = f.receipt('bob');
+  assert.equal((await f.buy('bob', bob)).status, 400);
+  f.accounts.add('alice');
+  f.restart();
+  assert.equal((await f.buy('alice', purchase)).status, 400);
+  assert.equal((await f.buy('alice', f.receipt('alice'))).status, 400);
+  const signedDecoded = { ...PURCHASE, transactionId: '40000000001', originalTransactionId: '40000000001', appAccountToken: f.token('bob') };
+  let finish;
+  f.restart({ verifier: { verifyAndDecodeTransaction: () => new Promise(resolve => { finish = resolve; }) } });
+  const pending = f.buy('bob', bob);
+  await Promise.resolve();
+  f.accounts.delete('bob');
+  finish(signedDecoded);
+  assert.equal((await pending).status, 404);
+  assert.equal(f.writes(), 1);
+});
+
+test('the official verifier rejects unsigned input and the off-by-default runtime can still erase the journal', async t => {
+  const f = setup(t);
+  const proof = f.receipt('alice');
+  await f.buy('alice', proof);
+  const base = { dataDir: f.folder, origin: 'https://fixture.example', secret: f.secret, wallet: f.wallet, ...io,
+    accountExists: uid => f.accounts.has(uid) };
+  let invalid = 0;
+  const runtime = (env, overrides) => createAppleStoreRuntime({ ...base, env, onConfigurationError: () => { invalid++; }, ...overrides });
+  const off = runtime({});
+  assert.equal(off.enabled, false);
+  assert.deepEqual(off.routes, {});
+  off.removeUser('alice');
+  f.restart();
+  assert.equal((await f.buy('alice', proof)).status, 400);
+  const env = { APPLE_STORE_PILOT: '1', APPLE_STORE_BUNDLE_ID: BUNDLE,
+    APPLE_STORE_ACCOUNTS: 'alice', APPLE_STORE_PRODUCTS: JSON.stringify(f.cfg.products) };
+  assert.equal(runtime({ ...env, APPLE_STORE_PILOT: 'production' }).enabled, false);
+  assert.equal(runtime({ ...env, APPLE_STORE_PRODUCTS: '[]' }).enabled, false);
+  assert.equal(runtime(env, { origin: 'http://fixture.example' }).enabled, false);
+  assert.equal(invalid, 2);
+  const enabled = runtime(env);
+  assert.equal(enabled.enabled, true);
+  const unsigned = `${encode({ alg: 'none' })}.${encode(PURCHASE)}.signature`;
+  const result = await enabled.routes['POST /api/billing/store/apple/purchase']({ bearer: { id: 'alice' },
+    body: { signedTransactionInfo: unsigned } }, {});
+  assert.deepEqual(result, { status: 400, body: { code: 'apple-purchase-invalid' } });
+});

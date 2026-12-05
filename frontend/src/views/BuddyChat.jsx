@@ -5,6 +5,7 @@ import BuddyFriendsOwner from '../components/BuddyFriendsOwner.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
+import { useAppleStoreAvailable } from '../lib/apple-store.js'
 import { useGooglePlayStoreAvailable } from '../lib/google-play-store.js'
 import { MOBILE } from '../lib/mobile.js'
 import { confirmSheet } from '../sheets.jsx'
@@ -116,9 +117,10 @@ function Exchange({ message }) {
   </Fragment>
 }
 
-export default function BuddyChat({ canManageSubscriptions = false, googlePlayConfig } = {}) {
+export default function BuddyChat({ canManageSubscriptions = false, storeConfig } = {}) {
   const nav = useNavigate()
-  const canUseGooglePlay = useGooglePlayStoreAvailable(googlePlayConfig)
+  const canUseAppleStore = useAppleStoreAvailable(storeConfig)
+  const canUseGooglePlay = useGooglePlayStoreAvailable(storeConfig)
   const id = useId()
   const [account, setAccount] = useState(null)
   const [draft, setDraft] = useState('')
@@ -338,6 +340,7 @@ export default function BuddyChat({ canManageSubscriptions = false, googlePlayCo
       {account?.topups?.canBuy && <Button type="button" onClick={() => nav('/buddy/credits')}>Recargas de teste</Button>}
     </div>}
     {canUseGooglePlay && <Button type="button" icon="plus" onClick={() => nav('/buddy/google-play')}>Recargas pelo Google Play</Button>}
+    {canUseAppleStore && <Button type="button" icon="plus" onClick={() => nav('/buddy/apple-store')}>Recargas pela App Store</Button>}
     {account?.friendGroupOwner && <BuddyFriendsOwner onChanged={() => load(retry)} />}
     {canGrant && <section className="card" aria-labelledby={`${id}-privacy`}>
       <h2 id={`${id}-privacy`}>Privacidade da conversa</h2>

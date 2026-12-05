@@ -327,6 +327,7 @@ paths:
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
+                      appleStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the App Store Sandbox pilot. }
                   coach:
                     description: >-
                       Present for a signed-in caller and absent otherwise; `null` when this
@@ -7947,6 +7948,93 @@ paths:
         '401': { description: Missing or invalid Google Pub/Sub identity token. }
         '404': { description: Pilot disabled. }
         '503': { description: Reconciliation is pending. Pub/Sub can retry. }
+
+  /api/billing/store/apple/products:
+    get:
+      tags: [coach]
+      operationId: appleStoreCatalog
+      summary: Read the App Store test products and purchase account UUID
+      description: Eligible accounts need a paired app Bearer session. StoreKit supplies the localized App Store price.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Sandbox products and the account UUID to bind the StoreKit transaction.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, appAccountToken, products]
+                properties:
+                  mode: { type: string, const: sandbox }
+                  appAccountToken: { type: string, format: uuid }
+                  recoveryProductIds:
+                    type: array
+                    maxItems: 48
+                    items: { type: string, minLength: 1, maxLength: 100 }
+                    description: Retired products with an existing grant or revocation for this account, for StoreKit recovery only.
+                  products:
+                    type: array
+                    maxItems: 12
+                    items:
+                      type: object
+                      required: [productId, credits]
+                      properties:
+                        productId: { type: string, minLength: 1, maxLength: 100 }
+                        credits: { type: integer, minimum: 1, maximum: 100000 }
+        '404': { description: Pilot disabled, ineligible account, or paired app authentication unavailable. }
+        '503': { description: The purchase account could not be loaded. }
+
+  /api/billing/store/apple/purchase:
+    post:
+      tags: [coach]
+      operationId: appleStoreVerifyPurchase
+      summary: Verify a sandbox StoreKit consumable and reconcile the bound account's Buddy credits
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [signedTransactionInfo]
+              properties:
+                signedTransactionInfo: { type: string, writeOnly: true, description: Original StoreKit transaction JWS. }
+      responses:
+        '200':
+          description: The purchase reached a terminal grant or revocation and may be finished in StoreKit.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [granted, revoked] }
+        '400': { description: Invalid transaction or account binding. }
+        '404': { description: Pilot disabled or not available to the paired account. }
+        '429': { description: Account verification budget reached. Retry according to Retry-After. }
+        '503': { description: Verification or reconciliation unavailable. Retry the same signed transaction. }
+
+  /api/billing/store/apple/notifications:
+    post:
+      tags: [coach]
+      operationId: appleStoreReceiveNotification
+      summary: Receive an App Store Server Notifications V2 event for the Sandbox
+      description: The request authenticates through the Apple signature on the envelope and on any nested transaction used for reconciliation.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [signedPayload]
+              properties:
+                signedPayload: { type: string, writeOnly: true, description: Original Apple V2 notification JWS. }
+      responses:
+        '200': { description: Notification applied, already processed, or outside the pilot. }
+        '400': { description: Invalid notification or signature. }
+        '404': { description: Pilot disabled. }
+        '503': { description: Verification or reconciliation is pending. The Sandbox attempts notification delivery once. }
 
   /api/billing/asaas/webhook:
     post:
