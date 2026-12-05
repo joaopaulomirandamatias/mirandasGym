@@ -98,21 +98,28 @@ test('Buddy uses API sessions, account isolation and origin checks with generati
   assert.equal(chat.body.code, 'buddy-off');
 });
 
-test('the top-up Sandbox can run alone and accepts only eligible web sessions', async t => {
+test('the top-up Sandbox can run alone and offers each balance only to its eligible web buyer', async t => {
   const origin = 'https://budboost.test';
   const secret = randomBytes(32).toString('hex');
   const providerToken = randomBytes(24).toString('hex');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-topups-server-'));
   fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
-  const users = [{ id: 'owner', name: 'Admin', admin: true }, { id: 'ana', name: 'Ana' }, { id: 'caio', name: 'Caio' }];
+  const users = [
+    { id: 'owner', name: 'Admin', admin: true }, { id: 'ana', name: 'Ana' }, { id: 'caio', name: 'Caio' },
+    { id: 'groupowner', name: 'Grupo' }, { id: 'member', name: 'Participante' }
+  ];
   fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', ADMIN_UIDS: '',
       BUDDY_ENABLED: '1', OPENAI_API_KEY: 'test-dummy-key-not-used',
-      ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '1', ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: 'ana',
-      ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([{ id: 'trial', label: 'Teste', credits: 10, amountCents: 500 }]),
+      ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '0',
+      ASAAS_BUDDY_TOPUPS_SANDBOX: '1', ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: 'ana,groupowner,member',
+      ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([
+        { id: 'trial', label: 'Teste', credits: 10, amountCents: 500 },
+        { id: 'trial-group', label: 'Grupo teste', credits: 20, amountCents: 1000, sources: ['group'] }
+      ]),
       ASAAS_SANDBOX_API_KEY: 'test-dummy-key-not-used', ASAAS_SANDBOX_WEBHOOK_TOKEN: providerToken
     }
   });
@@ -131,9 +138,9 @@ test('the top-up Sandbox can run alone and accepts only eligible web sessions', 
     return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
   };
   const cookie = uid => ({ Cookie: `__Host-gymsid=${token(uid)}` });
-  const request = async (endpoint, headers = {}, body) => {
+  const request = async (endpoint, headers = {}, body, method = body ? 'POST' : 'GET') => {
     const res = await fetch(base + endpoint, {
-      method: body ? 'POST' : 'GET', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+      method, headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
       body: body && JSON.stringify(body)
     });
     return { status: res.status, body: await res.json() };
@@ -150,6 +157,28 @@ test('the top-up Sandbox can run alone and accepts only eligible web sessions', 
   assert.equal((await request(endpoint, { ...cookie('ana'), Origin: 'https://other.example', 'Sec-Fetch-Site': 'cross-site' },
     { packId: 'trial' })).status, 403);
   assert.equal((await request('/api/buddy', cookie('ana'))).body.topups.canBuy, true);
+
+  assert.equal((await request(endpoint, cookie('groupowner'))).status, 404);
+  const group = await request('/api/admin/buddy/friends', cookie('owner'), {
+    ownerId: 'groupowner', revision: null, action: 'start',
+    limit: 10, expiresAt: Date.now() + 86_400_000, memberIds: ['groupowner', 'member']
+  }, 'PUT');
+  assert.equal(group.status, 200);
+  const groupCatalog = await request(endpoint, cookie('groupowner'));
+  assert.equal(groupCatalog.status, 200);
+  assert.deepEqual(groupCatalog.body.packs, []);
+  const [destination] = groupCatalog.body.destinations;
+  assert.equal(destination.source, 'group');
+  assert.equal(typeof destination.targetKey, 'string');
+  assert.equal(destination.targetKey.length > 20, true);
+  assert.deepEqual(destination.packs, [{ id: 'trial-group', label: 'Grupo teste', credits: 20, amountCents: 1000 }]);
+  assert.deepEqual((await request('/api/buddy', cookie('groupowner'))).body.topupSources, ['group']);
+  assert.equal((await request(endpoint, cookie('member'))).status, 404);
+  assert.equal((await request('/api/buddy', cookie('member'))).body.topupSources, undefined);
+  const nativeOwner = { Authorization: `Bearer ${token('groupowner')}` };
+  assert.equal((await request(endpoint, nativeOwner)).status, 404);
+  assert.equal((await request('/api/buddy', nativeOwner)).body.topupSources, undefined);
+
   assert.equal((await request('/api/billing/personal', cookie('ana'))).status, 404);
   const webhook = '/api/billing/asaas/webhook';
   const event = { id: 'evt_unrelated', event: 'CHECKOUT_EXPIRED', checkout: { id: 'checkout_unrelated' } };

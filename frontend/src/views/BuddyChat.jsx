@@ -1,10 +1,11 @@
 import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useLocation, useNavigate } from 'react-router-dom'
 import Buddy from '../components/Buddy.jsx'
 import BuddyFriendsOwner from '../components/BuddyFriendsOwner.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
+import { fundingLabels, isFundingSource } from '../lib/buddy-funding.js'
 import { useAppleStoreAvailable } from '../lib/apple-store.js'
 import { useGooglePlayStoreAvailable } from '../lib/google-play-store.js'
 import { MOBILE } from '../lib/mobile.js'
@@ -43,7 +44,6 @@ const post = (path, payload) => api(ENDPOINT + path, { method: 'POST', body: JSO
 const numberFormat = new Intl.NumberFormat('pt-BR')
 const creditsText = value => `${numberFormat.format(value)} ${value === 1 ? 'crédito' : 'créditos'}`
 const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
-const fundingLabels = { individual: 'Conta individual', trainer: 'Plano Personal', group: 'Grupo de amigos' }
 
 function withBalances(account, result, source) {
   if (Array.isArray(result.fundingOptions)) {
@@ -118,6 +118,7 @@ function Exchange({ message }) {
 }
 
 export default function BuddyChat({ canManageSubscriptions = false, storeConfig } = {}) {
+  const { state } = useLocation()
   const nav = useNavigate()
   const canUseAppleStore = useAppleStoreAvailable(storeConfig)
   const canUseGooglePlay = useGooglePlayStoreAvailable(storeConfig)
@@ -125,7 +126,7 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
   const [account, setAccount] = useState(null)
   const [draft, setDraft] = useState('')
   const [retry, setRetry] = useState(null)
-  const [selectedFunding, setSelectedFunding] = useState('')
+  const [selectedFunding, setSelectedFunding] = useState(() => isFundingSource(state?.fundingSource) ? state.fundingSource : '')
   const [busy, setBusy] = useState('load')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
@@ -244,6 +245,13 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     credits: account.credits, fundingKey: account.fundingKey, expiresAt: account.expiresAt }] : [])
   const activeFunding = fundingOptions.find(option => option.source === selectedFunding) || fundingOptions[0]
   const groupFunding = fundingOptions.find(option => option.source === 'group')
+  const individualFunding = fundingOptions.find(option => option.source === 'individual')
+  const topupSources = Array.isArray(account?.topupSources) ? account.topupSources.filter(isFundingSource)
+    : account?.topups?.canBuy ? ['individual'] : []
+  const topupSource = topupSources.includes(activeFunding?.source) ? activeFunding.source : null
+  const balances = activeFunding && [activeFunding.monthlyCredits, activeFunding.extraCredits]
+  const showBalances = activeFunding?.source !== 'individual' && balances?.every(value => Number.isSafeInteger(value) && value >= 0) &&
+    balances[0] + balances[1] === activeFunding.credits
   const canStart = account?.access && activeFunding?.credits >= account.price
   const canCompose = account?.enabled && account.consent && (canStart || retry)
   const send = event => {
@@ -328,16 +336,24 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
         {fundingOptions.length > 1 ? 'Os créditos desta origem acabaram.' : 'Seus créditos acabaram.'}
       </p>}
       {groupFunding && <div className="small">
-        <p>O grupo de amigos tem um saldo único até {formatDate.format(groupFunding.expiresAt)}. O responsável pode remover participantes. O administrador do BudBoost inclui contas e pode encerrar o grupo. Só você vê a sua conversa.</p>
+        <p>O ciclo atual do grupo vai até {formatDate.format(groupFunding.expiresAt)}. O responsável pode gerenciar cotas e remover participantes. O administrador do BudBoost inclui contas e pode encerrar o grupo. Só você vê a sua conversa.</p>
         <Button type="button" variant="plain" size="sm" disabled={privacyLocked} onClick={leaveFriends}>Sair do grupo</Button>
       </div>}
-      {account.topups && (account.topups.available > 0 || account.topups.canBuy) && <p className="small muted">
+      {showBalances && <p className="small muted">
+        {creditsText(activeFunding.monthlyCredits)} da franquia mensal · {creditsText(activeFunding.extraCredits)} de recargas avulsas.
+      </p>}
+      {account.topups && activeFunding?.source === 'individual' && (account.topups.available > 0 || topupSources.includes('individual')) && <p className="small muted">
         {creditsText(account.topups.available)} no saldo de recargas individuais.
       </p>}
+      {account.topups?.available > 0 && !individualFunding && <p className="small muted">
+        {creditsText(account.topups.available)} de recargas individuais guardados até sua conta individual voltar a ter acesso ao Buddy.
+      </p>}
     </section>}
-    {!MOBILE && (canManageSubscriptions || account?.topups?.canBuy) && <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+    {!MOBILE && (canManageSubscriptions || topupSources.length > 0) && <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
       {canManageSubscriptions && <Button type="button" onClick={() => nav('/buddy/subscriptions')}>Assinaturas de teste</Button>}
-      {account?.topups?.canBuy && <Button type="button" onClick={() => nav('/buddy/credits')}>Recargas de teste</Button>}
+      {topupSources.length > 0 && <Button type="button" onClick={() => nav('/buddy/credits' + (topupSource ? `?saldo=${topupSource}` : ''))}>
+        {topupSource ? 'Recargas de teste' : 'Escolher saldo para recarregar'}
+      </Button>}
     </div>}
     {canUseGooglePlay && <Button type="button" icon="plus" onClick={() => nav('/buddy/google-play')}>Recargas pelo Google Play</Button>}
     {canUseAppleStore && <Button type="button" icon="plus" onClick={() => nav('/buddy/apple-store')}>Recargas pela App Store</Button>}

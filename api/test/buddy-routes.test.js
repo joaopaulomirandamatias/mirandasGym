@@ -499,11 +499,14 @@ test('friends groups have an isolated shared pool and only the owner can manage 
 });
 
 test('an unavailable group entitlement does not block an independent balance', async t => {
-  const s = setup(t);
+  const s = setup(t, { routes: { topupSourcesOffered: () => {
+    throw new Error('simulated purchase catalog outage');
+  } } });
   await s.provision();
   await s.consent();
   fs.writeFileSync(path.join(s.dir, 'friends.enc'), 'not an entitlement', { mode: 0o600 });
   assert.deepEqual((await s.status()).fundingOptions.map(option => option.source), ['individual']);
+  assert.equal((await s.status()).topupSources, undefined);
   assert.equal((await s.chat({ funding: 'group' })).body.code, 'storage-error');
   assert.equal((await s.chat()).body.credits, balance - 1);
   assert.equal((await s.status('caio')).code, 'storage-error');
@@ -634,6 +637,265 @@ test('a top-up reversal cancels that reserved reply and restoration preserves pr
   assert.equal((await s.status()).history.length, 1);
   s.api.wallet.setGrant(grant);
   assert.equal((await s.status()).credits, 5);
+});
+
+test('group top-ups preserve a separate available balance, scope, Sandbox eligibility and exact lot holds', async t => {
+  let provide;
+  const sandbox = new Set(['ana', 'caio']);
+  const routes = { sharedTopupConsumer: uid => sandbox.has(uid),
+    topupSourcesOffered: (req, uid) => uid === 'ana' ? ['group'] : [] };
+  const s = setup(t, { routes, answer: () => new Promise(resolve => { provide = resolve; }) });
+  s.users.set('dora', { id: 'dora' });
+  const opened = await s.call('PUT /api/admin/buddy/friends', 'admin', { ownerId: 'ana', action: 'start',
+    revision: null, limit: 2, expiresAt: s.now() + DAY, memberIds: ['ana', 'caio', 'dora'] });
+  assert.equal(opened.status, 200);
+  const [target] = s.api.wallet.sharedTopupTargets('ana');
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('caio'), []);
+  assert.match(target.targetKey, /^[\w-]{43}$/);
+  assert.deepEqual((await s.status()).topupSources, ['group']);
+  assert.equal((await s.status()).topups, undefined);
+  const first = { userId: 'ana', target, orderId: 'group-extra-first', credits: 2, active: true };
+  const second = { ...first, orderId: 'group-extra-second', credits: 1 };
+  assert.equal(s.api.wallet.setSharedGrant({ ...first, userId: 'caio' }), false);
+  assert.equal(s.api.wallet.setSharedGrant(first), true);
+  assert.equal(s.api.wallet.setSharedGrant(first), true);
+  assert.throws(() => s.api.wallet.setSharedGrant({ ...first, credits: 7 }), /amount changed/);
+  const balance = async uid => (await s.status(uid)).fundingOptions.find(option => option.source === 'group');
+  const chat = async (uid, requestId = s.id()) => s.chat({ requestId, funding: 'group', fundingKey: (await balance(uid)).fundingKey }, uid);
+  for (const uid of ['ana', 'caio', 'dora']) await s.consent({}, uid);
+  assert.equal((await balance('dora')).credits, 2);
+  assert.equal((await balance('dora')).extraCredits, undefined);
+  assert.deepEqual(await balance('caio'), { source: 'group', expiresAt: s.now() + DAY, credits: 4, monthlyCredits: 2, extraCredits: 2,
+    fundingKey: (await balance('caio')).fundingKey });
+  const requestId = s.id();
+  const included = chat('caio', requestId);
+  await new Promise(setImmediate);
+  provide(answer);
+  assert.equal((await included).body.credits, 3);
+  assert.deepEqual([(await balance('caio')).monthlyCredits, (await balance('caio')).extraCredits], [1, 2]);
+  assert.equal((await chat('caio', requestId)).body.replayed, true);
+  s.users.get('ana').disabled = true;
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), []);
+  assert.equal((await balance('caio')).credits, 1);
+  const legacyDora = chat('dora');
+  await new Promise(setImmediate);
+  provide(answer);
+  assert.equal((await legacyDora).body.credits, 0);
+  assert.equal((await chat('dora')).body.code, 'insufficient-credits');
+  s.users.get('ana').disabled = false;
+
+  const active = chat('caio');
+  await new Promise(setImmediate);
+  provide(answer);
+  assert.equal((await active).body.credits, 1);
+  const held = chat('caio');
+  await new Promise(setImmediate);
+  assert.equal((await balance('ana')).credits, 0);
+  assert.equal((await chat('ana')).body.code, 'insufficient-credits');
+  assert.equal(s.api.wallet.setSharedGrant(second), true);
+  assert.equal(s.api.wallet.setSharedGrant({ ...first, active: false }), true);
+  assert.equal((await balance('ana')).credits, 1);
+  assert.equal(s.api.wallet.setSharedGrant(first), true);
+  provide(answer);
+  assert.equal((await held).body.code, 'cancelled');
+  assert.equal((await balance('caio')).credits, 2);
+  assert.equal((await s.status('ana')).history.length, 0);
+  assert.equal((await s.status('caio')).history.length, 2);
+  assert.equal(JSON.stringify(await s.status('caio')).includes('group-extra'), false);
+});
+
+test('monthly and prepaid holds count toward Personal quotas and stale revisions after credit changes', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 5, expiresAt: 9e12, buddyCredits: 1 };
+  const links = new Map([['ana', 'ana-v1'], ['caio', 'caio-v1']]);
+  const routes = {
+    ownerCycle: uid => uid === 'admin' ? cycle : null,
+    memberCycle: uid => uid === 'admin' ? cycle : links.has(uid) ? { ...cycle, grantId: links.get(uid) } : null,
+    personalMembers: uid => uid === 'admin' ? [...links].map(([member, grantId]) => ({ uid: member, grantId })) : []
+  };
+  let provide;
+  const s = setup(t, { routes, answer: () => new Promise(resolve => { provide = resolve; }) });
+  const [target] = s.api.wallet.sharedTopupTargets('admin');
+  assert.equal(target.scopeId, 'admin');
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), []);
+  const grant = { userId: 'admin', target, orderId: 'personal-extra', active: true, credits: 2 };
+  const url = '/api/buddy/personal-credits/allocations';
+  const get = async (uid = 'admin') => (await s.call('GET ' + url, uid)).body;
+  const allocate = (revision, a, c) => s.call('PUT ' + url, 'admin',
+    { revision, allocations: [{ userId: 'ana', limit: a }, { userId: 'caio', limit: c }] });
+  const send = async (uid, fundingKey) => s.chat({ funding: 'trainer', fundingKey: fundingKey ?? (await s.status(uid)).fundingKey }, uid);
+  const withoutExtra = await get();
+  assert.equal((await get('ana')).code, 'personal-cycle-required');
+  assert.equal(withoutExtra.managed, false);
+  assert.equal(s.api.wallet.setSharedGrant(grant), true);
+  assert.equal((await allocate(withoutExtra.revision, 1, 0)).body.code, 'allocations-changed');
+  assert.equal((await allocate((await get()).revision, 2, 2)).body.code, 'allocation-over-budget');
+  const managed = await allocate((await get()).revision, 2, 1);
+  assert.equal(managed.body.ownerAvailable, 0);
+  assert.equal((await s.status('ana')).credits, 2);
+  assert.equal((await s.status('caio')).credits, 1);
+  await s.consent({}, 'ana');
+  await s.consent({}, 'caio');
+  const monthly = send('ana');
+  await new Promise(setImmediate);
+  provide(answer);
+  assert.equal((await monthly).body.replayed, false);
+  const caioKey = (await s.status('caio')).fundingKey;
+  const extra = send('caio');
+  await new Promise(setImmediate);
+  const held = await get();
+  assert.equal(held.students.find(row => row.userId === 'caio').pending, 1);
+  assert.equal((await allocate(held.revision, 2, 0)).body.code, 'allocation-below-use');
+  links.set('caio', 'caio-v2');
+  assert.equal((await send('caio', caioKey)).body.code, 'funding-changed');
+  provide(answer);
+  assert.equal((await extra).body.code, 'cancelled');
+  assert.equal((await s.status('caio')).credits, 0);
+
+  const beforeRefund = await get();
+  assert.equal(s.api.wallet.setSharedGrant({ ...grant, active: false }), true);
+  assert.equal((await allocate(beforeRefund.revision, 1, 0)).body.code, 'allocations-changed');
+  const afterRefund = await get();
+  assert.equal(afterRefund.available, 0);
+  assert.equal(afterRefund.used, 1);
+  assert.equal(afterRefund.students.find(row => row.userId === 'ana').available, 0);
+  assert.equal(s.api.wallet.setSharedGrant(grant), true);
+  cycle.startsAt = s.now();
+  const renewed = await get();
+  assert.equal(renewed.managed, false);
+  assert.equal(renewed.used, 0);
+  assert.equal(renewed.available, 3);
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('admin'), [target]);
+});
+
+test('group quotas respect Sandbox eligibility, preserve cycle usage on re-link and permit redistribution', async t => {
+  const sandbox = new Set(['ana', 'caio']);
+  const s = setup(t, { routes: { sharedTopupConsumer: uid => sandbox.has(uid) } });
+  s.users.set('dora', { id: 'dora' });
+  const group = (await s.call('PUT /api/admin/buddy/friends', 'admin', { ownerId: 'ana', action: 'start',
+    revision: null, limit: 1, expiresAt: s.now() + DAY, memberIds: ['ana', 'caio', 'dora'] })).body.group;
+  const [target] = s.api.wallet.sharedTopupTargets('ana');
+  s.api.wallet.setSharedGrant({ userId: 'ana', target, active: true, credits: 2, orderId: 'group_alloc' });
+  const url = '/api/buddy/friends/allocations';
+  const get = async (uid = 'ana') => (await s.call('GET ' + url, uid)).body;
+  const allocate = (revision, a, d) => s.call('PUT ' + url, 'ana',
+    { revision, allocations: [{ userId: 'caio', limit: a }, { userId: 'dora', limit: d }] });
+  const before = await get();
+  assert.equal(before.managed, false);
+  assert.equal(before.available, 3);
+  assert.equal((await get('caio')).code, 'group-cycle-required');
+  assert.equal((await allocate(before.revision, 1, 2)).body.code, 'allocation-over-budget');
+  assert.equal((await allocate(before.revision, 1, 1)).body.ownerAvailable, 1);
+  await s.consent({}, 'caio');
+  await s.consent({}, 'dora');
+  const send = async uid => s.chat({ fundingKey: (await s.status(uid)).fundingKey }, uid);
+  assert.equal((await send('caio')).status, 200);
+  assert.equal((await send('caio')).body.code, 'insufficient-credits');
+  assert.equal((await send('dora')).status, 200);
+  const usage = await get();
+  assert.equal(usage.used, 2);
+  assert.deepEqual(usage.members.map(({ userId, used, available }) => [userId, used, available]),
+    [['caio', 1, 0], ['dora', 1, 0]]);
+  const remove = await s.call('DELETE /api/buddy/friends/members', 'ana', { memberId: 'caio', revision: group.revision });
+  assert.equal(remove.status, 200);
+  assert.deepEqual((await get()).members.map(row => row.userId), ['dora']);
+  assert.equal((await s.call('PUT /api/admin/buddy/friends', 'admin', { ownerId: 'ana', action: 'update',
+    revision: remove.body.group.revision, limit: 1, expiresAt: s.now() + DAY, memberIds: ['caio', 'dora', 'ana'] })).status, 200);
+  assert.equal((await s.status('caio')).credits, 0);
+  assert.equal((await get()).members.find(row => row.userId === 'caio').used, 1);
+  assert.equal((await allocate((await get()).revision, 2, 1)).status, 200);
+  assert.equal((await s.status('caio')).credits, 1);
+  s.users.delete('caio');
+  s.api.removeUser('caio');
+  assert.equal((await get()).used, 2);
+  assert.deepEqual((await get()).members.map(row => row.userId), ['dora']);
+});
+
+test('group credits stay with the original scope across invoice changes and expiration, and block closure', async t => {
+  let pendingCheckout = true;
+  let invoice;
+  const s = setup(t, { routes: {
+    sharedTopupGroupLocked: () => pendingCheckout, paidGroupCycle: () => invoice
+  } });
+  const start = s.now();
+  const doGroup = (action, revision, time = s.now() + DAY) => s.call('PUT /api/admin/buddy/friends', 'admin',
+    { action, revision, ownerId: 'ana', limit: 1, expiresAt: time, memberIds: ['ana', 'caio'] });
+  const first = (await doGroup('start', null)).body.group;
+  const [target] = s.api.wallet.sharedTopupTargets('ana');
+  const grant = { userId: 'ana', target, orderId: 'group-renew', active: true, credits: 2 };
+  const before = await s.status('caio');
+  assert.equal((await doGroup('close', first.revision)).body.code, 'group-topups-active');
+  s.advance(DAY + 1);
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), []);
+  const second = (await doGroup('start', first.revision)).body.group;
+  assert.equal(second.status, 'active');
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), [target]);
+  assert.notEqual((await s.status('caio')).fundingKey, before.fundingKey);
+  pendingCheckout = false;
+  assert.equal(s.api.wallet.setSharedGrant(grant), true);
+  assert.equal((await doGroup('close', second.revision)).body.code, 'group-topups-active');
+  assert.equal((await s.status()).credits, 3);
+  invoice = { billingId: 'invoice-other-than-group', startsAt: start + 2 * DAY, expiresAt: start + 3 * DAY, buddyCredits: 3 };
+  s.advance(DAY);
+  await s.consent({}, 'caio');
+  const renewed = await s.status('caio');
+  assert.notEqual(renewed.fundingKey, before.fundingKey);
+  assert.equal(renewed.credits, 5);
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), [target]);
+  invoice = null;
+  s.advance(DAY);
+  assert.equal((await s.status('caio')).access, false);
+  assert.equal((await doGroup('close', second.revision)).body.code, 'group-topups-active');
+  assert.equal(s.api.wallet.setSharedGrant({ ...grant, active: false }), true);
+  const closed = (await doGroup('close', second.revision)).body.group;
+  const newGroup = (await doGroup('start', closed.revision)).body.group;
+  assert.equal(newGroup.status, 'active');
+  assert.notEqual(s.api.wallet.sharedTopupTargets('ana')[0].scopeId, target.scopeId);
+  assert.equal(s.api.wallet.setSharedGrant(grant), false);
+  assert.equal((await s.status('caio')).credits, 1);
+  s.users.delete('ana');
+  s.api.removeUser('ana');
+  assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), []);
+  assert.equal(s.api.wallet.setSharedGrant(grant), false);
+  assert.equal(s.api.wallet.setSharedGrant({ ...grant, active: false }), true);
+  assert.deepEqual(fs.readdirSync(path.join(s.dir, 'shared-topups')), []);
+});
+
+test('a failed prepaid grant settlement and an immediate refund still account for the durable completed answer once', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 42, expiresAt: 9e12, buddyCredits: 0 };
+  const routes = { memberCycle: () => cycle, ownerCycle: uid => uid === 'admin' ? cycle : null,
+    personalMembers: () => [{ uid: 'ana', grantId: 'v1' }] };
+  let provide;
+  const s = setup(t, { routes, answer: () => new Promise(resolve => { provide = resolve; }) });
+  const [target] = s.api.wallet.sharedTopupTargets('admin');
+  const grant = { userId: 'admin', target, orderId: 'settle_first', active: true, credits: 2 };
+  s.api.wallet.setSharedGrant(grant);
+  await s.consent();
+  const { fundingKey } = await s.status();
+  const requestId = s.id();
+  const pending = s.chat({ fundingKey, requestId });
+  await new Promise(setImmediate);
+  const rename = fs.renameSync;
+  const failed = t.mock.method(fs, 'renameSync', (source, dest) => {
+    if (dest.includes(path.sep + 'shared-topups' + path.sep)) throw Object.assign(new Error('simulated interruption'), { code: 'EIO' });
+    return rename(source, dest);
+  });
+  provide(answer);
+  assert.equal((await pending).status, 503);
+  failed.mock.restore();
+  const restarted = s.make(routes);
+  assert.equal(restarted.wallet.setSharedGrant({ ...grant, active: false }), true);
+  assert.equal(restarted.wallet.setSharedGrant(grant), true);
+  const request = s.on(restarted);
+  const replay = await request('POST /api/buddy/chat', 'ana', { requestId, question, fundingKey });
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.credits, 1);
+  assert.equal(s.calls.length, 1);
+  s.users.delete('ana');
+  restarted.removeUser('ana');
+  const balance = await request('GET /api/buddy/personal-credits/allocations', 'admin');
+  assert.equal(balance.body.used, 1);
+  assert.equal(balance.body.available, 1);
+  assert.deepEqual(balance.body.students, []);
 });
 
 test('an interrupted reservation is released after its lease without a duplicate call', async t => {

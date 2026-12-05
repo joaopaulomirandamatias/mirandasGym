@@ -7,11 +7,13 @@ import { buddyTopupConfig } from './topups-config.js';
 
 const PATH = '/api/billing/asaas/webhook';
 const PASS = 'conferido';
+const TOPUPS = { flag: 'ASAAS_BUDDY_TOPUPS_SANDBOX', read: buddyTopupConfig };
 const PILOTS = {
   A1: { flag: 'ASAAS_PERSONAL_SANDBOX', read: personalBillingConfig, recurring: true },
-  A2: { flag: 'ASAAS_BUDDY_TOPUPS_SANDBOX', read: buddyTopupConfig },
+  A2: { ...TOPUPS, sources: ['individual'] },
   A3: { flag: 'ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX', read: buddySubscriptionConfig, recurring: true },
   A4: { flag: 'ASAAS_PERSONAL_SPLIT_SANDBOX', read: personalSplitConfig, recurring: true, split: true },
+  A6: { ...TOPUPS, sources: ['group', 'trainer'] },
 };
 
 function webhookConfig(rows) {
@@ -65,7 +67,7 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
   const site = typeof origin === 'string' && URL.parse(origin);
   const chosen = Array.isArray(pilots) && [...new Set(pilots)];
   if (!site || site.protocol !== 'https:' || site.username || site.password || site.href !== `${site.origin}/` ||
-      !chosen?.length || chosen.some(pilot => !Object.hasOwn(PILOTS, pilot))) throw new Error('Informe a origem HTTPS e os pilotos A1, A2, A3 ou A4.');
+      !chosen?.length || chosen.some(pilot => !Object.hasOwn(PILOTS, pilot))) throw new Error('Informe a origem HTTPS e os pilotos A1, A2, A3, A4 ou A6.');
 
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
   const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
@@ -77,7 +79,11 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
     const pilot = PILOTS[name];
     try { configs.set(name, pilot.read({ ...env, [pilot.flag]: '1' }, site.origin)); }
     catch { /* The parser is shared with the server. Keep provider and catalog data out of the report. */ }
-    report.pilots[name] = { catalog: configs.has(name) ? 'valido' : 'ausente-ou-invalido', webhook: 'nao-verificado' };
+    const config = configs.get(name);
+    const catalogSources = config && pilot.sources && new Set(config.catalog.flatMap(pack => pack.sources ?? ['individual']));
+    const missingSources = catalogSources ? pilot.sources.filter(source => !catalogSources.has(source)) : [];
+    report.pilots[name] = { catalog: !config ? 'ausente-ou-invalido' : missingSources.length ? 'destinos-ausentes' : 'valido',
+      webhook: 'nao-verificado', ...(missingSources.length ? { missingSources } : {}) };
   }
   if (keyStatus !== 'presente' || tokenStatus !== 'presente') return report;
 
@@ -120,7 +126,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result, null, 2));
     if (!result.ready) process.exitCode = 1;
   } catch {
-    console.error('Uso: node api/billing/asaas-preflight.js <origem HTTPS> <A1|A2|A3|A4> [...]');
+    console.error('Uso: node api/billing/asaas-preflight.js <origem HTTPS> <A1|A2|A3|A4|A6> [...]');
     process.exitCode = 2;
   }
 }

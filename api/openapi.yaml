@@ -6421,6 +6421,52 @@ paths:
                   group: { oneOf: [{ $ref: '#/components/schemas/BuddyFriendGroupOwner' }, { type: 'null' }] }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/buddy/friends/allocations:
+    get:
+      tags: [coach]
+      operationId: getBuddyGroupAllocations
+      summary: Read Buddy credit allocations as the owner of an active friends group
+      responses:
+        '200':
+          description: Group balance and member quotas for the owner. A null quota means the balance is still shared.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyGroupAllocations' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: An active group owned by the caller is required. }
+    put:
+      tags: [coach]
+      operationId: setBuddyGroupAllocations
+      summary: Set member credit quotas for the current friends group cycle
+      description: Used and reserved credits still count. With quotas enabled, a member omitted from the update has no quota for new answers. The owner can spend the unassigned balance.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [revision, allocations]
+              properties:
+                revision: { type: string, description: Opaque revision from the current allocation snapshot. }
+                allocations:
+                  type: array
+                  items:
+                    type: object
+                    required: [userId, limit]
+                    properties:
+                      userId: { type: string }
+                      limit: { type: integer, minimum: 0, maximum: 100000 }
+      responses:
+        '200':
+          description: Updated group allocation snapshot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyGroupAllocations' }
+        '400': { description: Invalid quotas or member without an eligible link. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: An active group owned by the caller is required. }
+        '409': { description: Stale revision or quota exceeding the pool or below used and reserved credits. Returns the latest snapshot in current. }
+
   /api/buddy/friends/members:
     delete:
       tags: [coach]
@@ -6704,7 +6750,7 @@ paths:
         '404':
           description: The target account or group does not exist (`not-found` or `group-not-found`).
         '409':
-          description: Revision or cycle changed (`group-changed`), an account is assigned to another current group (`group-member-assigned`), or the limit is below recorded or pending usage (`group-below-use`).
+          description: Revision or cycle changed (`group-changed`), an account is assigned to another current group (`group-member-assigned`), the limit is below recorded or pending usage (`group-below-use`), or closing is blocked by an active subscription or top-up balance (`group-billing-active`, `group-topups-active`).
 
   /api/admin/buddy/access:
     get:
@@ -8021,16 +8067,16 @@ paths:
       security: [{ cookieAuth: [] }]
       responses:
         '200':
-          description: Test catalog and checkout status for the signed-in account.
+          description: Sandbox packs for eligible balances and checkout status for the signed-in buyer.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/BuddyTopupBilling' }
         '404':
           description: Sandbox disabled or the web account lacks access.
     post:
       tags: [coach]
       operationId: sandboxBuddyTopupCheckout
-      summary: Create an Asaas Sandbox checkout for an individual Buddy top-up
+      summary: Create an Asaas Sandbox checkout for a Buddy balance eligible for top-ups
       security: [{ cookieAuth: [] }]
       requestBody:
         required: true
@@ -8041,12 +8087,14 @@ paths:
               required: [packId]
               properties:
                 packId: { type: string }
+                source: { type: string, enum: [individual, group, trainer], default: individual }
+                targetKey: { type: string, description: Opaque checkout target from the catalog. Required for Group and Personal balances. }
       responses:
         '200': { description: Pending checkout for this pack. }
         '201': { description: Checkout created and awaiting confirmed payment. }
-        '400': { description: Unknown Sandbox pack. }
+        '400': { description: Invalid pack or checkout target. }
         '404': { description: Sandbox disabled or the web account lacks access. }
-        '409': { description: Another checkout is in progress. }
+        '409': { description: Another checkout is in progress or the eligible target changed. }
         '429': { description: Checkout request budget reached. }
         '503': { description: Provider or storage temporarily unavailable. }
 
@@ -8777,6 +8825,44 @@ components:
               issues:
                 type: array
                 items: { type: string }
+    BuddyTopupPack:
+      type: object
+      required: [id, label, credits, amountCents]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        credits: { type: integer, minimum: 1 }
+        amountCents: { type: integer, description: Sandbox price in Brazilian centavos. }
+
+    BuddyTopupBilling:
+      type: object
+      required: [mode, packs, canStartCheckout, checkout]
+      properties:
+        mode: { type: string, const: sandbox }
+        packs:
+          type: array
+          description: Compatibility list for the individual balance.
+          items: { $ref: '#/components/schemas/BuddyTopupPack' }
+        destinations:
+          type: array
+          description: Balances that this buyer can top up, with their eligible packs. Older catalogs use packs for the individual balance.
+          items:
+            type: object
+            required: [source, packs]
+            properties:
+              source: { type: string, enum: [individual, group, trainer] }
+              targetKey: { type: string, description: Opaque token for a shared balance. }
+              packs: { type: array, items: { $ref: '#/components/schemas/BuddyTopupPack' } }
+        canStartCheckout: { type: boolean }
+        checkout:
+          type: [object, 'null']
+          description: Most recent relevant order for this buyer.
+          properties:
+            packId: { type: string }
+            source: { type: string, enum: [group, trainer], description: Present for shared balances. }
+            status: { type: string }
+            url: { type: string, format: uri, description: Hosted Asaas Sandbox link while the buyer can resume the same checkout. }
+
     BuddySubscriptionBilling:
       type: object
       required: [mode, plans, subscriptions]
@@ -8860,6 +8946,34 @@ components:
         credits: { type: integer, description: Credits available to this sender from this source. }
         expiresAt: { type: [integer, 'null'], description: UTC milliseconds. }
         fundingKey: { type: string, description: Opaque cycle reference when funded by Personal or the friends group. }
+        monthlyCredits: { type: integer, minimum: 0, description: Usable monthly credits for this sender in the shared balance. }
+        extraCredits: { type: integer, minimum: 0, description: Usable top-up credits for this sender in the shared balance. }
+
+    BuddyCreditAllocationMember:
+      type: object
+      required: [userId, name, limit, used, pending, available]
+      properties:
+        userId: { type: string }
+        name: { type: string }
+        limit: { type: [integer, 'null'] }
+        used: { type: integer }
+        pending: { type: integer }
+        available: { type: integer }
+
+    BuddyGroupAllocations:
+      type: object
+      required: [revision, managed, limit, used, available, ownerAvailable, expiresAt, members]
+      properties:
+        revision: { type: string }
+        managed: { type: boolean }
+        limit: { type: integer }
+        used: { type: integer }
+        available: { type: integer }
+        ownerAvailable: { type: integer }
+        expiresAt: { type: integer, description: UTC milliseconds for the active cycle. }
+        monthlyCredits: { type: integer, minimum: 0, description: Available monthly credits in the group balance. }
+        extraCredits: { type: integer, minimum: 0, description: Available purchased credits in the group balance. }
+        members: { type: array, items: { $ref: '#/components/schemas/BuddyCreditAllocationMember' } }
 
     BuddyPersonalAllocations:
       type: object
@@ -8872,18 +8986,11 @@ components:
         available: { type: integer }
         ownerAvailable: { type: integer }
         expiresAt: { type: integer, description: UTC milliseconds. }
+        monthlyCredits: { type: integer, minimum: 0, description: Available monthly credits in the Personal balance. }
+        extraCredits: { type: integer, minimum: 0, description: Available purchased credits in the Personal balance. }
         students:
           type: array
-          items:
-            type: object
-            required: [userId, name, limit, used, pending, available]
-            properties:
-              userId: { type: string }
-              name: { type: string }
-              limit: { type: [integer, 'null'] }
-              used: { type: integer }
-              pending: { type: integer }
-              available: { type: integer }
+          items: { $ref: '#/components/schemas/BuddyCreditAllocationMember' }
 
     BuddyFriendGroup:
       type: object
@@ -8896,6 +9003,8 @@ components:
         used: { type: integer }
         available: { type: integer }
         expiresAt: { type: integer, description: UTC milliseconds. }
+        monthlyCredits: { type: integer, minimum: 0, description: Available monthly credits. }
+        extraCredits: { type: integer, minimum: 0, description: Credits purchased separately and kept for this group. }
 
     BuddyFriendGroupOwner:
       allOf:
@@ -8947,6 +9056,10 @@ components:
           properties:
             available: { type: integer }
             canBuy: { type: boolean }
+        topupSources:
+          type: array
+          description: Balances this account can top up on the web in the Sandbox.
+          items: { type: string, enum: [individual, group, trainer] }
         personalization:
           type: object
           required: [enabled, disclosure]

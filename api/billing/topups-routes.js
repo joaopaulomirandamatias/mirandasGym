@@ -15,9 +15,14 @@ const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']
 const ADVERSE = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED', 'PAYMENT_REFUND_IN_PROGRESS',
   'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 const UNRESOLVED = new Set(['creating', 'ready', 'pending', 'review']);
+const SHARED_SOURCES = new Set(['group', 'trainer']);
 const VERIFY_AGAIN = Symbol('verify again');
 const tagged = item => item?.reference?.startsWith(PREFIX);
-const awaitsReview = order => !!order.checkoutId && (order.status === 'pending' || order.status === 'review');
+const awaitsReview = order => !order.targetUnavailable && !!order.checkoutId && (order.status === 'pending' || order.status === 'review');
+const validTargetKey = key => typeof key === 'string' && key.length > 0 && key.length <= 128;
+const sameTarget = (order, target) => order.target
+  ? order.target.source === target.source && order.target.scopeId === target.scopeId : target.source === 'individual';
+const publicPack = ({ id, label, credits, amountCents }) => ({ id, label, credits, amountCents });
 
 function paymentState(payment) {
   if (payment.refundedAmountCents > 0 || payment.status === 'REFUNDED' || payment.status === 'PARTIALLY_REFUNDED') return 'refunded';
@@ -35,7 +40,8 @@ const retry = () => new Error('Buddy top-up confirmation pending');
 
 /** The shared Asaas handler authenticates and normalizes events before dispatching here. */
 export function createBuddyTopups({ cfg, file, readSession, readBody, json, wallet, now = Date.now, provider }) {
-  if (!cfg) return { routes: {}, available: () => false, async handleWebhook() { return false; }, removeUser() {} };
+  if (!cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false,
+    async handleWebhook() { return false; }, removeUser() {} };
   const asaas = provider || createAsaasSandbox(cfg);
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
@@ -48,17 +54,45 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     const user = readSession(req);
     return user && available(user.id) ? user : null;
   };
-  const open = order => awaitsReview(order) || (UNRESOLVED.has(order.status) && order.checkoutUntil > now());
+  const open = order => !order.targetUnavailable && (awaitsReview(order) || (UNRESOLVED.has(order.status) && order.checkoutUntil > now()));
   const resumable = order => order.status === 'ready' && open(order);
+  const catalogFor = source => cfg.catalog.filter(pack => (pack.sources ?? ['individual']).includes(source));
+  const packsBySource = Object.fromEntries(['individual', ...SHARED_SOURCES].map(source => [source, catalogFor(source)]));
 
-  function snapshot(uid) {
+  function targetsOf(uid) {
+    if (!available(uid)) return [];
+    const targets = packsBySource.individual.length && wallet.eligible(uid) ? [{ source: 'individual' }] : [];
+    if ([...SHARED_SOURCES].some(source => packsBySource[source].length)) {
+      for (const target of wallet.sharedTopupTargets?.(uid) ?? []) {
+        const { source, scopeId, targetKey } = target;
+        if (SHARED_SOURCES.has(source) && packsBySource[source].length && typeof scopeId === 'string' && scopeId && validTargetKey(targetKey)) {
+          targets.push({ source, scopeId, targetKey });
+        }
+      }
+    }
+    return targets;
+  }
+
+  const sources = uid => targetsOf(uid).map(target => target.source);
+  const groupLocked = (uid, scopeId) => ordersOf(uid).some(order => order.target?.source === 'group' &&
+    order.target.scopeId === scopeId && (open(order) || order.status === 'suspended'));
+  const findTarget = (targets, source, targetKey) => targets.find(target => target.source === source && target.targetKey === targetKey);
+
+  function snapshot(uid, targets) {
     const orders = ordersOf(uid);
-    const order = orders.findLast(awaitsReview) || orders.at(-1);
+    if (!targets.length && !orders.some(order => order.target)) return null;
+    const order = orders.findLast(awaitsReview) || orders.findLast(open) || orders.at(-1);
+    const destinations = targets.map(({ source, targetKey }) => ({
+      source, ...(targetKey ? { targetKey } : {}), packs: packsBySource[source].map(publicPack)
+    }));
     return {
-      mode: 'sandbox', packs: cfg.catalog, canStartCheckout: !orders.some(open),
+      mode: 'sandbox', packs: destinations.find(target => target.source === 'individual')?.packs ?? [],
+      canStartCheckout: !!targets.length && !orders.some(open),
+      ...(destinations.some(target => target.source !== 'individual') ? { destinations } : {}),
       checkout: order ? {
-        packId: order.pack.id, status: UNRESOLVED.has(order.status) && !open(order) ? 'reconciling' : order.status,
-        ...(resumable(order) ? { url: order.checkoutUrl } : {}),
+        packId: order.pack.id, status: !order.targetUnavailable && UNRESOLVED.has(order.status) && !open(order) ? 'reconciling' : order.status,
+        ...(order.target ? { source: order.target.source } : {}),
+        ...(resumable(order) && targets.some(target => sameTarget(order, target)) ? { url: order.checkoutUrl } : {}),
       } : null,
     };
   }
@@ -85,7 +119,8 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
   }
 
   function grant(order, active) {
-    wallet.setGrant({ userId: order.userId, orderId: order.id, credits: order.pack.credits, active });
+    const proof = { userId: order.userId, orderId: order.id, credits: order.pack.credits, active };
+    return order.target ? wallet.setSharedGrant({ ...proof, target: order.target }) : wallet.setGrant(proof);
   }
 
   function recordTime(order, event) {
@@ -147,10 +182,16 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       }
       // The wallet has its own durable idempotency key. If this file fails to save, a retry
       // reapplies the same desired state instead of incrementing or decrementing a balance.
-      grant(order, status === 'paid');
+      const granted = grant(order, status === 'paid');
       order.checkoutId ||= checkoutId;
       order.paymentId = payment.id;
-      order.status = status;
+      if (order.target && status === 'paid' && granted === false) {
+        order.targetUnavailable = true;
+        order.status = 'review';
+      } else {
+        delete order.targetUnavailable;
+        order.status = status;
+      }
       delete order.reversalPending;
       delete order.finalRefundPending;
       recordTime(order, event);
@@ -248,27 +289,44 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     'GET /api/billing/buddy/topups': (req, res) => {
       const user = actor(req);
       if (!user) return failure(res, 404, 'billing-unavailable');
-      try { return json(res, 200, snapshot(user.id)); }
+      try {
+        const state = snapshot(user.id, targetsOf(user.id));
+        return state ? json(res, 200, state) : failure(res, 404, 'billing-unavailable');
+      }
       catch { return failure(res, 503, 'billing-provider-unavailable'); }
     },
     'POST /api/billing/buddy/topups': async (req, res) => {
       const user = actor(req);
       if (!user) return failure(res, 404, 'billing-unavailable');
-      const { packId } = await readBody(req, { limit: 8192 });
+      const body = await readBody(req, { limit: 8192 });
       if (actor(req)?.id !== user.id) return failure(res, 404, 'billing-unavailable');
-      const pack = cfg.catalog.find(item => item.id === packId);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return failure(res, 400, 'billing-pack-invalid');
+      const source = Object.hasOwn(body, 'source') ? body.source : 'individual';
+      const shared = SHARED_SOURCES.has(source);
+      if (shared ? (!validTargetKey(body.targetKey) || Object.keys(body).length !== 3) :
+        (source !== 'individual' || Object.hasOwn(body, 'targetKey'))) {
+        return failure(res, 400, 'billing-target-invalid');
+      }
+      const unavailable = () => shared ? failure(res, 409, 'billing-target-changed') : failure(res, 404, 'billing-unavailable');
+      let targets, pending;
+      try {
+        targets = targetsOf(user.id);
+        pending = ordersOf(user.id).find(open);
+      } catch { return failure(res, 503, 'billing-provider-unavailable'); }
+      const target = findTarget(targets, source, shared ? body.targetKey : undefined);
+      if (!target) return unavailable();
+      const pack = packsBySource[source].find(item => item.id === body.packId);
       if (!pack) return failure(res, 400, 'billing-pack-invalid');
       const wait = budgets.take('checkout', user.id);
       if (wait) return json(res, 429, { code: 'rate-limited', error: 'rate-limited' }, { 'Retry-After': String(wait) });
-      let pending;
-      try { pending = ordersOf(user.id).find(open); }
-      catch { return failure(res, 503, 'billing-provider-unavailable'); }
       if (pending) {
-        if (pending.pack.id === packId && resumable(pending)) return json(res, 200, snapshot(user.id));
+        if (pending.pack.id === pack.id && sameTarget(pending, target) && resumable(pending)) return json(res, 200, snapshot(user.id, targets));
         return failure(res, 409, 'billing-checkout-pending');
       }
 
-      const order = { id: PREFIX + randomUUID(), userId: user.id, pack, status: 'creating', checkoutUntil: now() + CHECKOUT_MS + 120_000 };
+      const order = { id: PREFIX + randomUUID(), userId: user.id, pack: publicPack(pack), status: 'creating',
+        checkoutUntil: now() + CHECKOUT_MS + 120_000,
+        ...(shared ? { target: { source, scopeId: target.scopeId } } : {}) };
       try {
         store.write(state => { state.orders.push(order); });
         const callback = { successUrl: cfg.returnUrl, cancelUrl: cfg.returnUrl, expiredUrl: cfg.returnUrl };
@@ -292,11 +350,16 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
         }
         return failure(res, 503, 'billing-provider-unavailable');
       }
-      return actor(req)?.id === user.id ? json(res, 201, snapshot(user.id)) : failure(res, 404, 'billing-unavailable');
+      if (actor(req)?.id !== user.id) return failure(res, 404, 'billing-unavailable');
+      try {
+        const currentTargets = targetsOf(user.id);
+        const currentTarget = findTarget(currentTargets, source, shared ? body.targetKey : undefined);
+        return currentTarget && sameTarget(order, currentTarget) ? json(res, 201, snapshot(user.id, currentTargets)) : unavailable();
+      } catch { return failure(res, 503, 'billing-provider-unavailable'); }
     },
   };
 
-  return { routes, available, handleWebhook, removeUser(uid) {
+  return { routes, available, sources, groupLocked, handleWebhook, removeUser(uid) {
     if (ordersOf(uid).length) store.write(state => { state.orders = state.orders.filter(order => order.userId !== uid); });
   } };
 }

@@ -4,10 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import BuddyChat from './BuddyChat.jsx'
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn() }))
+const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn(), locationState: null }))
 vi.mock('../lib/api.js', () => ({ api: mocks.api, IS_APPLE: false, IS_ANDROID: false, BIO: '' }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: mocks.confirm }))
-vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.nav }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.nav, useLocation: () => ({ state: mocks.locationState }) }))
 
 const account = (overrides = {}) => ({
   enabled: true, access: true, plan: 'buddy', credits: 2, price: 1, consent: true, history: [],
@@ -28,6 +28,8 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   mocks.api.mockReset()
   mocks.confirm.mockReset()
+  mocks.nav.mockReset()
+  mocks.locationState = null
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -227,7 +229,7 @@ it('shows funding choices and sends using only the selected source and its curre
   await mount()
   const select = host.querySelector('select')
   expect(select.value).toBe('individual')
-  expect(host.textContent).toContain('saldo único')
+  expect(host.textContent).toContain('O ciclo atual do grupo vai até')
   await act(async () => {
     select.value = 'group'
     select.dispatchEvent(new Event('change', { bubbles: true }))
@@ -242,4 +244,59 @@ it('shows funding choices and sends using only the selected source and its curre
   expect(mocks.api.mock.calls.at(-1)).toEqual(['/api/buddy/friends/leave', { method: 'POST', body: '{"fundingKey":"group-key"}' }])
   expect(select.value).toBe('individual')
   expect(button('Sair do grupo')).toBeUndefined()
+})
+
+it('shows only the selected shared balance and opens the checkout intent without a key in the URL', async () => {
+  mocks.locationState = { fundingSource: 'group' }
+  mocks.api.mockResolvedValueOnce(account({ topupSources: ['group', 'trainer'], topups: { available: 999, canBuy: false },
+    fundingOptions: [
+      { source: 'individual', credits: 1001, expiresAt: null },
+      { source: 'group', fundingKey: 'private-group-key', expiresAt: Date.now() + 60000, credits: 7, monthlyCredits: 5, extraCredits: 2,
+        members: [{ name: 'Outro participante', available: 40 }] },
+      { source: 'trainer', fundingKey: 'private-trainer-key', expiresAt: Date.now() + 60000, credits: 4, monthlyCredits: 1, extraCredits: 3 },
+    ] }))
+  await mount()
+  const select = host.querySelector('select')
+  expect(select.value).toBe('group')
+  expect(host.textContent).toContain('5 créditos da franquia mensal · 2 créditos de recargas avulsas.')
+  expect(host.textContent).not.toContain('999 créditos')
+  expect(host.textContent).not.toContain('Outro participante')
+  await click('Recargas de teste')
+  expect(mocks.nav).toHaveBeenLastCalledWith('/buddy/credits?saldo=group')
+  await act(async () => { select.value = 'trainer'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(host.textContent).toContain('1 crédito da franquia mensal · 3 créditos de recargas avulsas.')
+  expect(host.textContent).not.toContain('5 créditos da franquia mensal')
+  await click('Recargas de teste')
+  expect(mocks.nav).toHaveBeenLastCalledWith('/buddy/credits?saldo=trainer')
+})
+
+it('distinguishes a member’s spending balance from permission to buy for that source', async () => {
+  mocks.api.mockResolvedValueOnce(account({ topupSources: [], topups: { available: 0, canBuy: true },
+    fundingOptions: [{ source: 'group', credits: 4, monthlyCredits: 2, extraCredits: 2, expiresAt: Date.now() + 60000 }] }))
+  await mount()
+  expect(host.textContent).toContain('2 créditos da franquia mensal · 2 créditos de recargas avulsas.')
+  expect(button('Recargas de teste')).toBeUndefined()
+  expect(button('Escolher saldo para recarregar')).toBeUndefined()
+  expect(button('Gerenciar cotas de créditos')).toBeUndefined()
+})
+
+it('offers a group owner a checkout even without an available balance for their own chat', async () => {
+  mocks.api.mockResolvedValueOnce(account({ access: false, credits: 0, topupSources: ['group'], fundingOptions: [], friendGroupOwner: true }))
+  await mount()
+  expect(host.querySelector('textarea')).toBeNull()
+  await click('Escolher saldo para recarregar')
+  expect(mocks.nav).toHaveBeenCalledExactlyOnceWith('/buddy/credits')
+  expect(button('Gerenciar cotas de créditos')).toBeTruthy()
+})
+
+it('keeps the old individual checkout and explains a stored balance when individual access lapses', async () => {
+  mocks.api.mockResolvedValueOnce(account({ topups: { available: 10, canBuy: true } }))
+    .mockResolvedValueOnce(account({ access: false, credits: 0, topups: { available: 10, canBuy: false }, fundingOptions: [] }))
+  await mount()
+  expect(host.textContent).toContain('10 créditos no saldo de recargas individuais.')
+  await click('Recargas de teste')
+  expect(mocks.nav).toHaveBeenCalledExactlyOnceWith('/buddy/credits?saldo=individual')
+  await click('Atualizar conversa')
+  expect(host.textContent).toContain('10 créditos de recargas individuais guardados')
+  expect(button('Recargas de teste')).toBeUndefined()
 })

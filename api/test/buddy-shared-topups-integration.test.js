@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createBuddyTopups } from '../billing/topups-routes.js';
+import { createBuddyRoutes } from '../coach/buddy/routes.js';
+
+const TOPUPS = '/api/billing/buddy/topups';
+const TIME = Date.UTC(2026, 11, 5, 12);
+const DAY = 86_400_000;
+
+for (const source of ['group', 'trainer']) {
+  test(`Asaas confirmation funds the real ${source} wallet, then refunds only the original lot`, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-shared-topups-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const users = new Map(['admin', 'owner', 'member'].map(id => [id, { id, name: id }]));
+    const accounts = new Set(['owner', 'member']);
+    const readSession = req => users.get(req.uid);
+    const readBody = async req => req.body;
+    const json = (res, status, body) => Object.assign(res, { status, body });
+    const now = () => TIME;
+    const personalCycle = { ownerId: 'owner', startsAt: TIME, expiresAt: TIME + DAY, buddyCredits: 1 };
+    const cfg = {
+      accounts,
+      catalog: [{ id: 'extra', label: 'Teste', credits: 2, amountCents: 501, sources: [source] }],
+      returnUrl: 'https://budboost.example/#/buddy/credits',
+    };
+    let checkout;
+    let state = 'CONFIRMED';
+    const provider = {
+      async createCheckout(order) {
+        checkout = order;
+        return { id: 'sandbox-checkout', url: 'https://sandbox.asaas.com/checkoutSession/show?id=sandbox-checkout' };
+      },
+      async lookupPayment(id) {
+        assert.equal(id, 'pay_sandbox');
+        return { id, status: state, checkoutId: 'sandbox-checkout', reference: checkout.reference,
+          amountCents: 501, billingType: 'CREDIT_CARD', detached: true, refundedAmountCents: state === 'REFUNDED' ? 501 : 0 };
+      },
+    };
+    const buddy = createBuddyRoutes({
+      dir: path.join(dir, 'buddy'), secret: 'fixture-shared-credits', now, enabled: true, json, readSession, readBody,
+      requireAdmin: req => req.uid === 'admin' ? users.get('admin') : null,
+      userById: uid => users.get(uid),
+      ownerCycle: uid => source === 'trainer' && uid === 'owner' ? personalCycle : null,
+      memberCycle: uid => source === 'trainer' && uid === 'member' ? { ...personalCycle, grantId: 'link' } : null,
+      personalMembers: uid => uid === 'owner' ? [{ uid: 'member', grantId: 'link' }] : [],
+      sharedTopupConsumer: uid => accounts.has(uid),
+      answer: async () => ({ ok: true, answer: 'Comece com uma caminhada.', sources: [] }),
+    });
+    const startBilling = () => createBuddyTopups({
+      cfg, file: path.join(dir, 'orders.json'), readSession, readBody, json, wallet: buddy.wallet, now, provider,
+    });
+    let billing = startBilling();
+    const call = async (module, route, uid, body) => {
+      const res = {};
+      await module.routes[route]({ uid, body, url: route.split(' ')[1] }, res);
+      return res;
+    };
+    if (source === 'group') {
+      const started = await call(buddy, 'PUT /api/admin/buddy/friends', 'admin', {
+        ownerId: 'owner', revision: null, action: 'start', limit: 1, expiresAt: TIME + DAY, memberIds: ['owner', 'member'],
+      });
+      assert.equal(started.status, 200);
+    }
+    const catalog = await call(billing, `GET ${TOPUPS}`, 'owner');
+    const [target] = catalog.body.destinations;
+    assert.equal(target.source, source);
+    assert.equal((await call(billing, `GET ${TOPUPS}`, 'member')).status, 404);
+    const created = await call(billing, `POST ${TOPUPS}`, 'owner', { source, targetKey: target.targetKey, packId: 'extra' });
+    assert.equal(created.status, 201);
+    const paymentEvent = (event, type) => billing.handleWebhook({
+      id: event, type, at: TIME, payment: { id: 'pay_sandbox', checkoutId: 'sandbox-checkout', reference: checkout.reference },
+    });
+    assert.equal(await paymentEvent('confirmed', 'PAYMENT_CONFIRMED'), true);
+    billing = startBilling();
+    assert.equal(await paymentEvent('confirmed-replay', 'PAYMENT_CONFIRMED'), true);
+
+    const funding = async () => (await call(buddy, 'GET /api/buddy', 'member')).body.fundingOptions.find(option => option.source === source);
+    const begin = async () => call(buddy, 'POST /api/buddy/chat', 'member', {
+      requestId: `${TIME}-${randomUUID()}`, question: 'Como começar a caminhar?', funding: source, fundingKey: (await funding()).fundingKey,
+    });
+    assert.equal((await call(buddy, 'POST /api/buddy/consent', 'member', { accepted: true, version: 1 })).status, 200);
+    assert.equal((await funding()).credits, 3);
+    assert.equal((await begin()).status, 200);
+    assert.equal((await funding()).monthlyCredits, 0);
+    assert.equal((await funding()).extraCredits, 2);
+    assert.equal((await begin()).status, 200);
+    assert.equal((await funding()).extraCredits, 1);
+    state = 'REFUNDED';
+    assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED'), true);
+    assert.equal((await funding()).credits, 0);
+    assert.equal((await call(buddy, 'GET /api/buddy', 'member')).body.history.length, 2);
+  });
+}

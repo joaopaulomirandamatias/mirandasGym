@@ -85,6 +85,24 @@ test('reports missing events individually and distinguishes queue, endpoint, and
   }
 });
 
+test('the catalog preflight distinguishes individual packs from both shared destinations', async () => {
+  const options = { origin, pilots: ['A2', 'A6'], fetchImpl: sandboxFixture([registration(allEvents)]) };
+  const individualOnly = await runAsaasPreflight({ ...options, env });
+  assert.equal(individualOnly.pilots.A2.catalog, 'valido');
+  assert.deepEqual(individualOnly.pilots.A6, { catalog: 'destinos-ausentes', missingSources: ['group', 'trainer'], webhook: 'conferido' });
+  assert.equal(individualOnly.ready, false);
+
+  const packs = [{ id: 'shared', label: 'Recarga de teste', credits: 20, amountCents: 900, sources: ['group', 'trainer'] }];
+  const sharedOnly = await runAsaasPreflight({ ...options, env: { ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify(packs) } });
+  assert.deepEqual(sharedOnly.pilots.A2.missingSources, ['individual']);
+  assert.equal(sharedOnly.pilots.A6.catalog, 'valido');
+  assert.equal(sharedOnly.ready, false);
+
+  const allPacks = [...JSON.parse(env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS), ...packs];
+  const complete = await runAsaasPreflight({ ...options, env: { ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify(allPacks) } });
+  assert.equal(complete.ready, true);
+});
+
 test('all pilots require a v3 registration with evidence of a configured token', async () => {
   const cases = [
     [[registration(allEvents, { hasAuthToken: false })], 'token-ausente'],

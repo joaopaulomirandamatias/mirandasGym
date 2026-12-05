@@ -2730,7 +2730,10 @@ const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
   readTrainingState: readStateCached,
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
-  topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.available(uid),
+  topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.sources(uid).includes('individual'),
+  topupSourcesOffered: (req, uid) => cookieToken(req) ? buddyTopups.sources(uid) : [],
+  sharedTopupConsumer: uid => topupsConfig?.accounts.has(uid) === true,
+  sharedTopupGroupLocked: (uid, scopeId) => buddyTopups.groupLocked(uid, scopeId),
   paidIndividualCycle: uid => buddySubscriptions.cycle(uid, 'individual'),
   paidGroupCycle: (uid, groupId) => buddySubscriptions.cycle(uid, 'group', groupId),
   paidGroupLocked: (uid, groupId) => buddySubscriptions.groupLocked(uid, groupId)
@@ -2739,8 +2742,7 @@ const buddyTopups = createBuddyTopups({
   cfg: topupsConfig, file: path.join(DATA, 'billing', 'buddy-topups-sandbox.json'),
   readSession(req) {
     if (!cookieToken(req)) return null;
-    const user = readSession(req);
-    return user && buddyApi.wallet.eligible(user.id) ? user : null;
+    return readSession(req);
   },
   readBody, json, wallet: buddyApi.wallet
 });

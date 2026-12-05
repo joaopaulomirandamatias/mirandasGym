@@ -9,9 +9,9 @@ const matches = (a, b) => a?.ownerId === b.ownerId && a.startsAt === b.startsAt 
 const usedBy = (state, uid) => Object.hasOwn(state.memberUsed || {}, uid) ? state.memberUsed[uid] : 0;
 const heldBy = (state, uid) => state.holds.filter(hold => hold.uid === uid).length;
 const touch = state => { state.revision = (state.revision || 0) + 1; };
-function debit(cycle, state, uid) {
+function debit(state, uid) {
   state.used++;
-  if (cycle.kind !== 'group') state.memberUsed = { ...state.memberUsed, [uid]: usedBy(state, uid) + 1 };
+  state.memberUsed = { ...state.memberUsed, [uid]: usedBy(state, uid) + 1 };
 }
 
 export function createSponsorStore({ dir, secret, now, readReceipt }) {
@@ -53,7 +53,7 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
     const expired = state.holds.filter(hold => hold.until <= time);
     if (!expired.length) return false;
     for (const hold of expired) {
-      if (matches(readReceipt(hold.uid), { ...cycle, requestId: hold.requestId })) debit(cycle, state, hold.uid);
+      if (matches(readReceipt(hold.uid), { ...cycle, requestId: hold.requestId })) debit(state, hold.uid);
     }
     state.holds = state.holds.filter(hold => hold.until > time);
     touch(state);
@@ -61,35 +61,56 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
   }
 
   const available = (cycle, state) => Math.max(0, cycle.buddyCredits - state.used - state.holds.length);
-  const totals = (cycle, state) => ({ limit: cycle.buddyCredits, used: state.used, available: available(cycle, state), expiresAt: cycle.expiresAt });
+  const sum = values => [...values].reduce((total, value) => total + value, 0);
+  const ownerOf = cycle => cycle.ownerUid || cycle.ownerId;
+  const used = (state, uid, extra) => usedBy(state, uid) + (extra?.usedBy(uid) || 0);
+  const pending = (state, uid, extra) => heldBy(state, uid) + (extra?.pending.get(uid) || 0);
+  const extraAvailable = (extra, uid) => extra?.eligible(uid) ? extra.available : 0;
+  const totals = (cycle, state, extra) => {
+    const avulso = extraAvailable(extra, ownerOf(cycle));
+    const extraUsed = extra?.used || 0;
+    const extraPending = extra ? sum(extra.pending.values()) : 0;
+    return { limit: cycle.buddyCredits + avulso + extraUsed + extraPending, used: state.used + extraUsed,
+      available: available(cycle, state) + avulso, expiresAt: cycle.expiresAt,
+      ...(extra?.hasLots ? { monthlyCredits: available(cycle, state), extraCredits: avulso } : {}) };
+  };
   const allocationOf = (state, uid, links) => state.allocations?.find(item => item.uid === uid && links.get(uid) === item.grantId);
-  const afterUse = (state, limit, uid) => Math.max(0, limit - usedBy(state, uid) - heldBy(state, uid));
+  const afterUse = (state, limit, uid, extra) => Math.max(0, limit - used(state, uid, extra) - pending(state, uid, extra));
 
-  function memberAvailable(cycle, state, uid, links) {
-    const remaining = available(cycle, state);
-    if (!state.allocations || !links) return remaining;
-    if (uid !== cycle.ownerId) return Math.min(remaining, afterUse(state, allocationOf(state, uid, links)?.limit || 0, uid));
-    const reserved = state.allocations.reduce((total, item) => total +
-      (links.get(item.uid) === item.grantId ? afterUse(state, item.limit, item.uid) : 0), 0);
-    return Math.max(0, remaining - reserved);
+  function breakdown(cycle, state, uid, links, extra) {
+    let monthlyCredits = available(cycle, state);
+    let extraCredits = extraAvailable(extra, uid);
+    if (!state.allocations || !links) return { monthlyCredits, extraCredits, credits: monthlyCredits + extraCredits };
+    const reservedByOther = state.allocations.filter(item => item.uid !== uid && links.get(item.uid) === item.grantId)
+      .map(item => [item.uid, afterUse(state, item.limit, item.uid, extra)]);
+    const remaining = monthlyCredits + extraCredits;
+    const credits = uid === ownerOf(cycle)
+      ? Math.max(0, remaining - sum(reservedByOther.map(([, amount]) => amount)))
+      : Math.min(remaining, afterUse(state, allocationOf(state, uid, links)?.limit || 0, uid, extra));
+    // Leave enough monthly credits for members whose quota cannot use sandbox top-ups.
+    if (extraCredits) monthlyCredits = Math.max(0, monthlyCredits -
+      sum(reservedByOther.filter(([member]) => !extra.eligible(member)).map(([, amount]) => amount)));
+    monthlyCredits = Math.min(credits, monthlyCredits);
+    extraCredits = Math.min(credits - monthlyCredits, extraCredits);
+    return { monthlyCredits, extraCredits, credits: monthlyCredits + extraCredits };
   }
 
-  function balance(cycle) {
+  function balance(cycle, extra) {
     const state = read(cycle);
     if (reconcile(cycle, state)) write(cycle, state);
-    return totals(cycle, state);
+    return totals(cycle, state, extra);
   }
 
-  function memberBalance(cycle, uid, links) {
+  function memberBalances(cycle, uid, links, extra) {
     const state = read(cycle);
     if (reconcile(cycle, state)) write(cycle, state);
-    return memberAvailable(cycle, state, uid, links);
+    return breakdown(cycle, state, uid, links, extra);
   }
 
-  function reserve(cycle, uid, requestId, links) {
+  function reserve(cycle, uid, requestId, links, extra) {
     const state = read(cycle);
     const changed = reconcile(cycle, state);
-    if (!memberAvailable(cycle, state, uid, links)) {
+    if (!breakdown(cycle, state, uid, links, extra).monthlyCredits) {
       if (changed) write(cycle, state);
       return false;
     }
@@ -104,49 +125,52 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
     const index = state.holds.findIndex(hold => hold.uid === uid && hold.requestId === requestId);
     if (index < 0) return;
     state.holds.splice(index, 1);
-    if (charged) debit(cycle, state, uid);
+    if (charged) debit(state, uid);
     touch(state);
     write(cycle, state);
   }
 
-  function allocationSnapshot(cycle, state, links) {
+  function allocationSnapshot(cycle, state, links, extra) {
     return {
-      ...totals(cycle, state),
+      ...totals(cycle, state, extra),
       revision: state.revision || 0,
-      ownerAvailable: memberAvailable(cycle, state, cycle.ownerId, links),
+      ownerAvailable: cycle.ownerIsMember === false ? 0 : breakdown(cycle, state, ownerOf(cycle), links, extra).credits,
       managed: !!state.allocations,
       students: Array.from(links, ([uid]) => {
-        const used = usedBy(state, uid);
-        const pending = heldBy(state, uid);
-        const limit = state.allocations ? Math.max(used + pending, allocationOf(state, uid, links)?.limit || 0) : null;
-        return { uid, limit, used, pending, available: memberAvailable(cycle, state, uid, links) };
+        const charged = used(state, uid, extra);
+        const held = pending(state, uid, extra);
+        const limit = state.allocations ? Math.max(charged + held, allocationOf(state, uid, links)?.limit || 0) : null;
+        return { uid, limit, used: charged, pending: held, available: breakdown(cycle, state, uid, links, extra).credits };
       })
     };
   }
 
-  function allocations(cycle, links) {
+  function allocations(cycle, links, extra) {
     const state = read(cycle);
     if (reconcile(cycle, state)) write(cycle, state);
-    return allocationSnapshot(cycle, state, links);
+    return allocationSnapshot(cycle, state, links, extra);
   }
 
-  function setAllocations(cycle, links, expected, updates) {
+  function setAllocations(cycle, links, expected, updates, extra) {
     const state = read(cycle);
     if (reconcile(cycle, state)) write(cycle, state);
-    const current = allocationSnapshot(cycle, state, links);
+    const current = allocationSnapshot(cycle, state, links, extra);
     if (expected !== current.revision) return { code: 'allocations-changed', current };
     const next = [];
     for (const [uid, limit] of updates) {
-      const minimum = usedBy(state, uid) + heldBy(state, uid);
+      const minimum = used(state, uid, extra) + pending(state, uid, extra);
       if (limit < minimum) return { code: 'allocation-below-use', current };
       if (limit > minimum) next.push({ uid, grantId: links.get(uid), limit });
     }
-    const assigned = next.reduce((total, item) => total + afterUse(state, item.limit, item.uid), 0);
-    if (assigned > current.available) return { code: 'allocation-over-budget', current };
+    const assigned = next.map(item => [item.uid, afterUse(state, item.limit, item.uid, extra)]);
+    const monthlyOnly = extra ? sum(assigned.filter(([uid]) => !extra.eligible(uid)).map(([, amount]) => amount)) : 0;
+    if (sum(assigned.map(([, amount]) => amount)) > current.available || monthlyOnly > available(cycle, state)) {
+      return { code: 'allocation-over-budget', current };
+    }
     state.allocations = next;
     touch(state);
     write(cycle, state);
-    return { current: allocationSnapshot(cycle, state, links) };
+    return { current: allocationSnapshot(cycle, state, links, extra) };
   }
 
   function encumbered(cycle) {
@@ -162,5 +186,6 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
     } catch (cause) { throw new BuddyStorageError(cause); }
   }
 
-  return { balance, memberBalance, reserve, settle, allocations, setAllocations, encumbered, removeOwner };
+  const memberBalance = (...args) => memberBalances(...args).credits;
+  return { balance, memberBalance, memberBalances, reserve, settle, allocations, setAllocations, encumbered, removeOwner };
 }

@@ -6,6 +6,7 @@ import { summarizeTrainingProgress } from './progress.js';
 import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js';
 import { createSponsorStore } from './sponsor-store.js';
 import { createBuddyFriends, groupCycle } from './friends-store.js';
+import { createSharedTopupStore } from './shared-topups.js';
 
 const MINUTE = 60 * 1000;
 const MAX_CLOCK_AHEAD_MS = 5 * MINUTE;
@@ -68,6 +69,8 @@ const ERRORS = {
   'group-member-assigned': [409, 'Uma das contas selecionadas já participa de outro grupo ativo.'],
   'group-below-use': [409, 'O limite ficou abaixo dos créditos usados ou reservados.'],
   'group-billing-active': [409, 'A assinatura vinculada gerencia o saldo, a validade e o encerramento deste ciclo.'],
+  'group-cycle-required': [403, 'Você precisa ser titular de um grupo ativo para definir as cotas.'],
+  'group-topups-active': [409, 'O grupo tem saldo de recarga ou uma compra em andamento.'],
   'storage-error': [503, 'O histórico e o saldo estão temporariamente indisponíveis.']
 };
 
@@ -111,6 +114,7 @@ const contextOf = history => history.slice(-3).filter(item => item.usedTrainingP
 export function createBuddyRoutes({
   dir, secret, json, readBody, readSession, requireAdmin, userById, audit, enabled = false,
   memberCycle = () => null, ownerCycle = () => null, personalMembers = () => [], topupsOffered = () => false,
+  topupSourcesOffered, sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
   readTrainingState, paidIndividualCycle = () => null, paidGroupCycle = () => null, paidGroupLocked = () => false,
   answer = answerBuddy, now = Date.now
 }) {
@@ -120,8 +124,20 @@ export function createBuddyRoutes({
   const sponsors = sharedLedger('personal');
   const friendCredits = sharedLedger('friend-credits');
   const recurringCredits = sharedLedger('individual-subscriptions');
-  const friends = createBuddyFriends({ dir, secret, now, ownerExists: uid => !!userById(uid), paidCycle: paidGroupCycle, paidGroupLocked });
-  const ledgerOf = cycle => cycle.kind === 'group' ? friendCredits : cycle.kind === 'subscription' ? recurringCredits : sponsors;
+  const sharedTopups = createSharedTopupStore({ dir: path.join(dir, 'shared-topups'), secret, now,
+    readReceipt: uid => store.readPersisted(uid).sponsorReceipt });
+  const trainerScope = uid => ({ source: 'trainer', scopeId: uid, ownerId: uid });
+  const groupScope = group => ({ source: 'group', scopeId: group.id, ownerId: group.ownerUid });
+  const activeAccount = uid => {
+    const user = userById(uid);
+    return !!user && !user.disabled;
+  };
+  const canUseExtra = uid => activeAccount(uid) && sharedTopupConsumer(uid) === true;
+  const canUseScope = (scope, uid) => activeAccount(scope.ownerId) && canUseExtra(uid);
+  const friends = createBuddyFriends({ dir, secret, now, ownerExists: uid => !!userById(uid), paidCycle: paidGroupCycle, paidGroupLocked,
+    sharedTopupLocked: group => sharedTopupGroupLocked(group.ownerUid, group.id) || sharedTopups.summary(groupScope(group)).locked });
+  const ledgerOf = cycle => cycle.extra ? sharedTopups :
+    cycle.kind === 'group' ? friendCredits : cycle.kind === 'subscription' ? recurringCredits : sponsors;
   const inFlight = new Map();
   const requestBudget = createWindow({ max: 120, now });
   const chatBudget = createWindow({ max: 12, now });
@@ -152,8 +168,18 @@ export function createBuddyRoutes({
   }
 
   function linksOf(ownerId) {
-    return new Map(personalMembers(ownerId).filter(({ uid }) => userById(uid))
+    return new Map(personalMembers(ownerId).filter(({ uid }) => activeAccount(uid))
       .map(({ uid, grantId }) => [uid, grantId]));
+  }
+
+  const groupLinks = group => new Map((group?.members || [])
+    .filter(({ uid }) => uid !== group.ownerUid && activeAccount(uid)).map(({ uid, id }) => [uid, id]));
+
+  function extraFor(cycle) {
+    const scope = cycle.kind === 'group'
+      ? { source: 'group', scopeId: cycle.scopeId, ownerId: cycle.ownerUid }
+      : trainerScope(cycle.ownerId);
+    return { scope, ...sharedTopups.summary(scope, cycle), eligible: uid => cycle.expiresAt > now() && canUseScope(scope, uid) };
   }
 
   const cycleOf = (uid, source) => source === 'trainer' ? memberCycle(uid) : friends.memberCycle(uid);
@@ -182,8 +208,9 @@ export function createBuddyRoutes({
     }
     const cycle = cycleOf(uid, source);
     if (!cycle) return null;
-    const links = source === 'trainer' ? linksOf(cycle.ownerId) : undefined;
-    return { source, cycle, links, credits: ledgerOf(cycle).memberBalance(cycle, uid, links) };
+    const links = source === 'trainer' ? linksOf(cycle.ownerId) : groupLinks(friends.groupOf(cycle.ownerUid));
+    const extra = extraFor(cycle);
+    return { source, cycle, links, extra, ...ledgerOf(cycle).memberBalances(cycle, uid, links, extra) };
   }
 
   function funding(uid, state, time = now()) {
@@ -212,15 +239,32 @@ export function createBuddyRoutes({
   const fundingKey = (uid, cycle) => createHmac('sha256', secret)
     .update(JSON.stringify(cycle.kind === 'group'
       ? ['buddy-friends-funding', uid, cycle.ownerId, cycle.startsAt, cycle.membershipId]
-      : ['buddy-funding', uid, cycle.ownerId, cycle.startsAt])).digest('base64url');
+      : ['buddy-funding', uid, cycle.ownerId, cycle.startsAt, ...(cycle.grantId ? [cycle.grantId] : [])])).digest('base64url');
 
   const fundingOption = (uid, choice, state) => ({ source: choice.source, credits: choice.credits,
     expiresAt: choice.source === 'individual' ? choice.expiresAt : choice.cycle?.expiresAt ?? state.expiresAt,
-    ...(choice.cycle ? { fundingKey: fundingKey(uid, choice.cycle) } : {}) });
+    ...(choice.cycle ? { fundingKey: fundingKey(uid, choice.cycle) } : {}),
+    ...(choice.extra?.hasLots && choice.extra.eligible(uid) ? { monthlyCredits: choice.monthlyCredits, extraCredits: choice.extraCredits } : {}) });
+
+  function purchaseOptions(req, uid) {
+    if (!enabled) return [];
+    try {
+      if (topupSourcesOffered) {
+        const offered = topupSourcesOffered(req, uid);
+        return FUNDING_ORDER.filter(source => offered.includes(source));
+      }
+      return topupsOffered(req, uid) ? ['individual'] : [];
+    } catch {
+      // Checkout rechecks eligibility in billing. Its availability cannot hide an existing balance.
+      console.error('Buddy top-up offers unavailable');
+      return [];
+    }
+  }
 
   function account(req, uid, state) {
     const { source, cycle, credits, balance, options, unavailable, expiresAt } = funding(uid, state);
-    const canBuy = enabled && source === 'individual' && topupsOffered(req, uid);
+    const topupSources = purchaseOptions(req, uid);
+    const canBuy = source === 'individual' && topupSources.includes('individual');
     return {
       enabled, plan: source === 'individual' ? 'buddy' : state.plan, access: source !== null,
       expiresAt: source === 'individual' ? expiresAt : cycle?.expiresAt ?? state.expiresAt,
@@ -229,6 +273,7 @@ export function createBuddyRoutes({
       fundingOptions: options.map(choice => fundingOption(uid, choice, state)),
       ...(!unavailable.has('group') && friends.active(friends.groupOf(uid)) ? { friendGroupOwner: true } : {}),
       ...(canBuy || state.topups?.length > 0 ? { topups: { available: (balance || personalBalance(state)).extra, canBuy } } : {}),
+      ...(topupSourcesOffered && topupSources.length ? { topupSources } : {}),
       ...(supportsProgress ? { personalization: { enabled: hasProgressConsent(state), disclosure: PROGRESS_DISCLOSURE } } : {}),
       history: state.history, limits, disclosure: DISCLOSURE
     };
@@ -241,14 +286,16 @@ export function createBuddyRoutes({
     return { plan, credits, expiresAt, spentCredits, accessVersion: accessVersion(state) };
   }
 
-  function allocationAccount(cycle, snapshot, links) {
+  function allocationAccount(cycle, { students, ...snapshot }, links, extra) {
     const revision = createHmac('sha256', secret).update(JSON.stringify([
-      'buddy-allocations', cycle.ownerId, cycle.startsAt, cycle.buddyCredits, cycle.expiresAt,
-      snapshot.revision, [...links].sort(([a], [b]) => a.localeCompare(b))
+      'buddy-allocations', cycle.ownerId, cycle.startsAt, cycle.buddyCredits, cycle.expiresAt, cycle.scopeId, cycle.ownerIsMember,
+      snapshot.revision, extra.revision, extra.eligible(cycle.ownerUid || cycle.ownerId),
+      [...links].sort(([a], [b]) => a.localeCompare(b)).map(([uid, id]) => [uid, id, extra.eligible(uid)])
     ])).digest('base64url');
     return {
       ...snapshot, revision,
-      students: snapshot.students.map(({ uid, ...numbers }) => ({ userId: uid, name: userById(uid)?.name || '', ...numbers }))
+      [cycle.kind === 'group' ? 'members' : 'students']: students.map(
+        ({ uid, ...numbers }) => ({ userId: uid, name: userById(uid)?.name || '', ...numbers }))
     };
   }
 
@@ -257,7 +304,9 @@ export function createBuddyRoutes({
     const cycle = friends.currentCycle(group);
     const status = group.closed ? 'closed' : cycle ? 'active' : 'expired';
     const balance = friendCredits.balance(cycle || groupCycle(group));
+    const extra = sharedTopups.summary(groupScope(group));
     return { ...balance, status, revision: group.revision, ownerId: group.ownerUid,
+      ...(extra.hasLots && canUseExtra(group.ownerUid) ? { monthlyCredits: cycle ? balance.available : 0, extraCredits: extra.available } : {}),
       memberIds: group.members.map(member => member.uid) };
   }
 
@@ -280,29 +329,20 @@ export function createBuddyRoutes({
     return pending.length > 0;
   }
 
-  const routes = {
-    'GET /api/buddy': handle((req, res, uid) => json(res, 200, account(req, uid, store.read(uid)))),
-
-    'GET /api/buddy/personal-credits': handle((req, res, uid) => {
-      const cycle = ownerCycle(uid);
-      return json(res, 200, { credits: cycle ? sponsors.balance(cycle) : null });
-    }),
-
-    'GET /api/buddy/personal-credits/allocations': handle((req, res, uid) => {
-      const cycle = ownerCycle(uid);
-      if (!cycle) return fail(res, 'personal-cycle-required');
-      const links = linksOf(uid);
-      return json(res, 200, allocationAccount(cycle, sponsors.allocations(cycle, links), links));
-    }),
-
-    'PUT /api/buddy/personal-credits/allocations': handle(async (req, res, uid) => {
-      const { revision, allocations } = await readBody(req) || {};
-      if (!authorized(req, uid)) return fail(res, 'not-signed-in');
-      const cycle = ownerCycle(uid);
-      if (!cycle) return fail(res, 'personal-cycle-required');
-      const links = linksOf(uid);
-      const snapshot = sponsors.allocations(cycle, links);
-      const account = allocationAccount(cycle, snapshot, links);
+  function allocationRoute(source, update = false) {
+    return handle(async (req, res, uid) => {
+      const body = update ? await readBody(req) : null;
+      if (update && !authorized(req, uid)) return fail(res, 'not-signed-in');
+      const group = source === 'group' ? friends.groupOf(uid) : null;
+      const cycle = source === 'group' ? friends.currentCycle(group) : ownerCycle(uid);
+      if (!cycle) return fail(res, source === 'group' ? 'group-cycle-required' : 'personal-cycle-required');
+      const links = source === 'group' ? groupLinks(group) : linksOf(uid);
+      const ledger = ledgerOf(cycle);
+      const extra = extraFor(cycle);
+      const snapshot = ledger.allocations(cycle, links, extra);
+      const account = allocationAccount(cycle, snapshot, links, extra);
+      if (!update) return json(res, 200, account);
+      const { revision, allocations } = body || {};
       if (typeof revision !== 'string' || !Array.isArray(allocations) || allocations.length > links.size) {
         return fail(res, 'invalid-allocations');
       }
@@ -313,11 +353,25 @@ export function createBuddyRoutes({
         if (!links.has(userId) || updates.has(userId) || !validCredits(limit)) return fail(res, 'invalid-allocations');
         updates.set(userId, limit);
       }
-      const result = sponsors.setAllocations(cycle, links, snapshot.revision, updates);
-      const current = allocationAccount(cycle, result.current, links);
+      const result = ledger.setAllocations(cycle, links, snapshot.revision, updates, extra);
+      const current = allocationAccount(cycle, result.current, links, extra);
       if (result.code) return fail(res, result.code, { current });
       return json(res, 200, current);
+    });
+  }
+
+  const routes = {
+    'GET /api/buddy': handle((req, res, uid) => json(res, 200, account(req, uid, store.read(uid)))),
+
+    'GET /api/buddy/personal-credits': handle((req, res, uid) => {
+      const cycle = ownerCycle(uid);
+      return json(res, 200, { credits: cycle ? sponsors.balance(cycle, extraFor(cycle)) : null });
     }),
+
+    'GET /api/buddy/personal-credits/allocations': allocationRoute('trainer'),
+    'PUT /api/buddy/personal-credits/allocations': allocationRoute('trainer', true),
+    'GET /api/buddy/friends/allocations': allocationRoute('group'),
+    'PUT /api/buddy/friends/allocations': allocationRoute('group', true),
 
     'POST /api/buddy/friends/leave': handle(async (req, res, uid) => {
       const { fundingKey: key } = await readBody(req) || {};
@@ -431,7 +485,7 @@ export function createBuddyRoutes({
       }
       const choice = body.funding === undefined ? funds : funds.options.find(option => option.source === body.funding);
       if (!choice) return fail(res, 'funding-changed');
-      const { source, credits, balance, links } = choice;
+      const { source, credits, balance, links, extra } = choice;
       if (choice.cycle && body.fundingKey !== fundingKey(uid, choice.cycle)) return fail(res, 'funding-changed');
       const cycle = choice.cycle || (choice.monthlyCredits >= PRICE ? choice.recurring : null);
       if (!hasConsent(state)) return fail(res, 'consent-required');
@@ -447,9 +501,13 @@ export function createBuddyRoutes({
       const sponsor = cycle ? { ownerId: cycle.ownerId, startsAt: cycle.startsAt,
         ...(cycle.grantId ? { grantId: cycle.grantId } : {}),
         ...(cycle.kind ? { kind: cycle.kind } : {}), ...(cycle.membershipId ? { membershipId: cycle.membershipId } : {}) } : null;
+      if (sponsor && extra && choice.monthlyCredits < PRICE) {
+        sponsor.extra = { scope: extra.scope, orderId: extra.nextOrderId };
+      }
       const topupId = !sponsor && balance && balance.included < PRICE ? balance.nextLot?.orderId : null;
-      const ledger = cycle && ledgerOf(cycle);
-      if (ledger && !ledger.reserve(cycle, uid, requestId, links)) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
+      const ledger = sponsor && ledgerOf(sponsor);
+      const reserved = !sponsor || (sponsor.extra ? ledger.reserve(sponsor, uid, requestId) : ledger.reserve(cycle, uid, requestId, links, extra));
+      if (!reserved) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
       state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending',
         ...progressFlag, ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) });
       try { store.write(uid, state); }
@@ -482,7 +540,8 @@ export function createBuddyRoutes({
       const latestCycle = sponsor && (source === 'individual' ? individualCycle(uid) : cycleOf(uid, source));
       const lot = topupId && topupOf(current, topupId);
       const validFunding = sponsor ? latestCycle?.ownerId === sponsor.ownerId && latestCycle.startsAt === sponsor.startsAt &&
-        latestCycle.grantId === sponsor.grantId && latestCycle.membershipId === sponsor.membershipId
+        latestCycle.grantId === sponsor.grantId && latestCycle.membershipId === sponsor.membershipId &&
+        (!sponsor.extra || (latestCycle.expiresAt > now() && canUseScope(sponsor.extra.scope, uid) && ledger.canSettle(sponsor, uid, requestId)))
         : topupId ? usableLot(lot) && (hasAccess(current, now()) || !!individualCycle(uid)) : hasAccess(current, now());
       const release = () => { if (sponsor) ledger.settle(sponsor, uid, requestId, false); };
       if (!request || !isPending(request)) {
@@ -599,6 +658,26 @@ export function createBuddyRoutes({
       const user = userById(uid);
       return enabled && !!user && !user.disabled && (hasAccess(store.read(uid), now()) || !!individualCycle(uid));
     },
+    sharedTopupTargets(uid) {
+      if (!enabled || !validUserId(uid) || !canUseExtra(uid)) return [];
+      const trainer = ownerCycle(uid);
+      const group = friends.groupOf(uid);
+      return [
+        ...(trainer?.ownerId === uid && trainer.expiresAt > now() ? [trainerScope(uid)] : []),
+        ...(friends.active(group) ? [groupScope(group)] : [])
+      ].map(({ source, scopeId, ownerId }) => ({ source, scopeId,
+        targetKey: createHmac('sha256', secret).update(JSON.stringify(['buddy-shared-topup', source, scopeId, ownerId])).digest('base64url') }));
+    },
+    setSharedGrant({ userId, target, orderId, credits, active }) {
+      if (!validUserId(userId) || !validUserId(target?.scopeId) || !['trainer', 'group'].includes(target.source) ||
+          typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(orderId) ||
+          !validCredits(credits) || credits < 1 || typeof active !== 'boolean') throw new Error('invalid Buddy shared top-up');
+      if (!userById(userId)) return !active;
+      const { source, scopeId } = target;
+      const owned = source === 'trainer' ? scopeId === userId : friends.ownsGroup(userId, scopeId);
+      if (!owned && active) return false;
+      return sharedTopups.setGrant({ source, scopeId, ownerId: userId }, { orderId, credits, active }, { knownOnly: !owned });
+    },
     setGrant({ userId, orderId, credits, active, refundedCredits = 0, reduceOnly = false }) {
       if (!validUserId(userId) || typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(orderId) ||
           !Number.isSafeInteger(credits) || credits < 1 || credits > MAX_CREDITS || typeof active !== 'boolean' ||
@@ -630,7 +709,13 @@ export function createBuddyRoutes({
     removeUser(uid) {
       inFlight.get(uid)?.abort();
       // Preserve a completed billing debit even when the student deletes their chat and account.
-      try { settleReceipt(uid, store.readPersisted(uid)); }
+      try {
+        const state = store.readPersisted(uid);
+        settleReceipt(uid, state);
+        for (const { sponsor, id } of state.requests.filter(isPending)) {
+          if (sponsor?.extra) sharedTopups.settle(sponsor, uid, id, false);
+        }
+      }
       catch (error) {
         if (!(error instanceof BuddyStorageError)) throw error;
         console.error('Buddy receipt unavailable during account removal');
@@ -638,6 +723,7 @@ export function createBuddyRoutes({
       finally {
         store.removeUser(uid);
         sponsors.removeOwner(uid);
+        sharedTopups.removeOwner(uid);
         friends.removeUser(uid);
       }
     }

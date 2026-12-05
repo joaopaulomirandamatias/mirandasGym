@@ -10,6 +10,7 @@ const errors = {
   'group-member-assigned': 'Uma conta selecionada já participa de outro grupo ativo.',
   'group-below-use': 'O limite precisa cobrir os créditos usados ou reservados.',
   'group-not-found': 'O ciclo já terminou.',
+  'group-topups-active': 'O grupo tem saldo de recarga ou um checkout em andamento. O encerramento fica suspenso enquanto essa condição persistir.',
   'invalid-group': 'Confira as contas ativas, o limite e a data de vencimento.',
 }
 
@@ -80,10 +81,10 @@ export default function BuddyFriendsSheet({ owner, users }) {
 
   return <>
     <h3>Grupo de amigos de {owner.name}</h3>
-    <p className="small">O piloto usa um saldo único por ciclo. Você pode incluir contas e encerrar o ciclo. A pessoa responsável pode acompanhar o saldo e remover participantes.</p>
+    <p className="small">Você pode incluir contas e encerrar o ciclo. A pessoa responsável pode acompanhar o saldo, distribuir cotas e remover participantes.</p>
     {busy && !loaded && <p role="status">Consultando grupo…</p>}
     {loaded && <>
-      {active && <p className="small">{group.available} de {group.limit} créditos disponíveis · {group.used} usados</p>}
+      {active && <p className="small">{group.available} de {group.limit} créditos disponíveis na franquia do ciclo · {group.used} usados</p>}
       {group?.status === 'expired' && <p className="small">O ciclo anterior venceu. Salvar cria um ciclo com um novo saldo.</p>}
       {owner.disabled ? <p className="small">A conta responsável precisa estar ativa para iniciar ou atualizar um ciclo.</p>
         : <form onSubmit={event => {

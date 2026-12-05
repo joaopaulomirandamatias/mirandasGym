@@ -1,5 +1,6 @@
 const ACCOUNT = /^[\w-]{1,64}$/;
 const PACK = /^[a-z0-9-]{1,36}$/;
+const SOURCES = new Set(['individual', 'group', 'trainer']);
 
 export function buddyTopupConfig(env, origin) {
   if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
@@ -17,10 +18,14 @@ export function buddyTopupConfig(env, origin) {
     if (!pack || typeof pack.id !== 'string' || !PACK.test(pack.id) || typeof pack.label !== 'string' ||
         !pack.label.trim() || pack.label.length > 64 || /[\u0000-\u001f\u007f]/.test(pack.label) ||
         !Number.isSafeInteger(pack.credits) || pack.credits < 1 || pack.credits > 100_000 ||
-        !Number.isSafeInteger(pack.amountCents) || pack.amountCents < 500 || pack.amountCents > 1_000_000) {
+        !Number.isSafeInteger(pack.amountCents) || pack.amountCents < 500 || pack.amountCents > 1_000_000 ||
+        (pack.sources !== undefined && (!Array.isArray(pack.sources) || !pack.sources.length ||
+          pack.sources.length > SOURCES.size || new Set(pack.sources).size !== pack.sources.length ||
+          pack.sources.some(source => !SOURCES.has(source))))) {
       throw new Error('invalid Buddy top-up sandbox pack');
     }
-    return { id: pack.id, label: pack.label.trim(), credits: pack.credits, amountCents: pack.amountCents };
+    return { id: pack.id, label: pack.label.trim(), credits: pack.credits, amountCents: pack.amountCents,
+      ...(pack.sources === undefined ? {} : { sources: pack.sources }) };
   });
   if (new Set(catalog.map(pack => pack.id)).size !== catalog.length) throw new Error('duplicate Buddy top-up sandbox pack');
   return { apiKey, webhookToken, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/buddy/credits', site).href };

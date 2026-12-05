@@ -9,6 +9,10 @@ import { createBuddyTopups } from '../billing/topups-routes.js';
 
 const origin = 'https://budboost.example';
 const fixture = { id: 'fixture', label: 'Pacote Sandbox para teste', credits: 11, amountCents: 765 };
+const sharedPack = { ...fixture, id: 'compartilhado', sources: ['group', 'trainer'] };
+const groupTarget = { source: 'group', scopeId: 'fixture-group', targetKey: 'fixture-opaque-group' };
+const trainerTarget = { source: 'trainer', scopeId: 'fixture-trainer', targetKey: 'fixture-opaque-trainer' };
+const purchase = (target = groupTarget) => ({ packId: sharedPack.id, source: target.source, targetKey: target.targetKey });
 const env = {
   ASAAS_BUDDY_TOPUPS_SANDBOX: '1', ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: 'ana,caio',
   ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([fixture]),
@@ -19,12 +23,13 @@ const checkoutId = 'sandbox-checkout-one';
 const id = 'pay_sandbox_one';
 const at = min => `2026-12-05 11:${String(min).padStart(2, '0')}:00`;
 
-function setup(t) {
-  const cfg = buddyTopupConfig(env, origin);
+function setup(t, packs = [fixture]) {
+  const cfg = buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify(packs) }, origin);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-topups-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'orders.json');
-  const s = { calls: [], grants: new Map(), changes: 0, lookup: new Map(), list: [], checkoutHook: null, failAfterGrant: false,
+  const s = { calls: [], grants: new Map(), changes: 0, sharedGrants: new Map(), sharedChanges: 0, targets: new Map(),
+    eligible: new Set(['ana', 'caio']), lookup: new Map(), list: [], checkoutHook: null, failAfterGrant: false, failAfterSharedGrant: false,
     lookupUnavailable: false,
     now: Date.parse('2026-12-05T12:00:00Z') };
   const provider = createAsaasSandbox({ ...cfg, fetchImpl: async (url, options) => {
@@ -50,12 +55,25 @@ function setup(t) {
     readSession: req => req.web && req.userId ? { id: req.userId } : null,
     readBody: async req => req.body || {},
     json: (res, status, body, headers) => Object.assign(res, { status, body, headers }),
-    wallet: { setGrant(grant) {
-      const key = grant.userId + ':' + grant.orderId;
-      if (s.grants.get(key)?.active !== grant.active) s.changes++;
-      s.grants.set(key, grant);
-      if (s.failAfterGrant) { s.failAfterGrant = false; throw new Error('simulated interruption after wallet write'); }
-    } },
+    wallet: {
+      eligible: uid => s.eligible.has(uid),
+      sharedTopupTargets: uid => s.targets.get(uid) ?? [],
+      setGrant(grant) {
+        const key = grant.userId + ':' + grant.orderId;
+        if (s.grants.get(key)?.active !== grant.active) s.changes++;
+        s.grants.set(key, grant);
+        if (s.failAfterGrant) { s.failAfterGrant = false; throw new Error('simulated interruption after wallet write'); }
+      },
+      setSharedGrant(grant) {
+        const target = s.targets.get(grant.userId)?.find(row => row.source === grant.target.source && row.scopeId === grant.target.scopeId);
+        if (grant.active && !target) return false;
+        const key = grant.userId + ':' + grant.orderId;
+        if (s.sharedGrants.get(key)?.active !== grant.active) s.sharedChanges++;
+        s.sharedGrants.set(key, grant);
+        if (s.failAfterSharedGrant) { s.failAfterSharedGrant = false; throw new Error('simulated interruption after shared wallet write'); }
+        return true;
+      }
+    },
   });
   s.reopen = () => { s.api = make(); };
   s.reopen();
@@ -87,8 +105,155 @@ test('top-up sandbox config is explicitly enabled with its own HTTPS checkout ca
   assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: '' }, origin));
   assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([fixture, fixture]) }, origin));
   assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([{ ...fixture, amountCents: '1234' }]) }, origin));
+  for (const sources of [[], 'group', ['team'], ['group', 'group'], ['group', null], null]) {
+    assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([{ ...fixture, sources }]) }, origin));
+  }
+  assert.deepEqual(buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([fixture, sharedPack]) }, origin).catalog,
+    [fixture, sharedPack]);
   assert.deepEqual(buddyTopupConfig(env, origin).catalog, [fixture]);
   assert.equal(buddyTopupConfig(env, origin).returnUrl, 'https://budboost.example/#/buddy/credits');
+});
+
+test('shared catalogs reveal only eligible destinations of the buyer and reject unauthorized fields or destination keys', async t => {
+  const s = setup(t, [fixture, sharedPack]);
+  s.eligible.delete('ana');
+  s.targets.set('ana', [groupTarget, trainerTarget]);
+  assert.deepEqual(s.api.sources('ana'), ['group', 'trainer']);
+  assert.deepEqual(s.api.sources('caio'), ['individual']);
+  assert.deepEqual(s.api.sources('unlisted'), []);
+  const { body, status } = await s.call();
+  assert.equal(status, 200);
+  assert.deepEqual(body.packs, []);
+  const { sources, ...sharedDisplay } = sharedPack;
+  assert.deepEqual(body.destinations, [
+    { source: 'group', targetKey: groupTarget.targetKey, packs: [sharedDisplay] },
+    { source: 'trainer', targetKey: trainerTarget.targetKey, packs: [sharedDisplay] },
+  ]);
+  assert.ok(!JSON.stringify(body).includes(groupTarget.scopeId));
+  assert.deepEqual((await s.call('GET', 'caio')).body.packs, [fixture]);
+  assert.equal((await s.call('GET', 'caio')).body.destinations, undefined);
+  assert.equal((await s.call('POST', 'caio', purchase())).body.code, 'billing-target-changed');
+  assert.equal((await s.call('POST', 'unlisted', purchase())).status, 404);
+  assert.equal((await s.call('POST', 'ana', purchase(), false)).status, 404);
+  for (const request of [
+    { packId: sharedPack.id, targetKey: groupTarget.targetKey },
+    { ...purchase(), source: 'individual' }, { ...purchase(), scopeId: 'another-scope' },
+    { ...purchase(), amountCents: 1 }, { ...purchase(), targetKey: 'x'.repeat(129) }
+  ]) assert.equal((await s.begin(request)).body.code, 'billing-target-invalid');
+  assert.equal((await s.begin({ ...purchase(), targetKey: trainerTarget.targetKey })).body.code, 'billing-target-changed');
+  assert.equal((await s.begin({ ...purchase(), packId: fixture.id })).body.code, 'billing-pack-invalid');
+  assert.equal((await s.begin()).status, 404);
+  assert.equal(s.calls.length, 0);
+});
+
+test('one shared checkout can be reused only by its buyer for the same pack and original target', async t => {
+  const s = setup(t, [fixture, sharedPack]);
+  s.targets.set('ana', [groupTarget, trainerTarget]);
+  const started = await s.begin(purchase());
+  assert.equal(started.status, 201);
+  assert.deepEqual(started.body.checkout, { packId: sharedPack.id, source: 'group', status: 'ready',
+    url: `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}` });
+  assert.deepEqual(started.body.destinations[0], { source: 'individual', packs: [fixture] });
+  assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), true);
+  assert.equal(s.api.groupLocked('caio', groupTarget.scopeId), false);
+  assert.equal(s.api.groupLocked('ana', 'other-group'), false);
+  assert.equal((await s.begin(purchase())).status, 200);
+  assert.equal((await s.begin(purchase(trainerTarget))).body.code, 'billing-checkout-pending');
+  assert.equal((await s.begin()).body.code, 'billing-checkout-pending');
+  assert.equal(s.calls.length, 1);
+  const payload = s.calls[0].body;
+  assert.ok(!JSON.stringify(payload).includes(groupTarget.scopeId));
+  assert.ok(!JSON.stringify(payload).includes(groupTarget.targetKey));
+  assert.deepEqual(payload.chargeTypes, ['DETACHED']);
+  assert.deepEqual(payload.billingTypes, ['CREDIT_CARD']);
+  assert.equal(payload.items[0].value, sharedPack.amountCents / 100);
+  s.now += 23 * 60_000;
+  assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), false);
+  assert.equal((await s.call()).body.checkout.url, undefined);
+});
+
+test('shared credits settle idempotently in the original wallet, including re-delivery after a crash and later refunds', async t => {
+  const s = setup(t, [fixture, sharedPack]);
+  s.targets.set('ana', [trainerTarget]);
+  await s.begin(purchase(trainerTarget));
+  s.lookup.set(id, s.payment());
+  const confirmed = () => s.paymentEvent('PAYMENT_RECEIVED', 'evt_shared_paid', 1);
+  s.failAfterSharedGrant = true;
+  await assert.rejects(confirmed, /simulated interruption/);
+  s.reopen();
+  await confirmed();
+  await confirmed();
+  const settled = () => [...s.sharedGrants.values()][0];
+  assert.deepEqual(settled(), { userId: 'ana', orderId: s.reference(), target: { source: 'trainer', scopeId: trainerTarget.scopeId },
+    credits: sharedPack.credits, active: true });
+  assert.equal(s.sharedChanges, 1);
+  assert.equal(s.grants.size, 0);
+  assert.equal(await s.status(), 'paid');
+  s.targets.delete('ana');
+  s.lookup.set(id, s.payment({ status: 'REFUNDED', refunds: [{ status: 'DONE', value: 7.65 }] }));
+  await s.paymentEvent('PAYMENT_REFUNDED', 'evt_shared_refund', 5);
+  await s.paymentEvent('PAYMENT_REFUNDED', 'evt_shared_refund', 5);
+  assert.equal(settled().active, false);
+  assert.equal(s.sharedChanges, 2);
+  assert.equal(await s.status(), 'refunded');
+});
+
+test('a suspended top-up keeps its group available for chargeback resolution', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [groupTarget]);
+  await s.begin(purchase());
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_group_received', 1);
+  s.lookup.set(id, s.payment({ status: 'CHARGEBACK_REQUESTED' }));
+  await s.paymentEvent('PAYMENT_CHARGEBACK_REQUESTED', 'evt_group_chargeback', 2);
+  assert.equal(await s.status(), 'suspended');
+  assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), true);
+  assert.equal(s.api.groupLocked('ana', 'different-group'), false);
+
+  s.lookup.set(id, s.payment({ status: 'REFUNDED', refunds: [{ status: 'DONE', value: 7.65 }] }));
+  await s.paymentEvent('PAYMENT_REFUNDED', 'evt_group_refund', 3);
+  assert.equal(await s.status(), 'refunded');
+  assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), false);
+});
+
+test('losing the target during checkout hides the URL and a later verified payment remains in review without locking a replacement group', async t => {
+  const s = setup(t, [sharedPack]);
+  s.eligible.delete('ana');
+  s.targets.set('ana', [groupTarget]);
+  s.checkoutHook = async () => {
+    assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), true);
+    s.targets.delete('ana');
+    return Response.json({ id: checkoutId });
+  };
+  const start = await s.begin(purchase());
+  assert.equal(start.status, 409);
+  assert.equal(start.body.code, 'billing-target-changed');
+  const held = (await s.call()).body.checkout;
+  assert.deepEqual(held, { packId: sharedPack.id, source: 'group', status: 'ready' });
+  assert.equal((await s.begin(purchase())).body.code, 'billing-target-changed');
+
+  const replacement = { source: 'group', scopeId: 'replacement-group', targetKey: 'replacement-target' };
+  s.targets.set('ana', [replacement]);
+  assert.equal((await s.call()).body.checkout.url, undefined);
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_missed_target_paid', 1);
+  s.reopen();
+  assert.equal(await s.status(), 'review');
+  assert.equal((await s.call()).body.canStartCheckout, true);
+  assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), false);
+  assert.equal(s.api.groupLocked('ana', replacement.scopeId), false);
+  assert.equal(s.sharedGrants.size, 0);
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_later_receipt', 2);
+  assert.equal(await s.status(), 'review');
+  assert.equal(s.sharedGrants.size, 0);
+
+  s.lookup.set(id, s.payment({ status: 'REFUNDED', refunds: [{ status: 'DONE', value: 7.65 }] }));
+  await s.paymentEvent('PAYMENT_REFUNDED', 'evt_missed_target_refund', 3);
+  assert.equal(await s.status(), 'refunded');
+  const [reversed] = s.sharedGrants.values();
+  assert.equal(reversed.active, false);
+  assert.equal(reversed.target.scopeId, groupTarget.scopeId);
+  assert.equal(s.grants.size, 0);
 });
 
 test('only the approved web account starts an avulso checkout and input cannot set its value', async t => {
@@ -113,6 +278,7 @@ test('only the approved web account starts an avulso checkout and input cannot s
   assert.match(s.reference(), /^buddy_topup_[a-f0-9-]{36}$/);
   assert.equal(s.grants.size, 0);
   assert.equal((await s.begin()).status, 200);
+  assert.equal((await s.begin({ packId: fixture.id, source: 'individual' })).status, 200);
   assert.equal(s.calls.length, 1);
 });
 

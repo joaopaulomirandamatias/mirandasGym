@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>256 endpoints</span>
+    <span>258 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -3566,6 +3566,95 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-getBuddyGroupAllocations">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/buddy/friends/allocations</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read Buddy credit allocations as the owner of an active friends group</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Group balance and member quotas for the owner. A null quota means the balance is still shared.<span class="r-sig"><a href="#schema-BuddyGroupAllocations">BuddyGroupAllocations</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">An active group owned by the caller is required.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-setBuddyGroupAllocations">
+  <summary>
+    <span class="m put">PUT</span>
+    <span class="ep-path"><code>/api/buddy/friends/allocations</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Set member credit quotas for the current friends group cycle</span>
+  </summary>
+  <div class="ep-body">
+<p>Used and reserved credits still count. With quotas enabled, a member omitted from the update has no quota for new answers. The owner can spend the unassigned balance.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Opaque revision from the current allocation snapshot.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">allocations<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">allocations[].userId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">allocations[].limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;100000)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated group allocation snapshot.<span class="r-sig"><a href="#schema-BuddyGroupAllocations">BuddyGroupAllocations</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid quotas or member without an eligible link.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">An active group owned by the caller is required.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">Stale revision or quota exceeding the pool or below used and reserved credits. Returns the latest snapshot in current.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-removeBuddyFriendGroupMember">
   <summary>
     <span class="m delete">DELETE</span>
@@ -3870,7 +3959,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Test catalog and checkout status for the signed-in account.<span class="r-sig">object</span></span>
+    <span class="p-desc">Sandbox packs for eligible balances and checkout status for the signed-in buyer.<span class="r-sig"><a href="#schema-BuddyTopupBilling">BuddyTopupBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -3885,7 +3974,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="m post">POST</span>
     <span class="ep-path"><code>/api/billing/buddy/topups</code></span>
     <span class="ep-chev" aria-hidden="true"></span>
-    <span class="ep-sum">Create an Asaas Sandbox checkout for an individual Buddy top-up</span>
+    <span class="ep-sum">Create an Asaas Sandbox checkout for a Buddy balance eligible for top-ups</span>
   </summary>
   <div class="ep-body">
 
@@ -3896,6 +3985,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">packId<em class="p-req" title="required">required</em></span>
     <span class="p-type">string</span>
     <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">source</span>
+    <span class="p-type">&quot;individual&quot; | &quot;group&quot; | &quot;trainer&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">targetKey</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Opaque checkout target from the catalog. Required for Group and Personal balances.</span>
   </div>
 </div>
     <p class="ep-h">Responses</p>
@@ -3910,7 +4009,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
-    <span class="p-desc">Unknown Sandbox pack.</span>
+    <span class="p-desc">Invalid pack or checkout target.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -3918,7 +4017,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">409</span>
-    <span class="p-desc">Another checkout is in progress.</span>
+    <span class="p-desc">Another checkout is in progress or the eligible target changed.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">429</span>
@@ -10978,7 +11077,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">409</span>
-    <span class="p-desc">Revision or cycle changed (<code>group-changed</code>), an account is assigned to another current group (<code>group-member-assigned</code>), or the limit is below recorded or pending usage (<code>group-below-use</code>).</span>
+    <span class="p-desc">Revision or cycle changed (<code>group-changed</code>), an account is assigned to another current group (<code>group-member-assigned</code>), the limit is below recorded or pending usage (<code>group-below-use</code>), or closing is blocked by an active subscription or top-up balance (<code>group-billing-active</code>, <code>group-topups-active</code>).</span>
   </div>
     </div>
   </div>
@@ -11803,6 +11902,92 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep sch" id="schema-BuddyTopupPack">
+  <summary>
+    <span class="sch-name"><code>BuddyTopupPack</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">id<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">label<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">credits<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">amountCents<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Sandbox price in Brazilian centavos.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyTopupBilling">
+  <summary>
+    <span class="sch-name"><code>BuddyTopupBilling</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">mode<em class="p-req" title="required">required</em></span>
+    <span class="p-type">always &quot;sandbox&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">packs<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-BuddyTopupPack">BuddyTopupPack</a>[]</span>
+    <span class="p-desc">Compatibility list for the individual balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">destinations</span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc">Balances that this buyer can top up, with their eligible packs. Older catalogs use packs for the individual balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">destinations[].source<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;individual&quot; | &quot;group&quot; | &quot;trainer&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">destinations[].targetKey</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Opaque token for a shared balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">destinations[].packs<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-BuddyTopupPack">BuddyTopupPack</a>[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">canStartCheckout<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">checkout<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object | null</span>
+    <span class="p-desc">Most recent relevant order for this buyer.</span>
+  </div>
+</div>
+  </div>
+</details>
+
 <details class="ep sch" id="schema-BuddySubscriptionBilling">
   <summary>
     <span class="sch-name"><code>BuddySubscriptionBilling</code></span>
@@ -12057,6 +12242,122 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">string</span>
     <span class="p-desc">Opaque cycle reference when funded by Personal or the friends group.</span>
   </div>
+  <div class="prow">
+    <span class="p-name">monthlyCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Usable monthly credits for this sender in the shared balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">extraCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Usable top-up credits for this sender in the shared balance.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyCreditAllocationMember">
+  <summary>
+    <span class="sch-name"><code>BuddyCreditAllocationMember</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">userId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">name<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">used<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">pending<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">available<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyGroupAllocations">
+  <summary>
+    <span class="sch-name"><code>BuddyGroupAllocations</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">revision<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">managed<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">limit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">used<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">available<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">ownerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">UTC milliseconds for the active cycle.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">monthlyCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Available monthly credits in the group balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">extraCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Available purchased credits in the group balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">members<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-BuddyCreditAllocationMember">BuddyCreditAllocationMember</a>[]</span>
+    <span class="p-desc"></span>
+  </div>
 </div>
   </div>
 </details>
@@ -12106,38 +12407,18 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">UTC milliseconds.</span>
   </div>
   <div class="prow">
+    <span class="p-name">monthlyCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Available monthly credits in the Personal balance.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">extraCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Available purchased credits in the Personal balance.</span>
+  </div>
+  <div class="prow">
     <span class="p-name">students<em class="p-req" title="required">required</em></span>
-    <span class="p-type">object[]</span>
-    <span class="p-desc"></span>
-  </div>
-  <div class="prow">
-    <span class="p-name">students[].userId<em class="p-req" title="required">required</em></span>
-    <span class="p-type">string</span>
-    <span class="p-desc"></span>
-  </div>
-  <div class="prow">
-    <span class="p-name">students[].name<em class="p-req" title="required">required</em></span>
-    <span class="p-type">string</span>
-    <span class="p-desc"></span>
-  </div>
-  <div class="prow">
-    <span class="p-name">students[].limit<em class="p-req" title="required">required</em></span>
-    <span class="p-type">integer | null</span>
-    <span class="p-desc"></span>
-  </div>
-  <div class="prow">
-    <span class="p-name">students[].used<em class="p-req" title="required">required</em></span>
-    <span class="p-type">integer</span>
-    <span class="p-desc"></span>
-  </div>
-  <div class="prow">
-    <span class="p-name">students[].pending<em class="p-req" title="required">required</em></span>
-    <span class="p-type">integer</span>
-    <span class="p-desc"></span>
-  </div>
-  <div class="prow">
-    <span class="p-name">students[].available<em class="p-req" title="required">required</em></span>
-    <span class="p-type">integer</span>
+    <span class="p-type"><a href="#schema-BuddyCreditAllocationMember">BuddyCreditAllocationMember</a>[]</span>
     <span class="p-desc"></span>
   </div>
 </div>
@@ -12187,6 +12468,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">expiresAt<em class="p-req" title="required">required</em></span>
     <span class="p-type">integer</span>
     <span class="p-desc">UTC milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">monthlyCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Available monthly credits.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">extraCredits</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Credits purchased separately and kept for this group.</span>
   </div>
 </div>
   </div>
@@ -12305,6 +12596,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">topups.canBuy</span>
     <span class="p-type">boolean</span>
     <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">topupSources</span>
+    <span class="p-type">(&quot;individual&quot; | &quot;group&quot; | &quot;trainer&quot;)[]</span>
+    <span class="p-desc">Balances this account can top up on the web in the Sandbox.</span>
   </div>
   <div class="prow">
     <span class="p-name">personalization</span>

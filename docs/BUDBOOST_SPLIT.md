@@ -96,19 +96,34 @@ O diário manual usa um arquivo separado. O checkout web e a conciliação autom
 
 ## Aceite com as contas do Asaas
 
-Antes de abrir o primeiro checkout, configure as credenciais e os catálogos de teste em um ambiente privado e confira a configuração em modo de leitura. Informe a origem HTTPS do BudBoost e selecione os pilotos. A1 corresponde ao pacote de vagas do personal, A2 à recarga Buddy, A3 à assinatura Buddy e A4 ao acompanhamento com split. Os exemplos dos catálogos A1 a A3 ficam em `.env.example`.
+Antes de abrir o primeiro checkout, configure as credenciais e os catálogos de teste em um ambiente privado e confira a configuração em modo de leitura. Informe a origem HTTPS do BudBoost e selecione os pilotos. A1 corresponde ao pacote de vagas do Personal, A2 à recarga individual do Buddy, A3 à assinatura Buddy, A4 ao acompanhamento com split e A6 à recarga compartilhada. Os exemplos dos catálogos A1, A2, A3 e A6 ficam em `.env.example`.
 
 No A4, confira se a conta principal do Sandbox tem o Split habilitado. Quando o recurso estiver desativado, o titular pode habilitá-lo em **Integrações → Segurança → Habilitar Split de pagamento** e confirmar pelo SMS ou Token App. A habilitação se aplica também às subcontas. O Asaas devolve `invalid_action` quando a criação do split exige essa ativação. [Habilitar o Split no Asaas](https://docs.asaas.com/docs/split-de-pagamentos)
 
 ```sh
-node api/billing/asaas-preflight.js https://budboost.com.br A1 A2 A3 A4
+node api/billing/asaas-preflight.js https://budboost.com.br A1 A2 A3 A4 A6
 ```
 
 O comando verifica os catálogos e lista a configuração do webhook no Sandbox. Para A4, confere também a carteira emissora e se cada cliente indicado nas ofertas pode ser consultado com a credencial do Sandbox. O relatório de clientes mostra apenas estados e contagens. Para verificar os eventos, considera registros no endereço exato do webhook, com fila ativa, API versão 3 e token cadastrado. A verificação funciona com as flags desligadas. A entrega ao BudBoost, a correspondência do token e a conciliação são verificadas no checkout hospedado com os cartões oficiais de teste. [Listagem de webhooks](https://docs.asaas.com/reference/listar-webhooks) · [Consulta de cliente](https://docs.asaas.com/reference/recuperar-um-unico-cliente) · [Cartões de teste do Sandbox](https://docs.asaas.com/docs/testando-pagamento-com-cart%C3%A3o-de-cr%C3%A9dito)
 
 No relatório do A4, `customers` conta os cadastros distintos do catálogo. `confirmed`, `missing` e `deleted` mostram os resultados confirmados pelo Asaas. `unverified` mostra o que resta verificar se a consulta for interrompida, inclusive quando o Sandbox limita a frequência das chamadas.
 
+### Recargas compartilhadas do Buddy
+
+A6 usa o mesmo checkout e webhook do A2. A checagem de A6 verifica se o catálogo oferece os destinos Grupo e Personal. No catálogo, configure `sources` como `group`, `trainer` ou ambos em formato de lista. Pacotes sem esse campo continuam individuais. Inclua na lista de contas de teste os titulares que vão comprar e os membros ou alunos que vão usar os créditos. Use um grupo ativo do Buddy e um ciclo Personal com franquia Buddy vigente para testar os dois destinos.
+
+1. Entre pelo site como titular e abra **Buddy → Recargas de teste**. Confira o destino e o pacote antes de abrir o checkout. Repita o acesso com a conta de um membro ou aluno sem saldo individual elegível e confira que ele não pode iniciar a compra compartilhada.
+2. Pague no checkout de teste e volte ao BudBoost. Confira que a situação e o destino correspondem ao pedido original. Repita a entrega do aviso e confira que o saldo avulso foi concedido uma vez.
+3. Distribua cotas e conclua respostas do Buddy com duas contas autorizadas. Confira que cada conta consome primeiro a franquia disponível e que o avulso cobre o restante dentro das cotas. Retire um vínculo e verifique que a conta perdeu o acesso àquele saldo.
+4. Renove o plano e confira se o avulso disponível segue no saldo original. Depois, estorne uma recarga e confira que a API deixa de liberar os créditos restantes desse lote. Os consumos já concluídos, a franquia e as outras recargas continuam registrados.
+
+Se o destino deixou de existir antes da confirmação, confira a cobrança em análise no Asaas. A conciliação identifica o pedido original para conferência e estorno. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Eventos de cobrança e estorno](https://docs.asaas.com/docs/webhook-para-cobrancas)
+
+### Assinatura de vagas do Personal
+
 No A1, abra **Configurações → Conta → Assinatura do Personal** com a conta titular. Use **Cancelar checkout** para encerrar uma tentativa de pagamento conhecida ou **Cancelar renovação** para encerrar cobranças futuras de uma assinatura vinculada. Confira o estado no Asaas, as vagas do ciclo pago até o vencimento e a ausência de nova cobrança. Em caso de falha de comunicação, confirme se a tentativa permanece em conferência e se o mesmo pedido pode ser concluído. Se o pagamento do checkout tiver acabado de ser confirmado, confira a conciliação antes de abrir outra tentativa. [Cancelar checkout](https://docs.asaas.com/reference/cancelar-um-checkout) · [Remover assinatura](https://docs.asaas.com/reference/remover-assinatura)
+
+### Repasse do Personal
 
 O próximo teste com contas de Sandbox deve confirmar a carteira recebedora, o checkout, a primeira cobrança e a renovação, incluindo o modelo `split` da assinatura. Se o checkout configurar apenas a primeira cobrança, teste a configuração do modelo da assinatura via API e verifique as cobranças geradas depois da alteração antes de aprovar o fluxo. Exercite checkout expirado, cobrança em atraso e posteriormente paga, cancelamento da assinatura, estorno parcial e integral, reenvio e eventos fora de ordem. Compare os valores e as taxas com o extrato, incluindo quando o estorno muda a informação de `netValue`. O código atual calcula os saldos usando `netValue` como valor líquido da cobrança antes do estorno. A disponibilidade do fluxo comercial depende dessa conferência e da decisão sobre valores e responsabilidades. [Atualização do split da assinatura](https://docs.asaas.com/docs/split-em-assinaturas) · [Extrato da conta](https://docs.asaas.com/reference/recuperar-extrato)
 

@@ -8,9 +8,11 @@ import { BuddyStorageError } from './store.js';
 const AAD = 'buddy-friends:v1';
 const membershipOf = (group, uid) => group.members.find(member => member.uid === uid);
 export const groupCycle = group => ({ kind: 'group', ownerId: group.id, startsAt: group.startsAt,
-  expiresAt: group.expiresAt, buddyCredits: group.limit });
+  expiresAt: group.expiresAt, buddyCredits: group.limit, ownerUid: group.ownerUid, scopeId: group.id,
+  ownerIsMember: !!membershipOf(group, group.ownerUid) });
 
-export function createBuddyFriends({ dir, secret, now, ownerExists, paidCycle = () => null, paidGroupLocked = () => false }) {
+export function createBuddyFriends({ dir, secret, now, ownerExists, paidCycle = () => null,
+  paidGroupLocked = () => false, sharedTopupLocked = () => false }) {
   const key = deriveKey('budboost-buddy-friends:' + secret);
   const file = path.join(dir, 'friends.enc');
 
@@ -78,6 +80,7 @@ export function createBuddyFriends({ dir, secret, now, ownerExists, paidCycle = 
     if (options.close) {
       if (!current || current.closed) return { code: 'group-not-found', current };
       if (anchored(current)) return { code: 'group-billing-active', current };
+      if (sharedTopupLocked(current)) return { code: 'group-topups-active', current };
       current.closed = true;
       current.members = [];
       current.revision = randomUUID();
@@ -95,8 +98,9 @@ export function createBuddyFriends({ dir, secret, now, ownerExists, paidCycle = 
     if (members.some(uid => assigned.has(uid))) return { code: 'group-member-assigned', current };
     if (activeCycle && !locked && !checkLimit(funded, limit)) return { code: 'group-below-use', current };
 
+    const keepScope = activeCycle || (exists(current) && sharedTopupLocked(current));
     const next = {
-      id: activeCycle ? current.id : randomUUID(), ownerUid,
+      id: keepScope ? current.id : randomUUID(), ownerUid,
       startsAt: activeCycle ? current.startsAt : now(), expiresAt: locked ? current.expiresAt : expiresAt,
       limit: locked ? current.limit : limit,
       revision: randomUUID(),
