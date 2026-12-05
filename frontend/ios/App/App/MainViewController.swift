@@ -2,6 +2,9 @@ import Capacitor
 import UIKit
 import UserNotifications
 import WebKit
+#if targetEnvironment(simulator)
+import OSLog
+#endif
 
 /**
  * The app's own bridge view controller (Main.storyboard). Since Capacitor 6 the bridge only loads
@@ -24,6 +27,14 @@ class MainViewController: CAPBridgeViewController {
                                                                 injectionTime: .atDocumentStart, forMainFrameOnly: true))
         return config
     }
+
+    #if targetEnvironment(simulator)
+    override open func webView(with frame: CGRect, configuration: WKWebViewConfiguration) -> WKWebView {
+        // Capacitor has attached its content controller by the time it creates the web view.
+        EntrySmoke.install(in: configuration.userContentController)
+        return super.webView(with: frame, configuration: configuration)
+    }
+    #endif
 
     /// Dynamic Type as a factor of the default size (Large, 17 pt body = 1), read through
     /// UIFontMetrics so every category, the accessibility ones too, maps the way UIKit scales body text.
@@ -139,3 +150,57 @@ class MainViewController: CAPBridgeViewController {
     }
     #endif
 }
+
+#if targetEnvironment(simulator)
+/// Fixed startup milestones for an explicitly requested smoke run on a disposable simulator.
+@MainActor private final class EntrySmoke: NSObject, WKScriptMessageHandler {
+    private static let channel = "budboostEntrySmoke"
+    private static let log = Logger(subsystem: "com.mirandastech.budboost", category: "entry-smoke")
+    private static let stages: Set<String> = [
+        "document-start", "document-ready", "root-rendered", "root-still-empty",
+        "bridge-available", "boot-visible-after-timeout", "script-error", "asset-error", "promise-rejected",
+    ]
+    private var reported = Set<String>()
+
+    static func install(in controller: WKUserContentController) {
+        guard ProcessInfo.processInfo.arguments.contains("-BudBoostEntrySmoke") else { return }
+        controller.add(EntrySmoke(), name: channel)
+        controller.addUserScript(WKUserScript(source: #"""
+        (() => {
+          const report = stage => window.webkit.messageHandlers.budboostEntrySmoke.postMessage(stage);
+          report('document-start');
+          window.addEventListener('error', event => {
+            if (event.target === window) report('script-error');
+            else if (['SCRIPT', 'LINK'].includes(event.target?.tagName)) report('asset-error');
+          }, true);
+          window.addEventListener('unhandledrejection', () => report('promise-rejected'));
+          document.addEventListener('DOMContentLoaded', () => {
+            report('document-ready');
+            if (typeof window.Capacitor?.getPlatform === 'function') report('bridge-available');
+            const root = document.getElementById('root');
+            if (root?.childElementCount) report('root-rendered');
+            else if (root) {
+              const observer = new MutationObserver(() => {
+                if (!root.childElementCount) return;
+                observer.disconnect();
+                report('root-rendered');
+              });
+              observer.observe(root, { childList: true });
+            }
+            setTimeout(() => {
+              if (!root?.childElementCount) report('root-still-empty');
+              if (document.getElementById('boot')) report('boot-visible-after-timeout');
+            }, 12000);
+          }, { once: true });
+        })();
+        """#, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        log.notice("probe-installed")
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let stage = message.body as? String,
+              Self.stages.contains(stage), reported.insert(stage).inserted else { return }
+        Self.log.notice("\(stage, privacy: .public)")
+    }
+}
+#endif

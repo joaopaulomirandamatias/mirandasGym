@@ -18,6 +18,8 @@ O teste carrega um treino fictício e configura um dia diferente para treino, in
 
 O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial. Ele precisa de um runtime universal com identificador próprio. Se for preciso baixar esse runtime, informe uma versão oferecida ao runner em `BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION`. O XCUITest de notificações usa o procedimento anterior com o bundle Debug.
 
+A checagem Release da CI usa iOS 26.2 quando o runtime Intel está disponível. O artefato reúne `entry.png`, que deve mostrar a entrada do BudBoost em português, e `entry-startup.log`, com os eventos de abertura do WebView. O registro do simulador usa um argumento de teste e aceita apenas eventos predefinidos de inicialização e falha.
+
 O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulator.yml) usa o runner Intel do GitHub. O push verifica a tela inicial Release. O disparo manual, quando o workflow estiver disponível na branch padrão, permite ativar também `test_reminders`. O teste Debug pode ser executado localmente com o comando acima. As evidências do CI ficam disponíveis por três dias.
 
 O workflow [BudBoost iOS Device Archive QA](../.github/workflows/budboost-ios-device.yml) arquiva para o SDK de iPhone sem assinatura. O relatório confere o bundle, a arquitetura ARM64, o vínculo com StoreKit e os textos de permissões em português incluídos no app compilado. A instalação em iPhone continua sendo uma etapa do TestFlight.

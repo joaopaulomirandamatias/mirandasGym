@@ -6,6 +6,8 @@ bundle='com.mirandastech.budboost'
 evidence='ios/build/simulator-smoke'
 device_type='com.apple.CoreSimulator.SimDeviceType.iPhone-16'
 device=''
+diagnostics=''
+predicate='subsystem == "com.mirandastech.budboost" AND category == "entry-smoke"'
 mkdir -p "$evidence"
 test -f "$app/Info.plist"
 
@@ -21,6 +23,13 @@ run_bounded() {
 
 cleanup() {
   if [ -n "$device" ]; then
+    if [ -n "$diagnostics" ]; then
+      kill "$diagnostics" 2>/dev/null || true
+      if ! grep -q 'probe-installed' "$evidence/entry-startup.log"; then
+        run_bounded 12 xcrun simctl spawn "$device" log show --last 20m --style compact \
+          --predicate "$predicate" >> "$evidence/entry-startup.log" 2>&1 || true
+      fi
+    fi
     run_bounded 30 xcrun simctl shutdown "$device" || true
     run_bounded 30 xcrun simctl delete "$device" || true
   fi
@@ -50,7 +59,9 @@ pick_runtime() {
     const compatible = ios.filter(runtime => runtime.isAvailable && Number.parseInt(runtime.version, 10) >= 18 &&
       runtime.supportedArchitectures?.includes("x86_64") && !armOnly.has(runtime.identifier))
     compatible.sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))
-    if (compatible[0]) process.stdout.write(compatible[0].identifier)
+    const preferred = process.env.BUDBOOST_IOS_SMOKE_RUNTIME
+    const picked = compatible.find(runtime => runtime.version === preferred) ?? compatible[0]
+    if (picked) process.stdout.write(picked.identifier)
   '
 }
 
@@ -70,7 +81,10 @@ if [ -z "$runtime" ]; then
   exit 1
 fi
 
+test -s "$app/public/index.html"
+run_bounded 240 swiftc scripts/ios-simulator-smoke.swift -o "$evidence/check-entry"
 echo "Using $runtime with an iPhone 16 simulator."
+started=$SECONDS
 device=$(xcrun simctl create 'BudBoost smoke' "$device_type" "$runtime")
 if [ "$host_arch" = arm64 ]; then
   run_bounded 90 xcrun simctl boot "$device" --arch=x86_64
@@ -78,17 +92,25 @@ else
   run_bounded 90 xcrun simctl boot "$device"
 fi
 run_bounded 360 xcrun simctl bootstatus "$device" -b
+echo "Simulator booted in $((SECONDS - started)) seconds."
 echo 'Installing the Release app on the booted simulator.'
+started=$SECONDS
 run_bounded 240 xcrun simctl install "$device" "$app"
-run_bounded 120 xcrun simctl launch "$device" "$bundle"
+echo "App installed in $((SECONDS - started)) seconds."
+xcrun simctl spawn "$device" log stream --style compact \
+  --predicate "$predicate" \
+  > "$evidence/entry-startup.log" 2>&1 &
+diagnostics=$!
+run_bounded 120 xcrun simctl launch "$device" "$bundle" -BudBoostEntrySmoke
 
-swiftc scripts/ios-simulator-smoke.swift -o "$evidence/check-entry"
+started=$SECONDS
 for attempt in $(seq 20); do
   run_bounded 20 xcrun simctl io "$device" screenshot "$evidence/entry.png"
-  if "$evidence/check-entry" "$evidence/entry.png"; then
+  if run_bounded 15 "$evidence/check-entry" "$evidence/entry.png"; then
+    echo "Sign-in verified in $((SECONDS - started)) seconds after launch."
     exit 0
   fi
   sleep 3
 done
-echo 'The sign-in screen did not render in iOS Simulator.' >&2
+echo "The sign-in screen did not render in iOS Simulator after $((SECONDS - started)) seconds." >&2
 exit 1

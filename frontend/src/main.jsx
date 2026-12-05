@@ -11,15 +11,14 @@ import { registerDailyFormSource } from './lib/daily-form.js'
 import './admin.css'
 import './coach.css'
 import './index.css'
-import { hideBoot, handOverFromLaunchScreen } from './lib/boot.js'
+import { handOverFromLaunchScreen } from './lib/boot.js'
 import { guardFocusZoom } from './lib/viewport-zoom.js'
 import { initBuildCaps } from './lib/channel.js'
 import { startNetLog } from './lib/net-log.js'
 import { applyDisplay } from './lib/display-prefs.js'
 
 // App.jsx restores per-route scroll itself; the browser's own attempt races it.
-// A script that dies before the app draws would otherwise leave the boot logo lifting forever.
-window.addEventListener('error', hideBoot, { once: true })
+// The inline watchdog can report startup errors until App removes the boot screen.
 handOverFromLaunchScreen()
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual'

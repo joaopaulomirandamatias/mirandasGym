@@ -7,7 +7,9 @@ on:
       - .github/workflows/budboost-ios-simulator.yml
       - frontend/ios/ci/add-storekit-tests.rb
       - frontend/ios/App/App/BuddyAppleStorePlugin.swift
+      - frontend/ios/App/App/MainViewController.swift
       - frontend/ios/App/StoreKitQATests/**
+      - frontend/scripts/ios-simulator-smoke.*
   workflow_dispatch:
     inputs:
       test_reminders:
@@ -89,7 +91,9 @@ jobs:
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
       - name: Open BudBoost and verify the Portuguese sign-in screen
         if: ${{ steps.scope.outputs.storekit_only != 'true' }}
-        timeout-minutes: 18
+        timeout-minutes: 25
+        env:
+          BUDBOOST_IOS_SMOKE_RUNTIME: '26.2'
         run: bash scripts/ios-simulator-smoke.sh
       - name: Package the local test app
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'push' || inputs.test_reminders || inputs.test_storekit) }}
@@ -212,6 +216,7 @@ jobs:
           name: budboost-ios-simulator-qa
           path: |
             frontend/ios/build/simulator-smoke/entry.png
+            frontend/ios/build/simulator-smoke/entry-startup.log
             frontend/ios/build/reminders/qa.log
             frontend/ios/build/reminders/attachments/**/*.txt
             frontend/ios/build/reminders/attachments/**/*.png

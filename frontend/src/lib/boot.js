@@ -12,17 +12,15 @@ export function bootWait(t, reduced) {
   return (REP_MS - ((t - REP_DELAY_MS) % REP_MS)) % REP_MS
 }
 
-export function hideBoot(e) {
+export function hideBoot() {
   const b = document.getElementById('boot')
   if (!b || b.dataset.leaving) return
   b.dataset.leaving = '1'
   let wait = 0
-  if (!(e instanceof Event)) {
-    try {
-      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-      wait = bootWait(Number(b.querySelector('.db')?.getAnimations?.()[0]?.currentTime), reduced)
-    } catch { wait = 0 }
-  }
+  try {
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    wait = bootWait(Number(b.querySelector('.db')?.getAnimations?.()[0]?.currentTime), reduced)
+  } catch { wait = 0 }
   setTimeout(() => {
     b.className = 'out'
     setTimeout(() => b.remove(), 260)
