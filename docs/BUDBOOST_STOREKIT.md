@@ -49,7 +49,7 @@ O manifesto do alvo BudBoost declara nome, e-mail opcional, IDs da conta e da in
 
 No próximo archive iOS, use **Generate Privacy Report** no Xcode Organizer para conferir os dados do app e dos SDKs. A publicação das respostas de privacidade e do link da política no App Store Connect é uma etapa separada. [Relatório de privacidade do Xcode](https://developer.apple.com/documentation/bundleresources/describing-data-use-in-privacy-manifests)
 
-Antes de enviar o iOS para revisão, verifique que o espelho dos treinos, os dados importados do app Saúde e as cópias automáticas ficam fora do backup do iCloud. O código ainda usa a pasta de documentos nesses fluxos. A migração precisa preservar os dados de instalações existentes e a exportação manual, que a pessoa inicia pelo seletor de compartilhamento. [Diretriz 5.1.3 da Apple](https://developer.apple.com/app-store/review/guidelines/#health-and-health-research)
+O iOS aplica o atributo de exclusão de backup às pastas gerenciadas do BudBoost, incluindo o espelho dos treinos e as cópias automáticas. A fila do relógio e o arquivo do widget também recebem o atributo após a gravação. Os arquivos existentes permanecem no mesmo local, e a exportação manual continua no seletor de compartilhamento. O CI tem uma verificação Foundation de arquivos existentes e de substituição atômica. Antes de enviar o app para revisão, valide em uma atualização no simulador a preservação do treino offline e os atributos da WebView. Confira o backup e a restauração no iPhone. [Diretriz 5.1.3 da Apple](https://developer.apple.com/app-store/review/guidelines/#health-and-health-research)
 
 ## Validação do piloto
 

@@ -2,6 +2,8 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+vi.mock('../components/CommunityRules.jsx', () => ({ publishWithRules: publish => publish(() => {}), CommunityRulesButton: () => null }))
 import { api } from '../lib/api.js'
 import { confirmSheet } from '../sheets.jsx'
 import { CheckinSocial } from './ChallengeSocial.jsx'

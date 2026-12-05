@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
 import * as M from './media-samples.mjs';
@@ -45,20 +46,30 @@ const exifJpeg = () => Buffer.concat([
 ]);
 const ref = (bytes, mime, kind, extra = {}) => ({ kind, hash: M.sha(bytes), mime, size: bytes.length, width: 256, height: 256, ...extra });
 
-async function start(t, env = {}) {
+async function start(t, env = {}, { acceptedUsers = USERS.map(user => user.id) } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-library-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users: USERS.map(u => ({ ...u, created: new Date().toISOString() })), creds: [], subs: [], invites: [] }));
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', MEDIA_MIN_FREE_MB: '1', LIBRARY: 'on', ...env }
-  });
   const h = { log: '', dataDir };
-  child.stdout.on('data', d => h.log += d);
-  child.stderr.on('data', d => h.log += d);
-  t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
-  const port = await boundPort(child, () => h.log);
-  h.api = `http://127.0.0.1:${port}`;
+  let child;
+  async function listen() {
+    child = spawn(process.execPath, ['server.js'], {
+      cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', MEDIA_MIN_FREE_MB: '1', LIBRARY: 'on', ...env }
+    });
+    child.stdout.on('data', d => h.log += d);
+    child.stderr.on('data', d => h.log += d);
+    const port = await boundPort(child, () => h.log);
+    h.api = `http://127.0.0.1:${port}`;
+  }
+  async function stop() {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const closed = once(child, 'close');
+    child.kill('SIGKILL');
+    await closed;
+  }
+  t.after(async () => { await stop(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  await listen();
   h.call = async (who, method, p, body, headers = {}) => {
     const r = await fetch(h.api + p, {
       method, headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: `gymsid=${mint(who)}` } : {}), ...headers },
@@ -69,6 +80,15 @@ async function start(t, env = {}) {
   h.put = (who, bytes, declare) => fetch(`${h.api}/api/media/${M.sha(bytes)}`, { method: 'PUT', headers: { Cookie: `gymsid=${mint(who)}`, 'Content-Type': declare }, body: bytes });
   h.raw = (who, p) => fetch(h.api + p, { headers: { Cookie: `gymsid=${mint(who)}` } });
   h.share = (who, body) => h.call(who, 'POST', '/api/shared', { consent: CONSENT, lang: 'en', ...body });
+  h.restart = async (beforeStart) => { await stop(); beforeStart?.(); await listen(); };
+  if (acceptedUsers.length) {
+    const { body } = await h.call(acceptedUsers[0], 'GET', '/api/community-rules');
+    const { v, hash } = body.rules;
+    for (const who of acceptedUsers) {
+      const result = await h.call(who, 'POST', '/api/community-rules', { accepted: true, v, hash });
+      assert.equal(result.status, 200);
+    }
+  }
   return h;
 }
 
@@ -79,6 +99,129 @@ test('off by default: no config block, every route 404 sharing-off', async t => 
   assert.equal(r.status, 404);
   assert.equal(r.body.code, 'sharing-off');
   assert.equal((await h.share('u_anna', { type: 'tip', payload: { exId: '0001', text: 'hi' } })).body.code, 'sharing-off');
+});
+
+test('publication rules require an explicit current acceptance and persist per account', async t => {
+  const h = await start(t, {}, { acceptedUsers: [] });
+  const pathToRules = '/api/community-rules';
+  const read = (who, headers) => h.call(who, 'GET', pathToRules, undefined, headers);
+  const accept = (who, body) => h.call(who, 'POST', pathToRules, body);
+  const first = await read('u_anna');
+  const { rules } = first.body;
+  assert.deepEqual(first.body, { accepted: false, rules });
+  assert.match(rules.hash, /^[a-f0-9]{64}$/);
+  assert.match(rules.text, /assédio|Assédio/);
+  const receipt = { accepted: true, v: rules.v, hash: rules.hash };
+  assert.equal((await read(null)).status, 401);
+  assert.equal((await accept(null, receipt)).status, 401);
+  for (const body of [{ ...receipt, accepted: false }, { ...receipt, userId: 'u_ben' }, { ...receipt, hash: 'bad' }]) {
+    assert.equal((await accept('u_anna', body)).body.code, 'community-rules-invalid');
+  }
+  const outdated = await accept('u_anna', { ...receipt, v: rules.v - 1 });
+  assert.equal(outdated.status, 409);
+  assert.equal(outdated.body.code, 'community-rules-changed');
+  assert.deepEqual(outdated.body.rules, rules);
+
+  const tip = { type: 'tip', payload: { exId: '0001', text: 'Respire antes da série.' } };
+  const refusal = await h.share('u_anna', { ...tip, communityRules: receipt });
+  assert.equal(refusal.status, 403);
+  assert.equal(refusal.body.code, 'community-rules-required');
+  assert.deepEqual(refusal.body.rules, rules);
+  assert.match(refusal.body.error, /Desafios no site do BudBoost/);
+
+  const results = await Promise.all([accept('u_anna', receipt), accept('u_anna', receipt)]);
+  const accepted = results[0].body;
+  assert.ok(Number.isSafeInteger(accepted.acceptedAt));
+  for (const result of results) {
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { accepted: true, rules, acceptedAt: accepted.acceptedAt });
+  }
+  assert.equal((await read('u_ben')).body.accepted, false);
+  const stored = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'db.json'), 'utf8')).users.find(row => row.id === 'u_anna');
+  assert.deepEqual(stored.communityRules, { v: rules.v, hash: rules.hash, acceptedAt: accepted.acceptedAt });
+  await h.restart();
+  assert.deepEqual((await read(null, { Authorization: `Bearer ${mint('u_anna')}` })).body, accepted);
+  assert.equal((await h.call('u_anna', 'POST', '/api/shared', tip)).body.code, 'consent-own');
+  const item = await h.share('u_anna', tip);
+  assert.equal(item.status, 201);
+  const itemPath = `/api/shared/${item.body.id}`;
+  const edit = { rev: item.body.item.rev, title: 'Uma boa pausa' };
+  assert.equal((await h.call('u_ben', 'PATCH', itemPath, edit)).body.code, 'not-owner');
+  await h.restart(() => {
+    const file = path.join(h.dataDir, 'db.json');
+    const db = JSON.parse(fs.readFileSync(file, 'utf8'));
+    db.users.find(row => row.id === 'u_anna').communityRules.hash = '0'.repeat(64);
+    fs.writeFileSync(file, JSON.stringify(db));
+  });
+  assert.deepEqual((await read('u_anna')).body, { accepted: false, rules });
+  assert.equal((await h.call('u_anna', 'PATCH', itemPath, edit)).body.code, 'community-rules-required');
+  assert.equal((await h.call('u_ben', 'GET', itemPath)).status, 200);
+  assert.equal((await h.call('u_anna', 'DELETE', itemPath)).body.status, 'withdrawn');
+});
+
+test('challenge publication rules cover new content and preserve moderation and participation', async t => {
+  const h = await start(t, { GROUP_CHALLENGES: '1' }, { acceptedUsers: ['u_admin', 'u_anna', 'u_ben'] });
+  const route = (who, method, tail = '', body) => h.call(who, method, `/api/challenges${tail}`, body);
+  const day = offset => new Date(Date.now() + offset * 86400_000).toISOString().slice(0, 10);
+  const draft = { title: 'Desafio para a turma', rules: 'Registre o treino de hoje.', startDate: day(-1), endDate: day(1),
+    timeZone: 'UTC', collectiveGoalDays: 1, teamNames: ['Coral', 'Marinho'] };
+  const refuse = async (promise) => {
+    const result = await promise;
+    assert.equal(result.status, 403);
+    assert.equal(result.body.code, 'community-rules-required');
+  };
+  await refuse(route('u_cleo', 'POST', '', { ...draft, accepted: true }));
+  const created = await route('u_admin', 'POST', '', draft);
+  assert.equal(created.status, 201);
+  const { challenge: { id }, invite: { code } } = created.body;
+  assert.equal((await route('u_cleo', 'POST', '/preview', { code })).status, 200);
+  for (const who of ['u_anna', 'u_ben', 'u_cleo']) assert.equal((await route(who, 'POST', '/join', { code })).status, 200);
+  const photo = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4n20KAAQMAaBY5vjjAAAAAElFTkSuQmCC';
+  const checkin = { id, photo, shareWithGroup: false };
+  await refuse(route('u_cleo', 'POST', '/checkin', checkin));
+  assert.equal((await route('u_dan', 'POST', '/checkin', checkin)).status, 404);
+  const shared = await route('u_anna', 'POST', '/checkin', { ...checkin, shareWithGroup: true });
+  const own = await route('u_ben', 'POST', '/checkin', checkin);
+  assert.equal(shared.status, 201);
+  assert.equal(own.status, 201);
+  const sharedId = shared.body.checkin.id, privateId = own.body.checkin.id;
+  const review = checkinId => route('u_admin', 'POST', '/review', { id, checkinId, status: 'approved' });
+  assert.equal((await review(sharedId)).status, 200);
+  const root = await route('u_ben', 'POST', '/comment', { id, checkinId: sharedId, text: 'Bom treino!' });
+  assert.equal(root.status, 201);
+  const achievement = { id, achievement: 'collective-goal' };
+  const mural = await route('u_admin', 'POST', '/achievements', achievement);
+  assert.equal(mural.status, 200);
+  const publication = mural.body.item.id;
+
+  await h.restart(() => {
+    const file = path.join(h.dataDir, 'db.json');
+    const db = JSON.parse(fs.readFileSync(file, 'utf8'));
+    for (const row of db.users) if (row.communityRules) row.communityRules.v--;
+    fs.writeFileSync(file, JSON.stringify(db));
+  });
+  const detail = await route('u_ben', 'GET', `/detail?id=${id}`);
+  const teamId = detail.body.teamRanking[0].team.id;
+  await refuse(route('u_admin', 'PATCH', '/teams', { id, operation: 'create', name: 'Roxo' }));
+  await refuse(route('u_admin', 'PATCH', '/teams', { id, operation: 'rename', teamId, name: 'Roxo' }));
+  assert.equal((await route('u_ben', 'PATCH', '/teams', { id, operation: 'rename', teamId, name: 'Roxo' })).body.code, 'organizer-required');
+  assert.equal((await route('u_admin', 'PATCH', '/teams', { id, operation: 'assign', teamId, userId: 'u_anna' })).status, 200);
+  assert.equal((await review(privateId)).status, 200);
+  await refuse(route('u_ben', 'PATCH', '/audience', { id, checkinId: privateId, shareWithGroup: true }));
+  await refuse(route('u_cleo', 'POST', '/comment', { id, checkinId: sharedId, text: 'Boa!' }));
+  await refuse(route('u_cleo', 'POST', '/comment', { id, checkinId: sharedId, text: 'Até amanhã!', parentId: root.body.comment.id, requestId: 'fixture-reply' }));
+  await refuse(route('u_cleo', 'POST', '/achievements', achievement));
+  await refuse(route('u_cleo', 'POST', '/alerts/share', achievement));
+  assert.equal((await route('u_cleo', 'POST', '/reaction', { id, checkinId: sharedId, reaction: 'cheer' })).status, 200);
+  assert.equal((await route('u_cleo', 'POST', '/report', { id, checkinId: sharedId, reason: 'spam' })).status, 200);
+  const reports = await route('u_admin', 'GET', `/reports?id=${id}`);
+  assert.equal((await route('u_admin', 'POST', '/moderate', { id, reportId: reports.body.reports[0].id, action: 'dismiss' })).status, 200);
+  assert.equal((await route('u_anna', 'PATCH', '/audience', { id, checkinId: sharedId, shareWithGroup: false })).status, 200);
+  assert.equal((await route('u_admin', 'DELETE', `/achievements?id=${id}&publicationId=${publication}`)).status, 200);
+  assert.equal((await route('u_cleo', 'POST', '/relationship', { id, userId: 'u_anna', operation: 'block' })).status, 200);
+  assert.equal((await h.call('u_cleo', 'GET', '/api/data')).status, 200);
+  assert.equal((await route('u_ben', 'POST', '/withdraw', { id, checkinId: privateId })).status, 200);
+  assert.equal((await route('u_cleo', 'POST', '/leave', { id })).status, 200);
 });
 
 test('the whole road: share, browse, import, report, auto-hide, admin remove, unshare', async t => {

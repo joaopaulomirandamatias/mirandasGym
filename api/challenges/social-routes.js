@@ -25,7 +25,7 @@ export function withCheckin(group, checkin) {
 }
 
 export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
-  notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction }) {
+  notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, requirePublicationRules = () => true }) {
   const commentView = ({ id, userId, text, createdAt, parentId }) => ({ id, user: person(userId), text, createdAt,
     ...(parentId ? { parentId } : {}) });
 
@@ -66,6 +66,7 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       let next = checkin;
       let updated = group;
       if (checkin.shareWithGroup !== body.shareWithGroup) {
+        if (body.shareWithGroup && !requirePublicationRules(user, res)) return;
         next = { ...checkin, shareWithGroup: body.shareWithGroup };
         if (!next.shareWithGroup) next = dropInteractions(next);
         updated = store.save(withCheckin(group, next));
@@ -153,6 +154,7 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       if (previous || checkin.commentTombstones?.some(comment => comment.id === id && comment.userId === user.id)) {
         throw new ChallengeError(409, 'challenge-comment-request', 'Este envio de comentário já foi usado.');
       }
+      if (!requirePublicationRules(user, res)) return;
       reserveEntry(group, checkin, 'comments');
       const comment = { id, userId: user.id, text: content, createdAt: now(), ...(requestId ? { requested: true } : {}),
         ...(parentId ? { parentId } : {}) };

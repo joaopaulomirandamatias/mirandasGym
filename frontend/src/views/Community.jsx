@@ -10,6 +10,7 @@ import { useUI } from '../store/useUI.js'
 import { t, baseLang } from '../lib/i18n.js'
 import { fmtDate, isoOf, exCount } from '../lib/format.js'
 import { remoteAuth } from '../lib/api.js'
+import { CommunityRulesButton, publishWithRules } from '../components/CommunityRules.jsx'
 import {
   libraryOf, libraryOn, listShared, getShared, publishShared, editShared, withdrawShared, importShared, reportShared,
   sharedMediaBlob, libraryConsentWords, REPORT_REASONS, reasonLabel, sharedError,
@@ -161,6 +162,7 @@ export default function Community() {
       <Button size="sm" variant="tinted" icon="plus" onClick={share}>{t('Share yours')}</Button>
     </div>
     <AvatarShareRow lib={lib} />
+    <CommunityRulesButton />
     <div className="chips com-tabs" role="tablist" aria-label={t('Kinds')} ref={tabsRef}>
       {tabs.map(x => <button key={x.id} type="button" role="tab" aria-selected={type === x.id} className={'chip nocap ichip' + (type === x.id ? ' on' : '')}
         onClick={() => setType(x.id)}><Icon name={x.icon} />{typeWords()[x.id]?.[0]}</button>)}
@@ -272,7 +274,7 @@ function ItemSheet({ item: first, close, onChanged }) {
     title: t('Stop sharing?'), message: t('People who already took it keep their copy.'), confirmText: t('Stop sharing'),
     onConfirm: () => withdrawShared(item.id).then(() => { toast(t('Not shared any more.')); close(); onChanged?.() }).catch(e => toast(sharedError(e))),
   })
-  const update = () => editShared(item.id, item.rev, { payload: own.payload })
+  const update = () => publishWithRules(() => editShared(item.id, item.rev, { payload: own.payload }))
     .then(r => { toast(r.status === 'pending' ? t('On its way. An admin will have a quick look.') : t('New version shared.')); setItem(r.item); onChanged?.() })
     .catch(e => toast(sharedError(e)))
   const asNote = () => {
@@ -432,7 +434,7 @@ function ConsentSheet({ type, it, close, done }) {
     let tries = 0
     for (;;) {
       try {
-        const r = await publishShared(body)
+        const r = await publishWithRules(() => publishShared(body))
         toast(r.status === 'pending' ? t('On its way. An admin will have a quick look.') : t('Shared. Your gym thanks you.'))
         done()
         return

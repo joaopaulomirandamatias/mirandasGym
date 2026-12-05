@@ -3,8 +3,9 @@
  *   Library/opengym-media/<hash>.<playExt>   one file per photo, GIF or video
  *   Library/opengym-media/index.json          { hash: { mime, size, putAt, shownAt, pending, rejected } }
  *
- * Directory.Library is iOS's Library folder (kept in device backups, never shown in Files) and
- * Android's files directory. Android's cloud backup is told to leave the folder out
+ * Directory.Library is iOS's Library folder and Android's files directory. On iOS the
+ * app excludes this folder from backup with an attribute on the directory itself.
+ * Android's cloud backup is told to leave the folder out
  * (res/xml/backup_rules.xml): Auto Backup skips an app's WHOLE backup once it passes 25 MB, and
  * that would take the state mirror down with the videos.
  *
@@ -48,6 +49,7 @@ export function fsBackend({
   debounceMs = 1000
 } = {}) {
   let FS = null, Directory = null, Encoding = null, convert = s => s
+  let ios = false
   let recs = {}
   let writeTm = null
   let writing = Promise.resolve()
@@ -84,7 +86,11 @@ export function fsBackend({
       try {
         const m = await load()
         FS = m.Filesystem; Directory = m.Directory; Encoding = m.Encoding
-        try { const c = await core(); if (c?.Capacitor?.convertFileSrc) convert = u => c.Capacitor.convertFileSrc(u) } catch { /* the raw URI then */ }
+        try {
+          const { Capacitor } = await core()
+          ios = Capacitor?.getPlatform?.() === 'ios'
+          if (Capacitor?.convertFileSrc) convert = u => Capacitor.convertFileSrc(u)
+        } catch { /* the raw URI then */ }
       } catch { return false }
       try { await FS.mkdir({ ...opts(DIR), recursive: true }) } catch { /* already there */ }
       try {
@@ -168,6 +174,21 @@ export function fsBackend({
       clearTimeout(writeTm)
       writeTm = null
       await writing
+      if (ios) {
+        // Removing the directory itself would discard iOS's backup exclusion after a logout.
+        let files
+        try { files = (await FS.readdir(opts(DIR))).files || [] } catch { return }
+        for (const item of files) {
+          const name = typeof item === 'string' ? item : item?.name
+          if (!name || name === '.' || name === '..' || name.includes('/')) continue
+          const child = opts(DIR + '/' + name)
+          try {
+            if (item?.type === 'directory') await FS.rmdir({ ...child, recursive: true })
+            else await FS.deleteFile(child)
+          } catch { /* already gone */ }
+        }
+        return
+      }
       try { await FS.rmdir({ ...opts(DIR), recursive: true }) } catch { /* nothing there */ }
       try { await FS.mkdir({ ...opts(DIR), recursive: true }) } catch { /* the next put makes it */ }
     },

@@ -5,12 +5,12 @@ import { jpeg, mp4 } from './media-samples.test-util.js'
 
 // Capacitor's Filesystem, in memory: files as base64 (or UTF-8 text for index.json), keyed by
 // path. Each call is recorded, so the tests can see how a big file crossed the bridge.
-function fakeFs() {
+function fakeFs(platform = 'android') {
   const files = new Map()
   const calls = []
   const fromB64 = s => new Uint8Array(Buffer.from(s, 'base64'))
   const Filesystem = {
-    async mkdir() {},
+    async mkdir({ path }) { calls.push(['mkdir', path]) },
     async readFile({ path, encoding }) {
       calls.push(['readFile', path])
       if (!files.has(path)) throw new Error('File does not exist')
@@ -33,7 +33,10 @@ function fakeFs() {
     async deleteFile({ path }) { calls.push(['deleteFile', path]); if (!files.delete(path)) throw new Error('missing') },
     async readdir({ path }) { return { files: [...files.keys()].filter(k => k.startsWith(path + '/')).map(k => ({ name: k.slice(path.length + 1), type: 'file' })) } },
     async getUri({ path }) { return { uri: 'file:///lib/' + path } },
-    async rmdir({ path }) { for (const k of [...files.keys()]) if (k.startsWith(path + '/')) files.delete(k) }
+    async rmdir({ path }) {
+      calls.push(['rmdir', path])
+      for (const k of [...files.keys()]) if (k.startsWith(path + '/')) files.delete(k)
+    }
   }
   const mod = { Filesystem, Directory: { Library: 'LIBRARY' }, Encoding: { UTF8: 'utf8' } }
   // The WebView's local server: a file URL answers the file's bytes.
@@ -42,7 +45,7 @@ function fakeFs() {
     const v = files.get(path)
     return v ? { ok: true, blob: async () => new Blob([v]) } : { ok: false, status: 404 }
   }
-  const core = async () => ({ Capacitor: { convertFileSrc: u => u.replace('file:///', 'capacitor://localhost/_capacitor_file_/') } })
+  const core = async () => ({ Capacitor: { getPlatform: () => platform, convertFileSrc: u => u.replace('file:///', 'capacitor://localhost/_capacitor_file_/') } })
   const app = async () => ({ App: { addListener: vi.fn() } })
   return { files, calls, deps: { load: async () => mod, core, app, fetchImpl, debounceMs: 5 } }
 }
@@ -108,6 +111,29 @@ describe('the phone backend', () => {
     await be.put({ hash: h, mime: 'image/jpeg', size: photo.length, putAt: 1, shownAt: 0, pending: true, rejected: false }, new Blob([photo]))
     await be.clear()
     expect([...fs.files.keys()].filter(k => k.startsWith('opengym-media/') && !k.endsWith('index.json'))).toEqual([])
+    expect(fs.calls).toContainEqual(['rmdir', 'opengym-media'])
+  })
+
+  it('clears files and the index on iOS while preserving the backup-excluded directory', async () => {
+    const fs = fakeFs('ios')
+    const be = fsBackend(fs.deps)
+    await be.open()
+    const photo = jpeg()
+    const h = await sha256Hex(photo)
+    await be.put({ hash: h, mime: 'image/jpeg', size: photo.length }, new Blob([photo]))
+    await be.flush()
+    expect(fs.files.has('opengym-media/index.json')).toBe(true)
+    fs.files.set('opengym-media/incomplete.part', new Uint8Array([1]))
+    fs.files.set('outside.json', new Uint8Array([1]))
+    fs.calls.length = 0
+
+    await be.clear()
+
+    expect([...fs.files.keys()]).toEqual(['outside.json'])
+    expect(await be.all()).toEqual([])
+    expect(fs.calls).toContainEqual(['deleteFile', 'opengym-media/index.json'])
+    expect(fs.calls).not.toContainEqual(['rmdir', 'opengym-media'])
+    expect(fs.calls).not.toContainEqual(['mkdir', 'opengym-media'])
   })
 
   it('answers false when there is no Filesystem plugin at all', async () => {

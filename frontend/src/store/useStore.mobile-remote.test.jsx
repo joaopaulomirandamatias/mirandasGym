@@ -17,7 +17,7 @@ import { syncFingerprint } from '../lib/sync-changes.js'
 const h = vi.hoisted(() => {
   vi.stubEnv('VITE_MOBILE', '1')   // lib/mobile.js: MOBILE = import.meta.env.VITE_MOBILE === '1'
   // `refuse`: file names whose writes fail, like a full disk.
-  return { files: new Map(), server: null, calls: [], refuse: new Set() }
+  return { files: new Map(), server: null, altServer: null, calls: [], refuse: new Set(), onRead: null }
 })
 
 vi.mock('@capacitor/filesystem', () => ({
@@ -27,7 +27,9 @@ vi.mock('@capacitor/filesystem', () => ({
     readFile: async ({ path, directory }) => {
       const k = directory + '/' + path
       if (!h.files.has(k)) throw new Error('File does not exist')
-      return { data: h.files.get(k) }
+      const data = h.files.get(k)
+      if (h.onRead) await h.onRead(path)
+      return { data }
     },
     writeFile: async ({ path, directory, data }) => {
       if (h.refuse.has(path)) throw new Error('No space left on device')
@@ -44,6 +46,7 @@ vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: () => 'android', i
 vi.mock('./useUI.js', () => ({ useUI: { getState: () => ({ toast: () => {} }) } }))
 
 const BASE = 'https://gym.example.com'
+const ALT_BASE = 'https://new-gym.example.com'
 const USER = { id: 'u1', name: 'andi', admin: true }
 const clone = v => JSON.parse(JSON.stringify(v))
 const workout = (id, d) => ({ id, d, start: 1, entries: [] })
@@ -63,6 +66,7 @@ function installFetch() {
     const method = (init.method || 'GET').toUpperCase()
     h.calls.push({ url: String(url), method, auth: init.headers?.Authorization || null, body: init.body ? JSON.parse(init.body) : null })
     if (String(url).startsWith(BASE)) return h.server(String(url).slice(BASE.length), method, init)
+    if (h.altServer && String(url).startsWith(ALT_BASE)) return h.altServer(String(url).slice(ALT_BASE.length), method, init)
     // Capacitor's WebViewLocalServer: index.html and 200 for every extension-less path, any method.
     const last = String(url).split('?')[0].split('/').pop()
     return last.includes('.') ? res(404, '') : res(200, INDEX_HTML, 'text/html')
@@ -101,6 +105,19 @@ const localCalls = () => h.calls.filter(c => !c.url.startsWith(BASE))
 // machine can make late. Promises still settle for real between the steps.
 const sleep = ms => vi.advanceTimersByTimeAsync(ms)
 const ids = xs => (xs || []).map(x => x.id)
+
+function pauseNextRead(file) {
+  let begin, release
+  const reading = new Promise(resolve => { begin = resolve })
+  const paused = new Promise(resolve => { release = resolve })
+  h.onRead = path => {
+    if (file !== path) return
+    h.onRead = null
+    begin()
+    return paused
+  }
+  return { reading, release }
+}
 
 // Server rev 5 holds w1 and the push-day routine at 10 reps; the phone is paired and in step.
 const SERVER_STATE = { _ts: 1000, _rev: 5, unit: 'kg', restSec: 90, accent: 'lime', workouts: [workout('w1', '2026-09-10')], routines: [routine('push', 10)], bodyweight: [] }
@@ -148,7 +165,10 @@ async function freshStore() {
   return useStore
 }
 
-beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); installFetch(); h.refuse.clear() })
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); installFetch()
+  h.refuse.clear(); h.onRead = null; h.altServer = null
+})
 afterEach(async () => {
   window.dispatchEvent(new Event('pagehide'))
   await sleep(20)
@@ -408,6 +428,91 @@ describe('another account paired on a phone that still owes the first', () => {
 })
 
 describe('remote-mode boot and the durable file mirror', () => {
+  it('preserves a local workout recorded while the legacy owner file was being read', async () => {
+    const mirror = { ...clone(SERVER_STATE), _ts: 5000, workouts: [workout('stale', '2026-09-01')] }
+    pairedPhone({ mirror })
+    h.server = refusing
+    const useStore = await freshStore()
+    const { reading, release } = pauseNextRead('opengym-state-owner.json')
+    const boot = useStore.getState().boot()
+    await reading
+    useStore.getState().update(s => { s.workouts.push(workout('latest', '2026-09-20')) })
+    release()
+    await boot
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1', 'latest'])
+  })
+
+  it('does not restore or restart an old account after switching while the mirror read is pending', async () => {
+    const mirror = { ...clone(SERVER_STATE), _ts: 5000, workouts: [workout('prior-account', '2026-09-01')] }
+    pairedPhone({ localStorage: false, mirror })
+    const srv = serverWith(SERVER_STATE)
+    const useStore = await freshStore()
+    const { reading, release } = pauseNextRead('opengym-state-owner.json')
+    const boot = useStore.getState().boot()
+    await reading
+    localStorage.setItem('gym_owner', USER.id)
+    useStore.getState().setUser({ id: 'switched', name: 'Switched' }, { refresh: false })
+    useStore.getState().update(s => { s.workouts.push(workout('switched-workout', '2026-09-20')) })
+    release()
+    await boot
+    await sleep(900)
+
+    expect(useStore.getState().user.id).toBe('switched')
+    expect(ids(useStore.getState().S.workouts)).toEqual(['switched-workout'])
+    expect(serverCalls().some(c => c.url.endsWith('/api/me'))).toBe(false)
+    expect(srv.puts).toHaveLength(0)
+    const file = readFile('opengym-state.json')
+    expect(file._nativeMirror).toMatchObject({ owner: 'switched', server: BASE })
+    expect(ids(file.workouts)).toEqual(['switched-workout'])
+  })
+
+  it('does not restore a new-format mirror for the same id on a different server', async () => {
+    const mirror = { ...clone(SERVER_STATE), _ts: 5000, workouts: [workout('other-server', '2026-09-01')], _nativeMirror: { v: 1, owner: USER.id, server: 'https://other.example' } }
+    pairedPhone({ localStorage: false, mirror })
+    const srv = serverWith(SERVER_STATE)
+    const useStore = await freshStore()
+    await useStore.getState().boot()
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1'])
+    expect(srv.puts).toHaveLength(0)
+    expect(useStore.getState().S).not.toHaveProperty('_nativeMirror')
+  })
+
+  it('keeps a new pairing for the same id when an old server was still reading the mirror', async () => {
+    const mirror = { ...clone(SERVER_STATE), _ts: 5000, workouts: [workout('old-server', '2026-09-01')] }
+    pairedPhone({ localStorage: false, mirror })
+    const alt = serverWith({ ...SERVER_STATE, workouts: [workout('new-server', '2026-09-10')] })
+    const old = serverWith(SERVER_STATE)
+    let configured
+    const readyForAdoption = new Promise(resolve => { configured = resolve })
+    h.altServer = (path, method, init) => {
+      if (path === '/api/config') configured()
+      return alt.handle(path, method, init)
+    }
+    const useStore = await freshStore()
+    const { reading, release } = pauseNextRead('opengym-state-owner.json')
+    const boot = useStore.getState().boot()
+    await reading
+    const pairing = useStore.getState().connectToServer(ALT_BASE, 'ABCD2345', vi.fn(async () => false))
+    await readyForAdoption
+    release()
+    await Promise.all([boot, pairing])
+
+    expect(useStore.getState().sync.server).toBe(ALT_BASE)
+    expect(ids(useStore.getState().S.workouts)).toEqual(['new-server'])
+    expect(serverCalls().some(c => c.url.endsWith('/api/me'))).toBe(false)
+    expect(old.puts).toHaveLength(0)
+    expect(alt.puts).toHaveLength(0)
+  })
+
+  it('does not reveal a bound mirror when only a local-mode connection remains', async () => {
+    const mirror = { ...clone(SERVER_STATE), _ts: 5000, workouts: [workout('signed-out', '2026-09-01')], _nativeMirror: { v: 1, owner: USER.id, server: BASE } }
+    pairedPhone({ localStorage: false, mirror })
+    h.files.set('DATA/opengym-remote.json', JSON.stringify({ mode: 'local' }))
+    const useStore = await freshStore()
+    await useStore.getState().boot()
+    expect(useStore.getState().S.workouts).toEqual([])
+  })
+
   it('with localStorage gone, a change only the mirror holds is merged with the server copy and pushed', async () => {
     const mirror = { ...clone(SERVER_STATE), _ts: 5000, workouts: [workout('w1', '2026-09-10'), workout('w2', '2026-09-20')] }
     delete mirror._rev
@@ -497,6 +602,24 @@ describe('the file mirror never brings back a copy that is not this account\'s l
     await useStore.getState().boot()
     expect(ids(useStore.getState().S.workouts)).toEqual(['b1'])
     expect(ids(bea.doc.workouts)).toEqual(['b1'])
+    expect(bea.puts).toHaveLength(0)
+  })
+
+  it('does not relabel a legacy mirror as the next account when the write fails at the same timestamp', async () => {
+    const mirror = { ...clone(SERVER_STATE), _ts: 500, workouts: [workout('legacy-prior-account', '2026-09-01')] }
+    pairedPhone({ mirror })
+    h.refuse.add('opengym-state.json')
+    let useStore = await freshStore()
+    serverWith(SERVER_STATE)
+    await useStore.getState().boot()
+    const bea = beaServer()
+    await useStore.getState().connectToServer('gym.example.com', 'ABCD2345', vi.fn(async () => false))
+    expect(readFile('opengym-state-owner.json')).toEqual({ owner: USER.id, ts: 500 })
+
+    localStorage.clear()
+    useStore = await freshStore()
+    await useStore.getState().boot()
+    expect(ids(useStore.getState().S.workouts)).toEqual(['b1'])
     expect(bea.puts).toHaveLength(0)
   })
 

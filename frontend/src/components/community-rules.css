@@ -1,0 +1,18 @@
+.community-rules {
+  display: grid;
+  gap: .75rem;
+}
+
+.community-rules h3,
+.community-rules p { margin: 0; }
+
+.community-rules-text {
+  white-space: pre-line;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.community-rules-actions {
+  flex-wrap: wrap;
+  gap: .5rem;
+}

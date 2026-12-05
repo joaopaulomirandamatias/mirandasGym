@@ -43,7 +43,7 @@ public class WidgetBridgePlugin: CAPPlugin, CAPBridgedPlugin {
         call.resolve()
     }
 
-    static let fileName = "widget.json"
+    static let fileName = BudBoostBackupExclusion.widgetFile
 
     @objc func write(_ call: CAPPluginCall) {
         guard let json = call.getString("json"), let data = json.data(using: .utf8) else {
@@ -55,7 +55,7 @@ public class WidgetBridgePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         do {
-            try data.write(to: dir.appendingPathComponent(WidgetBridgePlugin.fileName), options: .atomic)
+            try BudBoostBackupExclusion.write(data, to: dir.appendingPathComponent(WidgetBridgePlugin.fileName))
             WidgetCenter.shared.reloadAllTimelines()
             call.resolve()
         } catch {

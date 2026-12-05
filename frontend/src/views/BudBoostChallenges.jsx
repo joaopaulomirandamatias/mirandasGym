@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Row, Section, TextArea, TextField } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
+import { CommunityRulesButton, publishWithRules } from '../components/CommunityRules.jsx'
 import { api, apiBlob, appBase, remoteAuth } from '../lib/api.js'
 import { effortLabel, effortLabels } from '../lib/challenge-effort.js'
 import { prepareChallengePhoto } from '../lib/challenge-photo.js'
@@ -159,7 +160,7 @@ function CreateChallenge({ create, limits }) {
       else delete body[field]
     }
     if (withTeams) body.teamNames = [firstTeam, secondTeam]
-    action.run(() => post('', body), create)
+    action.run(() => publishWithRules(() => post('', body)), create)
   }
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'
   return <form className="card" onSubmit={submit}>
@@ -221,7 +222,10 @@ function ChallengeIndex({ index, open, preview, retry }) {
         {!index.data.challenges.length && <Row title="Você ainda não participa de um desafio." />}
       </Section>
       {creating ? <CreateChallenge create={open} limits={index.data.limits} />
-        : <Button type="button" icon="plus" variant="primary" onClick={() => setCreating(true)}>Novo desafio</Button>}
+        : <div className="row community-rules-actions">
+          <Button type="button" icon="plus" variant="primary" onClick={() => setCreating(true)}>Novo desafio</Button>
+          <CommunityRulesButton />
+        </div>}
     </>}
   </>
 }
@@ -283,13 +287,14 @@ function CheckinForm({ challenge, userId, initialWorkout, limits, done }) {
     const shareWithGroup = fields.has('share')
     const workoutId = fields.get('workout')
     const perceivedEffort = Number(fields.get('perceivedEffort'))
-    action.run(async () => {
+    action.run(() => publishWithRules(async stillHere => {
       if (!file?.size) throw new Error('Escolha uma foto para fazer o check-in.')
       const photo = await prepareChallengePhoto(file, limits)
+      stillHere()
       if (useStore.getState().user?.id !== userId) throw new Error('A conta mudou. Escolha a foto novamente.')
       return post('/checkin', { id: challenge.id, photo, shareWithGroup, ...(workoutId ? { workoutId } : {}),
         ...(effortLabel(perceivedEffort) ? { perceivedEffort } : {}) })
-    }, () => done('Check-in enviado para validação.'))
+    }), () => done('Check-in enviado para validação.'))
   }
   return <form className="card" onSubmit={submit}>
     <h2>Check-in de hoje · {dateLabel(challenge.today)}</h2>
@@ -356,9 +361,12 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, 
     confirmText: 'Retirar', cancelText: 'Cancelar', danger: true,
     onConfirm: () => action.run(() => post('/withdraw', identity), () => done('Check-in retirado.')),
   })
-  const changeAudience = () => action.run(() => api(path('/audience'), {
-    method: 'PATCH', body: JSON.stringify({ ...identity, shareWithGroup: !entry.shareWithGroup }),
-  }), () => done(entry.shareWithGroup ? 'Foto retirada do feed do grupo.' : 'Compartilhamento atualizado.'))
+  const changeAudience = () => {
+    const shareWithGroup = !entry.shareWithGroup
+    const update = () => api(path('/audience'), { method: 'PATCH', body: JSON.stringify({ ...identity, shareWithGroup }) })
+    return action.run(() => shareWithGroup ? publishWithRules(update) : update(),
+      () => done(shareWithGroup ? 'Compartilhamento atualizado.' : 'Foto retirada do feed do grupo.'))
+  }
   const name = own ? 'Você' : person(entry.user)
   const canReview = challenge.isOrganizer && (entry.status === 'pending' || !!challenge.teamCount)
   const canReject = canReview && entry.status !== 'rejected'
@@ -480,9 +488,11 @@ function TeamManager({ challengeId, ranking, unassigned, limits, done }) {
     ...unassigned.map(member => ({ member, team: null })),
     ...ranking.flatMap(({ team, members }) => members.map(member => ({ member, team }))),
   ]
-  const request = (change, notice) => action.run(() => api(path('/teams'), {
-    method: 'PATCH', body: JSON.stringify({ id: challengeId, ...change }),
-  }), () => done(notice))
+  const request = (change, notice) => {
+    const saveChange = () => api(path('/teams'), { method: 'PATCH', body: JSON.stringify({ id: challengeId, ...change }) })
+    return action.run(() => change.operation === 'create' || change.operation === 'rename' ? publishWithRules(saveChange) : saveChange(),
+      () => done(notice))
+  }
   const changeEditing = event => {
     const id = event.currentTarget.value
     setEditId(id)

@@ -10,7 +10,7 @@ import { DEMO, DEMO_SEEDED } from '../lib/demo.js'
 import { rememberDefaultLang } from '../lib/default-lang.js'
 import { guestAllowed } from '../lib/guest.js'
 import { stateJson } from '../lib/state-json.js'
-import { MOBILE, initReminderSync, nativeLoad, nativeSave, onAppActive, readJsonFile, syncReminder, writeAutoBackup, writeJsonFile } from '../lib/mobile.js'
+import { MOBILE, initReminderSync, nativeReadMirror, nativeSave, onAppActive, readJsonFile, syncReminder, writeAutoBackup, writeJsonFile } from '../lib/mobile.js'
 import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
@@ -83,9 +83,6 @@ function logoutOwed(on) {
   } catch { /* private mode with storage blocked */ }
   return false
 }
-// Mobile build: whose copy the file mirror (lib/mobile.js, opengym-state.json) holds, and which
-// one — { owner, ts }, written after it (saveMirror). A device fact, so never inside S.
-const MIRROR_OWNER_FILE = 'opengym-state-owner.json'
 const CHECK_MIN_MS = 3000    // rev checks closer together than this are the same event (focus + visibility)
 const POLL_MS = 30000        // while the app is open and signed in, ask the server for its revision this often
 const AUTO_BACKUP_SOON_MS = 2000   // several photos picked at once make one backup
@@ -433,7 +430,6 @@ export const useStore = create((set, get) => {
   let pairedBase = null    // mobile build: the address of the paired server, while there is one
   let fpOf = null          // the copy the stored fingerprint was last taken of (confirmed)
   let keeping = null       // phone: the file write of what keepForPrevious set aside, until it lands
-  let mirrorQ = Promise.resolve()   // phone: the file mirror's writes, one after the other (saveMirror)
   // The write of the saved copy this tab last read or made, and whose copy it was (joinSaved).
   let seenWid = (() => { try { return localStorage.getItem(WID_KEY) } catch { return null } })()
   // The tour's practice workout (components/Tour.jsx): while it runs the store shows a copy with a
@@ -652,18 +648,8 @@ export const useStore = create((set, get) => {
   // What it reads back from the health hub (heart rate, weigh-ins) goes in as any change does.
   initHealthSync(() => get().S, fn => get().update(fn))
 
-  // Mobile build: the file mirror, and beside it whose copy it is and which one (its `_ts`) —
-  // restoreFromMirror takes the file back only for that account, and only while the two agree,
-  // so a mirror write that failed, or a kill between the two writes, leaves a file that is never
-  // taken. One write at a time, each of the copy in the store when its turn comes: a slow write
-  // can never land after a later one.
-  const saveMirror = () => (mirrorQ = mirrorQ.then(async () => {
-    const S = live()
-    let owner = null
-    try { owner = localStorage.getItem('gym_owner') } catch { /* unknown — the file is then nobody's */ }
-    await nativeSave(S)
-    await writeJsonFile(MIRROR_OWNER_FILE, { owner, ts: S._ts || 0 })
-  }).catch(() => {}))
+  // Capture the copy and its binding together before handing it to the serialized file writer.
+  const saveMirror = () => nativeSave(live(), { owner: seenOwner ?? get()?.user?.id ?? null, server: serverBase() })
   // Mobile build: mirror the state into a file in the app's data directory (survives WebView
   // storage eviction) and keep the native reminder schedule in step with the weekly plan.
   // `now` skips the wait and returns the write, for a copy that replaced the last one wholesale.
@@ -1528,23 +1514,24 @@ export const useStore = create((set, get) => {
   // The file mirror is the durable copy: WebView storage can be evicted while the files
   // directory survives. A mirror newer than what localStorage holds is a change this phone made
   // and may not have sent — it is taken, and owed. Only the paired account's own, though, and
-  // only the copy the owner file says was written (saveMirror): one another account left there,
-  // or one the file never finished replacing, is not this account's latest — taken, it used to
-  // be pushed into whichever account was paired now. And it goes without the revision storage
+  // only when the binding identifies that account on this server. It goes without the revision storage
   // quotes, so the pull merges it with the server's copy (its first-sync path): the file can
   // still hold a copy the server has since moved past, and a merge brings back at most what was
   // deleted meanwhile, where a push with a matching baseRev dropped the other side's work.
-  const restoreFromMirror = async remote => {
-    const saved = await nativeLoad()
-    if (!saved || (saved._ts || 0) <= (get().S._ts || 0)) return
-    const of = await readJsonFile(MIRROR_OWNER_FILE)
+  const restoreFromMirror = async (remote, session) => {
+    const initial = get().S
+    const mirror = await nativeReadMirror()
+    if (!isCurrent(session) || !mirror) return
+    const { state: saved, binding } = mirror
     const who = remote?.user?.id || null
-    let owner = null
-    try { owner = localStorage.getItem('gym_owner') } catch { /* evicted along with the copy */ }
-    if (!who || of?.owner !== who || (owner && owner !== who) || of.ts !== (saved._ts || 0)) return
+    const owner = readOwner()
+    if (!who || binding?.owner !== who || (owner && owner !== who) || (session.uid && session.uid !== who)) return
+    if (binding.server !== undefined && binding.server !== serverBase()) return
+    if (get().S !== initial || (saved._ts || 0) <= (get().S._ts || 0)) return
     try { if (!owner) localStorage.setItem('gym_owner', who) } catch { /* setUser writes it again */ }
     seenOwner = readOwner()
     persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
+    if (!isCurrent(session)) return
     dropSync()
     markOwed(true)
   }
@@ -2257,27 +2244,38 @@ export const useStore = create((set, get) => {
       // device was paired to a server ("connect to my server" mode, lib/remote.js), in which
       // case it behaves exactly like the signed-in web flow below, straight from here.
       if (MOBILE) {
+        const bootSession = currentSession()
         const connection = await loadRemote()
+        if (!isCurrent(bootSession)) return
         const remote = !BUDBOOST_SERVER || connection?.base === BUDBOOST_SERVER ? connection : null
         // Before the first request: a server behind Cloudflare Access answers nothing without it.
         await loadCfAccess({ pairedBase: remote?.mode === 'remote' ? remote.base : '' })
-        set({ coachLocal: coachDeviceSettings(await loadCoachDevice()) })
+        if (!isCurrent(bootSession)) return
+        const coachLocal = coachDeviceSettings(await loadCoachDevice())
+        if (!isCurrent(bootSession)) return
+        set({ coachLocal })
         if (remote?.mode === 'remote') {
           setRemoteAuth(remote.base, remote.token)
           setPairedBase(remote.base || null)
           setSync({ server: pairedBase })
-          await restoreFromMirror(remote)
+          let session = currentSession()
+          await restoreFromMirror(remote, session)
+          if (!isCurrent(session)) return
           try {
             const me = await api('/api/me')   // also catches a token revoked elsewhere (sign out everywhere)
+            if (!isCurrent(session)) return
             if (!me.user?.id) throw Object.assign(new Error('no user'), { status: 200, code: 'bad-response' })
             // A token past half its life comes back renewed: kept, it never runs out on a phone
             // that is used at all.
             if (typeof me.token === 'string' && me.token) await renewToken(remote, me.token)
+            if (!isCurrent(session)) return
             get().setUser(me.user)
+            session = currentSession()
             // The paired server's /api/config, the same one the web boot reads: without it the
             // phone never learned whether the server offers the Coach and told everyone "your
             // server has no Coach enabled" — with the admin looking at a green test.
             await get().loadConfig()
+            if (!isCurrent(session)) return
             // Closed with the pairing's question still open: asked again, and nothing is pulled
             // or pushed until it is answered — this copy may still be the one from before pairing.
             if (adoptOwed()) {
@@ -2289,8 +2287,10 @@ export const useStore = create((set, get) => {
               return
             }
             await get().pullState()
+            if (!isCurrent(session)) return
             if (!get().sync.lastError) await applyStash()   // only once the server really answered
           } catch (e) {
+            if (!isCurrent(session)) return
             // Whatever the answer — no network, a server error, a token the server no longer
             // accepts — the pairing, this copy and the account all stay, and what is owed stays
             // owed. A refused token used to unpair the phone on the spot while it went on showing
@@ -2298,8 +2298,10 @@ export const useStore = create((set, get) => {
             // lib/api.js) and was gone on the next Disconnect. Now the screens say the server
             // refuses this phone, and pairing it again merges what it kept.
             get().setUser(remote.user || get().user)
+            session = currentSession()
             failed(e, { pending: owes() })
           }
+          if (!isCurrent(session)) return
           syncReminder(get().S)
           finishBoot()
           return
@@ -2307,11 +2309,19 @@ export const useStore = create((set, get) => {
         if (BUDBOOST_SERVER && connection?.mode === 'remote') {
           // Keep an older build's copy under its original owner and server for adoption.
           setPairedBase(connection.base)
-          await restoreFromMirror(connection)
+          const session = currentSession()
+          await restoreFromMirror(connection, session)
+          if (!isCurrent(session)) return
         } else {
-          const saved = await nativeLoad()
+          const initial = get().S
+          const mirror = await nativeReadMirror()
+          if (!isCurrent(bootSession)) return
           const S = get().S
-          if (saved && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
+          const owner = readOwner() ?? bootSession.uid
+          const binding = mirror?.binding
+          const isMine = binding === undefined || (binding?.owner === owner && (!bootSession.server || binding.server === undefined || binding.server === bootSession.server))
+          const saved = mirror?.state
+          if (saved && isMine && S === initial && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
             persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
           } else if (hasData(S)) {
             nativePersist(true)   // first run after an update from a file-less version: seed the mirror
@@ -2320,7 +2330,9 @@ export const useStore = create((set, get) => {
         if (BUDBOOST_SERVER) {
           get().setUser(null)
           get().setGuest(false)
+          const session = currentSession()
           await get().loadConfig()
+          if (!isCurrent(session)) return
           finishBoot({ needsMobileOnboarding: !hasData(get().S) })
           return
         }

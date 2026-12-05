@@ -46,6 +46,47 @@ describe('the state file', () => {
     expect(await M.nativeLoad()).toEqual({ _ts: 2, workouts: ['a', 'b'] })
   })
 
+  it('keeps the owner of a successful copy when another account has the same timestamp and its write fails', async () => {
+    const state = { _ts: 15, workouts: ['one'] }
+    const owner = { owner: 'account-one', server: 'https://gym.example' }
+    expect(await M.nativeSave(state, owner)).toBe(true)
+    h.failWrite.add('opengym-state.next.json')
+
+    expect(await M.nativeSave({ _ts: 15, workouts: ['two'] }, { ...owner, owner: 'account-two' })).toBe(false)
+    expect(await M.nativeReadMirror()).toEqual({ state, binding: { v: 1, ...owner } })
+    expect(await M.nativeLoad()).toEqual(state)
+  })
+
+  it('recovers a finalized staged copy with an older clock and protects it if promotion is still unavailable', async () => {
+    const newest = { _ts: 15, workouts: ['newly adopted'] }
+    const binding = { owner: 'account', server: 'https://gym.example' }
+    await M.nativeSave({ _ts: 20, workouts: ['prior'] }, binding)
+    h.failRename = true
+    expect(await M.nativeSave(newest, binding)).toBe(true)
+    vi.resetModules()   // cold start with the last full write still staged
+    M = await import('./mobile.js')
+    expect(await M.nativeReadMirror()).toEqual({ state: newest, binding: { v: 1, ...binding } })
+
+    expect(await M.nativeSave({ _ts: 25, workouts: ['attempt'] }, binding)).toBe(false)
+    expect(await M.nativeLoad()).toEqual(newest)
+    h.failRename = false
+    expect(await M.nativeSave({ _ts: 25, workouts: ['next'] }, binding)).toBe(true)
+    expect(await M.nativeLoad()).toEqual({ _ts: 25, workouts: ['next'] })
+  })
+
+  it('accepts a legacy sidecar at timestamp zero and does not attach it to a newer-format copy', async () => {
+    const state = { workouts: ['legacy'] }
+    h.files.set('opengym-state.json', JSON.stringify(state))
+    h.files.set('opengym-state-owner.json', JSON.stringify({ owner: 'legacy', ts: 0 }))
+    expect(await M.nativeReadMirror()).toEqual({ state, binding: { owner: 'legacy' } })
+    h.files.set('opengym-state-owner.json', JSON.stringify({ owner: 'legacy', ts: 1 }))
+    expect(await M.nativeReadMirror()).toEqual({ state, binding: null })
+    h.files.set('opengym-state-owner.json', JSON.stringify({ owner: 'legacy', ts: 0 }))
+    await M.nativeSave(state)
+    expect(await M.nativeReadMirror()).toEqual({ state, binding: { v: 1, owner: null, server: null } })
+    expect(await M.nativeLoad()).toEqual(state)
+  })
+
   it('a half-written main file is not the end: the other copy is read', async () => {
     await M.nativeSave({ _ts: 1, workouts: ['a'] })
     h.files.set('opengym-state.next.json', JSON.stringify({ _ts: 1, workouts: ['a'] }))

@@ -7,6 +7,7 @@ import HealthKitUI
 class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        BudBoostBackupExclusion.prepareAtLaunch(appGroup: OpenGymGroup.container)
         // The Live Activity's timing log (WorkoutActivity.swift LiveLog): when the process came up,
         // and whether iOS started it in the background (for a button, the watch, a region).
         LiveLog.launched(background: application.applicationState == .background)
@@ -65,6 +66,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationDidBecomeActive(_ application: UIApplication) {
         // Restart any tasks that were paused (or not yet started) while the application was inactive. If the application was previously in the background, optionally refresh the user interface.
+    }
+
+    func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        // Repair the exclusions if iOS previously started the app while its files were locked.
+        BudBoostBackupExclusion.prepareAtLaunch(appGroup: OpenGymGroup.container)
     }
 
     func applicationWillTerminate(_ application: UIApplication) {

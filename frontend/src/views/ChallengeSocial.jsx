@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
 import { Button, TextArea } from '../components/ui.jsx'
+import { publishWithRules } from '../components/CommunityRules.jsx'
 import { confirmSheet } from '../sheets.jsx'
 
 const root = '/api/challenges'
@@ -165,7 +166,7 @@ function Comments({ identity, userId, updateCount, hideSocial }) {
       attempts.current.set(parentId, attempt)
     }
     setNotice('')
-    action.run(() => send('/comment', { ...identity, ...attempt }), result => {
+    action.run(() => publishWithRules(() => send('/comment', { ...identity, ...attempt })), result => {
       if (!result?.comment) return
       updateCount(result.commentCount, pages.items.some(item => item.id === result.comment.id) ? 0 : 1)
       pages.include(result.comment)

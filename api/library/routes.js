@@ -27,7 +27,8 @@ const KINDS_FOR = {
 };
 
 export function libraryRoutes(deps) {
-  const { json, readBody, readSession, isAdmin, audit, userById, perms, budgets, log, media, store, cfg, origin, sendFile, saveDb } = deps;
+  const { json, readBody, readSession, isAdmin, audit, userById, perms, budgets, log, media, store, cfg, origin, sendFile, saveDb,
+    requirePublicationRules } = deps;
   const on = () => cfg.on;
   const fail = (res, e) => json(res, e.status, { error: e.message, code: e.code, ...(e.extra || {}) });
   const refuse = (res, r) => {
@@ -161,11 +162,13 @@ export function libraryRoutes(deps) {
 
     'POST /api/shared': guard('library.publish', async (req, res, user) => {
       const body = await readBody(req);
+      if (readSession(req)?.id !== user.id) return json(res, 401, { error: 'not signed in' });
       const gymId = typeof body.gymId === 'string' && body.gymId ? body.gymId : null;
       const r = perms.can(user, 'library:publish', { gymId });
       if (!r.ok) return refuse(res, r);
       const type = String(body.type || '');
       if (!cfg.types.includes(type)) return json(res, 400, { error: 'that kind of item is not shared on this server', code: 'type-off' });
+      if (!requirePublicationRules(user, res)) return;
       const c = body.consent;
       if (!c || typeof c !== 'object' || c.own !== true) return json(res, 400, { error: 'tick that it is yours to share', code: 'consent-own' });
       if (!consentCurrent('library', c)) return json(res, 409, { error: 'the consent text changed, please read it again', code: 'consent-outdated', consent: currentConsent('library') });
@@ -195,10 +198,12 @@ export function libraryRoutes(deps) {
     // A new title, description or version. If-Match (or `rev` in the body) is the rev the editor saw.
     'PATCH /api/shared/{id}': guard('library.edit', async (req, res, user) => {
       const body = await readBody(req);
+      if (readSession(req)?.id !== user.id) return json(res, 401, { error: 'not signed in' });
       const it = itemOr404(req, res, user, 'library:edit'); if (!it) return;
       if (it.status === 'withdrawn') return json(res, 409, { error: 'that is not shared any more', code: 'withdrawn' });
       const want = Number(req.headers['if-match'] ?? body.rev);
       if (want !== it.rev) return json(res, 412, { error: 'someone changed it in the meantime', code: 'rev-mismatch', rev: it.rev });
+      if (!requirePublicationRules(user, res)) return;
       let next = null, files = [];
       if (body.payload !== undefined) {
         next = cleanPayload(it.type, body.payload);

@@ -77,6 +77,7 @@ import { libraryConfig, publicLibraryConfig } from './library/config.js';
 import { createLibraryStore } from './library/store.js';
 import { libraryRoutes } from './library/routes.js';
 import { currentConsent } from './consent.js';
+import { createCommunityRules } from './community-rules.js';
 import { oidcConfig } from './oidc/config.js';
 import { createProvider } from './oidc/provider.js';
 import { oidcRoutes } from './oidc/routes.js';
@@ -2447,8 +2448,10 @@ const mediaRoutes = {
 // Items people chose to share with everyone on this server, their files apart from uploads/,
 // and the blocklist (removed files plus every built-in catalogue file, by hash).
 const libStore = createLibraryStore({ dir: path.join(DATA, 'shared') });
+const communityRules = createCommunityRules({ json, readBody, readSession, saveDb });
 const library = libraryRoutes({
   json, readBody, readSession, requireAdmin, isAdmin, audit, saveDb, origin: ORIGIN,
+  requirePublicationRules: communityRules.requireAccepted,
   userById: id => db.users.find(u => u.id === id) || null,
   perms, budgets, log: shareLog, media: MEDIA, store: libStore, cfg: LIBRARY, sendFile: sendMediaFile
 });
@@ -2672,6 +2675,7 @@ function oauthRoutes() {
 
 const groupChallenges = createChallengeRoutes({
   dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress,
+  requirePublicationRules: communityRules.requireAccepted,
   on: () => GROUP_CHALLENGES,
   onSocialEvent: event => {
     try { challengeAlerts.record(event); }
@@ -2680,6 +2684,7 @@ const groupChallenges = createChallengeRoutes({
 });
 const challengeAlerts = createChallengeAlerts({
   dataDir: DATA, json, readBody, readSession, userById, social: groupChallenges.social, readState: readStateCached,
+  requirePublicationRules: communityRules.requireAccepted,
   enabled: () => GROUP_CHALLENGES,
   browserTarget(uid, state) {
     const preferred = preferredReminderBrowser(state);
@@ -3922,6 +3927,8 @@ const routes = {
   // a cycle. Every one of them is inert while the feature is unconfigured.
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
   ...buddyApi.routes,
+  'GET /api/community-rules': communityRules.get,
+  'POST /api/community-rules': communityRules.accept,
   ...groupChallenges.routes,
   ...challengeAlerts.routes,
   ...personalBilling.routes,

@@ -166,7 +166,7 @@ const label = (event, viewerId) => {
 // and dispatch time, so removing a photo, reaction or membership affects old notices too.
 export function createChallengeAlerts({
   dataDir, json, readBody, readSession, userById, social, readState, browserTarget, sendPush,
-  enabled = () => true, now = Date.now, onError = () => {}
+  enabled = () => true, now = Date.now, onError = () => {}, requirePublicationRules = () => true
 }) {
   const directory = path.join(dataDir, 'challenges');
   const file = path.join(directory, 'activity-alerts.json');
@@ -416,7 +416,7 @@ export function createChallengeAlerts({
         const id = hasBody ? body?.id : query.get('id');
         const context = isMember(id, user.id);
         if (!context) throw groupUnavailable();
-        return handle({ userId: user.id, id, body, query, context, res });
+        return handle({ user, userId: user.id, id, body, query, context, res });
       } catch (error) {
         if (!(error instanceof ChallengeError)) throw error;
         return json(res, error.status, { code: error.code, error: error.message });
@@ -426,7 +426,8 @@ export function createChallengeAlerts({
 
   const routes = {
     ...createAchievementWallRoutes({ guard, json, readPolicies: () => state().policies, contextFor: isMember,
-      canSee: social.canSee, userById, publish: (id, uid, key) => shareAchievement(id, uid, key, true), withdraw: withdrawAchievement }),
+      canSee: social.canSee, userById, publish: (id, uid, key) => shareAchievement(id, uid, key, true), withdraw: withdrawAchievement,
+      requirePublicationRules }),
     'GET /api/challenges/alerts': guard('read', ({ id, userId, context, query, res }) => {
       const offset = Number(query.get('offset') || 0);
       if (!Number.isSafeInteger(offset) || offset < 0) throw badRequest();
@@ -520,10 +521,11 @@ export function createChallengeAlerts({
       commit(withPolicy(state(), updated));
       return json(res, 200, { ok: true });
     }, true),
-    'POST /api/challenges/alerts/share': guard('share', ({ id, userId, body, context, res }) => {
+    'POST /api/challenges/alerts/share': guard('share', ({ id, user, userId, body, context, res }) => {
       if (Object.keys(body).length !== 2 || !isAchievement(body.achievement)) throw badRequest();
       const achievement = body.achievement;
       if (!context.achievements.includes(achievement)) throw new ChallengeError(409, 'challenge-achievement-unearned', 'A conquista ainda não foi atingida.');
+      if (!requirePublicationRules(user, res)) return;
       shareAchievement(id, userId, achievement);
       return json(res, 200, inbox(id, userId, context, 0));
     }, true)

@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>258 endpoints</span>
+    <span>260 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -7613,6 +7613,82 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="sub">The community library (<code>LIBRARY=on</code>, off by default): things people chose to share with everyone on this server, each after its own consent, always shown with who shared it and when. Importing copies the item into your own profile. Reports, admin review (<code>SHARE_REVIEW=on</code>), removal and bans are all logged. The built-in exercise media can never be shared (blocked by SHA-256). Every route spends a per-account budget.</p>
   <div class="eps">
 
+<details class="ep" id="op-getCommunityRules">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/community-rules</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the publication rules and the current account's acceptance</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Current rules. The timestamp is present only after the account has accepted this version and hash.<span class="r-sig"><a href="#schema-CommunityRulesStatus">CommunityRulesStatus</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-acceptCommunityRules">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/community-rules</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Accept the current publication rules for this account</span>
+  </summary>
+  <div class="ep-body">
+<p>The server records the version, hash and time. Repeating the current acceptance returns the original timestamp.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">accepted<em class="p-req" title="required">required</em></span>
+    <span class="p-type">always true</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">v<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">hash<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Current rules and the recorded acceptance.<span class="r-sig"><a href="#schema-CommunityRulesStatus">CommunityRulesStatus</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid acceptance (<code>community-rules-invalid</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">The submitted version or hash differs from the current publication rules (<code>community-rules-changed</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-listShared">
   <summary>
     <span class="m get">GET</span>
@@ -7772,7 +7848,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">403</span>
-    <span class="p-desc"><code>banned</code> or <code>not-in-gym</code>.</span>
+    <span class="p-desc"><code>banned</code>, <code>not-in-gym</code>, or <code>community-rules-required</code> (with current <code>rules</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">409</span>
@@ -7870,7 +7946,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">403</span>
-    <span class="p-desc"><code>not-owner</code> or <code>banned</code>.</span>
+    <span class="p-desc"><code>not-owner</code>, <code>banned</code>, or <code>community-rules-required</code> (with current <code>rules</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -8254,6 +8330,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Publishing requires the current rules to be accepted (<code>community-rules-required</code>).</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Feature disabled or challenge unavailable to the caller.</span>
   </div>
@@ -8383,7 +8463,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">403</span>
-    <span class="p-desc">Signed in, but not an admin. The attempt is recorded in the audit log.<span class="r-sig"><code>{&quot;error&quot;:&quot;forbidden&quot;}</code></span></span>
+    <span class="p-desc">Organizer access is required, or the organizer has not accepted the current rules before creating or renaming a team (<code>community-rules-required</code>, with current <code>rules</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -8672,6 +8752,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Publishing requires the current rules to be accepted (<code>community-rules-required</code>).</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Feature disabled or challenge unavailable to the caller.</span>
   </div>
@@ -8913,6 +8997,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Publishing requires the current rules to be accepted (<code>community-rules-required</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -9186,6 +9274,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Publishing requires the current rules to be accepted (<code>community-rules-required</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -9620,6 +9712,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Publishing requires the current rules to be accepted (<code>community-rules-required</code>).</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Challenge unavailable.</span>
   </div>
@@ -9709,6 +9805,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Publishing requires the current rules to be accepted (<code>community-rules-required</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -11256,6 +11356,90 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
        grows it over time.</p>
     <div class="eps">
 
+<details class="ep sch" id="schema-CommunityRules">
+  <summary>
+    <span class="sch-name"><code>CommunityRules</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">v<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">hash<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">text<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-CommunityRulesStatus">
+  <summary>
+    <span class="sch-name"><code>CommunityRulesStatus</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">accepted<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">rules<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-CommunityRules">CommunityRules</a></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">acceptedAt</span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Server timestamp in milliseconds since the Unix epoch.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-CommunityRulesError">
+  <summary>
+    <span class="sch-name"><code>CommunityRulesError</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">error<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">code<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;community-rules-changed&quot; | &quot;community-rules-required&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">rules<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-CommunityRules">CommunityRules</a></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
 <details class="ep sch" id="schema-GroupChallengeAchievementKey">
   <summary>
     <span class="sch-name"><code>GroupChallengeAchievementKey</code></span>
@@ -12709,6 +12893,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">retryAfter</span>
     <span class="p-type">integer</span>
     <span class="p-desc">429 only. The same number of seconds as the Retry-After header.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">rules</span>
+    <span class="p-type"><a href="#schema-CommunityRules">CommunityRules</a></span>
+    <span class="p-desc"></span>
   </div>
 </div>
   </div>

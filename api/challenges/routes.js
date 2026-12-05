@@ -127,7 +127,8 @@ function durationOnDay(workout, day, timeZone) {
   return (end - start) / 1000;
 }
 
-export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf, on = () => true, now = Date.now, onSocialEvent }) {
+export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf,
+  on = () => true, now = Date.now, onSocialEvent, requirePublicationRules = () => true }) {
   const store = createChallengeStore(dataDir, now);
   const weeklySources = createWeeklySources(dayAt);
   const budgets = createBudgets({ now, budgets: {
@@ -533,7 +534,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   const routes = {
     ...createPairRoutes({ guard, json, store, groupOf, viewerOf, person, now, token, dayAt, phase, socialEvent }),
     ...createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
-      notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction }),
+      notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, requirePublicationRules }),
     'GET /api/challenges': guard('read', ({ user, res }) => json(res, 200, {
       challenges: store.read().filter(g => joined(g, user.id) && alive(g.organizerId)).map(g => summary(g, user.id)), limits: LIMITS
     })),
@@ -596,6 +597,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       }
       if (individualGoalDays !== undefined) validateIndividualGoal(individualGoalDays, collectiveGoalDays, duration);
       const teams = initialTeams(body.teamNames);
+      if (!requirePublicationRules(user, res)) return;
       const invite = makeInvite(endDate);
       const group = { id: token(), title, rules, timeZone, startDate, endDate, organizerId: user.id,
         members: [{ userId: user.id, joinedAt: now() }], checkins: [], invite: invite.record,
@@ -611,6 +613,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       requireOrganizer(group, user.id);
       if (phase(group, dayAt(now(), group.timeZone)) === 'ended') throw ended();
       const next = changeTeams(group, body);
+      if ((body.operation === 'create' || body.operation === 'rename') && !requirePublicationRules(user, res)) return;
       store.save(next);
       return json(res, 200, { challenge: summary(next, user.id) });
     }, { body: true }),
@@ -658,6 +661,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const existing = group.checkins.find(pic => pic.userId === user.id && pic.day === day);
       if (existing && existing.status !== 'rejected') throw new ChallengeError(409, 'already-checked-in', 'Já há um check-in deste dia.');
       const workoutId = body.workoutId == null ? null : checkWorkout(body.workoutId, readState?.(user.id), day, group.timeZone);
+      if (!requirePublicationRules(user, res)) return;
       const data = cleanPhoto(body.photo);
       const teamId = group.members.find(member => member.userId === user.id).teamId;
       const checkin = { id: token(), userId: user.id, day, createdAt, status: 'pending', shareWithGroup: body.shareWithGroup,

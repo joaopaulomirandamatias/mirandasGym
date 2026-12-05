@@ -50,45 +50,87 @@ export async function nativePlatform() {
 }
 
 const FILE = 'opengym-state.json'
+const LEGACY_OWNER_FILE = 'opengym-state-owner.json'
 
 // Written whole to a second file first and then moved over the first, so a write cut short (the
 // app killed mid-write, the battery gone) never leaves a half file where the last good copy was.
-// A move that did not finish leaves the new copy under FILE_NEW: whichever of the two parses and
-// is the later one (`_ts`) is the copy.
+// A move that did not finish leaves the new copy under FILE_NEW. New mirrors commit the owner
+// together with the state, and a complete staged write can supersede a newer `_ts` (server adopt).
 const FILE_NEW = 'opengym-state.next.json'
+let mirrorIO = Promise.resolve()
+let stagedMirror
 
-export async function nativeLoad() {
-  try {
-    const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')
-    const read = async path => {
-      try { return JSON.parse((await Filesystem.readFile({ path, directory: Directory.Data, encoding: Encoding.UTF8 })).data) } catch { return null }
-    }
-    const main = await read(FILE)
-    const next = typeof Filesystem.rename === 'function' ? await read(FILE_NEW) : null
-    if (next && typeof next === 'object' && (!main || (Number(next._ts) || 0) > (Number(main._ts) || 0))) return next
-    return main
-  } catch (e) { return null }   // first launch, or unreadable — localStorage copy takes over
+function queueMirrorIO(work) {
+  const pending = mirrorIO.then(work)
+  mirrorIO = pending.catch(() => {})
+  return pending
 }
 
-export async function nativeSave(state) {
-  try {
-    const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')
-    const data = stateJson(state)
-    if (typeof Filesystem.rename === 'function') {
-      try {
-        await Filesystem.writeFile({ path: FILE_NEW, directory: Directory.Data, data, encoding: Encoding.UTF8 })
-        await Filesystem.rename({ from: FILE_NEW, to: FILE, directory: Directory.Data, toDirectory: Directory.Data })
-        return
-      } catch { /* the plain write below */ }
+async function readMirrorFiles({ Filesystem, Directory, Encoding }) {
+  const read = async path => {
+    try {
+      const value = JSON.parse((await Filesystem.readFile({ path, directory: Directory.Data, encoding: Encoding.UTF8 })).data)
+      return value && typeof value === 'object' && !Array.isArray(value) ? value : null
+    } catch { return null }
+  }
+  const main = await read(FILE)
+  const next = typeof Filesystem.rename === 'function' ? await read(FILE_NEW) : null
+  stagedMirror = !!next && (next._nativeMirror?.v === 1 || !main || (Number(next._ts) || 0) > (Number(main._ts) || 0))
+  return stagedMirror ? next : main
+}
+
+const mirrorIdentityValue = value => value === null || (typeof value === 'string' && value.length > 0)
+
+export function nativeReadMirror() {
+  return queueMirrorIO(async () => {
+    const saved = await readMirrorFiles(await import('@capacitor/filesystem'))
+    if (!saved) return null
+    const { _nativeMirror: binding, ...state } = saved
+    if (Object.hasOwn(saved, '_nativeMirror')) {
+      const valid = binding?.v === 1 && mirrorIdentityValue(binding.owner) && mirrorIdentityValue(binding.server)
+      return { state, binding: valid ? binding : null }
     }
-    await Filesystem.writeFile({ path: FILE, directory: Directory.Data, data, encoding: Encoding.UTF8 })
-  } catch (e) { /* keep the localStorage copy */ }
+    // Earlier releases stored the owner separately. Untagged local mirrors predate that file,
+    // while a present but mismatched marker is not proof that the file belongs to anyone.
+    const legacy = await readJsonFile(LEGACY_OWNER_FILE)
+    if (!legacy) return { state }
+    const valid = mirrorIdentityValue(legacy.owner) && legacy.ts === (state._ts || 0)
+    return { state, binding: valid ? { owner: legacy.owner } : null }
+  }).catch(() => null)
+}
+
+export async function nativeLoad() {
+  return (await nativeReadMirror())?.state ?? null
+}
+
+export function nativeSave(state, { owner = null, server = null } = {}) {
+  return queueMirrorIO(async () => {
+    const { Filesystem, Directory, Encoding } = await import('@capacitor/filesystem')
+    // Only the file mirror carries this local binding. nativeLoad and nativeReadMirror strip it
+    // from the state that goes to the store, exports, media GC and the sync API.
+    const data = stateJson({ ...state, _nativeMirror: { v: 1, owner, server } })
+    const write = path => Filesystem.writeFile({ path, directory: Directory.Data, data, encoding: Encoding.UTF8 })
+    if (typeof Filesystem.rename === 'function') {
+      const promote = () => Filesystem.rename({ from: FILE_NEW, to: FILE, directory: Directory.Data, toDirectory: Directory.Data })
+      if (stagedMirror === undefined) await readMirrorFiles({ Filesystem, Directory, Encoding })
+      // Preserve the last complete write if a previous move is still pending. Overwriting that
+      // temporary file before promotion could lose it if the new write is interrupted.
+      if (stagedMirror) await promote()
+      stagedMirror = false
+      await write(FILE_NEW)
+      stagedMirror = true
+      try {
+        await promote()
+        stagedMirror = false
+      } catch { /* the complete staged copy is readable on restart */ }
+    } else await write(FILE)
+    return true
+  }).catch(() => false)   // keep the localStorage copy
 }
 
 // "Connect to my server" mode (lib/remote.js): which of local-only / a paired remote account this
-// device chose, kept in its own file — never inside opengym-state.json, since that file's content
-// is exactly what pushState() PUTs to a server, and a device's own connection secret must never
-// travel as if it were training data.
+// device chose, kept in its own file. The mirror records its owner and server for local recovery,
+// without the device's connection secret.
 const REMOTE_FILE = 'opengym-remote.json'
 
 // Small JSON files in the app's private data directory, for device facts that must not ride

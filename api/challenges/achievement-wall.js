@@ -27,7 +27,7 @@ function muralItem(publication, authorName, mine) {
   return { id: publication.id, key: publication.key, label: ACHIEVEMENTS[publication.key], author: { name: authorName }, mine };
 }
 
-export function createAchievementWallRoutes({ guard, json, readPolicies, contextFor, canSee, userById, publish, withdraw }) {
+export function createAchievementWallRoutes({ guard, json, readPolicies, contextFor, canSee, userById, publish, withdraw, requirePublicationRules }) {
   const unavailable = () => new ChallengeError(404, 'challenge-not-found', 'Desafio ou publicação indisponível.');
   const invalid = () => new ChallengeError(400, 'challenge-achievement-invalid', 'Confira os dados da conquista.');
 
@@ -77,11 +77,12 @@ export function createAchievementWallRoutes({ guard, json, readPolicies, context
       });
       return json(res, 200, { items: items.slice(0, PAGE), nextOffset: items.length > PAGE ? offset + PAGE : null, ownAchievements });
     }),
-    'POST /api/challenges/achievements': guard('share', ({ id, userId, context, body, res }) => {
+    'POST /api/challenges/achievements': guard('share', ({ id, user, userId, context, body, res }) => {
       if (Object.keys(body).length !== 2 || !isAchievement(body.achievement)) throw invalid();
       if (!context.achievements.includes(body.achievement)) {
         throw new ChallengeError(409, 'challenge-achievement-unearned', 'A conquista ainda não foi atingida.');
       }
+      if (!requirePublicationRules(user, res)) return;
       const row = publish(id, userId, body.achievement);
       return json(res, 200, { item: muralItem(row, userById(userId)?.name || 'Participante', true) });
     }, true),

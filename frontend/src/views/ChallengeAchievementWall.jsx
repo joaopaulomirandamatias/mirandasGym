@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
+import { publishWithRules } from '../components/CommunityRules.jsx'
 import { confirmSheet } from '../sheets.jsx'
 import './challenge-achievement-wall.css'
 
@@ -128,7 +129,9 @@ function WallPanel({ challengeId, publicationId, choose, focus, notice, announce
               const response = await api(route({ id: challengeId, publicationId: row.publicationId }), { method: 'DELETE' })
               if (response?.ok !== true) throw new Error('invalid achievement withdrawal')
             } else {
-              const response = await api(endpoint, { method: 'POST', body: JSON.stringify({ id: challengeId, achievement: row.key }) })
+              const response = await publishWithRules(() => api(endpoint, {
+                method: 'POST', body: JSON.stringify({ id: challengeId, achievement: row.key }),
+              }))
               const added = publication(response?.item)
               if (!added?.mine || added.key !== row.key) throw new Error('invalid achievement publication')
             }

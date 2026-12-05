@@ -2,6 +2,8 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+vi.mock('../components/CommunityRules.jsx', () => ({ publishWithRules: publish => publish(() => {}), CommunityRulesButton: () => null }))
 import ChallengeAchievementWall from './ChallengeAchievementWall.jsx'
 
 const mocks = vi.hoisted(() => ({ api: vi.fn(), confirmSheet: vi.fn() }))

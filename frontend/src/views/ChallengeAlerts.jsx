@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
+import { publishWithRules } from '../components/CommunityRules.jsx'
 import ChallengeCheckinActions from './ChallengeCheckinActions.jsx'
 import './challenge-alerts.css'
 
@@ -140,7 +141,7 @@ export default function ChallengeAlerts({ challengeId, openActivity, onReaction,
     for (const item of value.items) combined.set(item.id, item)
     setEntry({ ...value, items: [...combined.values()] })
   })
-  const share = achievement => run(() => post('/share', { id: challengeId, achievement }), value => {
+  const share = achievement => run(() => publishWithRules(() => post('/share', { id: challengeId, achievement })), value => {
     setEntry(value)
     setNotice('Conquista compartilhada neste desafio.')
   })

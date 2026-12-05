@@ -500,7 +500,7 @@ final class WatchLink: NSObject, WCSessionDelegate {
     private var fileURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("watch-events.json")
+        return dir.appendingPathComponent(BudBoostBackupExclusion.watchFile)
     }
 
     /// Only on `queue`.
@@ -516,6 +516,6 @@ final class WatchLink: NSObject, WCSessionDelegate {
         // A queue no page drained for a long time is capped, oldest first: many workouts' sets.
         let kept = Array(events.suffix(1000))
         guard let data = SafeJSON.data(kept) else { return false }
-        return (try? data.write(to: fileURL, options: .atomic)) != nil
+        return (try? BudBoostBackupExclusion.write(data, to: fileURL)) != nil
     }
 }

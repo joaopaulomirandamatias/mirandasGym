@@ -9,6 +9,7 @@ on:
       - frontend/ios/App/App.xcodeproj/**
       - frontend/ios/App/Podfile*
       - frontend/ios/ci/check-nudge-policy.swift
+      - frontend/ios/ci/check-backup-exclusion.swift
       - frontend/capacitor.config.json
       - frontend/package.json
       - frontend/package-lock.json
@@ -44,6 +45,10 @@ jobs:
         run: |
           xcrun swiftc ios/App/App/NudgeCheckPlan.swift ios/ci/check-nudge-policy.swift -o "$RUNNER_TEMP/nudge-policy-qa"
           "$RUNNER_TEMP/nudge-policy-qa"
+      - name: Verify backup exclusions and atomic replacement with Foundation
+        run: |
+          xcrun swiftc ios/App/App/BudBoostBackupExclusion.swift ios/ci/check-backup-exclusion.swift -o "$RUNNER_TEMP/backup-exclusion-qa"
+          "$RUNNER_TEMP/backup-exclusion-qa"
       - name: Package the BudBoost account build
         env:
           VITE_BUDBOOST_ACCOUNT: '1'
