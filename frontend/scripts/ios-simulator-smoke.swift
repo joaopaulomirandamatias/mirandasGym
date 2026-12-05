@@ -6,7 +6,12 @@ let screenshot = URL(fileURLWithPath: CommandLine.arguments[1])
 let request = VNRecognizeTextRequest()
 request.recognitionLevel = .accurate
 request.recognitionLanguages = ["pt-BR", "en-US"]
-try VNImageRequestHandler(url: screenshot).perform([request])
+do {
+    try VNImageRequestHandler(url: screenshot).perform([request])
+} catch {
+    FileHandle.standardError.write(Data("Vision could not read the simulator screenshot.\n".utf8))
+    exit(2)
+}
 
 let recognized = (request.results ?? [])
     .compactMap { $0.topCandidates(1).first?.string }

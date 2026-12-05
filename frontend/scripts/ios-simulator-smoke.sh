@@ -4,24 +4,32 @@ set -euo pipefail
 app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
 bundle='com.mirandastech.budboost'
 evidence='ios/build/simulator-smoke'
+screenshot="$evidence/entry.png"
+candidate="$evidence/entry-next.png"
 device_type='com.apple.CoreSimulator.SimDeviceType.iPhone-16'
 device=''
 diagnostics=''
 predicate='subsystem == "com.mirandastech.budboost" AND category == "entry-smoke"'
 mkdir -p "$evidence"
 test -f "$app/Info.plist"
+rm -f -- "$screenshot" "$candidate" "$evidence/entry-startup.log"
 
 run_bounded() {
   node -e '
     const { spawnSync } = require("node:child_process")
     const [seconds, command, ...args] = process.argv.slice(1)
-    const result = spawnSync(command, args, { timeout: Number(seconds) * 1000, stdio: "inherit" })
+    const result = spawnSync(command, args, { timeout: Number(seconds) * 1000, killSignal: "SIGKILL", stdio: "inherit" })
+    if (result.error?.code === "ETIMEDOUT") {
+      console.error(`${command} timed out after ${seconds}s.`)
+      process.exit(124)
+    }
     if (result.error) throw result.error
     process.exit(result.status ?? 1)
   ' "$@"
 }
 
 cleanup() {
+  rm -f -- "$candidate"
   if [ -n "$device" ]; then
     if [ -n "$diagnostics" ]; then
       kill "$diagnostics" 2>/dev/null || true
@@ -35,6 +43,24 @@ cleanup() {
   fi
 }
 trap cleanup EXIT
+
+complete_png() {
+  [ -s "$1" ] && node -e '
+    const png = require("node:fs").readFileSync(process.argv[1])
+    const complete = png.length >= 45 && png.subarray(0, 16).toString("hex") === "89504e470d0a1a0a0000000d49484452" &&
+      png.subarray(-12).toString("hex") === "0000000049454e44ae426082"
+    process.exit(complete ? 0 : 1)
+  ' "$1"
+}
+
+run_in_window() {
+  local maximum=$1
+  shift
+  local remaining=$((deadline - SECONDS))
+  if [ "$remaining" -le 0 ]; then return 124; fi
+  if [ "$remaining" -gt "$maximum" ]; then remaining=$maximum; fi
+  run_bounded "$remaining" "$@"
+}
 
 host_arch=$(uname -m)
 echo "Simulator host architecture: $host_arch"
@@ -104,13 +130,58 @@ diagnostics=$!
 run_bounded 120 xcrun simctl launch "$device" "$bundle" -BudBoostEntrySmoke
 
 started=$SECONDS
-for attempt in $(seq 20); do
-  run_bounded 20 xcrun simctl io "$device" screenshot "$evidence/entry.png"
-  if run_bounded 15 "$evidence/check-entry" "$evidence/entry.png"; then
+deadline=$((started + 270))
+captures=0
+capture_failures=0
+ocr_timeouts=0
+ocr_errors=0
+no_match=0
+review_pending=false
+
+check_entry() {
+  local status
+  if run_in_window 60 "$evidence/check-entry" "$screenshot"; then return 0; else status=$?; fi
+  if [ "$status" -ne 124 ] || [ "$SECONDS" -ge "$deadline" ]; then return "$status"; fi
+  ocr_timeouts=$((ocr_timeouts + 1))
+  echo 'Retrying OCR on the same complete screenshot.'
+  run_in_window 60 "$evidence/check-entry" "$screenshot"
+}
+
+for ((attempt = 1; attempt <= 12 && SECONDS < deadline; attempt++)); do
+  rm -f -- "$candidate"
+  capture_status=0
+  run_in_window 45 xcrun simctl io "$device" screenshot "$candidate" || capture_status=$?
+  # A failed capture may have left a partial PNG. Keep the last complete image in place.
+  if [ "$capture_status" -ne 0 ]; then
+    capture_failures=$((capture_failures + 1))
+    echo "Screenshot attempt $attempt exited $capture_status."
+  fi
+  if { [ "$capture_status" -eq 0 ] || [ ! -f "$screenshot" ]; } && complete_png "$candidate"; then
+    mv -f -- "$candidate" "$screenshot"
+    captures=$((captures + 1))
+    review_pending=true
+  elif [ "$capture_status" -eq 0 ]; then
+    capture_failures=$((capture_failures + 1))
+    echo "Screenshot attempt $attempt returned an incomplete PNG."
+  fi
+
+  ocr_status=0
+  if "$review_pending"; then
+    check_entry || ocr_status=$?
+  fi
+  if "$review_pending" && [ "$ocr_status" -eq 0 ]; then
     echo "Sign-in verified in $((SECONDS - started)) seconds after launch."
     exit 0
   fi
-  sleep 3
+  case "$ocr_status" in
+    1) no_match=$((no_match + 1)); review_pending=false ;;
+    124) ocr_timeouts=$((ocr_timeouts + 1)) ;;
+    0) ;;
+    *) ocr_errors=$((ocr_errors + 1)); echo "OCR exited $ocr_status." ;;
+  esac
+  if [ "$attempt" -lt 12 ] && [ "$((deadline - SECONDS))" -gt 5 ]; then sleep 5; fi
 done
-echo "The sign-in screen did not render in iOS Simulator after $((SECONDS - started)) seconds." >&2
+echo "Portuguese sign-in could not be verified after $((SECONDS - started))s ($captures complete screenshots, $capture_failures capture failures, $ocr_timeouts OCR timeouts, $ocr_errors OCR errors, $no_match screenshots without all expected text)." >&2
+if [ -f "$screenshot" ]; then echo "Last complete screenshot: $screenshot" >&2; fi
+echo "Startup diagnostics: $evidence/entry-startup.log" >&2
 exit 1
