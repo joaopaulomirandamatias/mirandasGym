@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../durable.js';
 import { ChallengeError, LIMITS } from './limits.js';
+import { migrateOrganizerReports, trimModeration, validModeration } from './moderation-state.js';
 import { validPairData, withoutMemberPairs } from './pair-routes.js';
 import { published, validSocialData, withoutMemberSocial } from './social.js';
 
@@ -184,7 +185,7 @@ export function createChallengeStore(dataDir, now = Date.now) {
       !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
       group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) ||
       !validTeams(group) || !validSocialData(group) || !validPairData(group) || !validCollectiveMilestone(group) ||
-      !validNewsHistory(group) || !validDebutHistory(group))) {
+      !validNewsHistory(group) || !validDebutHistory(group) || !validModeration(group))) {
       throw unavailable();
     }
     // A crash after moving an upload into place but before committing its reference leaves an
@@ -196,7 +197,7 @@ export function createChallengeStore(dataDir, now = Date.now) {
         if (match && (name.endsWith('.tmp') || !used.has(match[1]))) removeFile(path.join(photos, name));
       }
     }
-    groups = state.groups.map(seedDebuts);
+    groups = state.groups.map(group => migrateOrganizerReports(trimModeration(seedDebuts(group))));
     return groups;
   }
 
@@ -214,7 +215,7 @@ export function createChallengeStore(dataDir, now = Date.now) {
   function save(group) {
     const all = read();
     const previous = all.find(entry => entry.id === group.id);
-    const next = previous ? trackNewsChanges(previous, group, now) : seedDebuts(group);
+    const next = migrateOrganizerReports(trimModeration(previous ? trackNewsChanges(previous, group, now) : seedDebuts(group)));
     commit(previous ? all.map(entry => entry === previous ? next : entry) : [...all, next]);
     return next;
   }
@@ -266,9 +267,9 @@ export function createChallengeStore(dataDir, now = Date.now) {
 }
 
 export function withoutMember(group, userId) {
-  return {
+  return trimModeration({
     ...withoutMemberPairs(withoutMemberSocial(group, userId), userId),
     ...(group.newsBlocks ? { newsBlocks: group.newsBlocks.filter(row => row.from !== userId && row.to !== userId) } : {}),
     members: group.members.filter(member => member.userId !== userId),
-  };
+  });
 }

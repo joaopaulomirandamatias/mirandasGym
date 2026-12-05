@@ -36,7 +36,7 @@ function image({ extra = [], trailer = null, width = 1, pixels = [0, 84, 32, 10,
 
 async function fixture(t, { activityAlerts = false, withInbox = false } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'group-challenges-'));
-  const users = new Map(['organizer', 'alice', 'bob', 'visitor'].map(id => [id, { id, name: id }]));
+  const users = new Map(['organizer', 'alice', 'bob', 'visitor', 'reviewer'].map(id => [id, { id, name: id, ...(id === 'reviewer' ? { admin: true } : {}) }]));
   const sessions = new Set(users.keys());
   const events = [];
   const sends = [];
@@ -50,6 +50,12 @@ async function fixture(t, { activityAlerts = false, withInbox = false } = {}) {
     dataDir: dir, json, now: () => at, on: () => enabled, userById: id => users.get(id), readState: id => workouts.get(id),
     ...(activityAlerts || withInbox ? { onSocialEvent: event => { events.push(event); alerts?.record(event); } } : {}),
     readSession: req => sessions.has(req.headers.authorization) && users.get(req.headers.authorization),
+    requireAdmin(req, res) {
+      const user = options.readSession(req);
+      if (!user) { json(res, 401, { error: 'not signed in' }); return null; }
+      if (!user.admin) { json(res, 403, { error: 'forbidden' }); return null; }
+      return user;
+    },
     readBody: async req => {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -84,7 +90,8 @@ async function fixture(t, { activityAlerts = false, withInbox = false } = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   async function call(route = '', { actor = 'organizer', body, method, headers } = {}) {
-    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/challenges${route}`, {
+    const url = route.startsWith('/api/') ? route : `/api/challenges${route}`;
+    const res = await fetch(`http://127.0.0.1:${server.address().port}${url}`, {
       method: method || (body == null ? 'GET' : 'POST'),
       headers: { ...(actor ? { Authorization: actor } : {}), ...(body == null ? {} : { 'Content-Type': 'application/json' }), ...headers },
       ...(body == null ? {} : { body: JSON.stringify(body) })
@@ -101,6 +108,7 @@ async function fixture(t, { activityAlerts = false, withInbox = false } = {}) {
 const challenge = { title: 'Dois dias de treino', rules: 'Envie uma foto após cada treino.', startDate: '2026-07-31', endDate: '2026-08-01', timeZone: 'America/Sao_Paulo' };
 const file = image().toString('base64');
 const milestoneKind = 'collective-milestone';
+const moderationRoute = '/api/admin/challenges/moderation';
 
 async function create(call, definition = challenge) {
   const response = await call('', { body: definition });
@@ -1456,12 +1464,154 @@ test('the organization can dismiss reports or hide reported comments and photos 
   assert.equal((await call(`/detail?id=${id}`, { actor: 'bob' })).data.ranking.find(row => row.user.id === 'alice').points, 1);
 });
 
+test('central reports protect reporter identity and disclose photos only from pending public check-ins', async t => {
+  const { call, restart } = await fixture(t);
+  const { id, code } = await create(call);
+  for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
+  const submit = async (actor, shareWithGroup) => {
+    const response = await call('/checkin', { actor, body: { id, photo: file, shareWithGroup } });
+    assert.equal(response.status, 201);
+    const checkinId = response.data.checkin.id;
+    assert.equal((await call('/review', { body: { id, checkinId, status: 'approved' } })).status, 200);
+    return checkinId;
+  };
+  const sharedId = await submit('organizer', true);
+  const privateId = await submit('alice', false);
+  const otherId = await submit('bob', true);
+  const report = (actor, fields) => call('/report', { actor, body: { id, reason: 'explicit', ...fields } });
+  const queue = (actor = 'reviewer') => call(moderationRoute, { actor });
+  const photo = (caseId, actor = 'reviewer') => call(`${moderationRoute}/photo?challengeId=${id}&id=${caseId}`, { actor });
+  const act = (caseId, action, actor = 'reviewer') => call(moderationRoute, { actor, body: { id: caseId, challengeId: id, action } });
+  assert.equal((await report('bob', { checkinId: privateId, toTeam: true })).status, 404);
+  assert.equal((await report('visitor', { checkinId: sharedId, toTeam: true })).status, 404);
+  assert.equal((await report('alice', { targetUserId: 'visitor' })).status, 404);
+  assert.equal((await report('alice', { targetUserId: 'alice' })).status, 404);
+  assert.equal((await report('alice', { checkinId: otherId })).data.destination, 'organizer');
+  const comment = await call('/comment', { body: { id, checkinId: otherId, text: 'Rascunho do organizador' } });
+  assert.equal((await report('alice', { checkinId: otherId, commentId: comment.data.comment.id })).data.destination, 'team');
+  assert.equal((await report('alice', { checkinId: sharedId })).data.destination, 'team');
+  assert.equal((await report('alice', { checkinId: sharedId, toTeam: true })).status, 200);
+  assert.equal((await call('/relationship', { actor: 'alice', body: { id, userId: 'organizer', operation: 'block' } })).status, 200);
+  assert.equal((await report('alice', { targetUserId: 'organizer' })).data.destination, 'team');
+  restart();
+
+  const local = await call(`/reports?id=${id}`);
+  assert.deepEqual(local.data.reports.map(row => row.checkinId), [otherId]);
+  assert.equal((await queue(null)).status, 401);
+  assert.equal((await queue('organizer')).status, 403);
+  const central = (await queue()).data.items;
+  assert.equal(central.length, 3);
+  assert.deepEqual(central.map(row => row.kind).sort(), ['checkin', 'comment', 'member']);
+  assert.equal(JSON.stringify(central).includes('alice'), false);
+  const picture = central.find(row => row.kind === 'checkin');
+  const message = central.find(row => row.kind === 'comment');
+  assert.equal(message.text, 'Rascunho do organizador');
+  assert.equal(picture.canViewPhoto, true);
+  assert.equal(picture.photoBytes, (await photo(picture.id)).data.length);
+  assert.equal((await photo(privateId)).status, 404);
+  assert.equal((await photo(message.id)).status, 404);
+  assert.equal((await photo(picture.id, 'organizer')).status, 403);
+  assert.equal((await act(picture.id, 'hide', 'organizer')).status, 403);
+  assert.equal((await call('/moderate', { body: { id, reportId: picture.id, action: 'hide' } })).status, 404);
+  assert.equal((await act(message.id, 'hide')).status, 200);
+  assert.equal((await act(picture.id, 'hide')).status, 200);
+  assert.equal((await act(picture.id, 'hide')).status, 200);
+  assert.equal((await photo(picture.id)).status, 404);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${sharedId}`, { actor: 'bob' })).status, 404);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${sharedId}`)).status, 200);
+  assert.equal((await call('/audience', { method: 'PATCH', body: { id, checkinId: sharedId, shareWithGroup: true } })).data.code, 'challenge-audience-locked');
+  const member = central.find(row => row.kind === 'member');
+  assert.equal((await act(member.id, 'hide')).data.code, 'challenge-moderation-action');
+  assert.equal((await act(member.id, 'dismiss')).status, 200);
+  assert.deepEqual((await queue()).data, { items: [], nextOffset: null });
+});
+
+test('triage keeps comments and alerts private until a reviewer approves once and purges rejected text', async t => {
+  const { call, dir, restart, eraseUser, events } = await fixture(t, { activityAlerts: true });
+  const { id, code } = await create(call);
+  for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
+  const { data: { checkin } } = await call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+  const identity = { id, checkinId: checkin.id };
+  await call('/review', { body: { ...identity, status: 'approved' } });
+  const post = (actor, text, requestId, parentId) => call('/comment', { actor, body: { ...identity, text, requestId, parentId } });
+  const read = actor => call(`/comments?id=${id}&checkinId=${checkin.id}`, { actor });
+  const queue = () => call(moderationRoute, { actor: 'reviewer' }).then(result => result.data.items);
+  const act = (caseId, action) => call(moderationRoute, { actor: 'reviewer', body: { id: caseId, challengeId: id, action } });
+  const screeningText = 'Me manda um nude.';
+  const pending = await Promise.all([post('alice', screeningText, 'stage-fixture'), post('alice', screeningText, 'stage-fixture')]);
+  for (const result of pending) {
+    assert.equal(result.status, 202);
+    assert.deepEqual(result.data, { moderation: 'pending' });
+  }
+  assert.equal((await post('alice', 'Outro texto.', 'stage-fixture')).status, 409);
+  assert.deepEqual((await read('alice')).data.comments, []);
+  assert.deepEqual((await read('organizer')).data.comments, []);
+  assert.equal(events.filter(row => row.kind === 'comment').length, 0);
+  restart();
+  const [first] = await queue();
+  assert.equal(first.kind, 'screened-comment');
+  assert.equal(first.reason, 'explicit');
+  assert.equal(first.text, screeningText);
+  assert.equal('canViewPhoto' in first, false);
+  assert.equal((await act(first.id, 'approve')).status, 200);
+  restart();
+  assert.equal((await act(first.id, 'approve')).status, 200);
+  const retry = await post('alice', screeningText, 'stage-fixture');
+  assert.equal(retry.status, 200);
+  assert.equal(retry.data.comment.id, first.id);
+  assert.equal((await read('bob')).data.comments.length, 1);
+  assert.equal(events.filter(row => row.kind === 'comment').length, 1);
+
+  const rejectedText = 'Contato: fixture@example.invalid';
+  assert.equal((await post('bob', rejectedText, 'dismiss-fixture')).status, 202);
+  const [second] = await queue();
+  assert.equal((await act(second.id, 'dismiss')).status, 200);
+  assert.equal((await post('bob', rejectedText, 'dismiss-fixture')).status, 409);
+  assert.equal(fs.readFileSync(path.join(dir, 'challenges', 'state.json'), 'utf8').includes(rejectedText), false);
+
+  const parent = await post('alice', 'Hoje tem treino.', 'root-fixture');
+  assert.equal((await post('bob', rejectedText, 'pending-reply', parent.data.comment.id)).status, 202);
+  const [reply] = await queue();
+  await call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'block' } });
+  assert.equal((await act(reply.id, 'approve')).status, 404);
+  await call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'unblock' } });
+  assert.deepEqual(await queue(), []);
+  assert.equal((await post('bob', rejectedText, 'pending-reply', parent.data.comment.id)).status, 409);
+  assert.equal((await post('bob', rejectedText, 'to-delete-fixture')).status, 202);
+  eraseUser('bob');
+  assert.deepEqual(await queue(), []);
+  assert.equal(fs.readFileSync(path.join(dir, 'challenges', 'state.json'), 'utf8').includes(rejectedText), false);
+});
+
+test('legacy reports about the organizer reach the central queue after restart', async t => {
+  const { call, dir, restart } = await fixture(t);
+  const { id, code } = await create(call);
+  await call('/join', { actor: 'alice', body: { code } });
+  const { data: { checkin } } = await call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+  await call('/review', { body: { id, checkinId: checkin.id, status: 'approved' } });
+  const stateFile = path.join(dir, 'challenges', 'state.json');
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  const reportId = 'L'.repeat(22);
+  state.groups[0].checkins[0].reports = [{ id: reportId, userId: 'alice', reason: 'privacy', reportedAt: Date.now() }];
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  restart();
+  assert.deepEqual((await call(`/reports?id=${id}`)).data.reports, []);
+  assert.equal((await call('/moderate', { body: { id, reportId, action: 'dismiss' } })).status, 404);
+  const get = () => call(moderationRoute, { actor: 'reviewer' }).then(result => result.data.items);
+  assert.equal((await get())[0].id, reportId);
+  restart();
+  assert.equal((await get())[0].id, reportId);
+  assert.equal((await call(moderationRoute, { actor: 'reviewer', body: { challengeId: id, id: reportId, action: 'dismiss' } })).status, 200);
+  restart();
+  assert.deepEqual(await get(), []);
+});
+
 test('reports have their own rate budget, and oversized social request bodies are rejected', async t => {
   const { call } = await fixture(t);
   const { id, code } = await create(call);
   await call('/join', { actor: 'alice', body: { code } });
   await call('/join', { actor: 'bob', body: { code } });
-  const { data: { checkin } } = await call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+  const { data: { checkin } } = await call('/checkin', { actor: 'bob', body: { id, photo: file, shareWithGroup: true } });
   const body = { id, checkinId: checkin.id };
   await call('/review', { body: { ...body, status: 'approved' } });
   const tooLarge = await call('/comment', { actor: 'alice', body: { ...body, text: 'x'.repeat(5000) } });

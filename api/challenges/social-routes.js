@@ -1,4 +1,6 @@
 import { ChallengeError, LIMITS } from './limits.js';
+import { screenComment } from './comment-screening.js';
+import { recordModeration, resolveModeration } from './moderation-state.js';
 import { withoutPairsBetween } from './pair-routes.js';
 import {
   changeRelationship, commentKey, conversationSubscription, deleteComment, dropInteractions, published, reactions, relationshipOperations,
@@ -24,6 +26,13 @@ export function withCheckin(group, checkin) {
   return { ...group, checkins: group.checkins.map(pic => pic.id === checkin.id ? checkin : pic) };
 }
 
+export function announceComment(interaction, group, checkin, comment, parent) {
+  if (!parent) interaction('comment', group, checkin, comment.userId, comment.id);
+  else if (parent.userId !== comment.userId || checkin.conversationFollowers?.some(entry => entry.userId !== comment.userId)) {
+    interaction('reply', group, checkin, comment.userId, comment.id, { parentId: parent.id, ownerId: parent.userId });
+  }
+}
+
 export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
   notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, requirePublicationRules = () => true }) {
   const commentView = ({ id, userId, text, createdAt, parentId }) => ({ id, user: person(userId), text, createdAt,
@@ -43,10 +52,20 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
         if (!includeDismissed && report.dismissed) continue;
         const comment = report.commentId && checkin.comments?.find(row => row.id === report.commentId);
         if (report.commentId && !comment) continue;
+        if ((comment?.userId ?? checkin.userId) === group.organizerId) continue;
         items.push({ checkin, report, comment });
       }
     }
     return items;
+  }
+
+  function reportToTeam(group, reporterId, targetUserId, reason, kind, { checkinId, commentId } = {}) {
+    if (reporterId === targetUserId) throw notFound();
+    const recorded = group.moderationCases?.some(row => row.kind === kind && row.reporterId === reporterId &&
+      row.targetUserId === targetUserId && row.checkinId === checkinId && row.commentId === commentId);
+    if (recorded) return;
+    store.save(recordModeration(group, { id: token(), kind, reason, reporterId, targetUserId, createdAt: now(),
+      ...(checkinId ? { checkinId } : {}), ...(commentId ? { commentId } : {}) }));
   }
 
   return {
@@ -154,16 +173,27 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       if (previous || checkin.commentTombstones?.some(comment => comment.id === id && comment.userId === user.id)) {
         throw new ChallengeError(409, 'challenge-comment-request', 'Este envio de comentário já foi usado.');
       }
+      const queued = group.moderationCases?.find(row => row.kind === 'screened-comment' && row.targetUserId === user.id &&
+        row.checkinId === checkin.id && (requestId ? row.id === id : row.resolution === undefined && row.text === content && row.parentId === parentId));
+      if (queued) {
+        if (queued.resolution === undefined && queued.text === content && queued.parentId === parentId) {
+          return json(res, 202, { moderation: 'pending' });
+        }
+        throw new ChallengeError(409, 'challenge-comment-request', 'Este envio de comentário já foi usado.');
+      }
       if (!requirePublicationRules(user, res)) return;
       reserveEntry(group, checkin, 'comments');
+      const screened = screenComment(content);
+      if (screened) {
+        store.save(recordModeration(group, { id, kind: 'screened-comment', reason: screened, targetUserId: user.id, checkinId: checkin.id,
+          text: content, createdAt: now(), ...(requestId ? { requested: true } : {}), ...(parentId ? { parentId } : {}) }));
+        return json(res, 202, { moderation: 'pending' });
+      }
       const comment = { id, userId: user.id, text: content, createdAt: now(), ...(requestId ? { requested: true } : {}),
         ...(parentId ? { parentId } : {}) };
       const next = { ...checkin, comments: [...(checkin.comments ?? []), comment] };
       store.save(withCheckin(group, next));
-      if (!parent) interaction('comment', group, next, user.id, comment.id);
-      else if (parent.userId !== user.id || next.conversationFollowers?.some(entry => entry.userId !== user.id)) {
-        interaction('reply', group, next, user.id, comment.id, { parentId, ownerId: parent.userId });
-      }
+      announceComment(interaction, group, next, comment, parent);
       return json(res, 201, { comment: commentView(comment), commentCount: visibleComments(next, viewer).length });
     }, jsonBody),
     'DELETE /api/challenges/comment': guard('comment', ({ user, res, query }) => {
@@ -178,23 +208,45 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       if (comment) {
         next = deleteComment(checkin, comment);
         store.save(withCheckin(group, next));
-      } else if (!canRead) throw notFound();
+      } else {
+        const pending = group.moderationCases?.find(row => row.id === query.get('commentId') && row.kind === 'screened-comment' &&
+          row.checkinId === checkin.id && row.targetUserId === user.id && row.resolution === undefined);
+        if (pending) {
+          if (pending.requested) next = { ...checkin, commentTombstones: [...(checkin.commentTombstones ?? []), { id: pending.id, userId: user.id }] };
+          store.save(resolveModeration(withCheckin(group, next), pending, 'dismiss'));
+        } else if (!canRead) throw notFound();
+      }
       return json(res, 200, { ok: true, ...(canRead ? { commentCount: visibleComments(next, viewer).length } : {}) });
     }),
     'POST /api/challenges/report': guard('report', ({ user, res, body }) => {
       const group = groupOf(body?.id, user.id);
       const viewer = viewerOf(group, user.id);
-      const checkin = openThread(group, body.checkinId, viewer);
       if (!reportReasons.includes(body.reason)) throw invalid('challenge-report', 'Escolha um motivo para a denúncia.');
+      if (Object.hasOwn(body, 'targetUserId')) {
+        const { targetUserId } = body;
+        if (Object.keys(body).some(key => !['id', 'targetUserId', 'reason'].includes(key))) throw invalid('challenge-report', 'Escolha o participante a denunciar.');
+        const ownBlock = viewer.relationships().blocked.includes(targetUserId);
+        if ((!viewer.canSeeMember(targetUserId) && !ownBlock) || !viewerOf(group, targetUserId).canSeeMember(targetUserId)) throw notFound();
+        reportToTeam(group, user.id, targetUserId, body.reason, 'member');
+        return json(res, 200, { ok: true, destination: 'team' });
+      }
+      const checkin = openThread(group, body.checkinId, viewer);
+      if (body.toTeam !== undefined && typeof body.toTeam !== 'boolean') throw invalid('challenge-report', 'Escolha um destino válido para a denúncia.');
       const commentId = body.commentId ?? undefined;
-      if (commentId !== undefined && !visibleComment(checkin, viewer, commentId)) throw notFound();
+      const comment = commentId !== undefined && visibleComment(checkin, viewer, commentId);
+      if (commentId !== undefined && !comment) throw notFound();
+      const targetUserId = comment ? comment.userId : checkin.userId;
+      if (body.toTeam === true || targetUserId === group.organizerId) {
+        reportToTeam(group, user.id, targetUserId, body.reason, comment ? 'comment' : 'checkin', { checkinId: checkin.id, commentId });
+        return json(res, 200, { ok: true, destination: 'team' });
+      }
       const list = checkin.reports ?? [];
       if (!list.some(report => report.userId === user.id && report.commentId === commentId)) {
         reserveEntry(group, checkin, 'reports');
         const report = { id: token(), userId: user.id, reason: body.reason, reportedAt: now(), ...(commentId ? { commentId } : {}) };
         store.save(withCheckin(group, { ...checkin, reports: [...list, report] }));
       }
-      return json(res, 200, { ok: true });
+      return json(res, 200, { ok: true, destination: 'organizer' });
     }, jsonBody),
     'GET /api/challenges/reports': guard('read', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);

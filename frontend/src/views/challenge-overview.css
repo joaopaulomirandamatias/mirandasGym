@@ -280,6 +280,13 @@
 .challenge-report-control:has(form) { flex-basis: 100%; }
 .challenge-report-form { padding: 8px; border-radius: 10px; background: var(--surface-2); }
 .challenge-report-form .intg-field { flex: 1 1 170px; margin: 0; }
+.challenge-report-form > p { flex-basis: 100%; margin: 0; }
+.challenge-report-destination {
+  display: flex;
+  align-items: center;
+  flex-basis: 100%;
+  gap: 8px;
+}
 .challenge-comments,
 .challenge-comment-form { margin-block-start: 10px; }
 .challenge-notice-entry { margin-block: 12px; }

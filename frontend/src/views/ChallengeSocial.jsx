@@ -10,6 +10,7 @@ const send = (route, body) => api(url(route), { method: 'POST', body: JSON.strin
 const nameOf = user => user?.name || 'Participante'
 const reasons = {
   abuse: 'Ofensa ou assédio',
+  explicit: 'Conteúdo sexual ou impróprio',
   spam: 'Spam',
   privacy: 'Privacidade',
   other: 'Outro motivo',
@@ -94,23 +95,28 @@ function useSocialPages(route, params, field) {
   return { ...page, load, include, excludeBranch, setFollowingConversation }
 }
 
-function ReportButton({ identity, commentId, reply = false, onUnavailable }) {
+function ReportButton({ identity, commentId, reply = false, memberName, onUnavailable }) {
   const [open, setOpen] = useState(false)
-  const [sent, setSent] = useState(false)
+  const [confirmation, setConfirmation] = useState('')
   const id = useId()
   const action = useSocialAction(onUnavailable)
-  const label = reply ? 'Denunciar resposta' : commentId ? 'Denunciar comentário' : 'Denunciar check-in'
+  const label = memberName ? 'Denunciar participante' : reply ? 'Denunciar resposta' : commentId ? 'Denunciar comentário' : 'Denunciar check-in'
   const submit = event => {
     event.preventDefault()
-    const reason = new FormData(event.currentTarget).get('reason')
-    action.run(() => send('/report', { ...identity, ...(commentId ? { commentId } : {}), reason }), () => {
+    const fields = new FormData(event.currentTarget)
+    const reason = fields.get('reason')
+    const toTeam = fields.has('toTeam')
+    action.run(() => send('/report', {
+      ...identity, ...(commentId ? { commentId } : {}), reason, ...(toTeam ? { toTeam: true } : {}),
+    }), result => {
       setOpen(false)
-      setSent(true)
+      setConfirmation(result?.destination === 'team' ? 'Denúncia enviada à equipe BudBoost.' : 'Denúncia enviada.')
     })
   }
-  if (sent) return <span className="small muted" role="status">Denúncia enviada.</span>
+  if (confirmation) return <span className="small muted" role="status">{confirmation}</span>
   return <div className="challenge-report-control">
     <Button type="button" variant="ghost" icon="flag" aria-expanded={open} aria-controls={open ? id : undefined}
+      aria-label={memberName ? `Denunciar participante ${memberName}` : undefined}
       onClick={() => setOpen(v => !v)}>{label}</Button>
     {open && <form id={id} className="challenge-report-form" onSubmit={submit}>
       <label className="intg-field"><span className="intg-label">Motivo da denúncia</span>
@@ -119,6 +125,13 @@ function ReportButton({ identity, commentId, reply = false, onUnavailable }) {
           {Object.entries(reasons).map(([value, text]) => <option key={value} value={value}>{text}</option>)}
         </select>
       </label>
+      {memberName ? <p className="small muted">A equipe BudBoost recebe a denúncia sobre {memberName}.</p> : <>
+        <label className="challenge-report-destination">
+          <input type="checkbox" name="toTeam" disabled={action.busy} />
+          <span>Encaminhar à equipe BudBoost</span>
+        </label>
+        <p className="small muted">Denúncias sobre quem organiza vão direto para a equipe.</p>
+      </>}
       <Button type="submit" variant="tinted" disabled={action.busy}>{action.busy ? 'Enviando…' : 'Enviar denúncia'}</Button>
       <Problem>{action.error}</Problem>
     </form>}
@@ -167,13 +180,17 @@ function Comments({ identity, userId, updateCount, hideSocial }) {
     }
     setNotice('')
     action.run(() => publishWithRules(() => send('/comment', { ...identity, ...attempt })), result => {
-      if (!result?.comment) return
-      updateCount(result.commentCount, pages.items.some(item => item.id === result.comment.id) ? 0 : 1)
-      pages.include(result.comment)
+      const pending = result?.moderation === 'pending'
+      if (!pending && !result?.comment) return
+      if (!pending) {
+        updateCount(result.commentCount, pages.items.some(item => item.id === result.comment.id) ? 0 : 1)
+        pages.include(result.comment)
+      }
       if (parentId) setReply(null)
       else setDraft('')
       attempts.current.delete(parentId)
-      setNotice(parentId ? 'Resposta publicada.' : 'Comentário publicado.')
+      setNotice(pending ? (parentId ? 'Resposta enviada para análise.' : 'Comentário enviado para análise.')
+        : (parentId ? 'Resposta publicada.' : 'Comentário publicado.'))
     })
   }
   const remove = comment => confirmSheet({
@@ -321,6 +338,7 @@ export function ChallengePeople({ challengeId, ranking, userId, relationships, d
             <Button type="button" variant="ghost" disabled={action.busy}
               aria-label={(isBlocked ? 'Desbloquear ' : 'Bloquear ') + name}
               onClick={() => isBlocked ? change(peer, 'unblock') : block(peer)}>{isBlocked ? 'Desbloquear' : 'Bloquear'}</Button>
+            <ReportButton identity={{ id: challengeId, targetUserId: peer.id }} memberName={name} />
           </div>
         </li>
       })}

@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 vi.mock('../components/CommunityRules.jsx', () => ({ publishWithRules: publish => publish(() => {}), CommunityRulesButton: () => null }))
 import { api } from '../lib/api.js'
 import { confirmSheet } from '../sheets.jsx'
-import { CheckinSocial } from './ChallengeSocial.jsx'
+import { ChallengePeople, CheckinSocial } from './ChallengeSocial.jsx'
 
 vi.mock('../lib/api.js', () => ({ api: vi.fn() }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: vi.fn() }))
@@ -173,4 +173,62 @@ it('refreshes comments when the parent becomes unavailable during submission', a
   expect(host.textContent).toContain('Este comentário não está mais disponível.')
   expect(host.textContent).not.toContain(original.text)
   expect(onUnavailable).not.toHaveBeenCalled()
+})
+
+it('keeps a comment under review out of the conversation and the count', async () => {
+  vi.mocked(api).mockImplementation(async url => commentPage(url) ? { comments: [], nextOffset: null } : { moderation: 'pending' })
+  await mount(0, true)
+  const field = host.querySelector('textarea')
+  const draft = 'Comentário que pede revisão.'
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, draft)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await submit(field.form)
+  expect(button('0 comentários')).toBeDefined()
+  expect(host.textContent).toContain('Comentário enviado para análise.')
+  expect(host.textContent).not.toContain(draft)
+  expect(field.value).toBe('')
+})
+
+it('supports requesting a team review of a check-in and confirms the real destination', async () => {
+  vi.mocked(api).mockResolvedValue({ ok: true, destination: 'team' })
+  await mount(0, false, { own: false })
+  await click('Denunciar check-in')
+  const form = host.querySelector('.challenge-report-form')
+  form.elements.reason.value = 'privacy'
+  form.elements.toTeam.checked = true
+  await submit(form)
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/challenges/report', {
+    method: 'POST', body: JSON.stringify({ ...identity, reason: 'privacy', toTeam: true }),
+  })
+  expect(host.querySelector('[role="status"]').textContent).toBe('Denúncia enviada à equipe BudBoost.')
+})
+
+it('does not require the reporter to know that the post belongs to the organizer', async () => {
+  vi.mocked(api).mockResolvedValue({ ok: true, destination: 'team' })
+  await mount(0, false, { own: false })
+  await click('Denunciar check-in')
+  const form = host.querySelector('.challenge-report-form')
+  form.elements.reason.value = 'abuse'
+  await submit(form)
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/challenges/report', {
+    method: 'POST', body: JSON.stringify({ ...identity, reason: 'abuse' }),
+  })
+  expect(host.querySelector('[role="status"]').textContent).toContain('equipe BudBoost')
+})
+
+it('can report a blocked participant to the team from the people panel', async () => {
+  vi.mocked(api).mockResolvedValue({ ok: true, destination: 'team' })
+  await act(async () => root.render(<ChallengePeople challengeId={identity.id} ranking={[]} userId={user.id}
+    relationships={{ following: [], blocked: [peer.id], blockedMembers: [peer] }} done={vi.fn()} />))
+  const report = host.querySelector('[aria-label="Denunciar participante Marina"]')
+  await act(async () => report.click())
+  const form = host.querySelector('.challenge-report-form')
+  form.elements.reason.value = 'abuse'
+  await submit(form)
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/challenges/report', {
+    method: 'POST', body: JSON.stringify({ id: identity.id, targetUserId: peer.id, reason: 'abuse' }),
+  })
+  expect(host.querySelector('[role="status"]').textContent).toContain('equipe BudBoost')
 })

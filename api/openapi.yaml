@@ -7617,11 +7617,21 @@ paths:
       responses:
         '200': { description: Existing comment for the same request and the caller's visible comment count. }
         '201': { description: Comment created and the caller's visible comment count. }
+        '202':
+          description: Local screening queued the comment for a reviewer. It is absent from the conversation and sends no notification while pending.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [moderation]
+                properties:
+                  moderation: { const: pending }
         '400': { description: Invalid comment or reply depth. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/CommunityRulesRequired' }
         '404': { description: Shared check-in or parent comment unavailable. }
-        '409': { description: Request ID was already used for a different or deleted comment. }
+        '409': { description: Request ID was already used for a different, rejected or deleted comment. }
+        '429': { description: Rate or screening queue limit reached. }
     delete:
       tags: [shared]
       operationId: deleteGroupCheckinComment
@@ -7639,23 +7649,44 @@ paths:
     post:
       tags: [shared]
       operationId: reportGroupCheckinContent
-      summary: Report visible content to the organizer
+      summary: Report a visible post, comment or participant
+      description: Reports about a participant or content authored by the organizer always go to the BudBoost moderation team. A content report can also explicitly go to the team.
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              type: object
-              required: [id, checkinId, reason]
-              properties:
-                id: { type: string }
-                checkinId: { type: string }
-                commentId: { type: string }
-                reason: { type: string, enum: [abuse, spam, privacy, other] }
+              oneOf:
+                - type: object
+                  required: [id, checkinId, reason]
+                  properties:
+                    id: { type: string }
+                    checkinId: { type: string }
+                    commentId: { type: string }
+                    reason: { type: string, enum: [abuse, spam, privacy, explicit, other] }
+                    toTeam: { type: boolean }
+                - type: object
+                  additionalProperties: false
+                  required: [id, targetUserId, reason]
+                  properties:
+                    id: { type: string }
+                    targetUserId: { type: string }
+                    reason: { type: string, enum: [abuse, spam, privacy, explicit, other] }
       responses:
-        '200': { description: Report received. The reporter's identity is kept private. }
+        '200':
+          description: Report received. The reporter's identity is kept private.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, destination]
+                properties:
+                  ok: { const: true }
+                  destination: { enum: [team, organizer] }
+        '400': { description: Invalid report fields or reason. }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '404': { description: Content unavailable. }
+        '404': { description: Content or participant unavailable. }
+        '429': { description: Rate or report queue limit reached. }
 
   /api/challenges/reports:
     get:
@@ -7692,6 +7723,77 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Only the organizer can moderate reports. }
         '404': { description: Report unavailable. }
+
+  /api/admin/challenges/moderation:
+    get:
+      tags: [shared]
+      operationId: listCentralChallengeModeration
+      summary: List open challenge moderation cases as a server administrator
+      description: The queue omits reporter identities. Screened text is visible here until approval, dismissal or expiry of access to the discussion.
+      parameters:
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        '200':
+          description: Page of open cases the administrator may act on.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextOffset]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/ChallengeModerationItem' }
+                  nextOffset: { type: [integer, 'null'] }
+        '400': { description: Invalid page offset. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    post:
+      tags: [shared]
+      operationId: resolveCentralChallengeModeration
+      summary: Dismiss a challenge case, hide reported content or approve a screened comment
+      description: Approve applies to screened comments. Hide applies to reported photos and comments. Member cases can be dismissed after account review.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, challengeId, action]
+              properties:
+                id: { type: string }
+                challengeId: { type: string }
+                action: { enum: [dismiss, hide, approve] }
+      responses:
+        '200': { description: The action was applied or was already recorded., content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '400': { description: Invalid action fields. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Case or target unavailable. }
+        '409': { description: Action unavailable for this kind of case or comment capacity reached. }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /api/admin/challenges/moderation/photo:
+    get:
+      tags: [shared]
+      operationId: readCentralChallengeModerationPhoto
+      summary: View a shared photo attached to an open moderation case
+      description: Only an open photo case for a check-in still approved and shared can return the image. Case IDs are different from check-in IDs.
+      parameters:
+        - { name: challengeId, in: query, required: true, schema: { type: string } }
+        - { name: id, in: query, required: true, description: Moderation case ID., schema: { type: string } }
+      responses:
+        '200':
+          description: PNG with private, no-store caching.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Case or shared photo unavailable. }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /api/challenges/weekly:
     get:
@@ -8730,6 +8832,26 @@ components:
         error: { type: string }
         code: { type: string, enum: [community-rules-changed, community-rules-required] }
         rules: { $ref: '#/components/schemas/CommunityRules' }
+
+    ChallengeModerationItem:
+      type: object
+      required: [id, challengeId, challengeTitle, kind, reason, createdAt]
+      properties:
+        id: { type: string }
+        challengeId: { type: string }
+        challengeTitle: { type: string }
+        kind: { enum: [checkin, comment, member, screened-comment] }
+        reason: { enum: [abuse, spam, privacy, explicit, other] }
+        createdAt: { type: integer, description: Server timestamp in milliseconds since the Unix epoch. }
+        author:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        text: { type: string }
+        canViewPhoto: { const: true }
+        photoBytes: { type: integer, minimum: 1, maximum: 1048576 }
 
     GroupChallengeAchievementKey:
       type: string

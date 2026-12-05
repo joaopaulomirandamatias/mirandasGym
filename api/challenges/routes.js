@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { ChallengeError, LIMITS, MAX_JSON_UPLOAD } from './limits.js';
 import { cleanPhoto } from './photo.js';
+import { createModerationRoutes } from './moderation-routes.js';
 import { createChallengeStore, firstNewsPublication, isDebutCheckin, withoutMember } from './store.js';
 import { canSeeConversation, conversationAudience, dropInteractions, memberView, published, quickReactionFor, socialView, visibleComment, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
@@ -128,7 +129,7 @@ function durationOnDay(workout, day, timeZone) {
 }
 
 export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf,
-  on = () => true, now = Date.now, onSocialEvent, requirePublicationRules = () => true }) {
+  on = () => true, now = Date.now, onSocialEvent, requirePublicationRules = () => true, requireAdmin, audit }) {
   const store = createChallengeStore(dataDir, now);
   const weeklySources = createWeeklySources(dayAt);
   const budgets = createBudgets({ now, budgets: {
@@ -235,6 +236,16 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   const isPrivateReader = (group, checkin, uid) => checkin.userId === uid || group.organizerId === uid;
   const canReadPhoto = (group, checkin, viewer) => viewer.canSeeMember(checkin.userId) &&
     (isPrivateReader(group, checkin, viewer.userId) || published(checkin));
+  function sendPhoto(res, checkinId, expectedBytes) {
+    const bytes = store.readPhoto(checkinId);
+    if (!bytes || (expectedBytes !== undefined && bytes.length !== expectedBytes)) throw notFound();
+    res.writeHead(200, {
+      'Content-Type': 'image/png', 'Content-Length': bytes.length, 'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+      'Content-Disposition': 'inline; filename="check-in.png"'
+    });
+    res.end(bytes);
+  }
   function viewCheckin(group, checkin, viewer) {
     const uid = viewer.userId;
     const { id, userId, day, createdAt, status, shareWithGroup, reason, workoutId } = checkin;
@@ -532,6 +543,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   };
 
   const routes = {
+    ...createModerationRoutes({ requireAdmin, json, readBody, store, budgets, viewerOf, person, now, sendPhoto, interaction, audit }),
     ...createPairRoutes({ guard, json, store, groupOf, viewerOf, person, now, token, dayAt, phase, socialEvent }),
     ...createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
       notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, requirePublicationRules }),
@@ -675,14 +687,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const group = groupOf(query.get('id'), user.id);
       const checkin = openCheckin(group, query.get('checkinId'));
       if (!canReadPhoto(group, checkin, viewerOf(group, user.id))) throw notFound();
-      const bytes = store.readPhoto(checkin.id);
-      if (!bytes) throw notFound();
-      res.writeHead(200, {
-        'Content-Type': 'image/png', 'Content-Length': bytes.length, 'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
-        'Content-Disposition': 'inline; filename="check-in.png"'
-      });
-      res.end(bytes);
+      return sendPhoto(res, checkin.id);
     }),
     'POST /api/challenges/review': guard('write', ({ user, res, body }) => {
       const group = groupOf(body.id, user.id);

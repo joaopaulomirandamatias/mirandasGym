@@ -2674,7 +2674,7 @@ function oauthRoutes() {
 }
 
 const groupChallenges = createChallengeRoutes({
-  dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress,
+  dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress, requireAdmin, audit,
   requirePublicationRules: communityRules.requireAccepted,
   on: () => GROUP_CHALLENGES,
   onSocialEvent: event => {

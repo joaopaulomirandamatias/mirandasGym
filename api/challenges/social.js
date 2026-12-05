@@ -9,7 +9,7 @@ const capacity = Object.freeze({
 });
 const dismissedReportLimit = 300;
 export const reactions = Object.freeze(['like', 'cheer', 'together']);
-export const reportReasons = Object.freeze(['abuse', 'spam', 'privacy', 'other']);
+export const reportReasons = Object.freeze(['abuse', 'spam', 'privacy', 'explicit', 'other']);
 export const relationshipOperations = Object.freeze(['follow', 'unfollow', 'block', 'unblock']);
 
 const allows = (entry, from, to) => entry.from === from && entry.to === to;

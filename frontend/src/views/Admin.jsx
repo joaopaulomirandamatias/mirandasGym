@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { api } from '../lib/api.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { fmtDate, fmtNum, fmtVol, fmtDur } from '../lib/format.js'
 import { auditCat, auditLine, fmtWhen } from '../lib/audit.js'
 import { workoutVolume, setsDone } from '../lib/history.js'
@@ -14,6 +15,7 @@ import { dateLocale, useLang } from '../lib/i18n.js'
 import { adminT } from '../lib/admin-i18n.js'
 import AdminCoach from './AdminCoach.jsx'
 import AdminCommunity from './AdminCommunity.jsx'
+import AdminChallengeModeration from './AdminChallengeModeration.jsx'
 import AdminOidc from '../components/AdminOidc.jsx'
 import BuddyAccessSheet from '../components/BuddyAccessSheet.jsx'
 import BuddyFriendsSheet from '../components/BuddyFriendsSheet.jsx'
@@ -505,6 +507,7 @@ export default function Admin() {
     return () => clearTimeout(tm)
   }, [toCoach])
   const user = useStore(s => s.user)
+  const challengesEnabled = useStore(s => s.config?.challenges?.enabled === true)
   const openSheet = useUI(s => s.openSheet)
   const [users, setUsers] = useState(null)
   const [usersErr, setUsersErr] = useState(null)   // why the last load failed, until one succeeds
@@ -587,6 +590,9 @@ export default function Admin() {
 
     {/* The community library's moderation (AdminCommunity.jsx); nothing without LIBRARY=on. */}
     <AdminCommunity tick={tick} />
+
+    {(BUD_BRANDING || challengesEnabled) && <AdminChallengeModeration key={user.id} tick={tick}
+      openAccount={openUser} accountIds={new Set((users || []).map(account => account.id))} />}
 
     {trainersOn && <GymsCard users={users || []} tick={tick} />}
 
