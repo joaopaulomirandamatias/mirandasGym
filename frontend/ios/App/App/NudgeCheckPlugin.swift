@@ -5,17 +5,14 @@ import Security
 import UserNotifications
 
 /**
- * The background check before a missed-day nudge or a workout-day reminder the app scheduled on
- * the phone (frontend lib/nudge-check.js). The page hands over the paired server, the headers a
- * request to it carries and the days something is scheduled for; a BGAppRefreshTask then asks
- * GET /api/nudge-check about the next of those days and takes back the notifications a workout or
- * a day note on another device made pointless. Offline, an error, an answer it cannot read:
- * nothing changes. iOS decides when the task actually runs, so this is a good chance of catching
- * it, never a promise (docs/MOBILE.md).
+ * Rechecks upcoming workout reminders, nudges and check-ins the app scheduled on this phone.
+ * The page hands over the paired account's request headers and future reminder times. When iOS
+ * runs a BGAppRefreshTask, the plugin asks GET /api/nudge-check which scheduled kinds to cancel
+ * under the account's current policy. A failed check leaves the pending notifications in place.
  *
  * Usage from JS:
  *   const NudgeCheck = registerPlugin('NudgeCheck');
- *   await NudgeCheck.arm({ server, headers, entries: [{ date, at, reminder: [ids], nudge: [ids] }] });
+ *   await NudgeCheck.arm({ server, headers, timeZone, entries });
  *   await NudgeCheck.disarm();
  *
  * The headers carry the pairing token, so the whole configuration lives in the Keychain (this
@@ -40,6 +37,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
 
     private final class CheckedDays {
         var settled = Set<String>()
+        var cancelled = Set<Int>()
     }
 
     @objc func arm(_ call: CAPPluginCall) {
@@ -47,11 +45,13 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("server is required")
             return
         }
-        let config: [String: Any] = [
+        var value: [String: Any] = [
             "server": server,
             "headers": call.getObject("headers") ?? [:],
             "entries": call.getArray("entries") ?? [],
         ]
+        if let zone = call.getString("timeZone") { value["timeZone"] = zone }
+        let config = value
         Self.planQueue.async {
             guard Self.save(config) else {
                 call.reject("could not keep the check")
@@ -82,19 +82,11 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// The days still ahead, soonest first.
-    private static func upcoming(_ config: [String: Any], now: Date = Date()) -> [[String: Any]] {
-        let entries = config["entries"] as? [[String: Any]] ?? []
-        return entries
-            .filter { ($0["at"] as? Double ?? 0) / 1000 > now.timeIntervalSince1970 }
-            .sorted { ($0["at"] as? Double ?? 0) < ($1["at"] as? Double ?? 0) }
-    }
-
     /// Asks for a run some time before the next day's first notification: an hour ahead, or a
     /// quarter of an hour from now when that is already past. iOS picks the moment itself.
     private static func schedule(_ config: [String: Any], retry: Bool = false) {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: taskId)
-        guard let next = upcoming(config).first, let at = next["at"] as? Double else { return }
+        guard let next = NudgeCheckPlan.upcoming(config).first, let at = next["at"] as? Double else { return }
         let fires = Date(timeIntervalSince1970: at / 1000)
         let request = BGAppRefreshTaskRequest(identifier: taskId)
         let lead = retry && fires.timeIntervalSinceNow > 45 * 60 ? 30 * 60.0 : 3600
@@ -109,7 +101,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let revision = planRevision
         // The days whose notifications fire within the next twelve hours: what a check now can still save.
-        let soon = upcoming(config).filter { (($0["at"] as? Double ?? 0) / 1000) - Date().timeIntervalSince1970 < 12 * 3600 }
+        let soon = NudgeCheckPlan.upcoming(config).filter { (($0["at"] as? Double ?? 0) / 1000) - Date().timeIntervalSince1970 < 12 * 3600 }
         let headers = config["headers"] as? [String: String] ?? [:]
         let group = DispatchGroup()
         var tasks: [URLSessionDataTask] = []
@@ -117,7 +109,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         for entry in soon {
             guard let date = entry["date"] as? String,
                   var parts = URLComponents(string: server + "/api/nudge-check") else { continue }
-            parts.queryItems = [URLQueryItem(name: "date", value: date)]
+            parts.queryItems = NudgeCheckPlan.requestItems(date, config["timeZone"] as? String, entry)
             guard let url = parts.url else { continue }
             var request = URLRequest(url: url, timeoutInterval: 20)
             for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
@@ -130,11 +122,12 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
                           answer["date"] as? String == date else { return }
                     // IDs are reused on each foreground schedule. Cancel them only while
                     // this is still the plan the request was sent for.
-                    let ids = idsToCancel(entry, answer)
+                    let ids = NudgeCheckPlan.idsToCancel(entry, answer)
                     if !ids.isEmpty {
                         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids.map { String($0) })
                     }
-                    if answer["done"] as? Bool == true { results.settled.insert(date) }
+                    if entry["candidates"] != nil { results.cancelled.formUnion(ids) }
+                    else if answer["done"] as? Bool == true { results.settled.insert(date) }
                 }
             }
             tasks.append(t)
@@ -149,23 +142,12 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             // Keep asking closer to the time for unsettled days, without ever re-saving
             // the old pairing after disarm or a new arm.
             var next = config
-            next["entries"] = upcoming(config).filter { !results.settled.contains($0["date"] as? String ?? "") }
+            next["entries"] = NudgeCheckPlan.upcoming(config, cancelled: results.cancelled)
+                .filter { !results.settled.contains($0["date"] as? String ?? "") }
             _ = save(next)
             schedule(next, retry: true)
             task.setTaskCompleted(success: true)
         }
-    }
-
-    /// The rule lib/nudge-check.js idsToCancel spells out: a day trained or excused takes its
-    /// reminder and its nudge, a day the server would not nudge takes the nudge, anything else
-    /// (another day's answer included) takes nothing.
-    static func idsToCancel(_ entry: [String: Any], _ answer: [String: Any]) -> [Int] {
-        guard let date = entry["date"] as? String, answer["date"] as? String == date else { return [] }
-        let reminder = (entry["reminder"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.intValue }
-        let nudge = (entry["nudge"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.intValue }
-        if answer["done"] as? Bool == true { return reminder + nudge }
-        if answer["nudge"] as? Bool == false { return nudge }
-        return []
     }
 
     // MARK: Keychain

@@ -14,28 +14,34 @@
 import { MOBILE } from './mobile.js'
 import { isoOf } from './format.js'
 import { remoteAuth } from './api.js'
+import { CHECKIN_ID_BASE, CHECKIN_WINDOW_DAYS } from './checkin-reminder.js'
 
 // The id ranges syncReminder schedules (lib/mobile.js): workout-day reminders, then nudges.
 export const REMINDER_IDS = [1000, 1999]
 export const NUDGE_IDS = [2000, 2999]
 const inRange = (id, [lo, hi]) => id >= lo && id <= hi
+const CHECKIN_IDS = [CHECKIN_ID_BASE, CHECKIN_ID_BASE + CHECKIN_WINDOW_DAYS - 1]
 
 /**
  * The days a background check is for, from the notifications syncReminder just scheduled:
  * `{ date, at, reminder: [ids], nudge: [ids] }` per calendar day, `at` the first of them to fire
- * (ms), soonest first. Only what is still ahead of `now`.
+ * (ms), soonest first. Only what is still ahead of `now`. The iOS policy check adds the exact
+ * time and ID for each kind so a pause or quiet window can keep only the reminders it affects.
  */
-export function nudgeCheckPlan(notifications, now = Date.now()) {
+export function nudgeCheckPlan(notifications, now = Date.now(), withPolicy = false) {
   const byDate = new Map()
   for (const n of notifications || []) {
     const when = n?.schedule?.at instanceof Date ? n.schedule.at.getTime() : NaN
     if (!Number.isFinite(when) || when <= now) continue
-    const kind = inRange(n.id, NUDGE_IDS) ? 'nudge' : inRange(n.id, REMINDER_IDS) ? 'reminder' : null
+    const kind = inRange(n.id, NUDGE_IDS) ? 'nudge' : inRange(n.id, REMINDER_IDS) ? 'workout'
+      : withPolicy && inRange(n.id, CHECKIN_IDS) ? 'checkin' : null
     if (!kind) continue
     const date = isoOf(new Date(when))
-    const e = byDate.get(date) || { date, at: when, reminder: [], nudge: [] }
+    const e = byDate.get(date) || { date, at: when, reminder: [], nudge: [], ...(withPolicy ? { candidates: {} } : {}) }
     e.at = Math.min(e.at, when)
-    e[kind].push(n.id)
+    if (kind === 'workout') e.reminder.push(n.id)
+    if (kind === 'nudge') e.nudge.push(n.id)
+    if (withPolicy && (!e.candidates[kind] || when < e.candidates[kind].at)) e.candidates[kind] = { at: when, id: n.id }
     byDate.set(date, e)
   }
   return [...byDate.values()].sort((a, b) => a.at - b.at)
@@ -64,19 +70,19 @@ const checkPlugin = () => pluginP || (pluginP = (async () => {
 })().catch(() => null))
 
 /**
- * Hands the plan to the native side, or takes it back: armed only on a paired phone with the
- * reminder and the missed-day nudge on. Never throws; a phone without the plugin (an older native
- * shell) just goes without the check, as before.
+ * Hands the plan to the native side, or takes it back. The old workout/nudge check is armed on
+ * paired Android phones according to the original switches. Paired iOS checks any scheduled kind
+ * against the synced policy. A phone without the plugin simply goes without the check.
  */
-export async function armNudgeCheck(S, notifications, now = Date.now()) {
+export async function armNudgeCheck(S, notifications, now = Date.now(), timeZone) {
   const p = await checkPlugin()
   if (!p) return false
   const r = S?.reminder
   const auth = remoteAuth()
-  const entries = r?.on && r.nudge && auth ? nudgeCheckPlan(notifications, now) : []
+  const entries = auth && (timeZone || (r?.on && r.nudge)) ? nudgeCheckPlan(notifications, now, !!timeZone) : []
   try {
     if (!entries.length) { await p.NudgeCheck.disarm(); return false }
-    await p.NudgeCheck.arm({ server: auth.base, headers: auth.headers, entries })
+    await p.NudgeCheck.arm({ server: auth.base, headers: auth.headers, entries, ...(timeZone ? { timeZone } : {}) })
     return true
   } catch { return false }
 }

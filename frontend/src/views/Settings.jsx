@@ -1467,7 +1467,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
           {user.admin && <Row icon="crown" iconTint="var(--indigo)" title={t('Admin dashboard')} accessory="chevron" onClick={() => nav('/admin')} />}
           {pageVisible('trainer', ctx) && <Row icon="personCircle" iconTint="var(--acc)" title={t('Trainer & gym')} subtitle={t('Who sees what of your training')} accessory="chevron" onClick={() => nav('/settings/trainer')} />}
           {pageVisible('trainer', ctx) && showsDashboard(config) && <Row icon="clipboard" iconTint="var(--orange)" title={t('Trainer dashboard')} subtitle={t('The people you train, and how they are doing')} accessory="chevron" onClick={() => nav('/trainer')} />}
-          {BUD_BRANDING && config?.billing?.personalRenewal === true &&
+          {BUD_BRANDING && (config?.billing?.personalRenewal === true || config?.billing?.personalCheckout === true) &&
             <Row icon="calculator" iconTint="var(--acc)" title="Assinatura do Personal" accessory="chevron"
               onClick={() => nav('/trainer/billing', { state: { fromAccount: true } })} />}
           {BUD_BRANDING && !MOBILE && config?.billing?.personalSplitSandbox === true &&

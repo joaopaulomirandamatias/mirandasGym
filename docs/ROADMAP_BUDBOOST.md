@@ -53,6 +53,15 @@ Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado 
 
 **Publicação.** D11, D12 e D13 estão disponíveis no site. O teste no Android 16 confirmou a meta coletiva, o convite e o aceite entre duas contas, e a opção de silenciar comentários. Essa validação usou uma versão de teste do app. [Site do BudBoost](https://budboost.com.br/)
 
+#### Próximos passos para incentivar a turma
+
+- **D14 · Escolher de quem receber novidades.** Em **Desafio → Avisos**, manter **Quem eu sigo** como opção inicial e oferecer **Toda a turma** e **Só interações comigo**. A escolha vale para novos check-ins aprovados e compartilhados e conquistas publicadas no desafio. Ao publicar, a pessoa vê quem pode receber a novidade. Respostas, reações às próprias fotos, avisos de dupla e marcos coletivos seguem suas preferências atuais. Permitir silenciar um colega só naquele desafio, sem desfazer o acompanhamento. Antes de ativar o push para toda a turma, oferecer o resumo diário para reunir as novidades em um aviso.
+  - **Aceite.** Três participantes com preferências diferentes recebem os avisos correspondentes. Trocar de opção não reenvia avisos antigos. Silenciar, bloquear, sair do grupo ou retirar uma publicação impede novos envios daquele conteúdo. Um treino no histórico privado nunca gera aviso para colegas.
+- **D15 · Responder a um comentário.** Permitir uma resposta diretamente abaixo do comentário para que a pessoa consiga agradecer, incentivar ou continuar a conversa. O autor do comentário recebe um aviso na categoria **Comentários**. Manter os controles de exclusão, denúncia e bloqueio da publicação original.
+  - **Aceite.** O autor do comentário recebe um único aviso ao repetir o envio por falha de rede. Apagar ou moderar o comentário original, revogar a foto compartilhada ou perder acesso impede a leitura das respostas e suspende os avisos pendentes vinculados.
+- **D16 · Resumo semanal da turma.** Reunir em **Atividade** os check-ins compartilhados da semana e os marcos coletivos, com um atalho para abrir o feed ou enviar um incentivo a uma publicação que a pessoa pode ver. Oferecer um aviso semanal opcional, integrado às preferências e ao horário silencioso. O resumo preserva a privacidade das faltas, do calendário e da duração individual.
+  - **Aceite.** O resumo usa a semana no fuso do desafio, respeita a visibilidade ao abrir e gera no máximo um aviso semanal por participante e desafio. Se o resumo diário sair na mesma rodada de envio, a pessoa recebe um único aviso. Uma semana sem destaques visíveis não gera push.
+
 ### 2. Chat com o Buddy
 
 - O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. O GPT-6 Luna foi validado com perguntas fictícias. A franquia Personal do Sandbox aceita cotas por aluno e redistribuição do saldo disponível. Grupos de amigos do piloto têm saldo próprio e são ativados pela administração. Cada pessoa pode escolher o saldo disponível no chat. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
@@ -68,6 +77,7 @@ Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado 
 - O resumo semanal do Buddy separa o total de treinos registrados do progresso da meta e sugere o próximo passo sem gastar créditos. A pessoa pode abrir a sessão pendente, retomar um treino ou revisar o plano. Os incentivos permanecem vinculados à preferência de lembretes.
 - Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. O APK 63 foi validado no emulador com a preferência sincronizada.
 - O site permite escolher um navegador inscrito como destino exclusivo de treino, incentivo e check-in. Os aplicativos atualizados cancelam os avisos locais desses tipos na próxima sincronização. Cada tipo aceita frequência padrão, segunda a sexta ou dias escolhidos. A entrega em segundo plano em aparelhos reais segue para validação.
+- Quando o iOS executa a checagem em segundo plano, o app pode cancelar avisos locais que perderam a validade após mudanças feitas em outro dispositivo. A checagem considera as preferências vigentes e os treinos ou check-ins já registrados. O teste em iPhone real continua pendente.
 - Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.
 - No iPhone, conferir treino, incentivo e check-in com a tela bloqueada e o app em segundo plano. Em seguida, instalar o site na Tela de Início, autorizar o push, selecionar esse destino e sincronizar o app. Confirmar a entrega apenas no site instalado e repetir com pausa, horário silencioso e dias escolhidos. O sistema entrega os avisos locais já agendados e decide quando executar a checagem em segundo plano. [Notificações locais da Apple](https://developer.apple.com/documentation/usernotifications/scheduling-a-notification-locally-from-your-app) · [Web Push no iOS](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/)
 
@@ -88,7 +98,7 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 
 ### 5. Cobrança pelo Asaas
 
-O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. O titular pode cancelar a renovação em **Configurações → Conta → Assinatura do Personal**. Um ciclo pago permanece válido até o vencimento, sujeito ao acesso do personal. Um aviso de estorno ou contestação suspende as vagas daquele ciclo durante a conferência. Se o provedor ainda mostrar o estado anterior, o aviso pode ser reprocessado. Os vínculos dos alunos continuam sujeitos ao consentimento.
+O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. Em **Configurações → Conta → Assinatura do Personal**, o titular pode cancelar um checkout aberto ou a renovação. Se o pagamento for confirmado durante o cancelamento do checkout, a compra é preservada. Um ciclo pago permanece válido até o vencimento, sujeito ao acesso do personal. Um aviso de estorno ou contestação suspende as vagas daquele ciclo durante a conferência. Se o provedor ainda mostrar o estado anterior, o aviso pode ser reprocessado. Os vínculos dos alunos continuam sujeitos ao consentimento.
 
 O piloto de recargas individuais tem um saldo separado da franquia mensal. A API usa a franquia primeiro e concilia cada compra e estorno pela referência do pedido. O checkout é restrito ao navegador e às contas de teste autorizadas. A validação com o Asaas Sandbox e a compra de recargas compartilhadas continuam pendentes.
 
@@ -139,6 +149,6 @@ A demonstração de 16 segundos traz narração em português do Brasil com a vo
 
 - **Ativação** · proporção de contas criadas que concluem o primeiro treino em até sete dias.
 - **Constância** · dias com treino registrado por semana e retorno após quatro semanas.
-- **Desafios** · convites aceitos, participantes com primeiro check-in, conclusão, fotos rejeitadas e retorno ao desafio após um aviso. Acompanhar também quantas pessoas silenciaram o push de uma categoria para ajustar a frequência de incentivo.
+- **Desafios** · convites aceitos, primeiro check-in, conclusão, fotos rejeitadas e retorno ao desafio em até sete dias após um aviso. Acompanhar respostas, incentivos enviados e quantas pessoas silenciaram os avisos para ajustar a frequência. Usar contagens agregadas, sem coletar o texto dos comentários nas métricas.
 - **Buddy** · conversas iniciadas, respostas úteis, custo por conversa e divergências de crédito.
 - **Confiabilidade** · sucesso no cadastro, tempo de sincronização, registros recuperados e lembretes duplicados.

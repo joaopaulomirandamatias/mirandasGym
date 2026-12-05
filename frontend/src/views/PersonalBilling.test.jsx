@@ -17,6 +17,13 @@ const orderId = '74170a66-c675-4836-bb3c-f2ddb83f54e4'
 const cycle = { limit: 3, startsAt: 1796461200000, expiresAt: 1799139600000, buddyCredits: 24 }
 const balance = { credits: { available: 18, limit: 24 } }
 const renewal = (status = 'active') => ({ orderId, status, canCancel: status !== 'cancelled' })
+const checkoutPath = endpoint + '/checkout/cancel'
+const offer = { id: 'sandbox', label: 'Pacote de teste', seats: 3, amountCents: 2500 }
+const hosted = 'https://sandbox.asaas.com/checkoutSession/show?id=fixture'
+const checkoutSnapshot = (status = 'ready', extra = {}) => snapshot('active', {
+  checkout: { status, orderId, canCancel: ['ready', 'cancelling'].includes(status), ...(status === 'ready' ? { url: hosted } : {}) },
+  plan: { limit: 0 }, renewal: null, plans: [offer], canStartCheckout: status === 'cancelled', ...extra,
+})
 const snapshot = (status, extra = {}) => ({
   mode: 'sandbox', plans: [], canStartCheckout: false, checkout: { status: 'paid' }, plan: cycle,
   renewal: renewal(status), ...extra,
@@ -43,6 +50,7 @@ const render = (account = 'first') => act(async () => root.render(<MemoryRouter 
 const button = name => [...host.querySelectorAll('button')].find(el => el.textContent.trim() === name)
 const click = name => act(async () => button(name).click())
 const confirm = () => act(async () => confirmSheet.mock.calls.at(-1)[0].onConfirm())
+const checkoutLink = () => host.querySelector(`a[href="${hosted}"]`)
 
 it('confirms the specific order and keeps the balance of an already paid cycle', async () => {
   api.mockResolvedValueOnce(snapshot('active')).mockResolvedValueOnce(balance)
@@ -90,4 +98,57 @@ it('ignores a stale confirmation after a different account opens the screen', as
   await confirm()
   expect(api.mock.calls.map(([path]) => path)).toEqual([endpoint, balanceEndpoint, endpoint])
   expect(button('Cancelar renovação')).toBeUndefined()
+})
+
+it('hides the hosted link during checkout cancellation and accepts the verified terminal status', async () => {
+  const pending = Promise.withResolvers()
+  api.mockResolvedValueOnce(checkoutSnapshot()).mockReturnValueOnce(pending.promise)
+  await render()
+  expect(checkoutLink()).not.toBeNull()
+  expect(button('Cancelar renovação')).toBeUndefined()
+  await click('Cancelar checkout')
+  expect(api).toHaveBeenCalledTimes(1)
+  await act(async () => { void confirmSheet.mock.calls[0][0].onConfirm() })
+  expect(api.mock.calls[1]).toEqual([checkoutPath, { method: 'POST', body: JSON.stringify({ orderId }), signal: expect.any(AbortSignal) }])
+  expect(checkoutLink()).toBeNull()
+  expect(button('Criar checkout de teste')).toBeUndefined()
+  await act(async () => pending.resolve(checkoutSnapshot('cancelled')))
+  expect(host.textContent).toContain('Checkout cancelado.')
+  expect(button('Cancelar checkout')).toBeUndefined()
+  expect(button('Criar checkout de teste')).toBeDefined()
+})
+
+it('refreshes automatically if the checkout was paid before cancellation', async () => {
+  api.mockResolvedValueOnce(checkoutSnapshot())
+    .mockRejectedValueOnce({ status: 409, data: { code: 'billing-checkout-completed' } })
+    .mockResolvedValueOnce(checkoutSnapshot('reconciling'))
+  await render()
+  await click('Cancelar checkout')
+  await confirm()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([endpoint, checkoutPath, endpoint])
+  expect(host.querySelector('[role="alert"]').textContent).toContain('este checkout foi pago')
+  expect(host.textContent).not.toContain('Checkout cancelado.')
+  expect(checkoutLink()).toBeNull()
+  expect(button('Criar checkout de teste')).toBeUndefined()
+})
+
+it('keeps a stale checkout link hidden after a temporary failure and retries the same order', async () => {
+  api.mockResolvedValueOnce(checkoutSnapshot())
+    .mockRejectedValueOnce({ status: 503, data: { code: 'billing-provider-unavailable' } })
+    .mockResolvedValueOnce(checkoutSnapshot())
+    .mockResolvedValueOnce(checkoutSnapshot('cancelling'))
+    .mockResolvedValueOnce(checkoutSnapshot('cancelled'))
+  await render()
+  await click('Cancelar checkout')
+  await confirm()
+  expect(checkoutLink()).toBeNull()
+  expect(button('Cancelar checkout').disabled).toBe(true)
+  await click('Atualizar situação')
+  expect(checkoutLink()).toBeNull()
+  expect(host.textContent).toContain('Cancelamento do checkout aguardando a confirmação')
+  await click('Tentar cancelar checkout novamente')
+  await confirm()
+  expect(api.mock.calls.filter(([url]) => url === checkoutPath).map(([, options]) => JSON.parse(options.body)))
+    .toEqual([{ orderId }, { orderId }])
+  expect(host.textContent).toContain('Checkout cancelado.')
 })

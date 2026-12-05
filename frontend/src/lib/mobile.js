@@ -250,7 +250,9 @@ async function replaceReminderSchedule(S, interactive, current) {
     const { LocalNotifications } = await import('@capacitor/local-notifications')
     const ios = await nativePlatform() === 'ios'
     // The background check follows what is scheduled: nothing, nothing to check.
-    const check = notifications => import('./nudge-check.js').then(m => m.armNudgeCheck(S, notifications)).catch(() => {})
+    const check = (notifications, zone) => import('./nudge-check.js').then(m => zone
+      ? m.armNudgeCheck(S, notifications, Date.now(), zone)
+      : m.armNudgeCheck(S, notifications)).catch(() => {})
     if (!current() && !interactive) return true
     // iOS checks asynchronously and a late response could take back IDs reused by the next
     // schedule. Invalidate the old check before asking iOS to replace the notifications.
@@ -284,9 +286,12 @@ async function replaceReminderSchedule(S, interactive, current) {
     if (current() && (notifications.length || checkins.length)) {
       const { withoutAlarmPrompt } = await import('./exact-alarm.js')
       const ready = await withoutAlarmPrompt(LocalNotifications, [...notifications, ...checkins], { prompt: interactive })
-      if (current()) await LocalNotifications.schedule({ notifications: ready })
+      if (current()) {
+        await LocalNotifications.schedule({ notifications: ready })
+        if (ios && current()) await check(ready, timeZone)
+      }
     }
-    if (current() && (!ios || notifications.length)) await check(notifications)
+    if (current() && !ios) await check(notifications)
     return true
   } catch (e) { return false }
 }

@@ -45,9 +45,16 @@ async function startServer(t) {
   child.stderr.on('data', d => h.log += d);
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   const api = `http://127.0.0.1:${await boundPort(child, () => h.log)}`;
-  h.check = async (date, headers = { Authorization: `Bearer ${mintSession(ANA)}` }) => {
-    const r = await fetch(`${api}/api/nudge-check${date == null ? '' : '?date=' + encodeURIComponent(date)}`, { headers });
+  h.check = async (date, headers = { Authorization: `Bearer ${mintSession(ANA)}` }, query = []) => {
+    const params = new URLSearchParams(query);
+    if (date != null) params.append('date', date);
+    const r = await fetch(`${api}/api/nudge-check?${params}`, { headers });
     return { status: r.status, text: await r.text() };
+  };
+  h.write = (id, profile) => {
+    const target = path.join(dataDir, `state-${id}.json`);
+    fs.writeFileSync(`${target}.new`, JSON.stringify(profile));
+    fs.renameSync(`${target}.new`, target);
   };
   return h;
 }
@@ -87,4 +94,65 @@ test('a date that is not one is refused', async t => {
     assert.equal(r.status, 400, String(d));
     assert.equal(JSON.parse(r.text).code, 'date-invalid');
   }
+});
+
+function upcomingDay() {
+  const today = new Date();
+  today.setUTCHours(0, 0, 0, 0);
+  const start = today.getTime() + 86_400_000;
+  return {
+    start, date: new Date(start).toISOString().slice(0, 10), today: today.toISOString().slice(0, 10),
+    checkinAt: start + 3600_000, workoutAt: start + 2 * 3600_000, nudgeAt: start + 3 * 3600_000,
+  };
+}
+
+test('iOS checks each scheduled kind for synced pause, quiet hours, weekdays and destination', async t => {
+  const h = await startServer(t);
+  const { date, today, start, checkinAt, workoutAt, nudgeAt } = upcomingDay();
+  const profile = {
+    ...state, workouts: [{ id: 'today', d: today }], dayNotes: {},
+    checkinReminder: { on: true, items: { weight: { every: 1, since: today } } },
+  };
+  const query = { timeZone: 'UTC', checkinAt, workoutAt, nudgeAt };
+  const ask = async (reminderPolicy, changes = {}) => {
+    h.write(ANA, { ...profile, reminderPolicy, ...changes });
+    const response = await h.check(date, undefined, query);
+    assert.equal(response.status, 200);
+    return JSON.parse(response.text).cancel;
+  };
+  assert.deepEqual(await ask({}), []);
+  assert.deepEqual(await ask({ pauseUntil: nudgeAt }), ['workout', 'checkin']);
+  assert.deepEqual(await ask({ quiet: { on: true, from: '02:00', to: '03:00' } }), ['workout']);
+  const otherWeekday = (new Date(start).getUTCDay() + 1) % 7;
+  assert.deepEqual(await ask({ nudgeDays: [otherWeekday], checkinDays: [otherWeekday] }), ['nudge', 'checkin']);
+  assert.deepEqual(await ask({ preferredBrowserId: 'preferred-browser' }), ['workout', 'nudge', 'checkin']);
+  assert.deepEqual(await ask({}, { workouts: [{ id: 'completed', d: date }] }), ['workout', 'nudge'], 'the workout does not finish the check-in');
+  assert.deepEqual(await ask({}, { bodyweight: [{ d: date, w: 70 }] }), ['checkin'], 'the check-in alone is done');
+  assert.deepEqual(await ask({}, { reminder: { on: false } }), ['workout', 'nudge']);
+
+  h.write(BEA, { ...profile, reminderPolicy: { preferredBrowserId: 'elsewhere' } });
+  h.write(ANA, profile);
+  const bea = await h.check(date, { Authorization: `Bearer ${mintSession(BEA)}` }, { timeZone: 'UTC', checkinAt });
+  const ana = await h.check(date, undefined, { timeZone: 'UTC', checkinAt });
+  assert.deepEqual(JSON.parse(bea.text).cancel, ['checkin']);
+  assert.deepEqual(JSON.parse(ana.text).cancel, []);
+});
+
+test('policy input is time-zone bound, bounded in time and limited to one value per kind', async t => {
+  const h = await startServer(t);
+  const { date, today, workoutAt } = upcomingDay();
+  for (const invalid of [
+    { workoutAt }, { timeZone: 'UTC' }, { timeZone: 'invalid/zone', workoutAt },
+    { timeZone: 'UTC', workoutAt: '2.5e12' }, { timeZone: 'UTC', workoutAt: workoutAt + 3 * 86_400_000 },
+    { timeZone: 'America/Belem', workoutAt },
+    [['timeZone', 'UTC'], ['workoutAt', workoutAt], ['workoutAt', workoutAt]],
+  ]) {
+    const response = await h.check(date, undefined, invalid);
+    assert.equal(response.status, 400, JSON.stringify(invalid));
+    assert.equal(JSON.parse(response.text).code, 'reminder-candidates-invalid');
+  }
+  const valid = await h.check(today, undefined, { timeZone: 'America/Belem', workoutAt });
+  assert.equal(valid.status, 200);
+  assert.ok(Array.isArray(JSON.parse(valid.text).cancel));
+  assert.equal((await h.check(date, {}, { timeZone: 'UTC', workoutAt })).status, 401);
 });

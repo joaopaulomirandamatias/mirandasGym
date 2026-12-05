@@ -325,6 +325,7 @@ paths:
                     properties:
                       personalSandbox: { type: boolean, const: true }
                       personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a Personal renewal it owns and can still cancel. }
+                      personalCheckout: { type: boolean, const: true, description: Present for a signed-in browser account with a pending Personal checkout it owns and can still cancel. }
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
@@ -2475,12 +2476,32 @@ paths:
         dated that day or the day carries a note; `nudge` is whether the server's copy of the
         nudge rule would still nudge that day (false once it is done, or when the plan has no
         session for it); `rev` is the profile's revision. Nothing of the workouts themselves.
+
+        The iOS app can opt in to a policy check by sending its `timeZone` and at least one
+        scheduled instant. The optional `cancel` array names submitted kinds suppressed by the
+        caller's current reminder settings. Queries without those parameters retain the day check.
       parameters:
         - name: date
           in: query
           required: true
           schema: { type: string, format: date }
           description: The day, YYYY-MM-DD, in the phone's own calendar.
+        - name: timeZone
+          in: query
+          schema: { type: string }
+          description: IANA time zone. Required with the candidate instants.
+        - name: workoutAt
+          in: query
+          schema: { type: integer, format: int64 }
+          description: Scheduled workout reminder in Unix milliseconds on the requested local day.
+        - name: nudgeAt
+          in: query
+          schema: { type: integer, format: int64 }
+          description: Scheduled nudge in Unix milliseconds on the requested local day.
+        - name: checkinAt
+          in: query
+          schema: { type: integer, format: int64 }
+          description: Scheduled check-in in Unix milliseconds on the requested local day.
       responses:
         '200':
           description: How that day stands.
@@ -2493,9 +2514,15 @@ paths:
                   done: { type: boolean }
                   nudge: { type: boolean }
                   rev: { type: integer }
+                  cancel:
+                    type: array
+                    maxItems: 3
+                    uniqueItems: true
+                    items: { type: string, enum: [workout, nudge, checkin] }
+                    description: Present when the caller supplies valid candidate instants and a time zone.
               example: { date: "2026-09-14", done: true, nudge: false, rev: 7 }
         '400':
-          description: '`date-invalid`: not a YYYY-MM-DD date.'
+          description: '`date-invalid` for an invalid date, or `reminder-candidates-invalid` for missing, repeated or invalid opt-in parameters.'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -7670,7 +7697,9 @@ paths:
         '200':
           description: >-
             Sandbox status with the verified seat cycle, available plans, hosted checkout and
-            `renewal`. Renewal is null or includes the BudBoost `orderId`, `canCancel` and one of
+            `renewal`. When a hosted checkout exists, its snapshot includes the BudBoost `orderId`
+            and `canCancel`. On cancellation the checkout may be `cancelling`, with no payable URL.
+            Renewal is null or includes the BudBoost `orderId`, `canCancel` and one of
             `active`, `inactive`, `cancelling` or `cancelled`. An owner without the Personal role
             can manage their renewal with an empty catalog and no trainer benefits.
           content:
@@ -7735,6 +7764,36 @@ paths:
         '400': { description: Invalid BudBoost order ID or body. }
         '404': { description: Billing unavailable or no matching subscription owned by the caller. }
         '503': { description: The provider has yet to confirm cancellation. }
+
+  /api/billing/personal/checkout/cancel:
+    post:
+      tags: [trainers]
+      operationId: sandboxCancelPersonalCheckout
+      summary: Cancel the caller's pending Personal checkout in the Asaas Sandbox
+      description: >-
+        Ends an unpaid hosted checkout whose provider ID is already known. If the payment was
+        already confirmed by the provider, the checkout remains in reconciliation. A request
+        with an unresolved outcome can be retried using the same BudBoost order ID.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderId]
+              properties:
+                orderId: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Updated Personal billing snapshot with the canceled or expired checkout.
+          content:
+            application/json:
+              schema: { type: object }
+        '400': { description: Invalid BudBoost order ID or body. }
+        '404': { description: Billing unavailable or no matching checkout owned by the caller. }
+        '409': { description: The provider confirmed payment for this checkout. }
+        '503': { description: The outcome of the checkout cancellation is still unconfirmed. }
 
   /api/billing/buddy/topups:
     get:

@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>250 endpoints</span>
+    <span>251 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -2239,6 +2239,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </summary>
   <div class="ep-body">
 <p>Asked by the phone app in the background before a missed-day nudge or a workout-day reminder it scheduled on itself fires, so a day trained on another device is not nudged. A few bytes instead of the whole document: <code>done</code> is true when a workout is dated that day or the day carries a note; <code>nudge</code> is whether the server's copy of the nudge rule would still nudge that day (false once it is done, or when the plan has no session for it); <code>rev</code> is the profile's revision. Nothing of the workouts themselves.</p>
+<p>The iOS app can opt in to a policy check by sending its <code>timeZone</code> and at least one scheduled instant. The optional <code>cancel</code> array names submitted kinds suppressed by the caller's current reminder settings. Queries without those parameters retain the day check.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -2246,17 +2247,37 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">string <span class="p-hint">(date)</span></span>
     <span class="p-desc">The day, YYYY-MM-DD, in the phone's own calendar.</span>
   </div>
+  <div class="prow">
+    <span class="p-name">timeZone</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">IANA time zone. Required with the candidate instants.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">workoutAt</span>
+    <span class="p-type">integer <span class="p-hint">(int64)</span></span>
+    <span class="p-desc">Scheduled workout reminder in Unix milliseconds on the requested local day.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">nudgeAt</span>
+    <span class="p-type">integer <span class="p-hint">(int64)</span></span>
+    <span class="p-desc">Scheduled nudge in Unix milliseconds on the requested local day.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">checkinAt</span>
+    <span class="p-type">integer <span class="p-hint">(int64)</span></span>
+    <span class="p-desc">Scheduled check-in in Unix milliseconds on the requested local day.</span>
+  </div>
 </div>
 
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">How that day stands.<span class="r-sig">{ date: string <span class="p-hint">(date)</span>, done: boolean, nudge: boolean, rev: integer }</span></span>
+    <span class="p-desc">How that day stands.<span class="r-sig">{ date: string <span class="p-hint">(date)</span>, done: boolean, nudge: boolean, rev: integer, cancel: (&quot;workout&quot; | &quot;nudge&quot; | &quot;checkin&quot;)[] }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
-    <span class="p-desc"><code>date-invalid</code>: not a YYYY-MM-DD date.<span class="r-sig"><code>{&quot;error&quot;:&quot;date must be YYYY-MM-DD&quot;}</code></span></span>
+    <span class="p-desc"><code>date-invalid</code> for an invalid date, or <code>reminder-candidates-invalid</code> for missing, repeated or invalid opt-in parameters.<span class="r-sig"><code>{&quot;error&quot;:&quot;date must be YYYY-MM-DD&quot;}</code></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -7147,7 +7168,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits.<span class="r-sig">object</span></span>
+    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. When a hosted checkout exists, its snapshot includes the BudBoost <code>orderId</code> and <code>canCancel</code>. On cancellation the checkout may be <code>cancelling</code>, with no payable URL. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits.<span class="r-sig">object</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -7244,6 +7265,50 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">The provider has yet to confirm cancellation.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-sandboxCancelPersonalCheckout">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/billing/personal/checkout/cancel</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Cancel the caller's pending Personal checkout in the Asaas Sandbox</span>
+  </summary>
+  <div class="ep-body">
+<p>Ends an unpaid hosted checkout whose provider ID is already known. If the payment was already confirmed by the provider, the checkout remains in reconciliation. A request with an unresolved outcome can be retried using the same BudBoost order ID.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">orderId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(uuid)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Updated Personal billing snapshot with the canceled or expired checkout.<span class="r-sig">object</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid BudBoost order ID or body.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Billing unavailable or no matching checkout owned by the caller.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">The provider confirmed payment for this checkout.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The outcome of the checkout cancellation is still unconfirmed.</span>
   </div>
     </div>
   </div>

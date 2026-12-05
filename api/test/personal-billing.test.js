@@ -19,11 +19,12 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let time = when('2026-01-31T13:00:00Z');
   const file = path.join(dir, 'billing.json');
-  let current, checkout, cancelWait;
+  let current, checkout, cancelWait, checkoutCancelWait, createWait;
   const payments = new Map();
   const subs = new Map();
   const createCalls = [];
   const cancelCalls = [];
+  const checkoutCancelCalls = [];
   const mock = {
     verifyWebhookToken: token => token === 'test-webhook',
     listCheckoutPayments: async id => [...payments.values()].filter(payment => payment.checkoutId === id),
@@ -34,9 +35,14 @@ function fixture(t, catalog = plans, accounts = [uid]) {
       if (cancelWait) await cancelWait();
       subs.delete(id);
     },
+    cancelCheckout: async id => {
+      checkoutCancelCalls.push(id);
+      return checkoutCancelWait ? checkoutCancelWait(id) : { id, status: 'CANCELED' };
+    },
     createCheckout: async input => {
       checkout = { id: 'checkout_test', reference: input.reference };
       createCalls.push(input);
+      if (createWait) await createWait();
       return { id: checkout.id, url: 'https://sandbox.asaas.com/checkoutSession/show?id=checkout_test' };
     }
   };
@@ -63,6 +69,8 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   const start = (user = uid) => call('POST /api/billing/personal', { user, body: { planId: plans[0].id } });
   const status = (user = uid) => call('GET /api/billing/personal', { user });
   const cancel = (orderId, user = uid, body = { orderId }) => call('POST /api/billing/personal/cancel', { user, body });
+  const cancelCheckout = (orderId, user = uid, body = { orderId }) =>
+    call('POST /api/billing/personal/checkout/cancel', { user, body });
   function event(type, id, resource, row, token = 'test-webhook', dateCreated) {
     return call('POST /api/billing/asaas/webhook', { token, body: { event: type, id, dateCreated, [resource]: row } });
   }
@@ -79,11 +87,15 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   }
   const pay = (type, id, paymentId, fields = {}, dateCreated) =>
     event(type, id, 'payment', { id: paymentId, subscription: 'sub_test', ...fields }, undefined, dateCreated);
-  return { start, status, cancel, pay, event, payment, subscription, org, mock, boot, file, createCalls, cancelCalls,
+  return { start, status, cancel, cancelCheckout, pay, event, payment, subscription, org, mock, boot, file,
+    createCalls, cancelCalls, checkoutCancelCalls,
     seatPlan: id => current.seatPlan(id), testAccount: id => current.testAccount(id),
-    ownsRenewal: id => current.ownsRenewal(id), removeUser: id => current.removeUser(id),
+    ownsRenewal: id => current.ownsRenewal(id), ownsCheckout: id => current.ownsCheckout(id), removeUser: id => current.removeUser(id),
     setCancelWait(handler) { cancelWait = handler; },
-    checkout: () => ({ id: checkout.id, externalReference: checkout.reference }), setTime: input => { time = when(input); } };
+    setCheckoutCancelWait(handler) { checkoutCancelWait = handler; },
+    setCreateWait(handler) { createWait = handler; },
+    checkout: () => ({ id: checkout.id, externalReference: checkout.reference, chargeTypes: ['RECURRENT'] }),
+    setTime: input => { time = when(input); } };
 }
 
 test('sandbox requires an explicit allowlist, a bounded catalog and secure return site', () => {
@@ -164,6 +176,114 @@ test('a browser cannot activate seats or create duplicate simultaneous checkouts
   assert.equal((await f.event('CHECKOUT_PAID', 'forged', 'checkout', f.checkout(), 'wrong')).status, 401);
   assert.equal((await f.status()).body.plan.limit, 0);
   assert.equal((await f.event('CHECKOUT_PAID', 'check', 'checkout', f.checkout())).status, 503);
+});
+
+test('the checkout cancellation is private and retryable when the provider response is inconclusive', async t => {
+  const f = fixture(t, plans, [uid, 'u_other']);
+  const started = await f.start();
+  const checkout = f.checkout();
+  const orderId = checkout.externalReference;
+  assert.equal(started.body.checkout.orderId, orderId);
+  assert.equal(started.body.checkout.canCancel, true);
+  assert.equal(f.ownsCheckout(uid), true);
+  assert.equal(f.ownsCheckout(null), false);
+  assert.equal(f.ownsCheckout('u_other'), false);
+  assert.equal((await f.cancelCheckout(orderId, 'u_other')).status, 404);
+  assert.equal((await f.cancelCheckout(orderId, null)).status, 404);
+  assert.equal((await f.cancelCheckout(orderId, uid, { orderId, checkoutId: checkout.id })).status, 400);
+  assert.deepEqual(f.checkoutCancelCalls, []);
+
+  f.setCheckoutCancelWait(async () => null);
+  assert.equal((await f.cancelCheckout(orderId)).status, 503);
+  const pending = (await f.status()).body;
+  assert.deepEqual(pending.checkout, { orderId, planId: 'starter', status: 'cancelling', canCancel: true });
+  assert.equal(pending.canStartCheckout, false);
+  assert.equal((await f.start()).status, 409);
+
+  f.org.setFreeTrainer(uid, false);
+  f.boot({ cfg: null });
+  assert.equal(f.ownsCheckout(uid), true);
+  const restricted = (await f.status()).body;
+  assert.deepEqual(restricted.plans, []);
+  assert.deepEqual(restricted.checkout, pending.checkout);
+  assert.equal(restricted.canStartCheckout, false);
+  f.setCheckoutCancelWait(async id => ({ id, status: 'CANCELED' }));
+  const cancelled = await f.cancelCheckout(orderId);
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(cancelled.body.checkout, { orderId, planId: 'starter', status: 'cancelled', canCancel: false });
+  assert.equal((await f.cancelCheckout(orderId)).status, 200);
+  assert.equal((await f.status()).status, 404);
+  assert.equal(f.ownsCheckout(uid), false);
+  assert.deepEqual(f.checkoutCancelCalls, [checkout.id, checkout.id]);
+  assert.deepEqual(f.cancelCalls, []);
+});
+
+test('a checkout that completed during cancellation never becomes an unpaid cancelled order', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  const orderId = checkout.externalReference;
+  let release, notifyStarted;
+  const hold = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  f.setCheckoutCancelWait(() => { notifyStarted(); return hold; });
+  const first = f.cancelCheckout(orderId);
+  await started;
+  const second = f.cancelCheckout(orderId);
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  assert.equal((await f.event('CHECKOUT_PAID', 'checkout-paid', 'checkout', { ...checkout, status: 'PAID' })).status, 200);
+  release({ id: checkout.id, status: 'CANCELED' });
+  assert.deepEqual((await Promise.all([first, second])).map(result => [result.status, result.body.code]),
+    [[409, 'billing-checkout-completed'], [409, 'billing-checkout-completed']]);
+  await f.event('CHECKOUT_CANCELED', 'late-checkout-cancel', 'checkout', { ...checkout, status: 'CANCELED' });
+  const billed = (await f.status()).body;
+  assert.equal(billed.checkout.status, 'paid');
+  assert.equal(billed.checkout.canCancel, false);
+  assert.equal(billed.renewal.status, 'active');
+  assert.equal(billed.plan.limit, 2);
+  assert.equal(f.ownsCheckout(uid), false);
+  assert.deepEqual(f.checkoutCancelCalls, [checkout.id]);
+  assert.deepEqual(f.cancelCalls, []);
+});
+
+test('a paid status from the cancellation response waits for payment proof and keeps renewal separate', async t => {
+  const f = fixture(t);
+  const { body } = await f.start();
+  const checkout = f.checkout();
+  f.setCheckoutCancelWait(async id => ({ id, status: 'PAID' }));
+  assert.equal((await f.cancelCheckout(body.checkout.orderId)).body.code, 'billing-checkout-completed');
+  const before = (await f.status()).body;
+  assert.equal(before.checkout.status, 'reconciling');
+  assert.equal(before.checkout.canCancel, false);
+  assert.equal(before.renewal, null);
+  assert.equal(before.plan.limit, 0);
+  assert.equal(before.canStartCheckout, false);
+  await f.event('CHECKOUT_CANCELED', 'late-cancel', 'checkout', { ...checkout, status: 'CANCELED' });
+  assert.equal((await f.status()).body.checkout.status, 'reconciling');
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.pay('PAYMENT_CONFIRMED', 'confirmed', 'pay_initial', { checkoutSession: checkout.id });
+  assert.equal((await f.status()).body.renewal.status, 'active');
+  assert.deepEqual(f.cancelCalls, []);
+});
+
+test('only a matching authenticated checkout expiration releases an inconclusive cancellation', async t => {
+  const f = fixture(t);
+  const { body } = await f.start();
+  const checkout = f.checkout();
+  f.setCheckoutCancelWait(async () => ({ id: 'different_checkout', status: 'CANCELED' }));
+  assert.equal((await f.cancelCheckout(body.checkout.orderId)).status, 503);
+  await f.event('CHECKOUT_EXPIRED', 'unauthenticated-expiry', 'checkout', { ...checkout, status: 'EXPIRED' }, 'bad-token');
+  await f.event('CHECKOUT_EXPIRED', 'other-reference', 'checkout', { ...checkout, status: 'EXPIRED', externalReference: 'other' });
+  await f.event('CHECKOUT_EXPIRED', 'paid-snapshot', 'checkout', { ...checkout, status: 'PAID' });
+  assert.equal((await f.status()).body.checkout.status, 'cancelling');
+
+  await f.event('CHECKOUT_EXPIRED', 'expired', 'checkout', { ...checkout, status: 'EXPIRED' });
+  assert.equal((await f.status()).body.checkout.status, 'expired');
+  assert.equal((await f.status()).body.canStartCheckout, true);
+  assert.equal((await f.cancelCheckout(body.checkout.orderId)).status, 200);
+  assert.deepEqual(f.checkoutCancelCalls, [checkout.id]);
 });
 
 test('canonical checkout confirmation, duplicate notifications, month end and subsequent refund', async t => {
@@ -495,6 +615,63 @@ test('account removal keeps only the verified subscription reference until cance
   assert.equal((await f.event('SUBSCRIPTION_DELETED', 'removed', 'subscription', { id: 'sub_test' })).status, 200);
   assert.deepEqual(savedOrders(), []);
   release();
+});
+
+test('account removal during checkout creation cancels the returned checkout without preserving its URL', async t => {
+  const f = fixture(t);
+  let release, notifyStarted;
+  const hold = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  f.setCreateWait(() => { notifyStarted(); return hold; });
+  const creation = f.start();
+  await started;
+  const checkout = f.checkout();
+  f.org.setFreeTrainer(uid, false);
+  f.removeUser(uid);
+  const orders = () => JSON.parse(fs.readFileSync(f.file, 'utf8')).orders;
+  assert.deepEqual(orders(), [{ id: checkout.externalReference, amountCents: 990, status: 'creating',
+    payments: [], checkoutCancelRequested: true }]);
+  assert.equal(f.ownsCheckout(uid), false);
+  release();
+  assert.equal((await creation).status, 404);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.checkoutCancelCalls, [checkout.id]);
+  assert.deepEqual(orders(), []);
+  assert.deepEqual(f.cancelCalls, []);
+});
+
+test('an attributable late payment after account removal stops only a verified recurrence', async t => {
+  const f = fixture(t);
+  f.setCreateWait(() => { throw new Error('lost checkout response'); });
+  assert.equal((await f.start()).status, 503);
+  const checkout = f.checkout();
+  f.removeUser(uid);
+  f.boot();
+  const notice = () => f.event('CHECKOUT_PAID', 'after-removal', 'checkout', { ...checkout, status: 'PAID' });
+  assert.equal((await notice()).status, 503);
+  f.payment('pay_initial', { checkoutId: checkout.id, reference: 'a-different-order' });
+  f.subscription();
+  assert.equal((await notice()).status, 200);
+  assert.deepEqual(f.cancelCalls, []);
+
+  f.payment('pay_initial', { checkoutId: checkout.id, status: 'PENDING' });
+  f.subscription({ reference: 'a-different-order' });
+  assert.equal((await notice()).status, 200);
+  assert.deepEqual(f.cancelCalls, []);
+  f.subscription();
+  f.setCancelWait(() => { throw new Error('subscription removal temporarily unavailable'); });
+  assert.equal((await f.pay('PAYMENT_CREATED', 'created-payment', 'pay_initial', { checkoutSession: checkout.id })).status, 503);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')).orders, [
+    { id: checkout.externalReference, subscriptionId: 'sub_test', cancelRequested: true, payments: [] },
+  ]);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  f.boot();
+  f.setCancelWait(null);
+  assert.equal((await notice()).status, 200);
+  assert.equal((await notice()).status, 200);
+  assert.deepEqual(f.cancelCalls, ['sub_test', 'sub_test']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')).orders, []);
+  assert.equal(f.seatPlan(uid).limit, 0);
 });
 
 test('a paid package holds a stopped student’s seat during the cycle while revoking the grant', async t => {

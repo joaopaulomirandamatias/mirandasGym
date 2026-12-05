@@ -80,9 +80,9 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
 })
 
-it('opens subscription management from Account for its owner without a trainer role', () => {
+it.each(['personalRenewal', 'personalCheckout'])('opens billing management from Account for %s without a trainer role', flag => {
   mocks.brand = true
-  mocks.config = { billing: { personalRenewal: true } }
+  mocks.config = { billing: { [flag]: true } }
   const renewalRow = page => [...page.querySelectorAll('.lrow')].find(row =>
     row.querySelector('.lrow-t')?.textContent === 'Assinatura do Personal')
   const page = mount(<Settings page="account" />)

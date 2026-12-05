@@ -455,9 +455,9 @@ function cancelRestTimer(userId, deviceId) {
 // effectiveRoutineId (queue-aware) lives in ./queue.js — see there for the DONE RULE.
 // Computes "now" in an arbitrary IANA zone (e.g. "Europe/Lisbon") instead of the server's own —
 // each user's reminder fires by their own clock, wherever they and their phone actually are.
-function userNow(tz) {
+function userNow(tz, at = Date.now()) {
   try {
-    const instant = new Date(Date.now());
+    const instant = new Date(at);
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz, hour12: false,
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
@@ -469,6 +469,37 @@ function userNow(tz) {
     return { date, hhmm: `${g('hour')}:${g('minute')}`, weekday: new Date(date + 'T12:00:00Z').getUTCDay(), at: instant.getTime() };
   } catch { return null; } // unknown/invalid tz string — skip this user rather than guess
 }
+
+const LOCAL_REMINDER_TIMES = { workout: 'workoutAt', nudge: 'nudgeAt', checkin: 'checkinAt' };
+function localReminderCandidates(params, date, now = Date.now()) {
+  const entries = Object.entries(LOCAL_REMINDER_TIMES).filter(([, param]) => params.has(param));
+  if (!entries.length && !params.has('timeZone')) return undefined;
+  const zone = params.get('timeZone');
+  if (!entries.length || params.getAll('date').length !== 1 || params.getAll('timeZone').length !== 1 ||
+      !zone || zone.length > 128 || !/^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/.test(zone)) return null;
+  const candidates = [];
+  for (const [kind, param] of entries) {
+    const raw = params.get(param);
+    if (params.getAll(param).length !== 1 || !/^\d{13}$/.test(raw)) return null;
+    const at = Number(raw);
+    if (at < now - 5 * 60_000 || at > now + 36 * 60 * 60_000) return null;
+    const local = userNow(zone, at);
+    if (local?.date !== date) return null;
+    candidates.push({ kind, local });
+  }
+  return { zone, candidates };
+}
+
+function localReminderCancellations(doc, date, done, nudge, { zone, candidates }) {
+  const preferBrowser = preferredReminderBrowser(doc);
+  return candidates.filter(({ kind, local }) => {
+    if (preferBrowser || !reminderOccursOn(doc, kind, local.weekday) || !reminderAllowedAt(doc, local.at, zone)) return true;
+    if (kind === 'checkin') return checkinDueKeys(doc, date).length === 0;
+    if (kind === 'nudge') return !doc.reminder?.on || !doc.reminder?.nudge || !nudge;
+    return !doc.reminder?.on || done;
+  }).map(({ kind }) => kind);
+}
+
 // The tick used to want the exact minute: `reminder.time === now.hhmm`, checked every 10 s. Any
 // restart, redeploy or stalled event loop across that one minute lost the whole day's reminder —
 // "sometimes it just doesn't come". A reminder that is due is now sent for up to this many
@@ -2788,6 +2819,7 @@ const routes = {
     const uid = readSession(req)?.id;
     const personalSandbox = personalBilling.available(uid);
     const personalRenewal = !!cookieToken(req) && personalBilling.ownsRenewal(uid);
+    const personalCheckout = !!cookieToken(req) && personalBilling.ownsCheckout(uid);
     const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
     const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
     const storeUser = readStoreSession(req);
@@ -2833,8 +2865,9 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalSandbox || personalRenewal || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
+      ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
+        ...(personalCheckout ? { personalCheckout: true } : {}),
         ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
         ...(personalSplitSandbox ? { personalSplitSandbox: true } : {}), ...(googlePlayStorePilot ? { googlePlayStorePilot: true } : {}),
         ...(appleStorePilot ? { appleStorePilot: true } : {})
@@ -3412,21 +3445,27 @@ const routes = {
   // the whole document, which can be megabytes, because iOS gives a background refresh some
   // seconds and the phone pays for every byte of it: `done` (a workout dated that day, or a day
   // note), `nudge` (whether the server's copy of the nudge rule, api/nudge.js, would still nudge
-  // that day; a plan changed on another device moves it too) and the revision. Nothing of the
-  // workouts themselves.
+  // that day; a plan changed on another device moves it too) and the revision. An iOS client can
+  // also send candidate delivery times and get the kinds to cancel under the synced policy.
+  // Nothing of the workouts or check-ins themselves is returned.
   'GET /api/nudge-check': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
-    const date = new URL(req.url, 'http://x').searchParams.get('date') || '';
+    const params = new URL(req.url, 'http://x').searchParams;
+    const date = params.get('date') || '';
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(date + 'T00:00:00Z'))) {
       return json(res, 400, { error: 'date must be YYYY-MM-DD', code: 'date-invalid' });
     }
+    const candidates = localReminderCandidates(params, date);
+    if (candidates === null) return json(res, 400, { error: 'invalid local reminder candidates', code: 'reminder-candidates-invalid' });
     const doc = readStateCached(user.id) || {};
     const workouts = Array.isArray(doc.workouts) ? doc.workouts : [];
     const done = workouts.some(w => w && w.d === date) || excusedOn(doc, date);
     let nudge = false;
     try { nudge = !done && !!nudgeFor(doc, date); } catch { nudge = true; }   // unreadable: keep what the phone planned
-    json(res, 200, { date, done, nudge, rev: doc._rev || 0 });
+    const rev = doc._rev || 0;
+    json(res, 200, candidates ? { date, done, nudge, rev, cancel: localReminderCancellations(doc, date, done, nudge, candidates) }
+      : { date, done, nudge, rev });
   },
 
   'PUT /api/data': async (req, res) => {

@@ -83,6 +83,22 @@ describe('armNudgeCheck', () => {
     expect(await armNudgeCheck(S(), scheduled, NOW)).toBe(false)
     expect(mocks.registered).toBe(0)
   })
+  it('arms iOS with the exact scheduled time and ID for each kind, including check-in alone', async () => {
+    const checkin = n(4001, '2026-10-14', '07:30')
+    expect(await armNudgeCheck(S({ on: false }), [checkin], NOW, 'UTC')).toBe(true)
+    expect(mocks.arm).toHaveBeenLastCalledWith({
+      server: 'https://gym.example.com', headers: { Authorization: 'Bearer tok' }, timeZone: 'UTC',
+      entries: [{ date: '2026-10-14', at: checkin.schedule.at.getTime(), reminder: [], nudge: [],
+        candidates: { checkin: { id: 4001, at: checkin.schedule.at.getTime() } } }],
+    })
+    expect(await armNudgeCheck(S(), [...scheduled, checkin, n(4002, '2026-10-14', '11:00')], NOW, 'UTC')).toBe(true)
+    const { entries } = mocks.arm.mock.lastCall[0]
+    expect(entries[1].candidates).toEqual({
+      workout: { id: 1001, at: at('2026-10-14', '08:00').getTime() },
+      nudge: { id: 2001, at: at('2026-10-14', '20:00').getTime() },
+      checkin: { id: 4001, at: at('2026-10-14', '07:30').getTime() },
+    })
+  })
   it('a native shell without the plugin goes without the check, quietly', async () => {
     mocks.arm.mockRejectedValueOnce(new Error('"NudgeCheck" plugin is not implemented on ios'))
     expect(await armNudgeCheck(S(), scheduled, NOW)).toBe(false)

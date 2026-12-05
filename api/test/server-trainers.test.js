@@ -44,11 +44,17 @@ async function start(t, env = {}, orders = []) {
     globalThis.fetch = async (input, options) => {
       const url = new URL(input);
       if (!url.hostname.endsWith('.asaas.com')) return originalFetch(input, options);
-      if (url.hostname !== 'api-sandbox.asaas.com' || url.pathname !== '/v3/subscriptions/sub_fixture_personal' || options?.method !== 'DELETE') {
-        throw new Error('Unexpected Sandbox fixture request');
+      if (url.hostname === 'api-sandbox.asaas.com') {
+        if (url.pathname === '/v3/subscriptions/sub_fixture_personal' && options?.method === 'DELETE') {
+          console.log('Personal Sandbox fixture confirmed deletion');
+          return Response.json({ id: 'sub_fixture_personal', deleted: true });
+        }
+        if (url.pathname === '/v3/checkouts/checkout_fixture_personal/cancel' && options?.method === 'POST') {
+          console.log('Personal Sandbox fixture confirmed checkout cancellation');
+          return Response.json({ id: 'checkout_fixture_personal', status: 'CANCELED' });
+        }
       }
-      console.log('Personal Sandbox fixture confirmed deletion');
-      return Response.json({ id: 'sub_fixture_personal', deleted: true });
+      throw new Error('Unexpected Sandbox fixture request');
     };
   `;
   const preload = orders.length ? ['--import', 'data:text/javascript,' + encodeURIComponent(asaasFixture)] : [];
@@ -125,6 +131,41 @@ test('an existing browser subscriber can find and cancel their renewal without a
   assert.equal((await call('u_marco', 'POST', '/api/billing/personal/cancel', { orderId: order.id })).status, 200);
   assert.equal((await call('u_marco', 'GET', '/api/config')).body.billing, undefined);
   assert.equal(h.log.split('Personal Sandbox fixture confirmed deletion').length - 1, 1);
+});
+
+test('only the browser account that opened a hosted checkout can find and cancel it', async t => {
+  const plan = { id: 'test', label: 'Teste', seats: 2, amountCents: 990 };
+  const order = {
+    id: crypto.randomUUID(), userId: 'u_marco', plan, status: 'ready', day: new Date().toISOString().slice(0, 10),
+    checkoutId: 'checkout_fixture_personal', checkoutUntil: Date.now() + 600_000,
+    checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show?id=checkout_fixture_personal', payments: []
+  };
+  const fixture = await start(t, {
+    ORIGIN: 'https://budboost.test', ASAAS_PERSONAL_SANDBOX: '1', ASAAS_SANDBOX_API_KEY: 'sandbox-fixture',
+    ASAAS_SANDBOX_WEBHOOK_TOKEN: 'temporary-test-token'.repeat(2), ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'u_marco',
+    ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify([plan])
+  }, [order]);
+  const { call } = fixture;
+  const path = '/api/billing/personal';
+  const cancel = `${path}/checkout/cancel`;
+  const body = { orderId: order.id };
+  assert.deepEqual((await call('u_marco', 'GET', '/api/config')).body.billing, { personalCheckout: true });
+  assert.equal((await call('u_lea', 'GET', '/api/config')).body.billing, undefined);
+  assert.equal((await call(null, 'GET', '/api/config', null, { Authorization: `Bearer ${mint('u_marco')}` })).body.billing, undefined);
+  const snapshot = await call('u_marco', 'GET', path);
+  assert.equal(snapshot.status, 200);
+  assert.deepEqual(snapshot.body.checkout, { orderId: order.id, planId: plan.id, status: 'ready', canCancel: true });
+  assert.deepEqual(snapshot.body.plans, []);
+  assert.equal(snapshot.body.canStartCheckout, false);
+  assert.equal(JSON.stringify(snapshot.body).includes(order.checkoutId), false);
+  assert.equal((await call('u_lea', 'POST', cancel, body)).status, 404);
+  assert.equal((await call(null, 'POST', cancel, body)).status, 404);
+  const stopped = await call('u_marco', 'POST', cancel, body);
+  assert.equal(stopped.status, 200);
+  assert.deepEqual(stopped.body.checkout, { orderId: order.id, planId: plan.id, status: 'cancelled', canCancel: false });
+  assert.equal((await call('u_marco', 'POST', cancel, body)).status, 200);
+  assert.equal((await call('u_marco', 'GET', '/api/config')).body.billing, undefined);
+  assert.equal(fixture.log.split('Personal Sandbox fixture confirmed checkout cancellation').length - 1, 1);
 });
 
 test('the whole road: gym, trainer, code, consent, confirm, change, disconnect, log, export, delete', async t => {

@@ -17,7 +17,12 @@ const ADVERSE = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED', 'PAYMENT_REFUND_IN
 const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
 const PAYMENT_EVENTS = new Set([...RECEIPTS, ...ADVERSE, 'PAYMENT_OVERDUE']);
 const openCheckout = order => ['creating', 'ready', 'review'].includes(order.status);
+const canCancelCheckout = order => !!order.checkoutId && !order.subscriptionId && !order.checkoutPaid && openCheckout(order);
+const CHECKOUT_STATUS = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID', 'PAID'],
+  ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.paid && payment.expiresAt > at);
+const orderIdOf = body => body && !Array.isArray(body) && Object.keys(body).length === 1 &&
+  typeof body.orderId === 'string' && OWN_ORDER_ID.test(body.orderId) ? body.orderId : null;
 
 function paymentStatus(payment) {
   if (payment.refundedAmountCents > 0 || ['REFUNDED', 'PARTIALLY_REFUNDED'].includes(payment.status)) return 'refunded';
@@ -55,30 +60,34 @@ export function createPersonalBilling({
   cfg, webhookCfg = cfg, handleTopup = () => false, file, canTrain, readSession, readBody, json, now = Date.now, provider
 }) {
   if (!webhookCfg) return { routes: {}, available: () => false, testAccount: () => false, seatPlan: () => null,
-    ownsRenewal: () => false, removeUser() {}, stop() {} };
+    ownsRenewal: () => false, ownsCheckout: () => false, removeUser() {}, stop() {} };
   const asaas = provider || createAsaasSandbox(webhookCfg);
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: HOURS_2 } }, now });
   const cancellations = new Map();
+  const checkoutCancellations = new Map();
   let processingEvent = false;
 
   const testAccount = uid => cfg?.accounts.has(uid) ?? false;
   const available = uid => testAccount(uid) && canTrain(uid);
   const seatPlan = uid => available(uid) ? seatCycle(store.read().orders, uid, now()) : null;
   const ordersOf = uid => store.read().orders.filter(order => order.userId === uid);
-  function ownsRenewal(uid) {
+  const orderBy = id => store.read().orders.find(order => order.id === id);
+  function ownsStoredOrder(uid, matches) {
     if (!uid) return false;
-    try { return store.read().orders.some(order => order.userId === uid && order.subscriptionId && !order.cancelledAt); }
+    try { return store.read().orders.some(order => order.userId === uid && matches(order)); }
     catch { return false; }
   }
+  const ownsRenewal = uid => ownsStoredOrder(uid, order => order.subscriptionId && !order.cancelledAt);
+  const ownsCheckout = uid => ownsStoredOrder(uid, canCancelCheckout);
   const failure = (res, status, code) => json(res, status, { error: code, code });
   const actor = req => {
     const user = readSession(req);
     return user && available(user.id) ? user : null;
   };
-  const activeDraft = order => order.status === 'ready' && order.checkoutUntil > now();
+  const activeDraft = order => order.status === 'ready' && !order.checkoutCancelRequested && order.checkoutUntil > now();
 
-  function snapshot(uid) {
+  function snapshot(uid, managedCheckoutId) {
     const at = now();
     const orders = ordersOf(uid);
     const order = orders.at(-1);
@@ -86,14 +95,16 @@ export function createPersonalBilling({
     const subscription = orders.findLast(item => item.subscriptionId && (item.cancelRequested || !item.subscriptionEnded)) ||
       (order?.subscriptionId ? order : null);
     const activeSubscription = subscription && (!subscription.subscriptionEnded || subscription.cancelRequested);
-    const displayStatus = order && openCheckout(order) && order.checkoutUntil <= at ? 'reconciling' : order?.status;
+    let displayStatus = order?.status;
+    if (order?.checkoutCancelRequested) displayStatus = 'cancelling';
+    else if (order && openCheckout(order) && (order.checkoutPaid || order.checkoutUntil <= at)) displayStatus = 'reconciling';
     return {
       mode: 'sandbox', plans: current ? cfg.catalog : [],
       canStartCheckout: !!current && !activeSubscription && !orders.some(item => openCheckout(item) || hasPaidPeriod(item, at)),
       plan: current || { limit: 0, startsAt: 0, expiresAt: 0 },
-      checkout: current && order ? {
-        planId: order.plan.id, status: displayStatus,
-        ...(activeDraft(order) ? { url: order.checkoutUrl } : {})
+      checkout: order && (current || canCancelCheckout(order) || order.id === managedCheckoutId) ? {
+        orderId: order.id, planId: order.plan.id, status: displayStatus, canCancel: canCancelCheckout(order),
+        ...(current && activeDraft(order) ? { url: order.checkoutUrl } : {})
       } : null,
       renewal: subscription ? {
         orderId: subscription.id,
@@ -108,14 +119,36 @@ export function createPersonalBilling({
     return store.write(state => {
       const order = state.orders.find(item => item.id === id);
       if (!order || (eventId && state.events.includes(eventId))) return;
-      update(order, state.orders);
+      const result = update(order, state.orders);
       if (eventId) state.events = [...state.events, eventId].slice(-MAX_EVENTS);
+      return result;
     });
   }
 
   function byCheckout(checkout) {
     return store.read().orders.find(order => order.checkoutId === checkout.id ||
       (!order.checkoutId && order.id === checkout.reference));
+  }
+
+  function updateCheckoutStatus(order, id, status, eventId = null) {
+    return updateOrder(order.id, eventId, (draft, orders) => {
+      if ((draft.checkoutId && draft.checkoutId !== id) || orders.some(item => item.id !== draft.id && item.checkoutId === id)) return false;
+      draft.checkoutId ||= id;
+      if (draft.subscriptionId || draft.checkoutPaid) return true;
+      if (status === 'PAID') {
+        draft.checkoutPaid = true;
+        draft.status = 'review';
+      } else if (status === 'CANCELED' || status === 'EXPIRED') {
+        if (!draft.userId) {
+          orders.splice(orders.indexOf(draft), 1);
+          return true;
+        }
+        draft.status = status === 'CANCELED' ? 'cancelled' : 'expired';
+      } else return true;
+      delete draft.checkoutCancelRequested;
+      delete draft.checkoutUrl;
+      return true;
+    });
   }
 
   function byPayment(payment) {
@@ -146,7 +179,7 @@ export function createPersonalBilling({
 
   async function cancelWithProvider(id) {
     if (cancellations.has(id)) return cancellations.get(id);
-    const current = store.read().orders.find(order => order.id === id);
+    const current = orderBy(id);
     if (!current?.subscriptionId || current.cancelledAt || !current.cancelRequested) return;
     const operation = (async () => {
       await asaas.cancelSubscription(current.subscriptionId);
@@ -157,6 +190,53 @@ export function createPersonalBilling({
     cancellations.set(id, operation);
     try { await operation; }
     finally { cancellations.delete(id); }
+  }
+
+  async function cancelCheckoutWithProvider(id) {
+    if (checkoutCancellations.has(id)) return checkoutCancellations.get(id);
+    const order = orderBy(id);
+    if (!order?.checkoutCancelRequested || !canCancelCheckout(order)) return;
+    const operation = (async () => {
+      const result = await asaas.cancelCheckout(order.checkoutId);
+      if (result?.id !== order.checkoutId || (result.externalReference != null && result.externalReference !== order.id) ||
+          !['CANCELED', 'EXPIRED', 'PAID'].includes(result.status)) throw new Error('sandbox checkout cancellation pending');
+      updateCheckoutStatus(order, order.checkoutId, result.status);
+    })();
+    checkoutCancellations.set(id, operation);
+    try { await operation; }
+    finally { checkoutCancellations.delete(id); }
+  }
+
+  const sameCheckoutPayment = (order, payment) => payment.checkoutId && !payment.invalidReference &&
+    (payment.reference == null || payment.reference === order.id) &&
+    (order.checkoutId ? payment.checkoutId === order.checkoutId : payment.reference === order.id);
+
+  async function verifiedSubscription(order, payment, amountCents) {
+    if (!sameCheckoutPayment(order, payment) || !payment.subscriptionId) return null;
+    const subscription = await asaas.lookupSubscription(payment.subscriptionId);
+    if (!subscription) throw new Error('sandbox subscription has not been reconciled');
+    return subscription.id === payment.subscriptionId && subscription.amountCents === amountCents &&
+      subscription.cycle === 'MONTHLY' && subscription.billingType === 'CREDIT_CARD' &&
+      (subscription.reference == null || subscription.reference === order.id) ? subscription : null;
+  }
+
+  async function cancelRemovedAccountPayment(order, payment) {
+    if (!order || order.userId) return;
+    if (order.subscriptionId) return cancelWithProvider(order.id);
+    if (payment.billingType !== 'CREDIT_CARD' || payment.amountCents !== order.amountCents) return;
+    if (sameCheckoutPayment(order, payment) && paymentStatus(payment) !== 'pending' &&
+        !updateCheckoutStatus(order, payment.checkoutId, 'PAID')) return;
+    const subscription = await verifiedSubscription(order, payment, order.amountCents);
+    if (!subscription) return;
+    const accepted = updateOrder(order.id, null, (draft, orders) => {
+      if (draft.userId || !sameCheckoutPayment(draft, payment) ||
+          (draft.subscriptionId && draft.subscriptionId !== subscription.id) ||
+          orders.some(item => item.id !== draft.id && (item.subscriptionId === subscription.id ||
+            item.checkoutId === payment.checkoutId || item.payments.some(row => row.id === payment.id)))) return false;
+      orders[orders.indexOf(draft)] = { id: draft.id, subscriptionId: subscription.id, cancelRequested: true, payments: [] };
+      return true;
+    });
+    if (accepted) await cancelWithProvider(order.id);
   }
 
   async function verifiedCycle(order, payment) {
@@ -170,11 +250,8 @@ export function createPersonalBilling({
     if (!matchesPlan || !payment.subscriptionId) return null;
     let subscription;
     if (!order.subscriptionId) {
-      if (!payment.checkoutId || (order.checkoutId ? order.checkoutId !== payment.checkoutId : order.id !== payment.reference)) return null;
-      subscription = await asaas.lookupSubscription(payment.subscriptionId);
-      if (!subscription) throw new Error('sandbox subscription has not been reconciled');
-      if (subscription.id !== payment.subscriptionId || subscription.amountCents !== order.plan.amountCents ||
-          subscription.cycle !== 'MONTHLY' || subscription.billingType !== 'CREDIT_CARD') return null;
+      subscription = await verifiedSubscription(order, payment, order.plan.amountCents);
+      if (!subscription) return null;
     }
     const cycle = billingCycle(payment.originalDueDate || payment.dueDate, Number(order.day.slice(-2)));
     if (!cycle || cycle.startsAt < billingCycle(order.day).startsAt) return null;
@@ -202,38 +279,59 @@ export function createPersonalBilling({
       else draft.payments.push(entitlement);
       draft.checkoutId ||= payment.checkoutId;
       draft.subscriptionId ||= payment.subscriptionId;
+      delete draft.checkoutCancelRequested;
+      delete draft.checkoutUrl;
       if (subscription) reconcileSubscriptionState(draft, orders, subscription);
       draft.status = 'paid';
     });
   }
 
   async function reconcileCycle(order, event, payment) {
+    if (!order.userId) return cancelRemovedAccountPayment(order, payment);
     const cycle = await verifiedCycle(order, payment);
     if (!cycle) return;
-    const prior = order.payments.find(item => item.id === payment.id);
+    const current = orderBy(order.id);
+    if (!current?.userId) return cancelRemovedAccountPayment(current, payment);
+    const prior = current.payments.find(item => item.id === payment.id);
     const observation = observeCycle(prior, payment, cycle, event);
     if (!observation) return;
     if (observation.cycle) savePayment(order, observation.retry ? null : event.id, payment, observation.cycle);
     if (observation.retry) throw new Error('sandbox payment confirmation pending');
   }
 
+  async function checkoutPayment(order) {
+    const payments = await asaas.listCheckoutPayments(order.checkoutId);
+    const linked = payments.filter(payment => payment.checkoutId === order.checkoutId && payment.subscriptionId &&
+      (!order.userId || paymentStatus(payment) !== 'pending'));
+    const candidates = [...new Map(linked.map(item => [item.id, item])).values()];
+    if (candidates.length !== 1) throw new Error('sandbox checkout is awaiting payment confirmation');
+    return candidates[0];
+  }
+
+  async function recoverRemovedCheckout(order) {
+    if (!order.subscriptionId && !order.checkoutPaid) await cancelCheckoutWithProvider(order.id);
+    const current = orderBy(order.id);
+    if (current?.subscriptionId) return cancelWithProvider(order.id);
+    if (current?.checkoutPaid) return cancelRemovedAccountPayment(current, await checkoutPayment(current));
+  }
+
   async function reconcile(event) {
     if (store.read().events.includes(event.id)) return;
     if (event.checkout) {
-      const order = byCheckout(event.checkout);
-      if (!order?.userId) return;
-      if (event.type === 'CHECKOUT_CANCELED' || event.type === 'CHECKOUT_EXPIRED') {
-        updateOrder(order.id, event.id, draft => {
-          if (!draft.subscriptionId && draft.status !== 'review') draft.status = event.type === 'CHECKOUT_CANCELED' ? 'cancelled' : 'expired';
-        });
-      } else if (event.type === 'CHECKOUT_CREATED') {
-        updateOrder(order.id, event.id, draft => { draft.checkoutId ||= event.checkout.id; });
-      } else if (event.type === 'CHECKOUT_PAID') {
-        if (order.subscriptionId) return;
-        const payments = await asaas.listCheckoutPayments(event.checkout.id);
-        const confirmed = payments.find(payment => paymentStatus(payment) !== 'pending');
-        if (!confirmed) throw new Error('sandbox checkout is awaiting payment confirmation');
-        await reconcileCycle(order, event, confirmed);
+      const { checkout } = event;
+      const order = byCheckout(checkout);
+      const status = CHECKOUT_STATUS.get(event.type);
+      if (!order || !status || (checkout.status && checkout.status !== status) || checkout.invalidReference ||
+          (checkout.reference && checkout.reference !== order.id) ||
+          (checkout.chargeTypes.length && (checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'RECURRENT'))) return;
+      const eventId = status === 'PAID' || (!order.userId && status === 'ACTIVE') ? null : event.id;
+      if (!updateCheckoutStatus(order, checkout.id, status, eventId)) return;
+      const bound = orderBy(order.id);
+      if (!bound) return;
+      if (!bound.userId) {
+        if (status === 'ACTIVE' || status === 'PAID') await recoverRemovedCheckout(bound);
+      } else if (status === 'PAID' && !bound.subscriptionId) {
+        await reconcileCycle(bound, event, await checkoutPayment(bound));
       }
       return;
     }
@@ -248,9 +346,10 @@ export function createPersonalBilling({
       updateOrder(order.id, event.id, (draft, orders) => reconcileSubscriptionState(draft, orders, current));
       return;
     }
-    if (!event.payment || !PAYMENT_EVENTS.has(event.type)) return;
+    if (!event.payment) return;
     const order = byPayment(event.payment);
-    if (!order?.userId) return;
+    if (!order || (!PAYMENT_EVENTS.has(event.type) && (order.userId || event.type !== 'PAYMENT_CREATED'))) return;
+    if (!order.userId && order.subscriptionId) return cancelWithProvider(order.id);
     const prior = order.payments.find(item => item.id === event.payment.id);
     if (prior?.status === 'refunded') return;
     let found, lookupFailed;
@@ -274,7 +373,7 @@ export function createPersonalBilling({
   const routes = {
     'GET /api/billing/personal': (req, res) => {
       const user = readSession(req);
-      return user && (available(user.id) || ownsRenewal(user.id))
+      return user && (available(user.id) || ownsRenewal(user.id) || ownsCheckout(user.id))
         ? json(res, 200, snapshot(user.id)) : failure(res, 404, 'billing-unavailable');
     },
     'POST /api/billing/personal': async (req, res) => {
@@ -304,10 +403,12 @@ export function createPersonalBilling({
           name: plan.label, callback, minutesToExpire: CHECKOUT_MINUTES, nextDueDate: order.day
         });
         updateOrder(order.id, null, draft => {
-          if (draft.status !== 'creating') return;
-          draft.status = 'ready';
+          if (draft.status !== 'creating' || (draft.checkoutId && draft.checkoutId !== created.id)) return;
           draft.checkoutId = created.id;
-          draft.checkoutUrl = created.url;
+          if (draft.userId) {
+            draft.status = 'ready';
+            draft.checkoutUrl = created.url;
+          }
         });
       } catch (err) {
         // Keep the reservation until the hosted checkout has expired. A timed-out request may
@@ -317,16 +418,38 @@ export function createPersonalBilling({
         }
         return failure(res, 503, 'billing-provider-unavailable');
       }
+      if (!orderBy(order.id)?.userId) void retryCancellations();
       return actor(req)?.id === user.id ? json(res, 201, snapshot(user.id)) : failure(res, 404, 'billing-unavailable');
+    },
+    'POST /api/billing/personal/checkout/cancel': async (req, res) => {
+      const user = readSession(req);
+      if (!user) return failure(res, 404, 'billing-unavailable');
+      const id = orderIdOf(await readBody(req, { limit: 1024 }));
+      if (readSession(req)?.id !== user.id) return failure(res, 404, 'billing-unavailable');
+      if (!id) return failure(res, 400, 'billing-order-invalid');
+      const order = ordersOf(user.id).find(item => item.id === id);
+      if (!order?.checkoutId) return failure(res, 404, 'billing-order-unavailable');
+      if (order.subscriptionId || order.checkoutPaid) return failure(res, 409, 'billing-checkout-completed');
+      if (canCancelCheckout(order) && !order.checkoutCancelRequested) updateOrder(id, null, draft => {
+        draft.checkoutCancelRequested = true;
+        delete draft.checkoutUrl;
+      });
+      let failed = false;
+      try { await cancelCheckoutWithProvider(id); }
+      catch { failed = true; }
+      if (readSession(req)?.id !== user.id) return failure(res, 404, 'billing-unavailable');
+      const latest = orderBy(id);
+      if (latest?.userId !== user.id) return failure(res, 404, 'billing-order-unavailable');
+      if (latest.subscriptionId || latest.checkoutPaid) return failure(res, 409, 'billing-checkout-completed');
+      if (failed && canCancelCheckout(latest)) return failure(res, 503, 'billing-provider-unavailable');
+      return json(res, 200, snapshot(user.id, id));
     },
     'POST /api/billing/personal/cancel': async (req, res) => {
       const user = readSession(req);
       if (!user) return failure(res, 404, 'billing-unavailable');
-      const body = await readBody(req, { limit: 1024 });
+      const orderId = orderIdOf(await readBody(req, { limit: 1024 }));
       if (readSession(req)?.id !== user.id) return failure(res, 404, 'billing-unavailable');
-      const orderId = body?.orderId;
-      if (!body || Array.isArray(body) || Object.keys(body).length !== 1 || typeof orderId !== 'string' ||
-          !OWN_ORDER_ID.test(orderId)) return failure(res, 400, 'billing-order-invalid');
+      if (!orderId) return failure(res, 400, 'billing-order-invalid');
       const order = ordersOf(user.id).find(item => item.id === orderId);
       if (!order?.subscriptionId) return failure(res, 404, 'billing-order-unavailable');
       if (!order.cancelledAt && !order.cancelRequested) updateOrder(order.id, null, draft => { draft.cancelRequested = true; });
@@ -359,8 +482,17 @@ export function createPersonalBilling({
     store.write(state => {
       state.orders = state.orders.flatMap(order => {
         if (order.userId !== uid) return [order];
-        if (!order.subscriptionId || order.cancelledAt) return [];
-        return [{ id: order.id, subscriptionId: order.subscriptionId, cancelRequested: true, payments: [] }];
+        if (order.subscriptionId && !order.cancelledAt) {
+          return [{ id: order.id, subscriptionId: order.subscriptionId, cancelRequested: true, payments: [] }];
+        }
+        if (!order.subscriptionId && openCheckout(order)) {
+          // Retain only the correlation and terms needed to stop a checkout or its late verified recurrence.
+          return [{ id: order.id, amountCents: order.plan.amountCents, status: order.status, payments: [],
+            ...(order.checkoutId ? { checkoutId: order.checkoutId } : {}),
+            ...(order.checkoutPaid ? { checkoutPaid: true } : { checkoutCancelRequested: true }),
+          }];
+        }
+        return [];
       });
     });
     void retryCancellations();
@@ -375,6 +507,13 @@ export function createPersonalBilling({
         try { await cancelWithProvider(order.id); }
         catch { console.warn('Could not complete a pending Sandbox Personal subscription cancellation'); }
       }
+      for (const order of store.read().orders.filter(item => item.checkoutId && !item.subscriptionId &&
+          (item.checkoutCancelRequested || (!item.userId && item.checkoutPaid)))) {
+        try {
+          if (order.userId) await cancelCheckoutWithProvider(order.id);
+          else await recoverRemovedCheckout(order);
+        } catch { console.warn('Could not complete a pending Sandbox Personal checkout cancellation'); }
+      }
     } catch { console.warn('Could not read pending Sandbox Personal cancellations'); }
     finally { retrying = false; }
   }
@@ -384,5 +523,6 @@ export function createPersonalBilling({
   if (!cfg) {
     delete routes['POST /api/billing/personal'];
   }
-  return { routes, available, testAccount, seatPlan, ownsRenewal, removeUser, stop() { clearInterval(sweep); budgets.stop(); } };
+  return { routes, available, testAccount, seatPlan, ownsRenewal, ownsCheckout, removeUser,
+    stop() { clearInterval(sweep); budgets.stop(); } };
 }

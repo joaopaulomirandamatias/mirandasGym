@@ -83,7 +83,7 @@ describe('syncReminder and the background check', () => {
     invalidating.resume()
     await expect(replace).resolves.toBe(true)
     const scheduled = mocks.schedule.mock.calls[0][0].notifications
-    expect(mocks.arm).toHaveBeenLastCalledWith(state, scheduled)
+    expect(mocks.arm).toHaveBeenLastCalledWith(state, scheduled, expect.any(Number), localTZ())
     expect(mocks.cancel.mock.invocationCallOrder[0]).toBeLessThan(mocks.schedule.mock.invocationCallOrder[0])
     expect(mocks.schedule.mock.invocationCallOrder[0]).toBeLessThan(mocks.arm.mock.invocationCallOrder[1])
   })
@@ -112,6 +112,15 @@ describe('local reminder policy', () => {
     vi.setSystemTime(new Date(2026, 11, 5, 7, 0))
   })
   afterEach(() => vi.useRealTimers())
+
+  it('on iOS checks only the notification actually scheduled when check-in is the sole enabled kind', async () => {
+    mocks.platform = 'ios'
+    const state = withCheckins(S({ on: false, nudge: false }))
+    expect(await syncReminder(state)).toBe(true)
+    expect(scheduled().length).toBeGreaterThan(0)
+    expect(scheduled().every(n => kind(n.id) === 'checkin')).toBe(true)
+    expect(mocks.arm).toHaveBeenLastCalledWith(state, scheduled(), expect.any(Number), localTZ())
+  })
 
   it('blocks all three kinds across midnight and keeps alerts on the opening boundary', async () => {
     const state = withCheckins(S({ on: true, nudge: true, time: '08:00' }))
