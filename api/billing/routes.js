@@ -8,16 +8,47 @@ const CHECKOUT_MS = CHECKOUT_MINUTES * 60_000;
 const HOURS_2 = 2 * 60 * 60_000;
 const MAX_EVENTS = 3000;
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
-const REVERSED = new Set(['REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS',
+const SUSPENDED = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS',
   'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
-const settled = payment => PAID.has(payment.status) || REVERSED.has(payment.status) || payment.deleted;
+const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']);
+const ADVERSE = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED', 'PAYMENT_REFUND_IN_PROGRESS',
+  'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
+const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
+const PAYMENT_EVENTS = new Set([...RECEIPTS, ...ADVERSE, 'PAYMENT_OVERDUE']);
 const openCheckout = order => ['creating', 'ready', 'review'].includes(order.status);
 const endedSubscription = current => !current || current.deleted || ['INACTIVE', 'EXPIRED'].includes(current.status);
-const PAYMENT_EVENTS = new Set([
-  'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_OVERDUE', 'PAYMENT_DELETED', 'PAYMENT_RESTORED',
-  'PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED', 'PAYMENT_REFUND_IN_PROGRESS', 'PAYMENT_REFUND_DENIED',
-  'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL'
-]);
+
+function paymentStatus(payment) {
+  if (payment.refundedAmountCents > 0 || ['REFUNDED', 'PARTIALLY_REFUNDED'].includes(payment.status)) return 'refunded';
+  if (payment.deleted || payment.refundPending || SUSPENDED.has(payment.status)) return 'suspended';
+  if (PAID.has(payment.status) && payment.refundedAmountCents === 0 && payment.refundsValid !== false) return 'paid';
+  return 'pending';
+}
+
+function observeCycle(prior, payment, { matchesPlan, ...cycle }, event) {
+  if (prior?.status === 'refunded') return null;
+  let status = paymentStatus(payment);
+  const older = event.at && prior?.observedAt && event.at < prior.observedAt;
+  const waitingForRefund = FINAL_REFUNDS.has(event.type) && status !== 'refunded';
+  if (prior?.waitingForRefund && status !== 'refunded' && !waitingForRefund) return null;
+
+  // Hold the seats while Asaas catches up. Keep the adverse event eligible for another delivery.
+  const retry = waitingForRefund || (ADVERSE.has(event.type) && (status === 'paid' || status === 'pending'));
+  if (retry) {
+    if (older && !waitingForRefund) return null;
+    status = 'suspended';
+  }
+  if (!matchesPlan && status !== 'refunded') status = 'suspended';
+  if (status === 'pending') return RECEIPTS.has(event.type) || event.type === 'CHECKOUT_PAID' ? { retry: true } : null;
+  if (status === 'paid' && (older || (prior?.status === 'suspended' && (!RECEIPTS.has(event.type) ||
+      (prior.awaitingReversal && (!event.at || event.at <= (prior.observedAt || ''))))))) return null;
+
+  const observedAt = event.at && (!prior?.observedAt || event.at > prior.observedAt) ? event.at : prior?.observedAt;
+  // Keep the existing paid flag for seat and Buddy entitlement readers and for older journals.
+  return { retry, cycle: { ...cycle, status, paid: status === 'paid',
+    ...(observedAt ? { observedAt } : {}), ...(retry ? { awaitingReversal: true } : {}),
+    ...(waitingForRefund ? { waitingForRefund: true } : {}) } };
+}
 
 export function createPersonalBilling({
   cfg, webhookCfg = cfg, handleTopup = () => false, file, canTrain, readSession, readBody, json, now = Date.now, provider
@@ -78,18 +109,16 @@ export function createPersonalBilling({
   }
 
   async function verifiedCycle(order, payment) {
-    const paid = PAID.has(payment?.status) && !payment.deleted && payment.amountCents === order.plan.amountCents &&
-      payment.billingType === 'CREDIT_CARD' && payment.refundedAmountCents === 0 &&
-      (!order.subscriptionId || payment.subscriptionId === order.subscriptionId);
-    const recorded = order.payments.find(item => item.id === payment?.id);
+    if (order.subscriptionId && payment.subscriptionId !== order.subscriptionId) return null;
+    const recorded = order.payments.find(item => item.id === payment.id);
+    const matchesPlan = payment.amountCents === order.plan.amountCents && payment.billingType === 'CREDIT_CARD';
     // Keep the accepted cycle when a late event reports a changed due date for the same charge.
-    if (recorded) return { ...recorded, paid };
-    if (!settled(payment) || !payment.subscriptionId || payment.amountCents !== order.plan.amountCents ||
-        payment.billingType !== 'CREDIT_CARD') return null;
+    if (recorded) {
+      return { id: recorded.id, startsAt: recorded.startsAt, expiresAt: recorded.expiresAt, matchesPlan };
+    }
+    if (!matchesPlan || !payment.subscriptionId) return null;
     let subscriptionEnded;
-    if (order.subscriptionId) {
-      if (order.subscriptionId !== payment.subscriptionId) return null;
-    } else {
+    if (!order.subscriptionId) {
       if (!payment.checkoutId || (order.checkoutId ? order.checkoutId !== payment.checkoutId : order.id !== payment.reference)) return null;
       const subscription = await asaas.lookupSubscription(payment.subscriptionId);
       if (!subscription) throw new Error('sandbox subscription has not been reconciled');
@@ -99,7 +128,7 @@ export function createPersonalBilling({
     }
     const cycle = billingCycle(payment.originalDueDate || payment.dueDate, Number(order.day.slice(-2)));
     if (!cycle || cycle.startsAt < billingCycle(order.day).startsAt) return null;
-    return { id: payment.id, ...cycle, paid, subscriptionEnded };
+    return { id: payment.id, ...cycle, subscriptionEnded, matchesPlan };
   }
 
   function savePayment(order, eventId, payment, cycle) {
@@ -122,6 +151,16 @@ export function createPersonalBilling({
     });
   }
 
+  async function reconcileCycle(order, event, payment) {
+    const cycle = await verifiedCycle(order, payment);
+    if (!cycle) return;
+    const prior = order.payments.find(item => item.id === payment.id);
+    const observation = observeCycle(prior, payment, cycle, event);
+    if (!observation) return;
+    if (observation.cycle) savePayment(order, observation.retry ? null : event.id, payment, observation.cycle);
+    if (observation.retry) throw new Error('sandbox payment confirmation pending');
+  }
+
   async function reconcile(event) {
     if (store.read().events.includes(event.id)) return;
     if (event.checkout) {
@@ -136,10 +175,9 @@ export function createPersonalBilling({
       } else if (event.type === 'CHECKOUT_PAID') {
         if (order.subscriptionId) return;
         const payments = await asaas.listCheckoutPayments(event.checkout.id);
-        const confirmed = payments.find(settled);
+        const confirmed = payments.find(payment => paymentStatus(payment) !== 'pending');
         if (!confirmed) throw new Error('sandbox checkout is awaiting payment confirmation');
-        const cycle = await verifiedCycle(order, confirmed);
-        if (cycle) savePayment(order, event.id, confirmed, cycle);
+        await reconcileCycle(order, event, confirmed);
       }
       return;
     }
@@ -156,16 +194,24 @@ export function createPersonalBilling({
     if (!event.payment || !PAYMENT_EVENTS.has(event.type)) return;
     const order = byPayment(event.payment);
     if (!order) return;
-    const found = await asaas.lookupPayment(event.payment.id);
     const prior = order.payments.find(item => item.id === event.payment.id);
+    if (prior?.status === 'refunded') return;
+    let found, lookupFailed;
+    try { found = await asaas.lookupPayment(event.payment.id); }
+    catch { lookupFailed = true; }
     if (!found) {
-      if (event.type !== 'PAYMENT_DELETED') throw new Error('sandbox payment unavailable');
-      if (prior) savePayment(order, event.id, { subscriptionId: order.subscriptionId }, { ...prior, paid: false });
+      const deleted = !lookupFailed && event.type === 'PAYMENT_DELETED';
+      if (prior && ADVERSE.has(event.type)) {
+        // An authenticated notice can suspend an already verified charge during a lookup outage.
+        // Only a successful provider observation (including a deletion 404) can settle the notice.
+        await reconcileCycle(order, event, { id: prior.id, subscriptionId: order.subscriptionId,
+          amountCents: order.plan.amountCents, billingType: 'CREDIT_CARD', deleted });
+      }
+      if (!deleted) throw new Error('sandbox payment unavailable');
       return;
     }
     if (found.id !== event.payment.id || byPayment(found)?.id !== order.id) return;
-    const cycle = await verifiedCycle(order, found);
-    if (cycle) savePayment(order, event.id, found, cycle);
+    await reconcileCycle(order, event, found);
   }
 
   const routes = {

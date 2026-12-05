@@ -16,6 +16,7 @@ const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED', 'PAYMENT_REFUNDED', 'PAYMEN
   'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 const CONFIRMATIONS = new Set(['CHECKOUT_PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
 const CHARGEBACK_STATES = new Set(['CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
+const SPLIT_AWAITING_SETTLEMENT = new Set(['PENDING', 'PROCESSING', 'AWAITING_CREDIT']);
 const publicAmounts = charge => ({
   grossCents: charge.grossCents, feesCents: charge.feesCents, netCents: charge.netCents,
   expectedTrainerCents: charge.expectedTrainerCents, expectedIssuerCents: charge.expectedIssuerCents,
@@ -29,6 +30,12 @@ const centsMatch = (num, cents) => (typeof num === 'number' || typeof num === 's
   /^\d+(?:\.\d{1,2})?$/.test(String(num)) && Number(num).toFixed(2) === (cents / 100).toFixed(2);
 const oneKey = (body, key) => body && !Array.isArray(body) && Object.keys(body).length === 1 && personalSplitId(body[key]);
 const defaultName = 'Conta indisponível';
+
+function splitMayBeStale(payment, charge, splitId) {
+  if (!charge.issues.every(issue => issue === 'missing-personal-split')) return false;
+  return !payment.split?.length ||
+    (payment.split.length === 1 && charge.splitId === splitId && SPLIT_AWAITING_SETTLEMENT.has(charge.splitStatus));
+}
 
 function reversalConfirmed(event, charge, payment, prior) {
   if (charge.status === 'REFUNDED' && charge.customerRefundedCents === charge.grossCents) return true;
@@ -180,6 +187,35 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     }
   }
 
+  async function settledSplit(scope, payment, projected, prior, event, older, pendingCheck) {
+    if (!PAID.has(projected.status) || projected.customerRefundedCents || projected.refunds.some(refund => refund.status === 'PENDING') ||
+        (prior && (REVERSED.has(prior.status) || prior.customerRefundedCents || prior.refunds.some(refund => refund.status === 'PENDING'))) ||
+        (pendingCheck && pendingCheck.eventId !== event.id)) return null;
+
+    let split;
+    if (event.type === 'PAYMENT_SPLIT_DONE' && !older && personalSplitId(event.splitId) &&
+        (!prior?.splitId || prior.splitId === event.splitId) && !['REFUNDED', 'CANCELLED'].includes(prior?.splitStatus) &&
+        splitMayBeStale(payment, projected, event.splitId)) {
+      let proof;
+      try { proof = await asaas.lookupPersonalPaidSplit(event.splitId); }
+      catch { return null; }
+      if (proof?.id !== event.splitId || proof.status !== 'DONE' || proof.paymentId !== payment.id ||
+          (proof.paymentReference != null && proof.paymentReference !== scope.reference) ||
+          !matchesPersonalSplitRule([proof], personalSplitRule(scope))) return null;
+      const { id, status, walletId, fixedValue, percentualValue, totalValue } = proof;
+      split = { id, status, walletId, fixedValue, percentualValue, totalValue };
+    } else if (CONFIRMATIONS.has(event.type) && prior?.splitStatus === 'DONE' && prior.reportedSplitCents != null &&
+        prior.issues.length === 0 && PAID.has(prior.status) && (prior.status !== 'RECEIVED' || projected.status === 'RECEIVED') &&
+        splitMayBeStale(payment, projected, prior.splitId)) {
+      // A receipt can still point at the earlier payment snapshot after the split was verified.
+      split = { ...prior.rule, id: prior.splitId, status: 'DONE', totalValue: prior.reportedSplitCents / 100 };
+    }
+    if (!split) return null;
+    const enriched = { ...payment, split: [split] };
+    const charge = projectPersonalSplit(scope, enriched);
+    return charge.issues.length ? null : { payment: enriched, charge };
+  }
+
   async function reconcilePayment(order, event, paymentId, checkoutProof) {
     if (ledger.hasEvent(event.id, paymentId, order.id)) {
       if (order.pendingChecks?.[paymentId]?.eventId === event.id) edit(order.id, draft => { delete draft.pendingChecks[paymentId]; });
@@ -226,12 +262,18 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
       if (!accepted) return;
       scope.subscriptionId = payment.subscription;
     }
-    const projected = projectPersonalSplit(scope, payment);
-    const reversed = REVERSED.has(projected.status) || projected.customerRefundedCents > 0 ||
-      (Array.isArray(payment.refunds) && payment.refunds.some(item => item?.status === 'PENDING'));
+    let projected = projectPersonalSplit(scope, payment);
     const checked = orderBy(order.id);
     const seen = checked?.observedAt?.[paymentId];
     const older = event.at && seen && event.at < seen;
+    const pendingSince = checked?.pendingChecks?.[paymentId];
+    const settlement = await settledSplit(scope, payment, projected, prior, event, older, pendingSince);
+    if (settlement) {
+      payment = settlement.payment;
+      projected = settlement.charge;
+    }
+    const reversed = REVERSED.has(projected.status) || projected.customerRefundedCents > 0 ||
+      (Array.isArray(payment.refunds) && payment.refunds.some(item => item?.status === 'PENDING'));
     if (older && prior && !reversed && (REVERSED.has(prior.status) || prior.refunds.some(item => item.status === 'PENDING'))) return;
     // Refund completions are cumulative. Preserve the last known amounts, and temporarily
     // withhold the displayed balance if the notification is ahead of the payment lookup.
@@ -249,7 +291,6 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
       });
       throw retry();
     }
-    const pendingSince = checked?.pendingChecks?.[paymentId];
     if (pendingSince && pendingSince.eventId !== event.id && !reversed && (!event.at || event.at <= pendingSince.at)) return;
     const result = await ledger.reconcile({ eventId: event.id, paymentId, contract: scope, loadPayment: async () => payment });
     // A duplicated earlier notification must not clear a later verification hold.

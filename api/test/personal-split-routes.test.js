@@ -30,6 +30,7 @@ function fixture(t) {
   const cfg = personalSplitConfig(env, 'https://budboost.example');
   const requests = [];
   const payments = new Map();
+  let paidSplit = null;
   let now = Date.parse('2027-01-20T12:00:00Z');
   let activeLink = 'grant_fixture';
   let splitTemplate = [{ walletId: recipient, percentualValue: 50 }];
@@ -53,6 +54,9 @@ function fixture(t) {
     if (pathname === '/payments' && method === 'GET') return Response.json({
       data: [...payments.values()].filter(item => item.checkoutSession === target.searchParams.get('checkoutSession')), hasMore: false,
     });
+    if (pathname === '/payments/splits/paid/' + splitId && method === 'GET') {
+      return paidSplit ? Response.json(paidSplit) : new Response('', { status: 404 });
+    }
     if (pathname.startsWith('/payments/') && method === 'GET') {
       const value = payments.get(pathname.split('/').at(-1));
       return value ? Response.json(value) : new Response('', { status: 404 });
@@ -93,6 +97,7 @@ function fixture(t) {
   return { call, create, pay, send, confirmCheckout, requests, get orderId() { return orderId; },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
     setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
+    setPaidSplit(value) { paidSplit = value; },
     setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
     setSubscriptionStatus(value) { subscriptionStatus = value; }, failCancel(value) { cancelFails = value; } };
 }
@@ -253,6 +258,71 @@ test('settlement notice waits until the payment lookup exposes the split', async
   f.pay('pay_first', paid);
   await notice();
   assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
+});
+
+test('a split-only settlement verifies stale payment details with a single paid split lookup per delivery', async t => {
+  const f = fixture(t);
+  await f.create();
+  const payment = f.pay('pay_first', { status: 'CONFIRMED',
+    split: [{ id: splitId, walletId: recipient, percentualValue: 50, status: 'AWAITING_CREDIT' }],
+  });
+  await f.confirmCheckout();
+  const notice = () => f.send('PAYMENT_SPLIT_DONE', { payment }, '2027-01-20 11:00:00', 'evt_paid_split', { splitId });
+  const readStatement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const splitLookups = () => f.requests.filter(({ pathname }) => pathname.startsWith('/payments/splits/paid/'));
+  await assert.rejects(notice, /verification pending/);
+  assert.equal(splitLookups().length, 1);
+  assert.equal((await readStatement()).trainerNetCents, null);
+
+  f.setPaidSplit({ id: splitId, walletId: recipient, percentualValue: 50, status: 'DONE', totalValue: 48,
+    payment: { id: payment.id, externalReference: f.orderId } });
+  await notice();
+  await notice();
+  assert.equal(splitLookups().length, 2);
+  const row = await readStatement();
+  assert.deepEqual([row.splitStatus, row.reportedSplitCents, row.trainerNetCents, row.issues], ['DONE', 4800, null, []]);
+
+  // The payment lookup can continue reporting the old split status after the paid split confirmed it.
+  const received = f.pay('pay_first', { ...payment, status: 'RECEIVED' });
+  await f.send('PAYMENT_RECEIVED', { payment: received }, '2027-01-20 11:01:00');
+  const settled = await readStatement();
+  assert.deepEqual([settled.splitStatus, settled.trainerNetCents, settled.issuerNetCents], ['DONE', 4800, 4800]);
+
+  const refunded = f.pay('pay_first', { ...received, status: 'REFUNDED',
+    split: [{ ...payment.split[0], totalValue: 48, status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }],
+  });
+  await f.send('PAYMENT_REFUNDED', { payment: refunded }, '2027-01-20 11:04:00');
+  f.pay('pay_first', received);
+  await f.send('PAYMENT_SPLIT_DONE', { payment: received }, '2027-01-20 11:02:00', 'evt_earlier_split', { splitId });
+  assert.equal((await readStatement()).trainerNetCents, 0);
+  assert.equal(splitLookups().length, 2);
+});
+
+test('a paid split with a different charge, wallet, rule or amount never settles the statement', async t => {
+  const f = fixture(t);
+  await f.create();
+  const payment = f.pay('pay_first', { split: [] });
+  await f.confirmCheckout();
+  const getRow = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const notice = () => f.send('PAYMENT_SPLIT_DONE', { payment }, '2027-01-20 11:00:00', 'evt_mismatch_split', { splitId });
+  const valid = { id: splitId, walletId: recipient, percentualValue: 50, status: 'DONE', totalValue: 48,
+    payment: { id: payment.id, externalReference: f.orderId } };
+  for (const mismatch of [
+    { payment: { id: 'pay_other', externalReference: f.orderId } },
+    { payment: { id: payment.id, externalReference: 'personal_split_other' } },
+    { walletId: issuer }, { percentualValue: 25 }, { totalValue: 47.99 }, { status: 'PROCESSING' },
+  ]) {
+    f.setPaidSplit({ ...valid, ...mismatch });
+    await assert.rejects(notice, /verification pending/);
+    const row = await getRow();
+    assert.equal(row.splitStatus, null);
+    assert.equal(row.trainerNetCents, null);
+    assert.ok(row.issues.includes('verification-pending'));
+  }
+  f.setPaidSplit(valid);
+  await notice();
+  assert.equal((await getRow()).trainerNetCents, 4800);
 });
 
 test('losing the original relationship during provider creation hides the checkout and triggers cancellation', async t => {

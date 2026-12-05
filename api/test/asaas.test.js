@@ -159,6 +159,29 @@ test('invalid monetary values and dates are never coerced into business data', a
   assert.equal(payment.originalDueDate, null);
 });
 
+test('paid split lookup binds the official nested payment ID and returns a restricted projection', async () => {
+  const id = '00000000-0000-4000-8000-000000000123';
+  const walletId = '00000000-0000-4000-8000-000000000456';
+  const paid = { id, walletId, status: 'DONE', fixedValue: 4.80, totalValue: 4.8,
+    payment: { id: 'pay_123', externalReference: 'order_example', invoiceNumber: 'internal invoice' },
+    destinationAccountId: 'internal destination' };
+  const { adapter, calls } = fakeProvider(url => new URL(url).pathname.endsWith(id) ? paid : new Response(null, { status: 404 }));
+  assert.deepEqual(await adapter.lookupPersonalPaidSplit(id), {
+    id, walletId, status: 'DONE', paymentId: 'pay_123', paymentReference: 'order_example',
+    fixedValue: 4.8, percentualValue: null, totalValue: 4.8,
+  });
+  assert.equal(await adapter.lookupPersonalPaidSplit('missing'), null);
+  assert.equal(calls[0].url, `${sandbox}/payments/splits/paid/${id}`);
+  assert.equal(calls[0].options.method, 'GET');
+  assert.equal(calls[0].options.headers.access_token, apiKey);
+  assert.equal('body' in calls[0].options, false);
+  await assert.rejects(adapter.lookupPersonalPaidSplit('../bad'), { code: 'asaas-invalid-request' });
+  for (const invalid of [{ ...paid, id: 'other' }, { ...paid, payment: { id: null } }, { ...paid, totalValue: '1.999' }]) {
+    const { adapter } = fakeProvider(() => invalid);
+    await assert.rejects(adapter.lookupPersonalPaidSplit(id), { code: 'asaas-invalid-response' });
+  }
+});
+
 test('detects a completed partial refund even while the original payment status is confirmed', async () => {
   const refunds = [
     { status: 'DONE', value: 2.15 },

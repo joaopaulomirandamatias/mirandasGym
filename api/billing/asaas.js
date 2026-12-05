@@ -117,6 +117,21 @@ function normalizeSubscription(raw) {
   };
 }
 
+function normalizePaidSplit(raw) {
+  const walletId = idOf(raw.walletId);
+  const paymentId = idOf(raw.payment?.id);
+  const paymentReference = referenceOf(raw.payment?.externalReference);
+  if (!walletId || !paymentId || (raw.payment.externalReference != null && !paymentReference) ||
+      (raw.fixedValue != null && centsOf(raw.fixedValue) === null) ||
+      (raw.totalValue != null && centsOf(raw.totalValue) === null) ||
+      (raw.percentualValue != null && ((typeof raw.percentualValue !== 'number' && typeof raw.percentualValue !== 'string') ||
+        !/^\d{1,3}(?:\.\d{1,4})?$/.test(String(raw.percentualValue)) || Number(raw.percentualValue) > 100))) throw badResponse();
+  return {
+    id: idOf(raw.id), status: stateOf(raw.status), walletId, paymentId, paymentReference,
+    fixedValue: raw.fixedValue ?? null, percentualValue: raw.percentualValue ?? null, totalValue: raw.totalValue ?? null,
+  };
+}
+
 const normalizeResource = { checkout: normalizeCheckout, payment: normalizePayment, subscription: normalizeSubscription };
 
 export function asaasBillingWebhookEvents({ recurring, split }) {
@@ -300,6 +315,7 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     // The Personal reconciler validates monetary details and keeps its own whitelisted projection.
     lookupPersonalSplitPayment: id => lookup('payments', id, payment => payment),
     lookupPersonalSplitSubscription: id => lookup('subscriptions', id, subscription => subscription),
+    lookupPersonalPaidSplit: id => lookup('payments/splits/paid', id, normalizePaidSplit),
     lookupSubscription: id => lookup('subscriptions', id, normalizeSubscription),
   };
 }

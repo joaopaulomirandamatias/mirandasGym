@@ -53,8 +53,8 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   }
   const start = (user = uid) => call('POST /api/billing/personal', { user, body: { planId: plans[0].id } });
   const status = (user = uid) => call('GET /api/billing/personal', { user });
-  function event(type, id, resource, row, token = 'test-webhook') {
-    return call('POST /api/billing/asaas/webhook', { token, body: { event: type, id, [resource]: row } });
+  function event(type, id, resource, row, token = 'test-webhook', dateCreated) {
+    return call('POST /api/billing/asaas/webhook', { token, body: { event: type, id, dateCreated, [resource]: row } });
   }
   function payment(id, values = {}) {
     payments.set(id, {
@@ -67,7 +67,8 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   function subscription(values = {}) {
     subs.set('sub_test', { id: 'sub_test', amountCents: plans[0].amountCents, cycle: 'MONTHLY', billingType: card, status: 'ACTIVE', ...values });
   }
-  const pay = (type, id, paymentId, fields = {}) => event(type, id, 'payment', { id: paymentId, subscription: 'sub_test', ...fields });
+  const pay = (type, id, paymentId, fields = {}, dateCreated) =>
+    event(type, id, 'payment', { id: paymentId, subscription: 'sub_test', ...fields }, undefined, dateCreated);
   return { start, status, pay, event, payment, subscription, org, mock, boot, file, createCalls,
     seatPlan: id => current.seatPlan(id), testAccount: id => current.testAccount(id),
     checkout: () => ({ id: checkout.id, externalReference: checkout.reference }), setTime: input => { time = when(input); } };
@@ -122,13 +123,13 @@ test('only a confirmed paid Personal cycle and an active private link provide Bu
   f.org.answer(uid, outsider.id, true);
   assert.equal(access.memberCycle('outsider'), null, 'outside the sandbox allowlist even with an active seat');
   assert.equal((await f.status('student')).status, 404, 'a student allowed to spend credits cannot start a checkout');
-  f.payment('initial', { checkoutId: checkout.id, status: 'REFUNDED' });
-  await f.pay('PAYMENT_REFUNDED', 'refund', 'initial');
+  f.payment('initial', { checkoutId: checkout.id, status: 'REFUND_IN_PROGRESS' });
+  await f.pay('PAYMENT_REFUND_IN_PROGRESS', 'refund', 'initial');
   assert.equal(access.memberCycle('student'), null);
   assert.equal(access.ownerCycle(uid), null);
   assert.equal(f.org.grant(grant.id).status, 'active');
   f.payment('initial', { checkoutId: checkout.id, status: 'RECEIVED' });
-  await f.pay('PAYMENT_RECEIVED', 'reconciled', 'initial');
+  await f.pay('PAYMENT_REFUND_DENIED', 'reconciled', 'initial');
   assert.deepEqual(access.memberCycle('student'), cycle);
   f.org.endGrant(grant.id, 'member');
   assert.equal(access.memberCycle('student'), null);
@@ -183,6 +184,133 @@ test('canonical checkout confirmation, duplicate notifications, month end and su
   assert.equal((await f.status()).body.plan.limit, 0);
   assert.equal(f.org.trainerSeats(uid).available, 0);
   assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0].payments.length, 2);
+});
+
+test('a pending refund suspends a legacy paid cycle until a later provider confirmation', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const legacyCycle = saved.orders[0].payments[0];
+  delete legacyCycle.status;
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  f.boot();
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+
+  f.payment('pay_initial', { checkoutId: checkout.id, refundPending: true });
+  const refundRequested = () => f.pay('PAYMENT_REFUND_IN_PROGRESS', 'refund-pending', 'pay_initial', {}, '2026-01-31 13:04:00');
+  assert.equal((await refundRequested()).status, 200);
+  f.boot();
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.pay('PAYMENT_CONFIRMED', 'older-receipt', 'pay_initial', {}, '2026-01-31 13:00:00');
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+  await f.pay('PAYMENT_REFUND_DENIED', 'refund-denied', 'pay_initial', {}, '2026-01-31 13:07:00');
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+  assert.equal((await refundRequested()).status, 200);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+});
+
+test('a final refund delivered ahead of the payment API persists a hold and retries after restart', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+
+  const finalRefund = () => f.pay('PAYMENT_REFUNDED', 'final-refund', 'pay_initial', { status: 'REFUNDED' }, '2026-01-31 13:04:00');
+  const journal = () => JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.equal((await finalRefund()).status, 503);
+  assert.equal(journal().events.includes('final-refund'), false);
+  f.boot();
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+
+  f.payment('pay_initial', { checkoutId: checkout.id, refundPending: true });
+  assert.equal((await finalRefund()).status, 503);
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.pay('PAYMENT_RECEIVED', 'later-receipt', 'pay_initial', {}, '2026-01-31 13:06:00');
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+
+  f.payment('pay_initial', { checkoutId: checkout.id, status: 'REFUNDED', refundedAmountCents: 990 });
+  assert.equal((await finalRefund()).status, 200);
+  assert.equal(journal().events.includes('final-refund'), true);
+  assert.equal(journal().orders[0].payments[0].status, 'refunded');
+  f.boot();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.pay('PAYMENT_RECEIVED', 'stale-provider-read', 'pay_initial', {}, '2026-01-31 13:09:00');
+  assert.equal((await finalRefund()).status, 200);
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+});
+
+test('a provider response with unrecognized refund data cannot grant the first cycle', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id, refundsValid: false });
+  assert.equal((await f.event('CHECKOUT_PAID', 'checkout-paid', 'checkout', checkout)).status, 503);
+  const paymentConfirmed = () => f.pay('PAYMENT_CONFIRMED', 'payment-confirmed', 'pay_initial', { checkoutSession: checkout.id });
+  assert.equal((await paymentConfirmed()).status, 503);
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+
+  f.payment('pay_initial', { checkoutId: checkout.id, refundsValid: true });
+  assert.equal((await paymentConfirmed()).status, 200);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+});
+
+test('a known chargeback holds seats while the payment lookup is unavailable', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+
+  const lookup = f.mock.lookupPayment;
+  f.mock.lookupPayment = async () => { throw new Error('temporary lookup failure'); };
+  const dispute = () => f.pay('PAYMENT_CHARGEBACK_REQUESTED', 'chargeback', 'pay_initial', {}, '2026-01-31 13:04:00');
+  assert.equal((await dispute()).status, 503);
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+  assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).events.includes('chargeback'), false);
+
+  f.mock.lookupPayment = lookup;
+  f.payment('pay_initial', { checkoutId: checkout.id, status: 'CHARGEBACK_REQUESTED' });
+  assert.equal((await dispute()).status, 200);
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+  assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).events.includes('chargeback'), true);
+});
+
+test('a recorded cycle suspends if its own canonical charge has incompatible terms', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+
+  f.payment('pay_initial', { checkoutId: checkout.id, subscriptionId: 'sub_other', amountCents: 1 });
+  await f.pay('PAYMENT_CONFIRMED', 'wrong-subscription', 'pay_initial');
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+
+  for (const [label, terms] of [['amount', { amountCents: 1 }], ['method', { billingType: 'PIX' }]]) {
+    f.payment('pay_initial', { checkoutId: checkout.id, ...terms });
+    assert.equal((await f.pay('PAYMENT_CONFIRMED', 'wrong-' + label, 'pay_initial')).status, 200);
+    f.boot();
+    assert.equal(f.org.trainerSeats(uid).available, 0);
+
+    f.payment('pay_initial', { checkoutId: checkout.id });
+    await f.pay('PAYMENT_CONFIRMED', 'corrected-' + label, 'pay_initial');
+    assert.equal(f.org.trainerSeats(uid).available, 2);
+  }
 });
 
 test('a cancelled subscription preserves current paid seats and can be replaced after expiry', async t => {

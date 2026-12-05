@@ -88,13 +88,13 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 
 ### 5. Cobrança pelo Asaas
 
-O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. O acesso a vagas reflete estornos e os vínculos dos alunos continuam sujeitos ao consentimento.
+O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. Um aviso de estorno ou contestação suspende as vagas daquele ciclo durante a conferência. Se o provedor ainda mostrar o estado anterior, o aviso pode ser reprocessado. Os vínculos dos alunos continuam sujeitos ao consentimento.
 
 O piloto de recargas individuais tem um saldo separado da franquia mensal. A API usa a franquia primeiro e concilia cada compra e estorno pela referência do pedido. O checkout é restrito ao navegador e às contas de teste autorizadas. A validação com o Asaas Sandbox e a compra de recargas compartilhadas continuam pendentes.
 
 O piloto de assinatura do Buddy aceita um plano mensal individual e um plano para o titular de um grupo existente. O servidor consulta a cobrança no Asaas antes de liberar o saldo do ciclo, registra a renovação e identifica estornos. O cancelamento da renovação preserva um ciclo confirmado até o vencimento. A tela de contratação aparece no navegador somente para as contas autorizadas no Sandbox.
 
-O [roteiro de repasse do Personal](BUDBOOST_SPLIT.md) descreve a associação da carteira ao contrato e fornece um comando interno de conciliação de cobranças já emitidas no Sandbox. Checkout com repasse, renovação e extrato do personal ainda dependem da integração e do teste com duas carteiras autorizadas.
+O piloto de repasse do Personal tem checkout, conciliação e extrato. O servidor confere a cobrança e o split liquidado antes de calcular o repasse, inclusive quando o aviso chega antes da atualização do detalhe da cobrança. O aceite ainda depende do teste de pagamento e renovação com duas carteiras autorizadas. [Roteiro de repasse do Personal](BUDBOOST_SPLIT.md)
 
 | Oferta | Fluxo do piloto | Aceite |
 | --- | --- | --- |
