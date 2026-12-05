@@ -1,5 +1,5 @@
 import { createWindow } from '../rate-limit.js';
-import { createApplePurchaseJournal } from './store-apple-journal.js';
+import { APPLE_FULL_REFUND, appleRefundPercentage, createApplePurchaseJournal } from './store-apple-journal.js';
 
 const SANDBOX = 'Sandbox';
 const MAX_DRIFT = 5 * 60_000;
@@ -33,15 +33,19 @@ function canonicalTransaction(data, bundleId, time) {
       (data.inAppOwnershipType !== undefined && data.inAppOwnershipType !== 'PURCHASED') ||
       (data.transactionReason !== undefined && data.transactionReason !== 'PURCHASE') ||
       !timestamp(data.signedDate, time + MAX_DRIFT) || !timestamp(data.purchaseDate, data.signedDate + MAX_DRIFT)) throw invalid();
-  const revokedAt = data.revocationDate;
-  if (revokedAt !== undefined && (!timestamp(revokedAt, data.signedDate + MAX_DRIFT) || revokedAt < data.purchaseDate)) throw invalid();
-  if (data.revocationType === 'REFUND_PRORATED' ||
-      (data.revocationPercentage !== undefined && data.revocationPercentage !== 100_000)) {
-    throw new StoreError(503, 'apple-store-review-required');
+  const { revocationDate, revocationPercentage, revocationType, revocationReason } = data;
+  let refund;
+  if (revocationDate !== undefined) {
+    if (!timestamp(revocationDate, data.signedDate + MAX_DRIFT) || revocationDate < data.purchaseDate ||
+        (revocationPercentage !== undefined && (!Number.isSafeInteger(revocationPercentage) || revocationPercentage < 0 ||
+          revocationPercentage > APPLE_FULL_REFUND)) ||
+        (revocationType === 'REFUND_PRORATED' && revocationPercentage === undefined) ||
+        (revocationType === 'REFUND_FULL' && revocationPercentage !== undefined && revocationPercentage !== APPLE_FULL_REFUND)) throw invalid();
+    refund = { at: revocationDate, percentage: revocationPercentage ?? APPLE_FULL_REFUND };
+  } else if (revocationReason !== undefined || revocationType !== undefined || revocationPercentage !== undefined) {
+    throw invalid();
   }
-  if (revokedAt === undefined && (data.revocationReason !== undefined || data.revocationType !== undefined ||
-      data.revocationPercentage !== undefined)) throw invalid();
-  return { transactionId: data.transactionId, token: asUuid(data.appAccountToken), productId: data.productId, revokedAt };
+  return { token: asUuid(data.appAccountToken), productId: data.productId, refund };
 }
 
 /** `readSession` must accept only an authenticated native bearer session. Wallet writes are synchronous. */
@@ -61,15 +65,24 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
   };
 
   const idOf = data => transactionId(data?.transactionId) ? journal.purchaseKey(data.transactionId) : null;
-  const productOf = (productId, row) => row?.productId === productId && (row.credits || row.decision?.revoked)
-    ? { productId, credits: row.credits }
-    : cfg.products.find(product => product.productId === productId);
+  const fullyRefunded = row => appleRefundPercentage(row.decision) === APPLE_FULL_REFUND;
+  function productOf(productId, row) {
+    if (typeof productId !== 'string') return undefined;
+    if (row?.productId === productId && row.credits) return { productId, credits: row.credits };
+    return cfg.products.find(product => product.productId === productId) ||
+      (row?.productId === productId && fullyRefunded(row) ? { productId } : undefined);
+  }
 
   function settle(row) {
     if (!row.pending) return true;
-    const active = !row.decision?.revoked;
-    if (active && !canRestore(row.userId)) return false;
-    wallet.setGrant({ userId: row.userId, orderId: `appstore_${row.id}`, credits: row.credits, active });
+    const active = !fullyRefunded(row);
+    const refundedCredits = active ? Math.floor(row.credits * appleRefundPercentage(row.decision) / APPLE_FULL_REFUND) : 0;
+    const grant = { userId: row.userId, orderId: `appstore_${row.id}`, credits: row.credits, active, refundedCredits };
+    if (active && !canRestore(row.userId)) {
+      if (!refundedCredits || !wallet.setGrant({ ...grant, reduceOnly: true })) return false;
+    } else {
+      wallet.setGrant(grant);
+    }
     journal.save({ ...row, pending: false });
     return true;
   }
@@ -81,10 +94,11 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
 
   function decide(row, decision) {
     const before = row.decision;
+    const previousPercentage = appleRefundPercentage(before);
     // Server notifications describe a snapshot at their signing time. A standalone revoked
     // receipt only proves that the refund had occurred on its revocation date.
-    if (before && (before.at > decision.at || (before.at === decision.at && (before.revoked || !decision.revoked)))) return row;
-    const next = { ...row, decision, pending: !!(row.pending || (row.credits && !!before?.revoked !== decision.revoked)) };
+    if (before && (before.at > decision.at || (before.at === decision.at && previousPercentage >= decision.percentage))) return row;
+    const next = { ...row, decision, pending: !!(row.pending || (row.credits && previousPercentage !== decision.percentage)) };
     journal.save(next);
     return next;
   }
@@ -97,17 +111,14 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     const purchase = canonicalTransaction(data, cfg.bundleId, now());
     if (journal.accountByToken(purchase.token)?.userId !== uid) throw invalid();
     let row = attributed(id, prior, uid, purchase);
-    if (purchase.revokedAt) {
-      row = decide(row, { at: purchase.revokedAt, revoked: true });
-      settle(row);
-      // A later reversal can restore a prior grant, but a refund receipt cannot create a new one.
-      return { status: row.credits && !row.decision.revoked ? 'granted' : 'revoked' };
-    }
-    if (row.decision?.revoked) {
+    if (purchase.refund) row = decide(row, purchase.refund);
+    // A stale receipt for a full refund cannot open a first grant, even after a reversal.
+    if (fullyRefunded(row) || (!row.credits && purchase.refund?.percentage === APPLE_FULL_REFUND)) {
       settle(row);
       return { status: 'revoked' };
     }
     if (!row.credits) {
+      if (!product.credits) throw invalid();
       if (!available(uid)) throw unavailable();
       row = { ...row, credits: product.credits, pending: true };
       journal.save(row);
@@ -136,8 +147,8 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     if (!userId && !prior) return;
     const row = attributed(id, prior, userId, purchase);
     const reversed = notificationType === 'REFUND_REVERSED';
-    if (!reversed && (!purchase.revokedAt || purchase.revokedAt > notice.signedDate + MAX_DRIFT)) throw invalid();
-    settle(decide(row, { at: notice.signedDate, revoked: !reversed }));
+    if (reversed ? nested.revocationPercentage !== undefined : (!purchase.refund || purchase.refund.at > notice.signedDate + MAX_DRIFT)) throw invalid();
+    settle(decide(row, { at: notice.signedDate, percentage: reversed ? 0 : purchase.refund.percentage }));
   }
 
   async function replayNotification(payload) {
@@ -147,9 +158,6 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     } catch (error) {
       if (error instanceof AppleSignedDataError || (error instanceof StoreError && error.status === 400)) {
         throw Object.assign(new Error('Apple notification is invalid'), { permanent: true });
-      }
-      if (error instanceof StoreError && error.code === 'apple-store-review-required') {
-        throw Object.assign(new Error('Apple notification requires review'), { permanent: true });
       }
       throw error;
     }

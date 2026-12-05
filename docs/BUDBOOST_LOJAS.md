@@ -40,6 +40,8 @@ eas build --platform android --profile play-internal
 
 Envie o AAB para a faixa de testes internos do Google Play Console e confira o `versionCode` da listagem antes do envio. Instale pelo link de adesão com uma conta licenciada para testar compras. Se o Google Play assinar a versão de teste com um certificado diferente do APK público, use um perfil separado no Android para manter a instalação atual. [Testes internos do Google Play](https://support.google.com/googleplay/android-developer/answer/9845334) · [Assinatura de apps Android](https://developer.android.com/studio/publish/app-signing)
 
+Os perfis do Expo recusam certificados de assinatura desativados para novas distribuições. No APK direto, a verificação também confere o certificado efetivo na versão mínima do Android e exige a prova de rotação que conserva os dados instalados e bloqueia o retorno à assinatura anterior. [Verificação e rotação de assinaturas](https://developer.android.com/tools/apksigner)
+
 ## Piloto iOS
 
 A recarga de créditos já tem integração StoreKit 2 e verificação do Sandbox no servidor. O roteiro do iPhone detalha a vinculação da compra, estornos, recuperação e o que verificar em TestFlight. [Piloto StoreKit](BUDBOOST_STOREKIT.md)

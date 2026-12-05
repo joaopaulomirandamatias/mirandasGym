@@ -76,14 +76,17 @@ const hasAccess = (state, time) => state.plan === 'buddy' && (state.expiresAt ==
 const hasConsent = state => state.consent?.version === DISCLOSURE.version;
 const hasProgressConsent = state => hasConsent(state) && state.trainingConsent?.version === PROGRESS_DISCLOSURE.version;
 const topupOf = (state, orderId) => state.topups?.find(lot => lot.orderId === orderId);
-const usableLot = lot => !!lot?.active && lot.credits - lot.spent >= PRICE;
+const remainingLot = lot => lot?.active ? Math.max(0, lot.credits - lot.spent - (lot.refundedCredits ?? 0)) : 0;
+const usableLot = lot => remainingLot(lot) >= PRICE;
 function personalBalance(state, includeManual = true) {
   const pending = state.requests.filter(request => isPending(request) && !request.sponsor);
   const included = includeManual ? state.credits - PRICE * pending.filter(request => !request.topupId).length : 0;
   let extra = 0, nextLot;
   for (const lot of state.topups || []) {
-    if (!usableLot(lot)) continue;
-    const remaining = lot.credits - lot.spent - PRICE * pending.filter(request => request.topupId === lot.orderId).length;
+    const available = remainingLot(lot);
+    if (available < PRICE) continue;
+    const reserved = PRICE * pending.filter(request => request.topupId === lot.orderId).length;
+    const remaining = Math.max(0, available - reserved);
     extra += remaining;
     if (remaining >= PRICE) nextLot ??= lot;
   }
@@ -596,19 +599,26 @@ export function createBuddyRoutes({
       const user = userById(uid);
       return enabled && !!user && !user.disabled && (hasAccess(store.read(uid), now()) || !!individualCycle(uid));
     },
-    setGrant({ userId, orderId, credits, active }) {
+    setGrant({ userId, orderId, credits, active, refundedCredits = 0, reduceOnly = false }) {
       if (!validUserId(userId) || typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(orderId) ||
-          !Number.isSafeInteger(credits) || credits < 1 || credits > MAX_CREDITS || typeof active !== 'boolean') {
+          !Number.isSafeInteger(credits) || credits < 1 || credits > MAX_CREDITS || typeof active !== 'boolean' ||
+          !validCredits(refundedCredits) || refundedCredits > credits || typeof reduceOnly !== 'boolean') {
         throw new Error('invalid Buddy top-up');
       }
       if (!userById(userId)) return; // Never recreate a balance for a deleted account.
       const state = store.read(userId);
       const lot = topupOf(state, orderId);
       if (lot && lot.credits !== credits) throw new Error('Buddy top-up amount changed');
-      if (lot?.active === active) return;
-      if (lot) lot.active = active;
-      else (state.topups ||= []).push({ orderId, credits, active, spent: 0 });
+      const alreadyRefunded = lot?.refundedCredits ?? 0;
+      if (reduceOnly && (!lot?.active || !active || alreadyRefunded > refundedCredits)) return false;
+      if (lot?.active === active && alreadyRefunded === refundedCredits) return true;
+      const updated = lot || { orderId, credits, spent: 0 };
+      updated.active = active;
+      if (refundedCredits) updated.refundedCredits = refundedCredits;
+      else delete updated.refundedCredits;
+      if (!lot) (state.topups ||= []).push(updated);
       store.write(userId, state);
+      return true;
     }
   };
 

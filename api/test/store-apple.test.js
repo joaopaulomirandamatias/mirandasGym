@@ -5,8 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createAppleHistoryRecovery } from '../billing/store-apple-history.js';
+import { createApplePurchaseJournal } from '../billing/store-apple-journal.js';
 import { AppleSignedDataError, createAppleStoreBilling } from '../billing/store-apple-routes.js';
 import { createAppleStoreRuntime } from '../billing/store-apple-runtime.js';
+import { createBuddyRoutes } from '../coach/buddy/routes.js';
+import { createBuddyStore } from '../coach/buddy/store.js';
 import { atomicWrite } from '../durable.js';
 
 const BUNDLE = 'com.budboost.fixture';
@@ -41,16 +44,20 @@ function setup(t) {
   let writes = 0;
   const wallet = {
     eligible: uid => eligible.has(uid),
-    setGrant({ userId, orderId, credits, active }) {
+    setGrant({ userId, orderId, credits, active, refundedCredits = 0, reduceOnly }) {
       writes++;
       if (walletFailure === 'before') throw new Error('temporary storage error');
       const state = walletState();
+      if (reduceOnly && (!state[orderId]?.active || (state[orderId].refundedCredits ?? 0) > refundedCredits)) return false;
       const lot = state[orderId] || { userId, credits, spent: 0 };
       assert.equal(lot.credits, credits);
       assert.equal(lot.userId, userId);
+      if (refundedCredits) lot.refundedCredits = refundedCredits;
+      else delete lot.refundedCredits;
       state[orderId] = { ...lot, active };
       atomicWrite(walletFile, JSON.stringify(state), 0o600);
       if (walletFailure === 'after') throw new Error('lost acknowledgement after wallet write');
+      return true;
     }
   };
   const sign = data => {
@@ -183,11 +190,11 @@ test('a refund before the purchase leaves a durable tombstone even after restart
   assert.equal(f.writes(), 0);
 });
 
-test('recovering a missed V2 refund applies it through the signed notification path once', async t => {
+test('recovering a missed V2 partial refund applies it through the signed notification path once', async t => {
   const f = setup(t);
   assert.equal((await f.buy('alice', f.receipt('alice'))).body.status, 'granted');
   const signedDate = NOW - 140_000;
-  const refund = f.receipt('alice', { revocationDate: signedDate - 30 });
+  const refund = f.receipt('alice', { revocationDate: signedDate - 30, revocationType: 'REFUND_PRORATED', revocationPercentage: 67_932 });
   const payload = f.notification('REFUND', refund, { signedDate });
   const { replayNotification } = f.restart();
   const history = createAppleHistoryRecovery({ dataDir: f.folder, bundleId: BUNDLE, secret: f.secret, replayNotification,
@@ -198,7 +205,7 @@ test('recovering a missed V2 refund applies it through the signed notification p
   for (let i = 0; i < 5; i++) await history.run();
   const final = await history.run();
   assert.equal(final.incomplete, false);
-  assert.equal(f.lots()[0].active, false);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true, refundedCredits: 16 }]);
   assert.equal((await f.notify(payload)).status, 200);
   assert.equal(f.writes(), 2);
 });
@@ -231,7 +238,7 @@ test('a later signed refund reversal restores the same unspent credits across re
   assert.equal(f.lots()[0].active, false);
 });
 
-test('standalone signed reversals wait for native confirmation and partial refunds require review', async t => {
+test('standalone signed reversals wait for native confirmation', async t => {
   const f = setup(t);
   const purchase = f.receipt('alice');
   const refund = f.receipt('alice', { revocationDate: NOW - 20_000 });
@@ -240,9 +247,154 @@ test('standalone signed reversals wait for native confirmation and partial refun
   assert.deepEqual(f.lots(), []);
   assert.equal((await f.buy('alice', refund)).body.status, 'revoked');
   assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
-  const partial = f.receipt('alice', { revocationDate: NOW - 100, revocationType: 'REFUND_PRORATED', revocationPercentage: 10_000 });
-  assert.equal((await f.notify(f.notification('REFUND', partial))).status, 503);
-  assert.equal(f.lots()[0].active, true);
+});
+
+test('an early signed partial refund waits for purchase confirmation and reduces the initial grant', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 67_932 });
+  const notice = f.notification('REFUND', refund);
+  assert.deepEqual(await f.notify(notice), { status: 200, body: { ok: true } });
+  assert.deepEqual(f.lots(), []);
+  f.restart();
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  assert.equal((await f.buy('alice', refund)).body.status, 'granted');
+  assert.equal((await f.notify(notice)).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true, refundedCredits: 16 }]);
+  assert.equal(f.writes(), 1);
+});
+
+test('a native partial first receipt is grantable, including a fraction below one credit and a zero-percent refund', async t => {
+  const f = setup(t);
+  const first = f.receipt('alice', { revocationDate: NOW - 10_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 15 });
+  assert.equal((await f.buy('alice', first)).body.status, 'granted');
+  assert.equal(f.lots()[0].refundedCredits ?? 0, 0);
+  const secondId = '2000000200000002';
+  const second = f.receipt('alice', { transactionId: secondId, originalTransactionId: secondId,
+    revocationDate: NOW - 10_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 0 });
+  assert.equal((await f.buy('alice', second)).body.status, 'granted');
+  assert.equal(f.lots().length, 2);
+  assert.equal(f.lots()[1].refundedCredits ?? 0, 0);
+  const thirdId = '2000000200000003';
+  const third = f.receipt('alice', { transactionId: thirdId, originalTransactionId: thirdId,
+    revocationDate: NOW - 10_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 29_000 });
+  assert.equal((await f.buy('alice', third)).body.status, 'granted');
+  assert.equal(f.lots()[2].refundedCredits, 6);
+});
+
+test('partial snapshots replace the refunded amount, are ordered, and reverse without reissuing spent credits', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  await f.buy('alice', purchase);
+  f.spend(7);
+  const partial = (percentage, signedDate) => f.notification('REFUND', f.receipt('alice', {
+    revocationDate: NOW - 25_000, revocationType: 'REFUND_PRORATED', revocationPercentage: percentage
+  }), { signedDate });
+  const earlier = partial(50_000, NOW - 20_000);
+  const latest = partial(25_000, NOW - 10_000);
+  for (const notice of [earlier, latest, earlier, latest]) assert.equal((await f.notify(notice)).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 7, active: true, refundedCredits: 6 }]);
+  const full = partial(100_000, NOW - 9_000);
+  assert.equal((await f.notify(full)).status, 200);
+  assert.equal((await f.buy('alice', purchase)).body.status, 'revoked');
+  const reversal = f.notification('REFUND_REVERSED', purchase, { signedDate: NOW - 5_000 });
+  for (const notice of [reversal, full, latest, reversal]) assert.equal((await f.notify(notice)).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 7, active: true }]);
+  f.restart();
+  assert.equal((await f.notify(full)).status, 200);
+  assert.equal(f.writes(), 5);
+});
+
+test('invalid percentages and mismatched partial proof cannot change a purchase', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  await f.buy('alice', purchase);
+  const date = NOW - 20_000;
+  const bad = [undefined, null, -1, 100_001, 1.2, '25000'].map(revocationPercentage =>
+    f.receipt('alice', { revocationDate: date, revocationType: 'REFUND_PRORATED', revocationPercentage }));
+  bad.push(f.receipt('alice', { revocationType: 'REFUND_PRORATED', revocationPercentage: 25_000 }),
+    f.receipt('alice', { revocationDate: date, revocationType: 'REFUND_FULL', revocationPercentage: 25_000 }));
+  for (const proof of bad) {
+    assert.equal((await f.buy('alice', proof)).status, 400);
+    assert.equal((await f.notify(f.notification('REFUND', proof))).status, 400);
+  }
+  const valid = f.receipt('alice', { revocationDate: date, revocationType: 'REFUND_PRORATED', revocationPercentage: 25_000 });
+  assert.equal((await f.buy('alice', f.receipt('alice', { productId: undefined }))).status, 400);
+  assert.equal((await f.buy('bob', valid)).status, 400);
+  assert.equal((await f.notify(f.notification('REFUND_REVERSED', valid))).status, 400);
+  assert.equal((await f.notify(f.notification('REFUND', valid.replace(/\.[^.]+$/, '.tampered')))).status, 400);
+  assert.equal(f.writes(), 1);
+});
+
+test('partial refunds resume after a wallet acknowledgement is lost and respect legacy journal decisions', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  await f.buy('alice', purchase);
+  f.spend(8);
+  const journal = createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
+  const id = journal.purchaseKey(ID);
+  journal.save({ ...journal.byKey(id), decision: { at: NOW - 40_000, revoked: true }, pending: true });
+  assert.deepEqual(f.restart().retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.equal((await f.buy('alice', purchase)).body.status, 'revoked');
+  assert.equal(f.lots()[0].active, false);
+
+  const prorated = f.receipt('alice', { revocationDate: NOW - 25_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 33_333 });
+  const notice = f.notification('REFUND', prorated, { signedDate: NOW - 20_000 });
+  f.failWallet('after');
+  assert.equal((await f.notify(notice)).status, 503);
+  assert.equal(f.lots()[0].refundedCredits, 7);
+  f.failWallet(null);
+  assert.deepEqual(f.restart().retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.equal((await f.notify(notice)).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 8, active: true, refundedCredits: 7 }]);
+  assert.equal((await f.notify(f.notification('REFUND_REVERSED', purchase))).status, 200);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 8, active: true }]);
+});
+
+test('the real Buddy wallet preserves old lots and cancels a reservation that a partial refund exhausts', async t => {
+  const f = setup(t);
+  const dir = path.join(f.folder, 'buddy');
+  const store = createBuddyStore({ dir, secret: f.secret, now: () => NOW });
+  store.write('alice', { ...store.read('alice'), plan: 'buddy', consent: { version: 1 } });
+  let handleAnswer;
+  let pauseAnswer = false;
+  const answer = { ok: true, answer: 'Treino fictício.', sources: [] };
+  const buddy = createBuddyRoutes({ ...io, dir, secret: f.secret, enabled: true, now: () => NOW, userById: uid => ({ id: uid }),
+    answer: () => pauseAnswer ? new Promise(resolve => { handleAnswer = resolve; }) : answer });
+  f.restart({ wallet: buddy.wallet, cfg: { ...f.cfg, products: [{ productId: PRODUCT, credits: 3 }] } });
+  const route = (name, body) => buddy.routes[name]({ bearer: { id: 'alice' }, body }, {});
+  const question = () => ({ requestId: `${NOW}-${randomUUID()}`, question: 'Como caminhar?' });
+  const balance = async () => (await route('GET /api/buddy')).body.credits;
+
+  const purchase = f.receipt('alice');
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  // This top-up uses the old wallet shape, representing a different provider's purchase.
+  buddy.wallet.setGrant({ userId: 'alice', orderId: 'other_order', credits: 5, active: true });
+  assert.equal(await balance(), 8);
+  assert.equal((await route('POST /api/buddy/chat', question())).body.credits, 7);
+
+  pauseAnswer = true;
+  const pending = route('POST /api/buddy/chat', question());
+  await Promise.resolve();
+  assert.ok(handleAnswer);
+  assert.equal(await balance(), 6);
+  const signedRefund = f.receipt('alice', { revocationDate: NOW - 20_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 90_000 });
+  f.pilot.delete('alice');
+  assert.equal((await f.notify(f.notification('REFUND', signedRefund, { signedDate: NOW - 1000 }))).status, 200);
+  assert.equal(await balance(), 5);
+  assert.deepEqual(f.restart({ wallet: buddy.wallet }).retryUnfinished(), { attempted: 0, failed: 0 });
+  handleAnswer(answer);
+  assert.equal((await pending).body.code, 'cancelled');
+  const [apple, other] = store.read('alice').topups;
+  assert.equal(apple.spent, 1);
+  assert.equal(apple.refundedCredits, 2);
+  assert.deepEqual(other, { orderId: 'other_order', credits: 5, spent: 0, active: true });
+  assert.equal((await f.notify(f.notification('REFUND_REVERSED', purchase))).status, 200);
+  assert.equal(await balance(), 5);
+  f.pilot.add('alice');
+  assert.deepEqual(f.restart({ wallet: buddy.wallet }).retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.equal(await balance(), 7);
+  assert.equal(store.read('alice').topups[0].spent, 1);
 });
 
 test('retry after lost wallet acknowledgements restores grant and refund without duplicating credits', async t => {

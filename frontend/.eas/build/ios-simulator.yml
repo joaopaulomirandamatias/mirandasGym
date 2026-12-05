@@ -21,4 +21,10 @@ build:
           test -f "$app/public/index.html"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'com.mirandastech.budboost'
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
+    - run:
+        name: Check the BudBoost sign-in screen in iOS Simulator
+        command: |
+          if [ "${BUDBOOST_IOS_SIMULATOR_SMOKE:-0}" = 1 ]; then
+            bash scripts/ios-simulator-smoke.sh
+          fi
     - eas/find_and_upload_build_artifacts

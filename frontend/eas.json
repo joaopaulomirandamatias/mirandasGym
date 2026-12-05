@@ -14,6 +14,13 @@
         "applicationArchivePath": "ios/build/Build/Products/Release-iphonesimulator/BudBoost.app"
       }
     },
+    "ios-simulator-smoke": {
+      "extends": "ios-simulator",
+      "env": {
+        "BUDBOOST_IOS_SIMULATOR_SMOKE": "1"
+      },
+      "buildArtifactPaths": ["ios/build/simulator-smoke/entry.png"]
+    },
     "preview": {
       "distribution": "internal",
       "node": "22.23.4",

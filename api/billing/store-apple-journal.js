@@ -4,6 +4,9 @@ import path from 'node:path';
 import { atomicWrite, syncDir } from '../durable.js';
 import { deriveKey, open, seal } from '../integrations/crypto.js';
 
+export const APPLE_FULL_REFUND = 100_000;
+export const appleRefundPercentage = decision => decision?.percentage ?? (decision?.revoked ? APPLE_FULL_REFUND : 0);
+
 /** The pilot uses the same single API writer as the Buddy wallet. */
 export function createApplePurchaseJournal({ file, secret, bundleId }) {
   const key = deriveKey('budboost-apple-checkout:' + secret);
@@ -64,7 +67,7 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
 
   const pending = () => read().purchases.filter(row => row.pending).map(row => row.id);
   const recoverableProductIds = userId => new Set(read().purchases
-    .filter(row => row.userId === userId && (row.credits || row.decision?.revoked))
+    .filter(row => row.userId === userId && (row.credits || appleRefundPercentage(row.decision) === APPLE_FULL_REFUND))
     .map(row => row.productId).reverse());
   return { accountToken, accountByToken, purchaseKey, byKey, save, pending, removeUser, recoverableProductIds };
 }

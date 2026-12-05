@@ -206,80 +206,138 @@ final class OpenGymUITests: XCTestCase {
         XCTAssertTrue(arrived, "the end of the rest never arrived as a notification")
     }
 
-    /**
-     * The training reminder and the missed-day nudge reach iOS as pending local notifications:
-     * a workout logged today (finished here, or the one test2 left running), the reminder and
-     * the nudge switched on, and then iOS itself is asked what it holds for the app. The app
-     * shows that only when launched with -OpenGymUITestPending (MainViewController.swift).
-     * Reminder ids are 1000-1059 (one per planned day in 60), nudge ids 2000-2006
-     * (lib/mobile.js); with a three-day plan and a workout today the week ahead always has both.
-     */
-    func test3ReminderAndNudgeArePendingNotifications() {
-        app.launchArguments = ["-OpenGymUITestPending"]
-        app.launch()
-        let finish = app.buttons["Finish"]
-        let resume = app.buttons["Resume"]
-        let home = app.buttons["Log"].firstMatch
-        let local = app.buttons["Use on this device"]
-        // One query for any of the four, waited on, rather than four polled every second: on a busy
-        // simulator each poll is a whole snapshot of the app, and they ran past XCTest's limit (CI 10-13).
-        let anyScreen = app.buttons.matching(NSPredicate(format: "label IN %@", ["Finish", "Resume", "Log", "Use on this device"])).firstMatch
-        XCTAssertTrue(anyScreen.waitForExistence(timeout: 120), "the app never showed a screen")
-        if local.exists { chooseLocal() }
-        if !finish.exists && resume.exists { resume.tap() }
-        if !finish.waitForExistence(timeout: 5) {
-            // Nothing running (test2 failed early or ran alone): start one the way test2 does.
-            XCTAssertTrue(home.waitForExistence(timeout: 30), "home did not show")
-            if app.buttons["Load starter plan"].waitForExistence(timeout: 5) {
-                tap(app.buttons["Load starter plan"], "Load starter plan")
-                tap(button(startingWith: "Full Body"), "the Full Body plan")
+    private enum ReminderKind: CaseIterable {
+        case workout, nudge, checkin
+
+        init?(id: Int) {
+            switch id {
+            case 1000...1059: self = .workout
+            case 2000...2006: self = .nudge
+            case 4000...4059: self = .checkin
+            default: return nil
             }
-            tap(app.buttons["Choose a different workout"], "Choose a different workout")
-            startFullBodyA()
-            tap(app.switches["Set 1 done"], "Set 1 done")
-            allowSystemAlert(within: 5)
         }
-        tap(finish, "Finish")
-        tap(button(startingWith: "Finish and save"), "Finish and save")
-        // The summary is a centred card taller than the screen: its button is at the foot of the
-        // card's own scroll, below what shows (CI 10-13: the tap landed under the card).
-        let nice = app.buttons["Nice!"]
-        XCTAssertTrue(nice.waitForExistence(timeout: 20), "Nice! (the summary) did not show up")
-        let window = app.windows.firstMatch
-        let bottom = window.frame.maxY - 80
-        for _ in 0..<6 where nice.frame.maxY > bottom {
-            // A drag in the middle of the card, upwards: scrolls the card, never dismisses it.
-            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)))
+    }
+
+    private struct PendingReminder {
+        let id: Int
+        let kind: ReminderKind
+        let date: Date?
+    }
+
+    private let reminderCalendar = Calendar.current
+
+    private func reminderFixture(_ days: [ReminderKind: Int], today: Date) throws -> String {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.calendar = reminderCalendar
+        format.timeZone = reminderCalendar.timeZone
+        format.dateFormat = "yyyy-MM-dd"
+        let yesterday = try XCTUnwrap(reminderCalendar.date(byAdding: .day, value: -1, to: today))
+        let stamp = Int64(Date().timeIntervalSince1970 * 1000)
+        let routineID = "reminder-fixture"
+        let fixture: [String: Any] = [
+            "_ts": stamp, "lang": "en", "active": NSNull(),
+            "routines": [["id": routineID, "name": "Reminder fixture", "ex": []]],
+            "week": Dictionary(uniqueKeysWithValues: (0...6).map { (String($0), [routineID]) }),
+            "workouts": [[
+                "id": "reminder-fixture-workout", "d": format.string(from: today), "name": "Reminder fixture",
+                "start": stamp - 60_000, "end": stamp, "entries": [], "vol": 0, "prs": []
+            ]],
+            // Start the workout switch off so the real tap will request permission if needed.
+            "reminder": ["on": false, "time": "08:00", "nudge": true, "tz": reminderCalendar.timeZone.identifier],
+            "checkinReminder": ["on": true, "time": "07:30", "items": ["weight": ["every": 1, "since": format.string(from: yesterday)]]],
+            "reminderPolicy": [
+                "workoutDays": [try XCTUnwrap(days[.workout]) - 1],
+                "nudgeDays": [try XCTUnwrap(days[.nudge]) - 1],
+                "checkinDays": [try XCTUnwrap(days[.checkin]) - 1]
+            ]
+        ]
+        return String(decoding: try JSONSerialization.data(withJSONObject: fixture), as: UTF8.self)
+    }
+
+    private func pendingReminders(_ probe: XCUIElement, phase: String,
+                                  match: ([PendingReminder]) -> Bool) -> [PendingReminder] {
+        var snapshot = ""
+        var rows: [PendingReminder] = []
+        for _ in 0..<35 {
+            snapshot = probe.label
+            if snapshot.hasPrefix("pending:") {
+                rows = snapshot.dropFirst("pending:".count).split(separator: ",").compactMap { row in
+                    let parts = row.split(separator: "@")
+                    guard parts.count == 2, let id = Int(parts[0]), let kind = ReminderKind(id: id) else { return nil }
+                    return PendingReminder(id: id, kind: kind, date: TimeInterval(parts[1]).map { Date(timeIntervalSince1970: $0) })
+                }
+                if match(rows) { break }
+            }
             sleep(1)
         }
-        shot("6-summary")
-        nice.tap()
-        for _ in 0..<5 where nice.exists { sleep(1) }
-        if nice.exists { nice.tap() }
-        shot("6-finished")
+        let attachment = XCTAttachment(string: snapshot)
+        attachment.name = phase + " · pending reminder IDs and Unix timestamps"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        XCTAssertTrue(match(rows), "\(phase) did not match the iOS queue: \(snapshot)")
+        return rows
+    }
 
-        tap(button(startingWith: "Settings"), "Settings")
+    private func reveal(_ element: XCUIElement) {
+        for _ in 0..<8 {
+            if element.exists && element.isHittable { return }
+            app.swipeUp()
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "\(element) did not become reachable")
+    }
+
+    /**
+     * In a Debug Simulator build with local mode, use a saved daily plan, a workout today and
+     * different weekdays for each reminder. Check the actual local notification queue across a
+     * seven-day pause and an early resume. The shape of the queue matters more than a count:
+     * another type's day, a leftover date during pause, and an empty temporary queue all fail.
+     */
+    func test3ReminderAndNudgeArePendingNotifications() throws {
+        let today = reminderCalendar.startOfDay(for: Date())
+        let offsets: [ReminderKind: Int] = [.nudge: 1, .workout: 2, .checkin: 3]
+        var days: [ReminderKind: Int] = [:]
+        for (kind, offset) in offsets {
+            let date = try XCTUnwrap(reminderCalendar.date(byAdding: .day, value: offset, to: today))
+            days[kind] = reminderCalendar.component(.weekday, from: date)
+        }
+        app.launchArguments = ["-OpenGymUITestPending"]
+        app.launchEnvironment["BUDBOOST_UITEST_REMINDER_FIXTURE"] = try reminderFixture(days, today: today)
+        app.launch()
+        tap(button(startingWith: "Settings"), "Settings in the local Simulator build", timeout: 60)
         tap(button(startingWith: "Reminders"), "Reminders")
         switchOn(app.switches["Workout day reminder"], "reminder")
-        switchOn(app.switches["Nudge me when I skip a planned workout"], "nudge")
-        shot("7-reminders-on")
 
-        // The store reschedules on its next save; poll what iOS holds until both kinds are there.
         let probe = app.staticTexts["og-pending-notifications"]
         XCTAssertTrue(probe.waitForExistence(timeout: 20), "the pending-notifications probe is missing")
-        var ids: [Int] = []
-        for _ in 0..<45 {
-            ids = probe.label.replacingOccurrences(of: "pending:", with: "").split(separator: ",").compactMap { Int($0) }
-            if ids.contains(where: { (1000...1059).contains($0) }) && ids.contains(where: { (2000...2006).contains($0) }) { break }
-            sleep(1)
+        let kinds = Set(ReminderKind.allCases)
+        let matchesWeekdays: ([PendingReminder]) -> Bool = { rows in
+            Set(rows.map(\.id)).count == rows.count && rows.allSatisfy { row in
+                guard let date = row.date else { return false }
+                return self.reminderCalendar.component(.weekday, from: date) == days[row.kind]
+            }
         }
-        let pending = XCTAttachment(string: probe.label)
-        pending.name = "pending notifications"
-        pending.lifetime = .keepAlways
-        add(pending)
-        XCTAssertTrue(ids.contains(where: { (1000...1059).contains($0) }), "no training reminder pending: \(probe.label)")
-        XCTAssertTrue(ids.contains(where: { (2000...2006).contains($0) }), "no missed-day nudge pending: \(probe.label)")
+        let before = pendingReminders(probe, phase: "1-before-pause") { rows in
+            matchesWeekdays(rows) && Set(rows.map(\.kind)) == kinds
+        }
+
+        let pause = app.buttons["Pausar por 7 dias"]
+        reveal(pause)
+        let pauseEnd = Date().addingTimeInterval(7 * 24 * 60 * 60)
+        XCTAssertEqual(Set(before.filter { ($0.date ?? .distantFuture) < pauseEnd }.map(\.kind)), kinds,
+                       "each kind must have an alert inside the pause to exercise cancellation")
+        tap(pause, "Pausar por 7 dias")
+        _ = pendingReminders(probe, phase: "2-paused") { rows in
+            matchesWeekdays(rows) && Set(rows.map(\.kind)) == Set([.workout, .checkin]) &&
+                rows.allSatisfy { ($0.date ?? .distantPast) >= pauseEnd }
+        }
+
+        tap(app.buttons["Retomar lembretes"], "Retomar lembretes")
+        _ = pendingReminders(probe, phase: "3-resumed") { rows in
+            matchesWeekdays(rows) && Set(rows.map(\.kind)) == kinds &&
+                Set(rows.filter { ($0.date ?? .distantFuture) < pauseEnd }.map(\.kind)) == kinds
+        }
     }
 
     func test1WeighInSheetStaysAboveTheKeyboard() {
