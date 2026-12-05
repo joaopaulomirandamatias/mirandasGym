@@ -1,3 +1,12 @@
 "NSCameraUsageDescription" = "Usamos a câmera para ler o QR code da academia, fotografar seu progresso e registrar exercícios ou séries para você conferir a execução.";
 "NSMicrophoneUsageDescription" = "Usamos o microfone para registrar o áudio dos seus vídeos de exercícios e dos avisos de voz que você grava para o cronômetro de descanso.";
 "NSPhotoLibraryAddUsageDescription" = "Usamos esta permissão para salvar no Fotos as imagens que você cria no BudBoost, como cartões de treino e comparações de progresso. A permissão permite apenas adicionar imagens.";
+"NSLocalNetworkUsageDescription" = "Permite que o BudBoost acesse um servidor ou modelo de IA na sua rede local quando você escolhe conectá-lo.";
+"NSHealthShareUsageDescription" = "Permite mostrar a frequência cardíaca registrada pelo Apple Watch ou pelos AirPods durante o treino. Se você ativar a integração, o BudBoost também pode ler frequência cardíaca em repouso e sua variabilidade, sono, passos, peso, composição corporal e atividades do app Saúde para exibir seu histórico e sua recuperação. A data de nascimento ajuda a calcular suas zonas de frequência cardíaca.";
+"NSHealthUpdateUsageDescription" = "Se você ativar a integração, o BudBoost pode salvar no app Saúde seus treinos concluídos, a frequência cardíaca, a estimativa de calorias e os registros de peso.";
+"NSLocationWhenInUseUsageDescription" = "Permite usar sua posição para marcar uma academia no mapa e configurar um lembrete. Sua localização fica neste iPhone.";
+"NSLocationAlwaysAndWhenInUseUsageDescription" = "Permite lembrar você ao chegar a uma academia que cadastrou, mesmo com o BudBoost fechado. O iPhone monitora apenas os locais que você adicionou, e sua localização fica no aparelho.";
+"NFCReaderUsageDescription" = "Permite gravar links do BudBoost em etiquetas NFC para iniciar um treino ou abrir um exercício com um toque.";
+"NSBluetoothAlwaysUsageDescription" = "Permite conectar o relógio Garmin escolhido para mostrar o treino no pulso e receber no iPhone as séries registradas no relógio.";
+"NSBluetoothPeripheralUsageDescription" = "Permite conectar o relógio Garmin escolhido para mostrar o treino no pulso e receber no iPhone as séries registradas no relógio.";
+"NSFaceIDUsageDescription" = "Usamos o Face ID para confirmar sua identidade antes de excluir a conta do BudBoost.";

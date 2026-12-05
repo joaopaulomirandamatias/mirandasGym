@@ -1,0 +1,97 @@
+name: BudBoost iOS Device Archive QA
+
+on:
+  push:
+    branches: [codex/budboost-roadmap]
+    paths: [.github/workflows/budboost-ios-device.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: budboost-ios-device-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  archive:
+    if: ${{ !github.event.repository.private && github.ref == 'refs/heads/codex/budboost-roadmap' }}
+    runs-on: macos-26
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.23.4
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Package the BudBoost account build
+        env:
+          VITE_BUDBOOST_ACCOUNT: '1'
+          VITE_BUDBOOST_CATALOGUE_MEDIA: wger
+        run: |
+          npm ci --ignore-scripts
+          for attempt in 1 2 3; do
+            if npm run build:mobile; then break; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep 15
+          done
+      - name: Archive for iPhone without signing
+        run: |
+          xcodebuild -version
+          xcodebuild archive -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath ios/build/device/DerivedData \
+            -archivePath ios/build/device/BudBoost.xcarchive ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
+      - name: Verify the device binary and bundled Portuguese permission descriptions
+        run: |
+          output='ios/build/device'
+          app="$output/BudBoost.xcarchive/Products/Applications/BudBoost.app"
+          binary="$app/BudBoost"
+          test ! -e "$app/embedded.mobileprovision"
+          test "$(xcrun lipo -archs "$binary")" = arm64
+          xcrun vtool -arch arm64 -show-build "$binary" | grep -Eq '^[[:space:]]+platform[[:space:]]+IOS[[:space:]]*$'
+          xcrun otool -L "$binary" | grep -F '/StoreKit.framework/StoreKit' >/dev/null
+          plutil -convert xml1 -o "$output/pt-BR.xml" "$app/pt-BR.lproj/InfoPlist.strings"
+          python3 - "$app/Info.plist" "$output/pt-BR.xml" <<'PY' | tee "$output/budboost-ios-device-qa.txt"
+          import os
+          import plistlib
+          import sys
+
+          def read_plist(path):
+              with open(path, 'rb') as source:
+                  return plistlib.load(source)
+
+          info, portuguese = map(read_plist, sys.argv[1:])
+          expected = {'CFBundleIdentifier': 'com.mirandastech.budboost', 'CFBundleDisplayName': 'BudBoost',
+                      'CFBundleExecutable': 'BudBoost', 'CFBundleSupportedPlatforms': ['iPhoneOS']}
+          for key, value in expected.items():
+              if info.get(key) != value:
+                  raise SystemExit(f'{key}: expected {value!r}, got {info.get(key)!r}')
+          descriptions = {key for key in info if key.endswith('UsageDescription')}
+          required = {'NSCameraUsageDescription', 'NSFaceIDUsageDescription', 'NSLocationWhenInUseUsageDescription'}
+          missing = sorted(key for key in descriptions | required
+                           if key not in info or not isinstance(portuguese.get(key), str)
+                           or not portuguese[key].strip() or portuguese[key] == info[key])
+          if missing:
+              raise SystemExit(f'Missing pt-BR permission descriptions: {", ".join(missing)}')
+          print(f'Commit: {os.environ["GITHUB_SHA"]}')
+          print(f'App: {info["CFBundleDisplayName"]} ({info["CFBundleIdentifier"]})')
+          print(f'Version: {info["CFBundleShortVersionString"]} ({info["CFBundleVersion"]})')
+          print(f'Minimum iOS: {info["MinimumOSVersion"]}')
+          print('Binary: arm64, iPhoneOS, StoreKit linked, archived without signing')
+          print(f'Bundled pt-BR permission descriptions: {len(descriptions)}')
+          PY
+          cat "$output/budboost-ios-device-qa.txt" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: budboost-ios-device-qa
+          path: frontend/ios/build/device/budboost-ios-device-qa.txt
+          if-no-files-found: error
+          retention-days: 3

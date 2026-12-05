@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from 'vitest'
-import { applePurchaseRecovery, appleStoreBridge, loadAppleCatalog, newAppleStoreSession } from './apple-store.js'
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { applePurchaseRecovery, appleStoreBridge, loadAppleCatalog, newAppleStoreSession, useAppleStoreAvailable } from './apple-store.js'
 
 const h = vi.hoisted(() => ({
   native: true, platform: 'ios', registered: true, mobile: true, builtInServer: 'https://budboost.com.br',
@@ -68,6 +70,68 @@ it('gates the native bridge by mobile build, first-party server, pilot, platform
   expect(await appleStoreBridge(pilot)).toBeNull()
   expect(await appleStoreBridge(pilot)).toBe(h.bridge)
   expect(h.register).toHaveBeenCalledWith('BuddyAppleStore')
+})
+
+describe('availability of the chat entry point', () => {
+  let host, root, connection
+  function Entry({ config }) {
+    return useAppleStoreAvailable(config) ? 'App Store' : null
+  }
+  const show = (account, config = pilot) => act(async () => { root.render(createElement(Entry, { key: account, config })) })
+  const online = () => window.dispatchEvent(new Event('online'))
+  const visible = () => document.dispatchEvent(new Event('visibilitychange'))
+
+  beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    connection = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    host = document.createElement('div')
+    root = createRoot(host)
+  })
+  afterEach(() => {
+    act(() => { root.unmount() })
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  it('makes the entry point available after the same screen reconnects', async () => {
+    connection.mockReturnValue(false)
+    h.bridge.availability.mockResolvedValue({ available: true })
+    await show('one')
+    expect(host.textContent).toBe('')
+    expect(h.bridge.availability).not.toHaveBeenCalled()
+    connection.mockReturnValue(true)
+    await act(async () => { online(); visible() })
+    expect(h.bridge.availability).toHaveBeenCalledTimes(1)
+    expect(host.textContent).toBe('App Store')
+  })
+
+  it('queues one retry on return to the foreground when the first lookup is still pending', async () => {
+    let failLookup
+    h.bridge.availability.mockImplementationOnce(() => new Promise((_resolve, reject) => { failLookup = reject }))
+      .mockResolvedValue({ available: true })
+    await show('one')
+    await act(async () => { visible(); visible(); online() })
+    expect(h.bridge.availability).toHaveBeenCalledTimes(1)
+    await act(async () => { failLookup(new Error('StoreKit temporarily unavailable')) })
+    expect(h.bridge.availability).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toBe('App Store')
+  })
+
+  it('discards results after switching accounts and preserves the pilot gate', async () => {
+    let acceptOldLookup
+    h.bridge.availability.mockImplementationOnce(() => new Promise(resolve => { acceptOldLookup = resolve }))
+      .mockResolvedValueOnce({ available: false })
+    await show('one')
+    await show('two')
+    await act(async () => { acceptOldLookup({ available: true }) })
+    expect(host.textContent).toBe('')
+    expect(h.bridge.availability).toHaveBeenCalledTimes(2)
+    await show('two', { billing: { appleStorePilot: false } })
+    await act(async () => { online(); visible() })
+    expect(h.bridge.availability).toHaveBeenCalledTimes(2)
+    expect(host.textContent).toBe('')
+  })
 })
 
 it('generates independent UUIDs for each app purchase scope', () => {

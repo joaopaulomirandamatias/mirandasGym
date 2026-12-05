@@ -21,13 +21,42 @@ export function newAppleStoreSession() {
 }
 
 export function useAppleStoreAvailable(config) {
-  const offered = appleStoreOffered(config)
+  const offered = MOBILE && !!BUDBOOST_SERVER && appleStoreOffered(config)
   const [available, setAvailable] = useState(false)
   useEffect(() => {
-    let live = true
     setAvailable(false)
-    if (offered) void appleStoreBridge(config).then(bridge => { if (live) setAvailable(!!bridge) })
-    return () => { live = false }
+    if (!offered) return
+    let live = true
+    let confirmed = false
+    let checking = false
+    let retry = false
+
+    async function check() {
+      if (!live || confirmed || navigator.onLine === false) return
+      // Visibility and network recovery can fire while the first native probe is still settling.
+      if (checking) { retry = true; return }
+      checking = true
+      try {
+        const bridge = await appleStoreBridge(config)
+        if (live && bridge) {
+          confirmed = true
+          setAvailable(true)
+        }
+      } finally {
+        checking = false
+        if (retry) { retry = false; void check() }
+      }
+    }
+
+    const visible = () => { if (document.visibilityState === 'visible') void check() }
+    window.addEventListener('online', check)
+    document.addEventListener('visibilitychange', visible)
+    void check()
+    return () => {
+      live = false
+      window.removeEventListener('online', check)
+      document.removeEventListener('visibilitychange', visible)
+    }
   }, [offered])
   return offered && available
 }

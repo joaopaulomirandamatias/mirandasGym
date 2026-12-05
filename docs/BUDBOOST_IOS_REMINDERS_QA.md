@@ -20,6 +20,8 @@ O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial.
 
 O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulator.yml) usa o runner Intel do GitHub. O push verifica a tela inicial Release. O disparo manual, quando o workflow estiver disponível na branch padrão, permite ativar também `test_reminders`. O teste Debug pode ser executado localmente com o comando acima. As evidências do CI ficam disponíveis por três dias.
 
+O workflow [BudBoost iOS Device Archive QA](../.github/workflows/budboost-ios-device.yml) arquiva para o SDK de iPhone sem assinatura. O relatório confere o bundle, a arquitetura ARM64, o vínculo com StoreKit e os textos de permissões em português incluídos no app compilado. A instalação em iPhone continua sendo uma etapa do TestFlight.
+
 ## Aceite em aparelho
 
 O perfil `ios-testflight` usa o fluxo Release de distribuição pela App Store. Depois de vincular a equipe Apple ao Expo, confira o identificador `com.mirandastech.budboost` e o número de build disponível no App Store Connect. Gere a versão no diretório `frontend` e informe o ID da build concluída em `BUDBOOST_IOS_BUILD_ID` para enviar ao TestFlight. [Distribuir no TestFlight](https://docs.expo.dev/submit/testflight/)
