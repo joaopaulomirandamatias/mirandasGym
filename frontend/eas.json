@@ -3,6 +3,17 @@
     "appVersionSource": "local"
   },
   "build": {
+    "ios-simulator": {
+      "extends": "preview",
+      "ios": {
+        "simulator": true,
+        "withoutCredentials": true,
+        "resourceClass": "medium",
+        "buildConfiguration": "Release",
+        "config": "ios-simulator.yml",
+        "applicationArchivePath": "ios/build/Build/Products/Release-iphonesimulator/BudBoost.app"
+      }
+    },
     "preview": {
       "distribution": "internal",
       "node": "22.23.4",
@@ -13,6 +24,7 @@
       "android": {
         "image": "latest",
         "buildType": "apk",
+        "gradleCommand": ":app:assembleFdroidRelease",
         "config": "android.yml",
         "env": {
           "ORG_GRADLE_PROJECT_budboostApplicationId": "com.mirandastech.budboost"
@@ -22,6 +34,24 @@
         "image": "macos-tahoe-26.4-xcode-26.4",
         "scheme": "App",
         "config": "ios.yml"
+      }
+    },
+    "play-internal": {
+      "distribution": "store",
+      "credentialsSource": "local",
+      "node": "22.23.4",
+      "env": {
+        "VITE_BUDBOOST_ACCOUNT": "1",
+        "VITE_BUDBOOST_CATALOGUE_MEDIA": "wger"
+      },
+      "android": {
+        "image": "latest",
+        "buildType": "app-bundle",
+        "gradleCommand": ":app:bundlePlayRelease",
+        "config": "android.yml",
+        "env": {
+          "ORG_GRADLE_PROJECT_budboostApplicationId": "com.mirandastech.budboost"
+        }
       }
     }
   }

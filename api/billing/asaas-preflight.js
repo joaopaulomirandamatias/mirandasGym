@@ -1,0 +1,97 @@
+import { pathToFileURL } from 'node:url';
+import { AsaasError, asaasBillingWebhookEvents, createAsaasSandbox } from './asaas.js';
+import { buddySubscriptionConfig } from './buddy-subscriptions-config.js';
+import { personalBillingConfig } from './config.js';
+import { personalSplitConfig } from './personal-split-config.js';
+import { buddyTopupConfig } from './topups-config.js';
+
+const PATH = '/api/billing/asaas/webhook';
+const PASS = 'conferido';
+const PILOTS = {
+  A1: { flag: 'ASAAS_PERSONAL_SANDBOX', read: personalBillingConfig, recurring: true },
+  A2: { flag: 'ASAAS_BUDDY_TOPUPS_SANDBOX', read: buddyTopupConfig },
+  A3: { flag: 'ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX', read: buddySubscriptionConfig, recurring: true },
+  A4: { flag: 'ASAAS_PERSONAL_SPLIT_SANDBOX', read: personalSplitConfig, recurring: true, split: true },
+};
+
+function webhookConfig(rows) {
+  if (!rows.length) return { status: 'url-ausente', events: new Set() };
+  const active = rows.filter(row => row.enabled === true && row.interrupted === false);
+  if (active.length) return { status: PASS, events: new Set(active.flatMap(row => row.events)) };
+  if (rows.some(row => row.interrupted === true && row.enabled === true)) return { status: 'fila-interrompida', events: new Set() };
+  if (rows.every(row => row.enabled === false)) return { status: 'webhook-desativado', events: new Set() };
+  return { status: 'estado-nao-confirmado', events: new Set() };
+}
+
+function providerStatus(error) {
+  if (error instanceof AsaasError) {
+    if (error.upstreamStatus === 401) return 'chave-recusada';
+    if (error.upstreamStatus === 403) return 'acesso-negado';
+    if (error.code === 'asaas-webhook-list-incomplete') return 'paginacao-incompleta';
+    if (error.code === 'asaas-invalid-response') return 'resposta-inesperada';
+  }
+  return 'consulta-indisponivel';
+}
+
+/** Validate candidate catalogs and check the authenticated Sandbox configuration with GETs only. */
+export async function runAsaasPreflight({ origin, pilots, env = process.env, fetchImpl } = {}) {
+  const site = typeof origin === 'string' && URL.parse(origin);
+  const chosen = Array.isArray(pilots) && [...new Set(pilots)];
+  if (!site || site.protocol !== 'https:' || site.username || site.password || site.href !== `${site.origin}/` ||
+      !chosen?.length || chosen.some(pilot => !Object.hasOwn(PILOTS, pilot))) throw new Error('Informe a origem HTTPS e os pilotos A1, A2, A3 ou A4.');
+
+  const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
+  const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
+  const keyStatus = !apiKey ? 'ausente' : /^\$aact_prod_/i.test(apiKey) ? 'chave-de-producao' : /\s/.test(apiKey) ? 'formato-invalido' : 'presente';
+  const tokenStatus = !webhookToken ? 'ausente' : /^[^\r\n]{32,4096}$/.test(webhookToken) ? 'presente' : 'formato-invalido';
+  const report = { ready: false, credentials: { apiKey: keyStatus, webhookToken: tokenStatus }, pilots: {} };
+  const configs = new Map();
+  for (const name of chosen) {
+    const pilot = PILOTS[name];
+    try { configs.set(name, pilot.read({ ...env, [pilot.flag]: '1' }, site.origin)); }
+    catch { /* The parser is shared with the server. Keep provider and catalog data out of the report. */ }
+    report.pilots[name] = { catalog: configs.has(name) ? 'valido' : 'ausente-ou-invalido', webhook: 'nao-verificado' };
+  }
+  if (keyStatus !== 'presente' || tokenStatus !== 'presente') return report;
+
+  const provider = createAsaasSandbox({ apiKey, webhookToken, fetchImpl });
+  let hook;
+  try { hook = webhookConfig(await provider.webhookRegistrations(new URL(PATH, site.origin).href)); }
+  catch (error) { hook = { status: providerStatus(error), events: new Set() }; }
+  for (const name of chosen) {
+    const entry = report.pilots[name];
+    entry.webhook = hook.status;
+    if (hook.status === PASS) {
+      const missing = asaasBillingWebhookEvents(PILOTS[name]).filter(event => !hook.events.has(event));
+      if (missing.length) {
+        entry.webhook = 'eventos-ausentes';
+        entry.missingEvents = missing;
+      }
+    }
+  }
+
+  if (report.pilots.A4) {
+    const offer = configs.get('A4')?.offers.values().next().value;
+    let status = 'nao-verificada';
+    if (offer && !['chave-recusada', 'acesso-negado'].includes(hook.status)) {
+      try { status = (await provider.walletIds()).includes(offer.issuerWalletId) ? PASS : 'carteira-emissora-divergente'; }
+      catch (error) { status = providerStatus(error); }
+    }
+    report.pilots.A4.issuerWallet = status;
+  }
+  report.ready = Object.values(report.pilots).every(entry => entry.catalog === 'valido' && entry.webhook === PASS &&
+    (entry.issuerWallet === undefined || entry.issuerWallet === PASS));
+  return report;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const [, , origin, ...pilots] = process.argv;
+  try {
+    const result = await runAsaasPreflight({ origin, pilots });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.ready) process.exitCode = 1;
+  } catch {
+    console.error('Uso: node api/billing/asaas-preflight.js <origem HTTPS> <A1|A2|A3|A4> [...]');
+    process.exitCode = 2;
+  }
+}

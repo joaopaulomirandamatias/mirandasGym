@@ -248,21 +248,28 @@ const reminderIds = [
 async function replaceReminderSchedule(S, interactive, current) {
   try {
     const { LocalNotifications } = await import('@capacitor/local-notifications')
+    const ios = await nativePlatform() === 'ios'
+    // The background check follows what is scheduled: nothing, nothing to check.
+    const check = notifications => import('./nudge-check.js').then(m => m.armNudgeCheck(S, notifications)).catch(() => {})
     if (!current() && !interactive) return true
+    // iOS checks asynchronously and a late response could take back IDs reused by the next
+    // schedule. Invalidate the old check before asking iOS to replace the notifications.
+    if (ios && current()) await check([])
     if (current()) await LocalNotifications.cancel({ notifications: reminderIds })
     const r = S.reminder
     // The check-in reminder (lib/checkin-reminder.js) is its own switch: on without the workout one.
     const checkin = reminderOf(S).on
-    // The background check (lib/nudge-check.js) follows what is scheduled: nothing, nothing to check.
-    const check = notifications => import('./nudge-check.js').then(m => m.armNudgeCheck(S, notifications)).catch(() => {})
     if (preferredReminderBrowser(S) || (!r?.on && !checkin)) {
-      if (current()) await check([])
+      if (!ios && current()) await check([])
       return true
     }
     let perm = await LocalNotifications.checkPermissions()
     if (perm.display !== 'granted' && interactive) perm = await LocalNotifications.requestPermissions()
     if (!current()) return perm.display === 'granted'
-    if (perm.display !== 'granted') { await check([]); return false }
+    if (perm.display !== 'granted') {
+      if (!ios) await check([])
+      return false
+    }
     // Settings → Reminders → Sounds (lib/reminder-sounds.js): each kind on the channel of its sound.
     const [workoutCh, checkinCh] = await reminderChannels(S)
     const now = new Date()
@@ -279,7 +286,7 @@ async function replaceReminderSchedule(S, interactive, current) {
       const ready = await withoutAlarmPrompt(LocalNotifications, [...notifications, ...checkins], { prompt: interactive })
       if (current()) await LocalNotifications.schedule({ notifications: ready })
     }
-    if (current()) await check(notifications)
+    if (current() && (!ios || notifications.length)) await check(notifications)
     return true
   } catch (e) { return false }
 }

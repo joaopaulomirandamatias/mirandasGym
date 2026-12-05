@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { asaasBillingWebhookEvents, createAsaasSandbox } from '../billing/asaas.js';
+import { runAsaasPreflight } from '../billing/asaas-preflight.js';
+
+const origin = 'https://homologacao.fixture.example';
+const webhook = `${origin}/api/billing/asaas/webhook`;
+const issuer = '4a0be632-1a94-478e-8c12-ddb6b1019475';
+const receiver = 'b52e659a-6a71-420b-9685-246acc211cf8';
+const credentials = { ASAAS_SANDBOX_API_KEY: '$aact_hmlg_fixture', ASAAS_SANDBOX_WEBHOOK_TOKEN: 'synthetic-webhook-secret-for-testing' };
+const env = { ...credentials,
+  ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'trainer_fixture',
+  ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify([{ id: 'seats', label: 'Pacote', seats: 3, amountCents: 900 }]),
+  ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: 'learner_fixture',
+  ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([{ id: 'credits', label: 'Recarga', credits: 20, amountCents: 900 }]),
+  ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: 'learner_fixture',
+  ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([{ id: 'grupo', label: 'Grupo', kind: 'group', credits: 20, amountCents: 900 }]),
+  ASAAS_PERSONAL_SPLIT_SANDBOX_ISSUER_WALLET_ID: issuer,
+  ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify([{ id: 'followup', label: 'Acompanhamento', amountCents: 900,
+    learnerId: 'learner_fixture', trainerId: 'trainer_fixture', customerId: 'cus_fixture', walletId: receiver, percentualValue: 15 }])
+};
+
+const allEvents = asaasBillingWebhookEvents({ recurring: true, split: true });
+const registration = (events, overrides) => ({ url: webhook, enabled: true, interrupted: false, id: 'private-registration',
+  email: 'private@example.invalid', authToken: 'private-provider-token', events, ...overrides });
+
+test('preflight uses isolated read-only Sandbox requests, checks all four catalogs and never emits provider data', async () => {
+  const requests = [];
+  const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env,
+    fetchImpl: async (input, options) => {
+      const url = new URL(input);
+      requests.push(url.pathname + url.search);
+      assert.equal(url.origin, 'https://api-sandbox.asaas.com');
+      assert.equal(options.method, 'GET');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.body, undefined);
+      assert.ok(options.headers.access_token === credentials.ASAAS_SANDBOX_API_KEY);
+      if (url.pathname === '/v3/wallets/') return Response.json({ data: [{ id: issuer.toUpperCase() }] });
+      if (url.searchParams.get('offset') === '0') return Response.json({ data: [registration(allEvents.slice(0, 10)),
+        registration(allEvents, { url: `${origin}/other` })], hasMore: true });
+      return Response.json({ data: [registration(allEvents.slice(10))], hasMore: false });
+    }
+  });
+  assert.deepEqual(requests, ['/v3/webhooks?offset=0&limit=100', '/v3/webhooks?offset=2&limit=100', '/v3/wallets/']);
+  assert.equal(result.ready, true);
+  assert.equal(result.pilots.A4.issuerWallet, 'conferido');
+  for (const forbidden of [webhook, issuer, receiver, 'cus_fixture', 'trainer_fixture', 'private-provider-token', 'private@example.invalid',
+    credentials.ASAAS_SANDBOX_API_KEY, credentials.ASAAS_SANDBOX_WEBHOOK_TOKEN]) assert.ok(!JSON.stringify(result).includes(forbidden));
+  assert.ok(!Object.keys(env).some(key => key.endsWith('_SANDBOX')));
+});
+
+test('reports missing events individually and distinguishes queue, endpoint, and merchant wallet problems', async () => {
+  const events = allEvents.filter(event => event !== 'SUBSCRIPTION_CREATED');
+  let rows = [registration(events)];
+  const fetchImpl = input => new URL(input).pathname === '/v3/wallets/'
+    ? Response.json({ data: [{ id: receiver }] }) : Response.json({ data: rows, hasMore: false });
+  let result = await runAsaasPreflight({ origin, pilots: ['A2', 'A3', 'A4'], env, fetchImpl });
+  assert.equal(result.ready, false);
+  assert.equal(result.pilots.A2.webhook, 'conferido');
+  assert.deepEqual(result.pilots.A3.missingEvents, ['SUBSCRIPTION_CREATED']);
+  assert.equal(result.pilots.A4.issuerWallet, 'carteira-emissora-divergente');
+  for (const [record, expected] of [[{ url: `${webhook}/` }, 'url-ausente'], [{ enabled: false }, 'webhook-desativado'],
+    [{ interrupted: true }, 'fila-interrompida'], [{ interrupted: undefined }, 'estado-nao-confirmado']]) {
+    rows = [registration(events, record)];
+    result = await runAsaasPreflight({ origin, pilots: ['A3'], env, fetchImpl });
+    assert.equal(result.pilots.A3.webhook, expected);
+  }
+});
+
+test('pagination is bounded and reports failures without leaking the provider response', async () => {
+  let requests = 0;
+  let response = () => Response.json({ data: [registration(allEvents)], hasMore: true });
+  const options = { origin, pilots: ['A1'], env, fetchImpl() { requests++; return response(); } };
+  const result = await runAsaasPreflight(options);
+  assert.equal(requests, 4);
+  assert.equal(result.pilots.A1.webhook, 'paginacao-incompleta');
+  response = () => Response.json({ data: [], hasMore: true });
+  assert.equal((await runAsaasPreflight(options)).pilots.A1.webhook, 'resposta-inesperada');
+  response = () => Response.json({ errors: [{ description: 'sensitive-fixture-response' }] }, { status: 401 });
+  const denied = await runAsaasPreflight(options);
+  assert.equal(denied.pilots.A1.webhook, 'chave-recusada');
+  assert.ok(!JSON.stringify(denied).includes('sensitive-fixture-response'));
+});
+
+test('no provider request is made for malformed input, missing credentials or a production key', async () => {
+  const fetchImpl = () => assert.fail('network must stay idle');
+  const options = { origin, pilots: ['A1'], fetchImpl };
+  const missing = await runAsaasPreflight({ ...options, env: {} });
+  assert.equal(missing.ready, false);
+  assert.equal(missing.credentials.apiKey, 'ausente');
+  const production = await runAsaasPreflight({ ...options, env: { ...env, ASAAS_SANDBOX_API_KEY: '$aact_prod_fixture' } });
+  assert.equal(production.credentials.apiKey, 'chave-de-producao');
+  assert.equal(production.pilots.A1.webhook, 'nao-verificado');
+  const invalidToken = await runAsaasPreflight({ ...options, env: { ...env, ASAAS_SANDBOX_WEBHOOK_TOKEN: 'a'.repeat(4097) } });
+  assert.equal(invalidToken.credentials.webhookToken, 'formato-invalido');
+  await assert.rejects(runAsaasPreflight({ ...options, origin: 'http://fixture.example', env }));
+  await assert.rejects(runAsaasPreflight({ ...options, origin: 'https://name:pass@fixture.example', env }));
+  await assert.rejects(runAsaasPreflight({ ...options, pilots: ['__proto__'], env }));
+});
+
+test('the adapter returns only webhook state and known billing events', async () => {
+  const provider = createAsaasSandbox({ apiKey: credentials.ASAAS_SANDBOX_API_KEY,
+    fetchImpl: () => Response.json({ data: [registration(['CHECKOUT_PAID', 'UNRELATED_EVENT'])], hasMore: false }) });
+  assert.deepEqual(await provider.webhookRegistrations(webhook), [{ enabled: true, interrupted: false, events: ['CHECKOUT_PAID'] }]);
+});

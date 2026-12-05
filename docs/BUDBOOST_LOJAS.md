@@ -32,8 +32,14 @@ O diário cifrado fica sob `billing/google-play/` no volume de dados. O servidor
 
 Para o aceite externo, cadastre o testador tanto no BudBoost quanto no licenciamento de testes do Play. Confirme no diálogo do Play que o pagamento é de teste. Exercite compra pendente, conclusão, reabertura após falha, repetição do token e revogação. Confira que o saldo sobe uma vez e que o estorno remove apenas os créditos ainda disponíveis daquela recarga. [Testes no Google Play](https://developer.android.com/google/play/billing/test)
 
-O projeto usa a Play Billing Library 9.1.0 no flavor `play`. O bundle desse flavor pode ser verificado localmente com `:app:bundlePlayRelease` e `-PbudboostApplicationId` igual ao pacote da listagem, após preparar os assets móveis. A versão local valida a compilação. O fluxo de pagamento exige instalação pela faixa de teste do Google Play. [Versões da Play Billing Library](https://developer.android.com/google/play/billing/release-notes)
+O projeto usa a Play Billing Library 9.1.0 no flavor `play`. No diretório `frontend`, o perfil `play-internal` do Expo gera e verifica a assinatura de `BudBoost-Play.aab` para o pacote `com.mirandastech.budboost`. Use a chave de upload aprovada no Play Console em `frontend/credentials.json`. Guarde o arquivo e a chave no ambiente privado de compilação. O perfil usa essa credencial explícita para assinar o pacote da loja. [Credenciais locais do Expo](https://docs.expo.dev/app-signing/local-credentials/)
 
-## Validação prevista para iPhone
+```sh
+eas build --platform android --profile play-internal
+```
 
-O servidor deverá associar um UUID estável à conta BudBoost e o app deverá enviá-lo ao StoreKit 2 como `appAccountToken`. Na validação, use a biblioteca oficial para verificar a transação assinada, o bundle, o ambiente e o produto. Recuse transações cujo `appAccountToken` esteja ausente ou pertença a outra conta. Confira a vigência atual na App Store Server API. Vincule `originalTransactionId` à conta e contabilize cada `transactionId` apenas uma vez. Use App Store Server Notifications V2 para conciliar renovação, estorno e expiração. A implementação e o aceite do iPhone continuam pendentes. [Vínculo de conta](https://developer.apple.com/documentation/appstoreserverapi/appaccounttoken) · [Situação de assinaturas](https://developer.apple.com/documentation/appstoreserverapi/get-all-subscription-statuses) · [Notificações da App Store](https://developer.apple.com/documentation/appstoreservernotifications/receiving-app-store-server-notifications)
+Envie o AAB para a faixa de testes internos do Google Play Console e confira o `versionCode` da listagem antes do envio. Instale pelo link de adesão com uma conta licenciada para testar compras. Se o Google Play assinar a versão de teste com um certificado diferente do APK público, use um perfil separado no Android para manter a instalação atual. [Testes internos do Google Play](https://support.google.com/googleplay/android-developer/answer/9845334) · [Assinatura de apps Android](https://developer.android.com/studio/publish/app-signing)
+
+## Piloto iOS
+
+A recarga de créditos já tem integração StoreKit 2 e verificação do Sandbox no servidor. O roteiro do iPhone detalha a vinculação da compra, estornos, recuperação e o que verificar em TestFlight. [Piloto StoreKit](BUDBOOST_STOREKIT.md)

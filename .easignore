@@ -43,6 +43,8 @@ graphify-out/
 /frontend/android/**/build/
 /frontend/android/**/.cxx/
 /frontend/android/local.properties
+/frontend/credentials.json
+/frontend/android/keystores/
 /frontend/android/capacitor-cordova-android-plugins/
 /frontend/android/app/src/main/assets/public/
 /frontend/android/app/src/main/assets/capacitor.config.json

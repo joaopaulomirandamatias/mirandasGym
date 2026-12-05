@@ -1,5 +1,5 @@
 build:
-  name: BudBoost Android APK
+  name: BudBoost Android
   steps:
     - eas/checkout
     - run:
@@ -22,16 +22,28 @@ build:
           npm ci --ignore-scripts
           npm run build:mobile
     - eas/inject_android_credentials
-    - eas/run_gradle:
-        inputs:
-          command: :app:assembleFdroidRelease
+    - eas/run_gradle
     - run:
-        name: Verify and name the signed APK
+        name: Verify and name the signed Android artifact
         command: |
           set -eu
-          set -- android/app/build/outputs/apk/fdroid/release/*.apk
-          test "$#" -eq 1
-          test -f "$1"
-          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify "$1"
-          mv "$1" "$(dirname "$1")/BudBoost-Android.apk"
+          case "$EAS_BUILD_PROFILE" in
+            preview)
+              set -- android/app/build/outputs/apk/fdroid/release/*.apk
+              test "$#" -eq 1 && test -f "$1" || exit 1
+              "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify "$1"
+              mv "$1" "$(dirname "$1")/BudBoost-Android.apk"
+              ;;
+            play-internal)
+              set -- android/app/build/outputs/bundle/playRelease/*.aab
+              test "$#" -eq 1 && test -f "$1" || exit 1
+              verification=$(LC_ALL=C "${JAVA_HOME}/bin/jarsigner" -verify "$1")
+              printf '%s\n' "$verification" | grep -Fx 'jar verified.' >/dev/null
+              mv "$1" "$(dirname "$1")/BudBoost-Play.aab"
+              ;;
+            *)
+              printf 'Perfil Android sem verificação de artefato: %s\n' "$EAS_BUILD_PROFILE" >&2
+              exit 1
+              ;;
+          esac
     - eas/find_and_upload_build_artifacts

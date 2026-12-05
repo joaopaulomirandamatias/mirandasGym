@@ -33,6 +33,14 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
     /// Also in Info.plist (BGTaskSchedulerPermittedIdentifiers).
     static let taskId = "com.mirandastech.budboost.nudge-check"
     private static let account = "nudge-check"
+    // Only mutate the plan and apply network results on this queue. The network itself
+    // runs elsewhere, so a foreground sync can invalidate a check while it is in flight.
+    private static let planQueue = DispatchQueue(label: "com.mirandastech.budboost.nudge-plan")
+    private static var planRevision = UUID()
+
+    private final class CheckedDays {
+        var settled = Set<String>()
+    }
 
     @objc func arm(_ call: CAPPluginCall) {
         guard let server = call.getString("server"), !server.isEmpty else {
@@ -44,25 +52,31 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             "headers": call.getObject("headers") ?? [:],
             "entries": call.getArray("entries") ?? [],
         ]
-        guard NudgeCheckPlugin.save(config) else {
-            call.reject("could not keep the check")
-            return
+        Self.planQueue.async {
+            guard Self.save(config) else {
+                call.reject("could not keep the check")
+                return
+            }
+            Self.planRevision = UUID()
+            Self.schedule(config)
+            call.resolve()
         }
-        NudgeCheckPlugin.schedule(config)
-        call.resolve()
     }
 
     @objc func disarm(_ call: CAPPluginCall) {
-        NudgeCheckPlugin.clear()
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: NudgeCheckPlugin.taskId)
-        call.resolve()
+        Self.planQueue.async {
+            Self.planRevision = UUID()
+            Self.clear()
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskId)
+            call.resolve()
+        }
     }
 
     // MARK: the task
 
     /// From AppDelegate, before launching ends: iOS only hands a task to a handler registered then.
     static func registerTask() {
-        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: nil) { task in
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskId, using: planQueue) { task in
             guard let refresh = task as? BGAppRefreshTask else { task.setTaskCompleted(success: false); return }
             run(refresh)
         }
@@ -78,27 +92,28 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Asks for a run some time before the next day's first notification: an hour ahead, or a
     /// quarter of an hour from now when that is already past. iOS picks the moment itself.
-    static func schedule(_ config: [String: Any]) {
+    private static func schedule(_ config: [String: Any], retry: Bool = false) {
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: taskId)
         guard let next = upcoming(config).first, let at = next["at"] as? Double else { return }
         let fires = Date(timeIntervalSince1970: at / 1000)
         let request = BGAppRefreshTaskRequest(identifier: taskId)
-        request.earliestBeginDate = max(fires.addingTimeInterval(-3600), Date().addingTimeInterval(15 * 60))
+        let lead = retry && fires.timeIntervalSinceNow > 45 * 60 ? 30 * 60.0 : 3600
+        request.earliestBeginDate = max(fires.addingTimeInterval(-lead), Date().addingTimeInterval(15 * 60))
         try? BGTaskScheduler.shared.submit(request)
     }
 
     private static func run(_ task: BGAppRefreshTask) {
-        guard var config = load(), let server = config["server"] as? String else {
+        guard let config = load(), let server = config["server"] as? String else {
             task.setTaskCompleted(success: true)
             return
         }
+        let revision = planRevision
         // The days whose notifications fire within the next twelve hours: what a check now can still save.
         let soon = upcoming(config).filter { (($0["at"] as? Double ?? 0) / 1000) - Date().timeIntervalSince1970 < 12 * 3600 }
         let headers = config["headers"] as? [String: String] ?? [:]
         let group = DispatchGroup()
         var tasks: [URLSessionDataTask] = []
-        var settled: Set<String> = []
-        let lock = NSLock()
+        let results = CheckedDays()
         for entry in soon {
             guard let date = entry["date"] as? String,
                   var parts = URLComponents(string: server + "/api/nudge-check") else { continue }
@@ -108,33 +123,35 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
             group.enter()
             let t = URLSession.shared.dataTask(with: request) { data, response, _ in
-                defer { group.leave() }
-                guard (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
-                      let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-                let ids = idsToCancel(entry, answer)
-                if !ids.isEmpty {
-                    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids.map { String($0) })
+                planQueue.async {
+                    defer { group.leave() }
+                    guard revision == planRevision, (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
+                          let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          answer["date"] as? String == date else { return }
+                    // IDs are reused on each foreground schedule. Cancel them only while
+                    // this is still the plan the request was sent for.
+                    let ids = idsToCancel(entry, answer)
+                    if !ids.isEmpty {
+                        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: ids.map { String($0) })
+                    }
+                    if answer["done"] as? Bool == true { results.settled.insert(date) }
                 }
-                if answer["done"] as? Bool == true { lock.lock(); settled.insert(date); lock.unlock() }
             }
             tasks.append(t)
             t.resume()
         }
-        task.expirationHandler = { tasks.forEach { $0.cancel() } }
-        group.notify(queue: .main) {
-            // A day settled is not checked again; the rest is asked about again closer to its time.
-            let left = upcoming(config).filter { !settled.contains($0["date"] as? String ?? "") }
-            config["entries"] = left
-            _ = save(config)
-            if let next = left.first, let at = next["at"] as? Double {
-                let fires = Date(timeIntervalSince1970: at / 1000)
-                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: taskId)
-                let request = BGAppRefreshTaskRequest(identifier: taskId)
-                // Still well ahead of it: once more, half an hour before. Otherwise the usual hour.
-                let again = fires.timeIntervalSinceNow > 45 * 60 ? fires.addingTimeInterval(-30 * 60) : fires.addingTimeInterval(-3600)
-                request.earliestBeginDate = max(again, Date().addingTimeInterval(15 * 60))
-                try? BGTaskScheduler.shared.submit(request)
+        task.expirationHandler = { [tasks] in tasks.forEach { $0.cancel() } }
+        group.notify(queue: planQueue) {
+            guard revision == planRevision else {
+                task.setTaskCompleted(success: true)
+                return
             }
+            // Keep asking closer to the time for unsettled days, without ever re-saving
+            // the old pairing after disarm or a new arm.
+            var next = config
+            next["entries"] = upcoming(config).filter { !results.settled.contains($0["date"] as? String ?? "") }
+            _ = save(next)
+            schedule(next, retry: true)
             task.setTaskCompleted(success: true)
         }
     }
@@ -159,16 +176,17 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
                 kSecAttrAccount as String: account]
     }
 
-    static func save(_ config: [String: Any]) -> Bool {
+    private static func save(_ config: [String: Any]) -> Bool {
         guard let data = SafeJSON.data(config) else { return false }
-        SecItemDelete(query() as CFDictionary)
+        let update = SecItemUpdate(query() as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if update != errSecItemNotFound { return update == errSecSuccess }
         var add = query()
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
-    static func load() -> [String: Any]? {
+    private static func load() -> [String: Any]? {
         var q = query()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -177,7 +195,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 
-    static func clear() {
+    private static func clear() {
         SecItemDelete(query() as CFDictionary)
     }
 }

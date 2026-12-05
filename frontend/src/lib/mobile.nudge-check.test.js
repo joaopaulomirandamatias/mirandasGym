@@ -1,10 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 /* syncReminder hands what it scheduled to the background check (lib/nudge-check.js), and nothing
    once nothing is scheduled: the check follows the notifications, never the other way round. */
-const mocks = vi.hoisted(() => ({
-  perm: 'granted', cancel: vi.fn(), request: vi.fn(), schedule: vi.fn(), arm: vi.fn(async () => true),
-}))
+const mocks = vi.hoisted(() => {
+  vi.stubEnv('VITE_MOBILE', '1')
+  return { platform: 'android', perm: 'granted', cancel: vi.fn(), request: vi.fn(), schedule: vi.fn(), arm: vi.fn() }
+})
+vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: () => mocks.platform }, registerPlugin: () => ({}) }))
 vi.mock('@capacitor/local-notifications', () => ({
   LocalNotifications: {
     cancel: (...a) => mocks.cancel(...a),
@@ -20,12 +22,37 @@ import { localTZ } from './format.js'
 
 const S = reminder => ({ reminder, routines: [{ id: 'push', name: 'Push' }], week: { 0: ['push'], 1: ['push'], 2: ['push'], 3: ['push'], 4: ['push'], 5: ['push'], 6: ['push'] }, workouts: [] })
 
+// Hold the next bridge call at a known point without relying on Vitest's polling interval.
+// Release it even when an assertion fails, so the module's serial queue cannot leak into the next test.
+function pauseNextCall(mock, respond) {
+  const invoked = Promise.withResolvers()
+  const paused = Promise.withResolvers()
+  mock.mockImplementationOnce((...args) => {
+    invoked.resolve()
+    return paused.promise.then(() => respond(...args))
+  })
+  return {
+    resume: paused.resolve,
+    async untilInvoked(operations) {
+      onTestFinished(async () => {
+        paused.resolve()
+        await Promise.all(operations)
+      })
+      await Promise.race([invoked.promise, operations[0].then(() => {
+        throw new Error('Reminder sync completed before the expected bridge call')
+      })])
+    },
+  }
+}
+
+afterAll(() => vi.unstubAllEnvs())
 beforeEach(() => {
+  mocks.platform = 'android'
   mocks.perm = 'granted'
   mocks.cancel.mockReset().mockResolvedValue(undefined)
   mocks.request.mockReset().mockImplementation(async () => ({ display: mocks.perm }))
   mocks.schedule.mockReset().mockResolvedValue(undefined)
-  mocks.arm.mockClear()
+  mocks.arm.mockReset().mockResolvedValue(true)
 })
 
 describe('syncReminder and the background check', () => {
@@ -41,6 +68,32 @@ describe('syncReminder and the background check', () => {
     mocks.perm = 'denied'
     await syncReminder(S({ on: true, nudge: true, time: '08:00' }))
     expect(mocks.arm.mock.calls.map(c => c[1])).toEqual([[], []])
+    expect(mocks.schedule).not.toHaveBeenCalled()
+  })
+  it('on iOS invalidates the older background check before replacing IDs and arms the new plan last', async () => {
+    mocks.platform = 'ios'
+    const state = S({ on: true, nudge: true, time: '08:00' })
+    const invalidating = pauseNextCall(mocks.arm, () => false)
+    const replace = syncReminder(state)
+    await invalidating.untilInvoked([replace])
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, [])
+    expect(mocks.cancel).not.toHaveBeenCalled()
+    expect(mocks.schedule).not.toHaveBeenCalled()
+
+    invalidating.resume()
+    await expect(replace).resolves.toBe(true)
+    const scheduled = mocks.schedule.mock.calls[0][0].notifications
+    expect(mocks.arm).toHaveBeenLastCalledWith(state, scheduled)
+    expect(mocks.cancel.mock.invocationCallOrder[0]).toBeLessThan(mocks.schedule.mock.invocationCallOrder[0])
+    expect(mocks.schedule.mock.invocationCallOrder[0]).toBeLessThan(mocks.arm.mock.invocationCallOrder[1])
+  })
+
+  it('on iOS invalidates once and leaves no armed plan when a preferred browser takes over', async () => {
+    mocks.platform = 'ios'
+    const state = { ...S({ on: true, nudge: true, time: '08:00' }), reminderPolicy: { preferredBrowserId: 'workout-browser' } }
+    expect(await syncReminder(state)).toBe(true)
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, [])
+    expect(mocks.cancel).toHaveBeenCalledTimes(1)
     expect(mocks.schedule).not.toHaveBeenCalled()
   })
 })
@@ -130,21 +183,18 @@ describe('local reminder policy', () => {
   })
 
   it('cancels an already running old schedule before a newer pause can complete', async () => {
-    let finishOld
     let pending = []
-    mocks.schedule.mockImplementationOnce(({ notifications }) => new Promise(resolve => {
-      finishOld = () => { pending = notifications; resolve() }
-    }))
+    const scheduling = pauseNextCall(mocks.schedule, ({ notifications }) => { pending = notifications })
     mocks.cancel.mockImplementation(async () => { pending = [] })
     const state = S({ on: true, nudge: false, time: '08:00' })
-    const old = syncReminder(state)
-    await vi.waitFor(() => expect(finishOld).toBeTypeOf('function'))
+    const operations = [syncReminder(state)]
+    await scheduling.untilInvoked(operations)
 
     const paused = { ...state, reminderPolicy: { quiet: quiet('07:00', '09:00') } }
-    const latest = syncReminder(paused)
+    operations.push(syncReminder(paused))
     expect(mocks.cancel).toHaveBeenCalledTimes(1)
-    finishOld()
-    await Promise.all([old, latest])
+    scheduling.resume()
+    await Promise.all(operations)
 
     expect(mocks.cancel).toHaveBeenCalledTimes(2)
     const cancelled = mocks.cancel.mock.calls.at(-1)[0].notifications.map(item => item.id)
@@ -156,19 +206,18 @@ describe('local reminder policy', () => {
   })
 
   it('keeps the interactive permission request and skips stale background work', async () => {
-    let allow
     mocks.perm = 'prompt'
-    mocks.request.mockImplementationOnce(() => new Promise(resolve => {
-      allow = () => { mocks.perm = 'granted'; resolve({ display: 'granted' }) }
-    }))
+    const permission = pauseNextCall(mocks.request, () => {
+      mocks.perm = 'granted'
+      return { display: 'granted' }
+    })
     const state = S({ on: true, nudge: false, time: '08:00' })
-    const interactive = syncReminder(state, true)
-    await vi.waitFor(() => expect(allow).toBeTypeOf('function'))
+    const operations = [syncReminder(state, true)]
+    await permission.untilInvoked(operations)
 
-    const stale = syncReminder({ ...state, reminderPolicy: { quiet: quiet('07:00', '09:00') } })
-    const latest = syncReminder(state)
-    allow()
-    expect(await Promise.all([interactive, stale, latest])).toEqual([true, true, true])
+    operations.push(syncReminder({ ...state, reminderPolicy: { quiet: quiet('07:00', '09:00') } }), syncReminder(state))
+    permission.resume()
+    expect(await Promise.all(operations)).toEqual([true, true, true])
 
     expect(mocks.request).toHaveBeenCalledTimes(1)
     expect(mocks.cancel).toHaveBeenCalledTimes(2)

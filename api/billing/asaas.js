@@ -119,6 +119,11 @@ function normalizeSubscription(raw) {
 
 const normalizeResource = { checkout: normalizeCheckout, payment: normalizePayment, subscription: normalizeSubscription };
 
+export function asaasBillingWebhookEvents({ recurring, split }) {
+  return [...EVENT_RESOURCE].filter(([event, resource]) => (recurring || resource !== 'subscription') &&
+    (split || !event.includes('_SPLIT_'))).map(([event]) => event);
+}
+
 /** Project the fields used in reconciliation. Authenticate before calling this on a webhook. */
 export function normalizeAsaasWebhook(body) {
   const resource = EVENT_RESOURCE.get(body?.event);
@@ -264,8 +269,33 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     return result.data.map(item => item.id.toLowerCase());
   }
 
+  async function webhookRegistrations(endpoint) {
+    const target = callbackUrl(endpoint);
+    const matches = [];
+    const limit = 100;
+    let offset = 0;
+    for (let page = 0; page < 4; page++) {
+      const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+      const result = await request(`/webhooks?${query}`);
+      if (!Array.isArray(result.data) || result.data.length > limit || typeof result.hasMore !== 'boolean' ||
+          (result.hasMore && !result.data.length)) throw badResponse();
+      for (const item of result.data) {
+        if (!object(item) || typeof item.url !== 'string' || URL.parse(item.url)?.href !== target) continue;
+        if (!Array.isArray(item.events) || item.events.some(event => typeof event !== 'string')) throw badResponse();
+        matches.push({
+          enabled: typeof item.enabled === 'boolean' ? item.enabled : null,
+          interrupted: typeof item.interrupted === 'boolean' ? item.interrupted : null,
+          events: item.events.filter(event => EVENT_RESOURCE.has(event))
+        });
+      }
+      if (!result.hasMore) return matches;
+      offset += result.data.length;
+    }
+    throw new AsaasError('Asaas has more webhook registrations than the preflight can verify.', 'asaas-webhook-list-incomplete', 503);
+  }
+
   return {
-    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription, cancelCheckout, walletIds,
+    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription, cancelCheckout, walletIds, webhookRegistrations,
     lookupPayment: id => lookup('payments', id, normalizePayment),
     // The Personal reconciler validates monetary details and keeps its own whitelisted projection.
     lookupPersonalSplitPayment: id => lookup('payments', id, payment => payment),

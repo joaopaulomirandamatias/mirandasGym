@@ -1,0 +1,24 @@
+build:
+  name: BudBoost iOS Simulator
+  steps:
+    - eas/checkout
+    - run:
+        name: Package the Capacitor web bundle and install pods
+        command: |
+          set -eu
+          npm ci --ignore-scripts
+          npm run build:mobile
+    - run:
+        name: Compile and verify the unsigned Simulator app
+        command: |
+          set -eu
+          # The barcode scanner's Google ML Kit pods exclude the arm64 Simulator slice.
+          xcodebuild -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= build
+          app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
+          test -x "$app/BudBoost"
+          test -f "$app/public/index.html"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'com.mirandastech.budboost'
+          xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
+    - eas/find_and_upload_build_artifacts

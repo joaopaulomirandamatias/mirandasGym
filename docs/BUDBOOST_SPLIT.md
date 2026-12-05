@@ -92,4 +92,12 @@ O diário manual usa um arquivo separado. O checkout web e a conciliação autom
 
 ## Aceite com as contas do Asaas
 
+Antes de abrir o primeiro checkout, configure as credenciais e os catálogos de teste em um ambiente privado e confira a configuração em modo de leitura. Informe a origem HTTPS do BudBoost e selecione os pilotos. A1 corresponde ao pacote de vagas do personal, A2 à recarga Buddy, A3 à assinatura Buddy e A4 ao acompanhamento com split. Os exemplos dos catálogos A1 a A3 ficam em `.env.example`.
+
+```sh
+node api/billing/asaas-preflight.js https://budboost.com.br A1 A2 A3 A4
+```
+
+O comando verifica os catálogos, lista a configuração do webhook no Sandbox e, para A4, confere a carteira emissora. A saída indica se o endereço do webhook está cadastrado, se a fila está ativa e quais eventos reconhecidos pelo BudBoost faltam na configuração. A verificação funciona com as flags desligadas. A entrega ao BudBoost, a autenticação do token e a conciliação são verificadas no checkout hospedado com os cartões oficiais de teste. [Listagem de webhooks](https://docs.asaas.com/reference/listar-webhooks) · [Cartões de teste do Sandbox](https://docs.asaas.com/docs/testando-pagamento-com-cart%C3%A3o-de-cr%C3%A9dito)
+
 O próximo teste com contas de Sandbox deve confirmar a carteira recebedora, o checkout, a primeira cobrança e a renovação, incluindo o modelo `split` da assinatura. Se o checkout configurar apenas a primeira cobrança, teste a configuração do modelo da assinatura via API e verifique as cobranças geradas depois da alteração antes de aprovar o fluxo. Exercite checkout expirado, cobrança em atraso e posteriormente paga, cancelamento da assinatura, estorno parcial e integral, reenvio e eventos fora de ordem. Compare os valores e as taxas com o extrato, incluindo quando o estorno muda a informação de `netValue`. O código atual calcula os saldos usando `netValue` como valor líquido da cobrança antes do estorno. A disponibilidade do fluxo comercial depende dessa conferência e da decisão sobre valores e responsabilidades. [Atualização do split da assinatura](https://docs.asaas.com/docs/split-em-assinaturas) · [Extrato da conta](https://docs.asaas.com/reference/recuperar-extrato)
