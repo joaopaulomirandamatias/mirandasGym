@@ -16,7 +16,9 @@ let recognized = (request.results ?? [])
     .filter { !$0.isEmpty }
     .joined(separator: " ")
 
-guard recognized.contains("entre no budboost"), recognized.contains("acesse seu plano e seus treinos") else {
+// The account-required native entry uses the brand and buttons from Login's mobile branch.
+let brandVisible = recognized.contains("budboost") || recognized.contains("bud boost")
+guard brandVisible, recognized.contains("entrar"), recognized.contains("criar conta") else {
     exit(1)
 }
 print("iOS Simulator rendered the Portuguese BudBoost sign-in screen.")

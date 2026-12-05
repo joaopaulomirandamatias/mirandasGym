@@ -38,6 +38,9 @@ import { registerExerciseAliases } from '../lib/exercise-aliases.js'
 import { pushSupported, disablePush } from '../lib/push.js'
 
 const KEY = 'gym_state_v1'
+const PUBLIC_CONFIG_FIELDS = ['invite_only', 'allow_guest', 'password_login', 'oidc', 'default_lang', 'media']
+const publicConfigOf = config => config && Object.fromEntries(PUBLIC_CONFIG_FIELDS
+  .filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]))
 // Where the saved copy stands with the server: the revision it descends from, and its own `_ts`
 // at that moment. `rev` goes back to the server as `baseRev` on every push, so a write over a
 // document this device never saw is refused (409) instead of dropping another device's work;
@@ -412,7 +415,8 @@ export const useStore = create((set, get) => {
   let pushing = null       // the PUT in flight, so a second push waits for it instead of racing it
   let pushAgain = false    // a push asked for while one was in flight — run once more after it
   let pulling = null       // the GET in flight, so two resume signals make one request
-  let configFetch = null   // the /api/config in flight, so two callers make one request
+  let configFetch = null   // the /api/config in flight for one account and server session
+  let configServer = null  // where the cached config was read, including the phone's public origin
   let pushPending = false  // a change made before boot's pull — pushed once boot is through
   let forceNext = false    // the next push replaces the server copy outright (reset)
   // A backup import's replace: pushed against the revision the import's check read (importRead),
@@ -632,6 +636,14 @@ export const useStore = create((set, get) => {
     if (base === pairedBase) return
     pairedBase = base
     newSession()
+    if (get().config && configServer !== (base || BUDBOOST_SERVER)) set({ config: null })
+  }
+  const refreshSignedInConfig = (changedAccount = false) => {
+    const config = get().config
+    // A cookie-backed web boot can already have authenticated config before /api/me.
+    if (changedAccount || (config && !('coach' in config)) || (!config && configFetch && !isCurrent(configFetch.session))) {
+      get().refreshConfig()
+    }
   }
 
   initReminderSync(() => get().S)
@@ -1013,7 +1025,7 @@ export const useStore = create((set, get) => {
     seenOwner = owner
     handedOver = true
     const user = get().user
-    set({ ...(user && user.id !== owner ? { user: null } : {}), S })
+    set({ ...((user?.id ?? null) !== owner ? { user: null, config: publicConfigOf(get().config) } : {}), S })
     // The copy in memory is no longer the one the requests in flight were made for.
     newSession()
     takeSaved()
@@ -1078,6 +1090,7 @@ export const useStore = create((set, get) => {
     set({ user: u })
     newSession()
     setSync({ held: false })
+    refreshSignedInConfig()
     return true
   }
   // The answered sign-in's copy saved under its account once, whatever the answer did: an answer
@@ -1813,25 +1826,34 @@ export const useStore = create((set, get) => {
     },
     // Always asks. The cached copy is right for one boot, but an admin can switch the Coach on
     // while a paired phone sits on the setup screen — that screen wants today's answer.
-    // Two callers that ask at once get one request: signing in re-asks (setUser) and the pairing
-    // flow awaits a refresh of its own immediately after, and there is one answer to have.
+    // Callers in the same session share a request. The login screen's public request can still
+    // be in flight when a phone signs in, so it cannot stand in for the authenticated request.
     async refreshConfig() {
-      if (configFetch) return configFetch
-      configFetch = (async () => {
+      const session = currentSession()
+      if (configFetch?.session === session) return configFetch.promise
+      const request = { session, promise: null }
+      configFetch = request
+      request.promise = (async () => {
         try {
-          const c = BUDBOOST_SERVER && !get().user ? await serverConfig(BUDBOOST_SERVER) : await api('/api/config')
-          if (c) { rememberDefaultLang(c); set({ config: c }) }
+          const publicServer = !session.uid ? BUDBOOST_SERVER : null
+          const c = publicServer ? await serverConfig(publicServer) : await api('/api/config')
+          if (!isCurrent(session)) return null
+          if (c) {
+            configServer = publicServer || session.server
+            rememberDefaultLang(c)
+            set({ config: c })
+          }
           return c
         }
         catch { return null }
-        finally { configFetch = null }
+        finally { if (configFetch === request) configFetch = null }
       })()
-      return configFetch
+      return request.promise
     },
 
     // `adopt` (a sign-in, a pairing — { alwaysAsk } for a device link): adoptProfile follows and
     // decides what becomes of this copy; until it has, nothing is pulled or pushed (ADOPT_KEY).
-    setUser(u, { adopt } = {}) {
+    setUser(u, { adopt, refresh = true } = {}) {
       const was = get().user?.id ?? null
       const wasHeld = adoptHold   // the hold of the account signed in so far, before this one's goes on
       if (u) {
@@ -1891,18 +1913,14 @@ export const useStore = create((set, get) => {
         if (!adopt && !other && owner !== u.id) persist(get().S, false, false)
         // The file follows at once, as the new account's: until then it holds the previous one's.
         if (other && MOBILE) nativePersist(true)
-        // The server answers /api/config with a `coach` key only to a session — the block, or
-        // null on an instance that has no Coach. So a copy with no key at all is one fetched
-        // before this sign-in (boot's, or the login screen asking for invite_only), and every
-        // Coach entry point would stay hidden until the next reload. Ask again, unawaited:
-        // nothing on this path waits for the answer. A copy that has the key was made for a
-        // session and is already the right answer, Coach or no Coach.
-        if (get().config && !('coach' in get().config)) get().refreshConfig()
       } else { rejoined = false; adoptHold = false; localStorage.removeItem('gym_user') }
-      set({ user: u })
+      const changed = (u?.id ?? null) !== was
+      const leftAccount = was !== null && changed
+      set({ user: u, ...(leftAccount ? { config: publicConfigOf(get().config) } : {}) })
       // Another account, or none: what is in flight was for the previous one (GHSA-656w-p99j-x8hf).
-      if ((u?.id ?? null) !== was) newSession()
+      if (changed) newSession()
       setSync({ held: adoptHold })
+      if (u && refresh) refreshSignedInConfig(leftAccount)
     },
 
     // One PUT at a time: a push asked for while one is in flight runs after it (once, however
@@ -2147,13 +2165,20 @@ export const useStore = create((set, get) => {
     async afterConnect(user, url, ask) {
       // The account first, the address after: a copy another account still owed is kept aside
       // for it under the server it belongs to, not the one being paired.
-      get().setUser(user, { adopt: true })
-      if (keeping) { await keeping; keeping = null }
+      get().setUser(user, { adopt: true, refresh: false })
+      const signingIn = currentSession()
+      const saved = keeping
+      if (saved) { await saved; if (keeping === saved) keeping = null }
+      if (!isCurrent(signingIn)) return
       setPairedBase(normalizeServerUrl(url))
       setSync({ server: pairedBase })
+      const session = currentSession()
       await get().refreshConfig()   // what this server offers (the Coach, guest mode) — see boot()
+      if (!isCurrent(session)) return
       await get().adoptProfile(ask)
+      if (!isCurrent(session)) return
       await nativePersist(true)   // the file holds this account's copy before anything else can happen
+      if (!isCurrent(session)) return
       // Paired from the first-launch screen: the permission steps come next. From Settings later
       // on, nothing new is asked here.
       set(st => ({ needsMobileOnboarding: false, permSteps: st.permSteps || st.needsMobileOnboarding }))
