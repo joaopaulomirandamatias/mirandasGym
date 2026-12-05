@@ -10,6 +10,8 @@ No Sandbox, o desenho usa cartão recorrente e uma carteira recebedora por contr
 
 `POST /v3/checkouts` combina `billingTypes: ["CREDIT_CARD"]`, `chargeTypes: ["RECURRENT"]`, `subscription`, `externalReference` e `splits`. O exemplo oficial do webhook de checkout mostra `RECURRENT` junto de `checkout.split`. A API de assinaturas também chama o modelo do repasse de `split`, no singular, e aplica esse modelo às novas cobranças. No piloto, a primeira cobrança e a seguinte precisam mostrar o mesmo recebedor e a mesma regra. Esse teste confirma como a configuração do checkout chega às renovações. [Checkout com split](https://docs.asaas.com/docs/checkout-com-split-de-pagamento) · [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Split em assinaturas](https://docs.asaas.com/docs/split-em-assinaturas)
 
+O checkout aceita até 30 caracteres no título do item e 150 na descrição. O servidor abrevia o título quando necessário, prioriza o nome da oferta na descrição e mantém o nome original no BudBoost. [Contrato do checkout](https://docs.asaas.com/reference/criar-novo-checkout)
+
 ## Fluxo no Sandbox
 
 ```mermaid
@@ -60,6 +62,8 @@ O piloto usa a sessão do navegador. A criação do checkout exige uma oferta ca
 Uma oferta inclui `id`, `label`, `learnerId` e `trainerId` no BudBoost, `customerId` da conta de teste do aluno no Asaas, `amountCents`, `walletId` do personal e uma regra `percentualValue` ou `fixedCents`. A conta emissora e o personal precisam ter carteiras Sandbox distintas. A reserva do checkout evita novas tentativas simultâneas para o mesmo par de aluno e personal.
 
 Configure o webhook da conta emissora em `/api/billing/asaas/webhook` para eventos de checkout, assinatura, cobrança, liquidação de split e estorno. A confirmação consulta o checkout associado por suas cobranças, a assinatura e a cobrança detalhada. Se a primeira cobrança tiver criado uma recorrência sem o split contratado, o servidor registra a divergência e tenta interromper os ciclos futuros. A API preserva a conciliação do primeiro pagamento. Cancelamentos automáticos pendentes são retomados periodicamente. Confirme o encerramento das recorrências antes de desligar um piloto em andamento. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Eventos de cobrança](https://docs.asaas.com/docs/webhook-para-cobrancas) · [Encerramento de assinatura](https://docs.asaas.com/reference/remover-assinatura)
+
+Inclua `SUBSCRIPTION_SPLIT_DISABLED` no webhook do A4. O evento solicita uma consulta da assinatura vinculada. Se o Asaas confirmar a desativação do modelo de repasse, o servidor solicita a interrupção das próximas cobranças. Os repasses já registrados continuam no extrato e podem receber ajustes de estornos posteriores. [Eventos de assinatura](https://docs.asaas.com/docs/eventos-para-assinaturas) · [Consulta de assinatura](https://docs.asaas.com/reference/recuperar-uma-unica-assinatura)
 
 As operações no navegador estão documentadas em [OpenAPI](../api/openapi.yaml) e no [guia de API](../website/api.html). A rota de retorno do checkout é `/#/personal-split`.
 

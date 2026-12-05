@@ -3,7 +3,7 @@ import { createBudgets } from '../budgets.js';
 import { asaasSandboxCheckoutUrl, createAsaasSandbox } from './asaas.js';
 import { billingCycle, billingDay, createBillingStore } from './store.js';
 import { createPersonalSplitStore } from './personal-split-store.js';
-import { matchesPersonalSplitRule, personalSplitId, personalSplitRule, projectPersonalSplit } from './personal-split-reconciliation.js';
+import { matchesPersonalSplitRule, matchesPersonalSubscriptionSplit, personalSplitId, personalSplitRule, projectPersonalSplit } from './personal-split-reconciliation.js';
 
 const PREFIX = 'personal_split_';
 const CHECKOUT_MINUTES = 20;
@@ -194,7 +194,7 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
       return;
     }
     order.inactive = subscription.status !== 'ACTIVE';
-    if (!matchesPersonalSplitRule(subscription.split, personalSplitRule(order))) {
+    if (!matchesPersonalSubscriptionSplit(subscription.split, personalSplitRule(order))) {
       order.templateMismatch = true;
       order.cancelRequested = true;
     }
@@ -403,7 +403,7 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     try {
       if (checkout) await handleCheckout(order, event);
       else if (payment) await reconcilePayment(order, event, payment.id);
-      else if (subscription?.id === order.subscriptionId) {
+      else if (!order.cancelled && subscription?.id === order.subscriptionId) {
         const result = await asaas.lookupPersonalSplitSubscription(subscription.id);
         if (!result && event.type !== 'SUBSCRIPTION_DELETED') throw retry();
         edit(order.id, draft => {

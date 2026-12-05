@@ -199,12 +199,13 @@ export default function BuddyAppleStore({ userId }) {
         {screen.offline && <p role="status">Sem conexão. Vamos retomar a verificação quando o aparelho voltar a ficar online.</p>}
         {screen.launching && <p role="status">Aguardando a App Store…</p>}
         {screen.checking && <p role="status">Verificando compras…</p>}
-        {screen.pending && <p role="status">A Apple ainda está confirmando o pagamento. O saldo será atualizado após a confirmação.</p>}
+        {screen.pending && <p role="status">A Apple ainda está confirmando o pagamento. Se você voltar ao Buddy, o pedido ainda pode ser aprovado. Ao reabrir as recargas, vamos verificar se a Apple confirmou.</p>}
         {screen.finishing && <p role="status">Ainda estamos concluindo a entrega. Use “Verificar compras” para retomar a mesma recarga.</p>}
         {screen.rejected && <p role="alert">O BudBoost não conseguiu validar uma recarga. Tente verificar novamente ou procure o suporte.</p>}
         {screen.notice && <p role="status">{screen.notice}</p>}
         {screen.error && <p role="alert">{screen.error}</p>}
         <Button type="button" disabled={busy} onClick={() => ref.current?.refresh()}>Verificar compras</Button>
+        {screen.pending && <Button type="button" variant="plain" onClick={() => navigate('/buddy')}>Voltar ao Buddy</Button>}
       </section>
       <section className="card" aria-label="Recargas disponíveis">
         <h2>Recargas disponíveis</h2>

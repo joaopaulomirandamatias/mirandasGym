@@ -182,4 +182,39 @@ final class BuddyAppleStoreTests: XCTestCase {
         let approvedPurchase = await verifiedUnfinished(id: transactionId)
         XCTAssertNotNil(approvedPurchase, "An approved purchase remains unfinished before acknowledgement")
     }
+
+    func testDeclinedAskToBuyDoesNotDeliverATransaction() async throws {
+        let session = try testSession()
+        defer {
+            session.clearTransactions()
+            session.resetToDefaultState()
+        }
+        session.askToBuyEnabled = true
+        let local = BuddyAppleStorePlugin.localStoreKitForTesting()
+        let owner = UUID()
+        let current = scope(for: owner)
+        let price = try await price(in: local)
+        _ = try await unfinished(local, current)
+        let response = try await query("launchPurchase", purchaseRequest(current, price: price), local.launchPurchase)
+        XCTAssertEqual(response["status"] as? String, "pending")
+
+        let deferred = try XCTUnwrap(session.allTransactions().first { $0.productIdentifier == productID })
+        XCTAssertTrue(deferred.pendingAskToBuyConfirmation)
+        try session.declineAskToBuyTransaction(identifier: deferred.identifier)
+        var resolved = false
+        for _ in 0..<15 {
+            let stillPending = session.allTransactions().contains {
+                $0.identifier == deferred.identifier && $0.pendingAskToBuyConfirmation
+            }
+            if !stillPending {
+                resolved = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 200_000_000)
+        }
+        XCTAssertTrue(resolved, "StoreKit Test should resolve the decline")
+
+        let delivered = try await unfinished(local, scope(for: owner))
+        XCTAssertTrue(delivered.isEmpty, "A declined purchase must not expose a proof on reopening")
+    }
 }

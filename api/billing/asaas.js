@@ -6,6 +6,7 @@ const CHECKOUT_PATH = '/checkoutSession/show';
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
 const EVENT_ID = /^[A-Za-z0-9_&-]{1,200}$/; // The event ID can end with "&<sequence>".
 const STATES = /^[A-Z][A-Z_]{0,63}$/;
+const checkoutTextGraphemes = new Intl.Segmenter('pt-BR', { granularity: 'grapheme' });
 const EVENT_RESOURCE = new Map(Object.entries({
   CHECKOUT_CREATED: 'checkout',
   CHECKOUT_PAID: 'checkout',
@@ -30,6 +31,7 @@ const EVENT_RESOURCE = new Map(Object.entries({
   PAYMENT_SPLIT_CANCELLED: 'payment',
   PAYMENT_SPLIT_DIVERGENCE_BLOCK: 'payment',
   PAYMENT_SPLIT_DIVERGENCE_BLOCK_FINISHED: 'payment',
+  SUBSCRIPTION_SPLIT_DISABLED: 'subscription',
   SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK: 'subscription',
   SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK_FINISHED: 'subscription',
   SUBSCRIPTION_CREATED: 'subscription',
@@ -158,6 +160,15 @@ function callbackUrl(value) {
   return url.href;
 }
 
+function fitCheckoutText(value, maxLength) {
+  if (value.length <= maxLength) return value;
+  const end = checkoutTextGraphemes.segment(value).containing(maxLength - 1).index;
+  const wordEnd = value.lastIndexOf(' ', end);
+  // Keep a whole word when possible without discarding most of the available space.
+  const cutoff = wordEnd >= maxLength / 2 ? wordEnd : end;
+  return value.slice(0, cutoff).trimEnd() + '…';
+}
+
 const dateBrazil = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 export function asaasSandboxCheckoutUrl(id, link) {
@@ -218,6 +229,10 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     if (typeof name !== 'string' || !name.trim() || name.length > 200 || (description !== undefined && (typeof description !== 'string' || description.length > 500))) {
       throw badRequest('Invalid checkout description.');
     }
+    const label = name.trim();
+    const itemName = fitCheckoutText(label, 30);
+    const details = description?.trim() || label;
+    const itemDescription = itemName !== label && details !== label ? `${label} · ${details}` : details;
     const body = {
       billingTypes: ['CREDIT_CARD'], chargeTypes: [recurring ? 'RECURRENT' : 'DETACHED'],
       minutesToExpire, externalReference: reference,
@@ -225,7 +240,7 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
         successUrl: callbackUrl(callback?.successUrl), cancelUrl: callbackUrl(callback?.cancelUrl),
         expiredUrl: callbackUrl(callback?.expiredUrl),
       },
-      items: [{ name: name.trim(), description: description?.trim() || name.trim(), quantity: 1, value: amountCents / 100 }],
+      items: [{ name: itemName, description: fitCheckoutText(itemDescription, 150), quantity: 1, value: amountCents / 100 }],
     };
     if (recurring) {
       const dueDate = dateOf(nextDueDate ?? dateBrazil.format(now()));

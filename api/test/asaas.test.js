@@ -71,6 +71,29 @@ test('creates a single charge for top-ups and only returns a Sandbox URL for tha
   }
 });
 
+test('keeps the full checkout label in its description and fits the provider text limits', async () => {
+  const { adapter, calls } = fakeProvider((_url, options) => {
+    const [item] = JSON.parse(options.body).items;
+    if (item.name.length > 30 || item.description.length > 150) return Response.json({}, { status: 400 });
+    return { id: checkoutId };
+  });
+  const label = 'Acompanhamento mensal do Personal';
+  await adapter.createCheckout({ ...order, name: label });
+  await adapter.createCheckout({ ...order, name: label, description: 'Rotina e revisão semanal. '.repeat(9) });
+  const grapheme = '👩🏽‍💻';
+  await adapter.createCheckout({ ...order, name: 'A'.repeat(27) + grapheme + 'B' });
+  await adapter.createCheckout({ ...order, name: 'A'.repeat(30), description: 'B'.repeat(150) });
+  const [defaultText, detailed, unicode, exact] = calls.map(({ options }) => JSON.parse(options.body).items[0]);
+  assert.equal(defaultText.name, 'Acompanhamento mensal do…');
+  assert.equal(defaultText.description, label);
+  assert.equal(detailed.name, defaultText.name);
+  assert.ok(detailed.description.startsWith(`${label} · Rotina e revisão semanal.`));
+  assert.ok(detailed.description.endsWith('…'));
+  assert.equal(unicode.name, 'A'.repeat(27) + '…');
+  assert.ok(unicode.description.includes(grapheme));
+  assert.deepEqual([exact.name, exact.description], ['A'.repeat(30), 'B'.repeat(150)]);
+});
+
 test('rejects invalid checkout input before using the network', async () => {
   const { adapter, calls } = fakeProvider(() => ({}));
   for (const patch of [
@@ -111,7 +134,7 @@ test('normalizes only supported event data, including official ids and inactive/
       reference: null, checkoutId, subscriptionId: 'sub_123', dueDate: '2026-12-06', originalDueDate: '2026-12-05', paymentDate: '2026-12-05', deleted: false,
     });
   }
-  for (const type of ['SUBSCRIPTION_INACTIVATED', 'SUBSCRIPTION_DELETED']) {
+  for (const type of ['SUBSCRIPTION_INACTIVATED', 'SUBSCRIPTION_DELETED', 'SUBSCRIPTION_SPLIT_DISABLED']) {
     const event = normalizeAsaasWebhook({ id, event: type, subscription: { ...rawSubscription, deleted: type.endsWith('DELETED') } });
     assert.deepEqual(event.subscription, {
       id: 'sub_123', status: 'INACTIVE', amountCents: 1999, reference: null,

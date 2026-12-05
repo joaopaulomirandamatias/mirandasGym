@@ -5,9 +5,14 @@ on:
     branches: [codex/budboost-roadmap]
     paths:
       - .github/workflows/budboost-ios-device.yml
-      - frontend/ios/App/App/NudgeCheckPlugin.swift
-      - frontend/ios/App/App/NudgeCheckPlan.swift
+      - frontend/ios/App/App/**
+      - frontend/ios/App/App.xcodeproj/**
+      - frontend/ios/App/Podfile*
       - frontend/ios/ci/check-nudge-policy.swift
+      - frontend/capacitor.config.json
+      - frontend/package.json
+      - frontend/package-lock.json
+      - frontend/vite.config.js
   workflow_dispatch:
 
 permissions:

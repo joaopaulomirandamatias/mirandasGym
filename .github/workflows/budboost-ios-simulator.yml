@@ -5,19 +5,49 @@ on:
     branches: [codex/budboost-roadmap]
     paths:
       - .github/workflows/budboost-ios-simulator.yml
+      - api/reminder-policy.js
+      - frontend/capacitor.config.json
+      - frontend/index.html
+      - frontend/package.json
+      - frontend/package-lock.json
+      - frontend/vite.config.js
       - frontend/ios/ci/add-storekit-tests.rb
+      - frontend/ios/ci/add-ui-tests.rb
+      - frontend/ios/App/App/AppDelegate.swift
       - frontend/ios/App/App/BuddyAppleStorePlugin.swift
       - frontend/ios/App/App/MainViewController.swift
+      - frontend/ios/App/App/NudgeCheckPlan.swift
+      - frontend/ios/App/App/NudgeCheckPlugin.swift
+      - frontend/ios/App/App/SceneDelegate.swift
+      - frontend/ios/App/AppUITests/**
       - frontend/ios/App/StoreKitQATests/**
       - frontend/scripts/ios-simulator-smoke.*
+      - frontend/src/App.jsx
+      - frontend/src/components/CheckinReminder.jsx
+      - frontend/src/components/PasswordAuth.jsx
+      - frontend/src/components/ReminderPolicy.jsx
+      - frontend/src/lib/apple-store.js
+      - frontend/src/lib/boot.js
+      - frontend/src/lib/budboost.js
+      - frontend/src/lib/checkin-reminder.js
+      - frontend/src/lib/mobile.js
+      - frontend/src/main.jsx
+      - frontend/src/store/useStore.js
+      - frontend/src/views/BuddyAppleStore.jsx
+      - frontend/src/views/Login.jsx
+      - frontend/src/views/Settings.jsx
   workflow_dispatch:
     inputs:
+      test_entry:
+        description: Verify the Portuguese sign-in screen in a Release build
+        type: boolean
+        default: true
       test_reminders:
-        description: Run the reminder UI test after the sign-in check
+        description: Run the local reminder UI test
         type: boolean
         default: true
       test_storekit:
-        description: Run the local StoreKit XCTest suite after the sign-in check
+        description: Run the local StoreKit XCTest suite
         type: boolean
         default: true
 
@@ -33,7 +63,7 @@ jobs:
     # Standard GitHub-hosted Intel runners are free for this public repository.
     if: ${{ !github.event.repository.private }}
     runs-on: macos-26-intel
-    timeout-minutes: 75
+    timeout-minutes: 100
     defaults:
       run:
         shell: bash
@@ -43,35 +73,74 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Identify changes limited to the StoreKit test target
-        if: ${{ github.event_name == 'push' }}
+      - name: Select the Simulator checks for this run
         id: scope
         env:
           BEFORE: ${{ github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+          TEST_ENTRY: ${{ inputs.test_entry }}
+          TEST_REMINDERS: ${{ inputs.test_reminders }}
+          TEST_STOREKIT: ${{ inputs.test_storekit }}
         run: |
-          # A missing base falls back to the full smoke check. Changes to the app
-          # itself or to the workflow alone also keep the full check.
-          if ! git merge-base --is-ancestor "$BEFORE" HEAD; then exit 0; fi
-          changed=$(git diff --name-only "$BEFORE" HEAD)
-          if ! grep -Eq '^frontend/ios/(ci/add-storekit-tests\.rb$|App/StoreKitQATests/)' <<< "$changed"; then exit 0; fi
-          if ! grep -Eqv '^(frontend/ios/ci/add-storekit-tests\.rb|\.github/workflows/budboost-ios-simulator\.yml)$|^frontend/ios/App/StoreKitQATests/' <<< "$changed"; then
-            echo 'storekit_only=true' >> "$GITHUB_OUTPUT"
+          write_scope() {
+            printf 'entry=%s\nreminders=%s\nstorekit=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT"
+          }
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            write_scope "$TEST_ENTRY" "$TEST_REMINDERS" "$TEST_STOREKIT"
+            exit 0
           fi
+
+          # A batch push can span more commits than the shallow checkout contains.
+          if ! [[ "$BEFORE" =~ ^[a-f0-9]{40}$ && "$BEFORE" != 0000000000000000000000000000000000000000 ]] ||
+            { ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null && ! git fetch --no-tags --depth=1 origin "$BEFORE"; } ||
+            ! changed=$(git diff --name-only --no-renames "$BEFORE" HEAD); then
+            echo '::notice::Push base unavailable. Running all Simulator checks.'
+            write_scope true true true
+            exit 0
+          fi
+
+          entry=false reminders=false storekit=false
+          while IFS= read -r path; do
+            case "$path" in
+              frontend/capacitor.config.json|frontend/index.html|frontend/package.json|frontend/package-lock.json|frontend/vite.config.js)
+                entry=true reminders=true storekit=true ;;
+              .github/workflows/budboost-ios-simulator.yml)
+                reminders=true storekit=true ;;
+              frontend/ios/App/App/AppDelegate.swift|frontend/ios/App/App/BuddyAppleStorePlugin.swift|frontend/ios/App/App/MainViewController.swift|frontend/ios/App/App/SceneDelegate.swift|frontend/scripts/ios-simulator-smoke.*)
+                entry=true ;;
+              frontend/src/App.jsx|frontend/src/main.jsx|frontend/src/lib/boot.js|frontend/src/lib/budboost.js|frontend/src/lib/mobile.js|frontend/src/store/useStore.js|frontend/src/views/Login.jsx|frontend/src/components/PasswordAuth.jsx)
+                entry=true ;;
+            esac
+            case "$path" in
+              api/reminder-policy.js|frontend/ios/ci/add-ui-tests.rb|frontend/ios/App/App/MainViewController.swift|frontend/ios/App/App/NudgeCheckPlan.swift|frontend/ios/App/App/NudgeCheckPlugin.swift|frontend/ios/App/AppUITests/*)
+                reminders=true ;;
+              frontend/src/components/CheckinReminder.jsx|frontend/src/components/ReminderPolicy.jsx|frontend/src/lib/checkin-reminder.js|frontend/src/lib/mobile.js|frontend/src/store/useStore.js|frontend/src/views/Settings.jsx)
+                reminders=true ;;
+            esac
+            case "$path" in
+              frontend/ios/ci/add-storekit-tests.rb|frontend/ios/App/App/BuddyAppleStorePlugin.swift|frontend/ios/App/StoreKitQATests/*|frontend/src/lib/apple-store.js|frontend/src/views/BuddyAppleStore.jsx)
+                storekit=true ;;
+            esac
+          done <<< "$changed"
+          write_scope "$entry" "$reminders" "$storekit"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' }}
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Check the Intel runner and its Simulator runtimes
+        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' }}
         run: |
           test "$(uname -m)" = x86_64
           xcodebuild -version
           xcrun simctl list runtimes
       - name: Install frontend dependencies
+        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' }}
         id: install
         run: npm ci
       - name: Package the BudBoost sign-in build
-        if: ${{ steps.scope.outputs.storekit_only != 'true' }}
+        if: ${{ steps.scope.outputs.entry == 'true' }}
         env:
           VITE_BUDBOOST_ACCOUNT: '1'
           VITE_BUDBOOST_CATALOGUE_MEDIA: wger
@@ -82,7 +151,7 @@ jobs:
             sleep 15
           done
       - name: Build the full x86_64 app for Simulator
-        if: ${{ steps.scope.outputs.storekit_only != 'true' }}
+        if: ${{ steps.scope.outputs.entry == 'true' }}
         run: |
           xcodebuild build -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
@@ -90,13 +159,13 @@ jobs:
           app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
       - name: Open BudBoost and verify the Portuguese sign-in screen
-        if: ${{ steps.scope.outputs.storekit_only != 'true' }}
+        if: ${{ steps.scope.outputs.entry == 'true' }}
         timeout-minutes: 25
         env:
           BUDBOOST_IOS_SMOKE_RUNTIME: '26.2'
         run: bash scripts/ios-simulator-smoke.sh
       - name: Package the local test app
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'push' || inputs.test_reminders || inputs.test_storekit) }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true') }}
         id: fixture
         env:
           VITE_BUDBOOST_ACCOUNT: '0'
@@ -121,7 +190,8 @@ jobs:
               !ambiguous.has(runtime.identifier))
             intel.sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))
             if (!intel.length) throw new Error("No unambiguous Intel iOS Simulator runtime is available")
-            console.log(`identifier=${intel[0].identifier}`)
+            const reminderRuntime = intel.find(runtime => /^26\.2(?:\.|$)/.test(runtime.version)) ?? intel[0]
+            console.log(`identifier=${reminderRuntime.identifier}`)
             // StoreKitTest configuration mutations fail via CLI on iOS 26.5 (FB22237318).
             // iOS 26.2 is the known working runtime until a fixed iOS 26.6+ is available.
             const [fixed, older] = [
@@ -131,7 +201,7 @@ jobs:
             if (fixed || older) console.log(`storekit_identifier=${(fixed ?? older).identifier}`)
           ' >> "$GITHUB_OUTPUT"
       - name: Verify notification scheduling, pause and resume with XCUITest
-        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && inputs.test_reminders }}
+        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && steps.scope.outputs.reminders == 'true' }}
         timeout-minutes: 32
         env:
           SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.identifier }}
@@ -149,7 +219,7 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcodebuild test -workspace ios/App/App.xcworkspace -scheme AppUITests -configuration Debug \
             -destination "platform=iOS Simulator,id=$device,arch=x86_64" \
-            -derivedDataPath "$output/DerivedData" -resultBundlePath "$output/fixture.xcresult" \
+            -derivedDataPath ios/build/local-qa/DerivedData -resultBundlePath "$output/fixture.xcresult" \
             -only-testing:AppUITests/OpenGymUITests/test3ReminderAndNudgeArePendingNotifications \
             -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
             ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= 2>&1 \
@@ -158,7 +228,7 @@ jobs:
           grep -Eq 'Test Case .*test3ReminderAndNudgeArePendingNotifications.* passed' "$output/qa.log"
           grep -Fq '** TEST SUCCEEDED **' "$output/qa.log"
       - name: Verify the BudBoost purchase bridge with local StoreKit
-        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && (github.event_name == 'push' || inputs.test_storekit) }}
+        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && steps.scope.outputs.storekit == 'true' }}
         timeout-minutes: 25
         env:
           SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.storekit_identifier }}
@@ -181,7 +251,7 @@ jobs:
           xcrun simctl bootstatus "$device" -b
           xcodebuild test -workspace ios/App/App.xcworkspace -scheme BudBoostStoreKitTests -configuration Debug \
             -destination "platform=iOS Simulator,id=$device,arch=x86_64" \
-            -derivedDataPath "$output/DerivedData" -resultBundlePath "$output/fixture.xcresult" \
+            -derivedDataPath ios/build/local-qa/DerivedData -resultBundlePath "$output/fixture.xcresult" \
             -only-testing:BudBoostStoreKitTests/BuddyAppleStoreTests -parallel-testing-enabled NO \
             ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG BUDBOOST_STOREKIT_TEST' 2>&1 \
@@ -189,13 +259,13 @@ jobs:
               /error:|Testing failed/ { print > "/dev/stderr" }' | tee -a "$output/qa.log"
           xcrun xcresulttool get test-results summary --path "$output/fixture.xcresult" | node -e '
             const { passedTests, failedTests, skippedTests } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
-            if (!Number.isInteger(passedTests) || passedTests < 2 || failedTests !== 0 || skippedTests !== 0) {
-              throw new Error("The local StoreKit suite must pass both purchase scenarios without skips")
+            if (!Number.isInteger(passedTests) || passedTests < 3 || failedTests !== 0 || skippedTests !== 0) {
+              throw new Error("The local StoreKit suite must pass the three purchase scenarios without skips")
             }
             console.log(`StoreKit XCTest: ${passedTests} passed, ${failedTests} failed, ${skippedTests} skipped`)
           ' | tee -a "$output/qa.log"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.test_storekit) }}
+        if: ${{ !cancelled() && steps.scope.outputs.storekit == 'true' }}
         with:
           name: budboost-storekit-simulator-qa
           path: |
@@ -204,19 +274,20 @@ jobs:
           if-no-files-found: warn
           retention-days: 3
       - name: Export the fictional reminder fixture evidence
-        if: ${{ always() }}
+        if: ${{ !cancelled() && steps.scope.outputs.reminders == 'true' }}
         run: |
           output='ios/build/reminders'
           if [ -d "$output/fixture.xcresult" ]; then
             xcrun xcresulttool export attachments --path "$output/fixture.xcresult" --output-path "$output/attachments"
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: ${{ always() }}
+        if: ${{ !cancelled() && (steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true') }}
         with:
           name: budboost-ios-simulator-qa
           path: |
             frontend/ios/build/simulator-smoke/entry.png
             frontend/ios/build/simulator-smoke/entry-startup.log
+            frontend/ios/build/reminders/fixture.xcresult/
             frontend/ios/build/reminders/qa.log
             frontend/ios/build/reminders/attachments/**/*.txt
             frontend/ios/build/reminders/attachments/**/*.png

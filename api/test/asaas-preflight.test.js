@@ -108,6 +108,17 @@ test('only events from eligible webhook registrations at the exact endpoint cont
   assert.equal((await runAsaasPreflight(options)).ready, true);
 });
 
+test('only the split pilot requires subscription split disablement notices', async () => {
+  const disabled = 'SUBSCRIPTION_SPLIT_DISABLED';
+  const rows = [registration(allEvents.filter(event => event !== disabled))];
+  const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env,
+    fetchImpl: input => new URL(input).pathname === '/v3/wallets/'
+      ? Response.json({ data: [{ id: issuer }] }) : Response.json({ data: rows, hasMore: false }) });
+  assert.equal(result.ready, false);
+  assert.deepEqual(result.pilots.A4.missingEvents, [disabled]);
+  for (const name of ['A1', 'A2', 'A3']) assert.equal(result.pilots[name].webhook, 'conferido');
+});
+
 test('pagination is bounded and reports failures without leaking the provider response', async () => {
   let requests = 0;
   let response = () => Response.json({ data: [registration(allEvents)], hasMore: true });

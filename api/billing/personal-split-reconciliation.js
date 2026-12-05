@@ -82,6 +82,13 @@ export function matchesPersonalSplitRule(data, rule) {
     matchesRule(data[0], rule);
 }
 
+export function matchesPersonalSubscriptionSplit(data, rule) {
+  if (!matchesPersonalSplitRule(data, rule)) return false;
+  const [split] = data;
+  // Asaas documents the template's status as optional. When present, only ACTIVE is usable.
+  return split.status == null || split.status === 'ACTIVE';
+}
+
 function readRefunds(raw, splitId, settled, issues) {
   if (raw == null) return { refunds: [], customerCents: 0, trainerCents: 0, splitPending: false };
   if (!Array.isArray(raw)) throw new TypeError('Invalid Asaas refund list.');

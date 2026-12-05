@@ -43,6 +43,8 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 **Publicação.** D8, D9 e D10 estão disponíveis no site e no APK 66. O teste no navegador verificou reações, comentários, denúncias, bloqueio e revogação de foto compartilhada. O Firefox recebeu Web Push real após aprovação de um check-in, e o bloqueio antes do envio suprimiu o aviso. [Site do BudBoost](https://budboost.com.br/) · [APK 66](https://expo.dev/artifacts/eas/qis56iOQ7B4NEWfzEPxZyHtvP1ku8sLB3VwBaFdN1XI.apk)
 
+Para interagir, abra **Desafios → Atividade** e use **Curtir** ou **Comentários** em um check-in compartilhado. Em **Pessoas**, siga colegas e use o filtro **Seguindo** para ver o que eles publicaram. No site, em **Avisos**, escolha se quer novidades de quem segue, da turma toda ou só sobre interações com você. Com um navegador inscrito, você também pode receber avisos quando houver novidades ou em um resumo diário.
+
 Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado em cada grupo. Ao ativar, o BudBoost usa o navegador preferido da pessoa ou a última inscrição identificada. O resumo diário pode sair a partir das 18h no fuso da conta, respeitando pausa e horário silencioso. A pessoa escolhe quais conquistas compartilha. O aviso na tela bloqueada traz uma mensagem genérica e leva à caixa do desafio, que confere o acesso antes de mostrar os registros.
 
 #### Preferências de aviso, metas coletivas e duplas
@@ -68,6 +70,13 @@ Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado 
   - **Aceite.** Só a publicação original recebe a marca de estreia, mesmo se a aprovação for repetida ou a foto voltar a ser compartilhada. A publicação gera no máximo um aviso de check-in por destinatário. O primeiro treino privado permanece privado. Retirar o compartilhamento remove o destaque para o grupo.
 - **D18 · Acompanhar a conversa de um check-in.** Em **Comentários**, permitir que um integrante acompanhe aquela publicação para receber avisos de novos comentários e respostas sem precisar participar da conversa. A inscrição é opcional e privada. A pessoa pode desfazer a escolha no mesmo local. O push respeita a categoria **Comentários**, o horário silencioso, a pausa e a preferência por aviso imediato ou resumo diário.
   - **Aceite.** Começar a acompanhar vale para comentários novos. Quem também é autor da publicação ou recebe uma resposta direta vê um único aviso por mensagem. Deixar de acompanhar cancela os avisos pendentes gerados pela inscrição. Revogar a foto, bloquear ou sair do desafio encerra as entregas ligadas ao conteúdo que perdeu a permissão.
+
+#### Próximas melhorias de incentivo
+
+- **D19 · Incentivar direto dos avisos.** Oferecer **Boa!** nos avisos de check-in e no resumo semanal. Mostrar se a pessoa já reagiu e manter o atalho **Ver comentários** para quem quiser conversar. A ação acontece com a sessão BudBoost aberta e usa a mesma reação do feed.
+  - **Aceite.** Enviar o incentivo pelos avisos atualiza o mesmo check-in no feed. Repetir a ação ou reenviar após falha de rede gera uma única reação e um único aviso ao autor. Uma reação já escolhida pela pessoa permanece. Foto retirada, bloqueio ou saída do desafio desabilitam a ação no servidor, mesmo se a tela ainda estiver aberta.
+- **D20 · Mural de conquistas compartilhadas.** Na aba **Atividade**, reunir as metas e os selos que cada pessoa escolheu publicar. Antes de publicar, explicar quem pode ver a conquista no mural. Quem já compartilhou uma conquista por aviso pode escolher se quer colocá-la no mural também. Oferecer ao autor a opção **Retirar do mural** e manter o próprio histórico detalhado de treinos em **Meu progresso**.
+  - **Aceite.** O mural mostra apenas conquistas publicadas e visíveis para aquele participante. Retirar uma conquista remove o cartão, impede a abertura pelo aviso antigo e suspende os envios pendentes. Bloquear ou sair do grupo corta o acesso. A publicação usa o aviso de conquista existente uma única vez, respeitando audiência, preferências e horário silencioso.
 
 ### 2. Chat com o Buddy
 

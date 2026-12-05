@@ -408,3 +408,58 @@ test('a verified subscription with a missing recurring split is cancelled and re
   const [entry] = (await f.call(trainer, 'GET', '/statement')).body.entries;
   assert.ok(entry.issues.includes('subscription-split-mismatch'));
 });
+
+test('the first checkout stops a recurring split explicitly disabled without a reason', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.pay();
+  f.setTemplate([{ walletId: recipient, percentualValue: 50, status: 'DISABLED' }]);
+  await f.confirmCheckout();
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelled');
+  assert.equal(f.requests.filter(item => item.method === 'DELETE').length, 1);
+  const [entry] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.deepEqual([entry.status, entry.splitStatus, entry.trainerNetCents, entry.issuerNetCents], ['RECEIVED', 'DONE', 4800, 4800]);
+  assert.ok(entry.issues.includes('subscription-split-mismatch'));
+});
+
+test('a split disablement notice consults the current bound subscription and retries without replacing settled amounts', async t => {
+  const f = fixture(t);
+  const template = { walletId: recipient, percentualValue: 50, status: 'ACTIVE' };
+  f.setTemplate([template]);
+  await f.create();
+  f.pay();
+  await f.confirmCheckout();
+  const notice = (id = subscriptionId, eventId) => f.send('SUBSCRIPTION_SPLIT_DISABLED', {
+    subscription: { id, status: 'ACTIVE', externalReference: f.orderId, split: [{ ...template, status: 'DISABLED' }] },
+  }, undefined, eventId);
+  const deleteRequests = () => f.requests.filter(item => item.method === 'DELETE').length;
+  const read = f.requests.length;
+  await notice('sub_unrelated');
+  assert.equal(f.requests.length, read);
+  await notice();
+  assert.equal(deleteRequests(), 0);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+
+  f.setTemplate([{ ...template, status: 'DISABLED' }]);
+  f.failCancel(true);
+  const confirmDisablement = () => notice(subscriptionId, 'evt_disabled_retry');
+  await assert.rejects(confirmDisablement, /Asaas Sandbox refused/);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelling');
+
+  f.restart();
+  f.failCancel(false);
+  await confirmDisablement();
+  await confirmDisablement();
+  assert.equal(deleteRequests(), 2);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelled');
+  const [entry] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.deepEqual([entry.status, entry.splitStatus, entry.trainerNetCents, entry.issuerNetCents], ['RECEIVED', 'DONE', 4800, 4800]);
+  assert.ok(entry.issues.includes('subscription-split-mismatch'));
+
+  const refund = f.pay('pay_first', { status: 'REFUNDED',
+    split: [{ id: splitId, walletId: recipient, percentualValue: 50, totalValue: 48, status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] });
+  await f.send('PAYMENT_REFUNDED', { payment: refund }, '2027-01-20 11:00:00');
+  const [reversed] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.deepEqual([reversed.status, reversed.trainerNetCents, reversed.issuerNetCents], ['REFUNDED', 0, -400]);
+});

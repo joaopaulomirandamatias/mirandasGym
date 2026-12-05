@@ -5,12 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAppleStoreAvailable } from '../lib/apple-store.js'
 import BuddyAppleStore from './BuddyAppleStore.jsx'
 
-const h = vi.hoisted(() => ({ state: {}, plugin: {}, api: vi.fn(), auth: null }))
+const h = vi.hoisted(() => ({ state: {}, plugin: {}, api: vi.fn(), nav: vi.fn(), auth: null }))
 vi.mock('../store/useStore.js', () => ({ useStore: Object.assign(selector => selector(h.state), { getState: () => h.state }) }))
 vi.mock('../lib/api.js', () => ({ api: h.api, remoteAuth: () => h.auth }))
 vi.mock('../lib/budboost.js', () => ({ BUDBOOST_SERVER: 'https://budboost.com.br' }))
 vi.mock('../lib/mobile.js', () => ({ MOBILE: true }))
-vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn() }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => h.nav }))
 vi.mock('@capacitor/core', () => ({
   Capacitor: { isNativePlatform: () => true, getPlatform: () => 'ios', isPluginAvailable: () => true },
   registerPlugin: () => h.plugin,
@@ -33,6 +33,7 @@ beforeEach(() => {
   purchases = []
   balance = 0
   serverAccount = 'ana'
+  h.nav.mockClear()
   h.state = { user: { id: 'ana' }, config: pilot }
   h.auth = { base: 'https://budboost.com.br', headers: { Authorization: 'Bearer test-ana' } }
   h.plugin = {
@@ -79,6 +80,31 @@ it('shows the native quote, holds a pending transaction, then refreshes the wall
   expect(host.textContent).toContain('10 créditos na sua conta individual')
   expect(submissions().map(([, opts]) => JSON.parse(opts.body))).toEqual([{ signedTransactionInfo }])
   expect(h.plugin.finishTransaction).toHaveBeenCalledOnce()
+  expect(button('Comprar').disabled).toBe(false)
+})
+
+it('lets the customer leave a pending approval and recovers a later approval on return', async () => {
+  await mount()
+  await click('Comprar')
+  const { sessionId } = h.plugin.launchPurchase.mock.calls[0][0]
+  await click('Verificar compras')
+  expect(button('Comprar').disabled).toBe(true)
+  expect(submissions()).toHaveLength(0)
+  expect(h.plugin.finishTransaction).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('o pedido ainda pode ser aprovado')
+
+  await click('Voltar ao Buddy')
+  expect(h.nav).toHaveBeenCalledExactlyOnceWith('/buddy')
+  await mount(null)
+  expect(h.plugin.closeScope).toHaveBeenCalledExactlyOnceWith({ appAccountToken, sessionId })
+
+  purchases = [proof]
+  await mount()
+  expect(h.plugin.queryUnfinished.mock.lastCall[0].sessionId).not.toBe(sessionId)
+  expect(h.plugin.launchPurchase).toHaveBeenCalledOnce()
+  expect(submissions().map(([, opts]) => JSON.parse(opts.body))).toEqual([{ signedTransactionInfo }])
+  expect(h.plugin.finishTransaction).toHaveBeenCalledOnce()
+  expect(host.textContent).toContain('10 créditos na sua conta individual')
   expect(button('Comprar').disabled).toBe(false)
 })
 
