@@ -26,7 +26,7 @@ O workflow [BudBoost iOS Device Archive QA](../.github/workflows/budboost-ios-de
 
 ## Aceite em aparelho
 
-O perfil `ios-testflight` usa o fluxo Release de distribuição pela App Store. Depois de vincular a equipe Apple ao Expo, confira o identificador `com.mirandastech.budboost` e o número de build disponível no App Store Connect. Gere a versão no diretório `frontend` e informe o ID da build concluída em `BUDBOOST_IOS_BUILD_ID` para enviar ao TestFlight. [Distribuir no TestFlight](https://docs.expo.dev/submit/testflight/)
+O perfil `ios-testflight` usa o fluxo Release de distribuição pela App Store. Depois de vincular a equipe Apple ao Expo, confira se os perfis de assinatura do app e das extensões contemplam o grupo `group.com.mirandastech.budboost`. Confira também o identificador `com.mirandastech.budboost` e o número de build disponível no App Store Connect. Gere a versão no diretório `frontend` e informe o ID da build concluída em `BUDBOOST_IOS_BUILD_ID` para enviar ao TestFlight. [App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Distribuir no TestFlight](https://docs.expo.dev/submit/testflight/)
 
 ```sh
 eas build --platform ios --profile ios-testflight
