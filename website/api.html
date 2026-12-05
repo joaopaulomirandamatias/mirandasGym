@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>228 endpoints</span>
+    <span>231 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -3985,6 +3985,148 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">Provider cancellation is unconfirmed (<code>billing-provider-unavailable</code>).</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-googlePlayStoreCatalog">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/billing/store/google-play</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read Android test products and the opaque account identifier for the Play purchase flow</span>
+  </summary>
+  <div class="ep-body">
+<p>Requires a paired app Bearer session and an account eligible to buy Buddy credits. The app obtains prices and product details from Google Play.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Eligible Google Play test products and a token to supply as the Play Billing obfuscated account ID.<span class="r-sig"><a href="#schema-GooglePlayStoreCatalog">GooglePlayStoreCatalog</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pilot disabled</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-googlePlayStoreVerifyPurchase">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/billing/store/google-play/purchases</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Verify and deliver a Google Play test credit purchase to its bound BudBoost account</span>
+  </summary>
+  <div class="ep-body">
+<p>The server verifies the purchase with Google, records credit once and consumes it in Play. A retry uses the same purchase token. A consumable purchase already made may still be completed if Buddy access expires before verification.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">productId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(&le; 150 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">purchaseToken<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(&le; 4096 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">The purchase was granted or is revoked. Repeating a verified request cannot duplicate credits.<span class="r-sig"><a href="#schema-GooglePlayPurchaseStatus">GooglePlayPurchaseStatus</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s2">202</span>
+    <span class="p-desc">Google Play has not completed the payment. No credits have been delivered.<span class="r-sig"><a href="#schema-GooglePlayPurchaseStatus">GooglePlayPurchaseStatus</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid purchase or one that could not be linked to the signed-in BudBoost account.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pilot disabled</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">The same purchase is being processed.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">The per-account verification budget was reached.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Verification</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-googlePlayStoreReceiveNotification">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/billing/store/google-play/rtdn</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Receive a signed Google Play notification from the configured Pub/Sub subscription</span>
+  </summary>
+  <div class="ep-body">
+<p>Requires a Google OIDC token for the configured push identity and audience. The body must identify the configured subscription. Browser sessions do not authenticate this webhook.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">subscription<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">message<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">message.messageId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">message.data<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Notification applied</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid envelope or subscription identifier.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">Missing or invalid Google Pub/Sub identity token.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pilot disabled.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Reconciliation is pending. Pub/Sub can retry.</span>
   </div>
     </div>
   </div>
@@ -10503,6 +10645,67 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">expiresAt</span>
     <span class="p-type">integer</span>
     <span class="p-desc">UTC milliseconds for the current or last verified period</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-GooglePlayStoreCatalog">
+  <summary>
+    <span class="sch-name"><code>GooglePlayStoreCatalog</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">obfuscatedAccountId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Pass as the Play Billing obfuscated account ID.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">products<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">products[].productId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">products[].credits<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">testOnly<em class="p-req" title="required">required</em></span>
+    <span class="p-type">always true</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-GooglePlayPurchaseStatus">
+  <summary>
+    <span class="sch-name"><code>GooglePlayPurchaseStatus</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">status<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;granted&quot; | &quot;pending&quot; | &quot;revoked&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">credits</span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc">The original credited amount for a granted purchase.</span>
   </div>
 </div>
   </div>

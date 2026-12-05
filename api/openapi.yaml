@@ -326,6 +326,7 @@ paths:
                       personalSandbox: { type: boolean, const: true }
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
+                      googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
                   coach:
                     description: >-
                       Present for a signed-in caller and absent otherwise; `null` when this
@@ -7567,6 +7568,84 @@ paths:
               schema: { $ref: '#/components/schemas/PersonalSplitStatement' }
         '404': { description: Sandbox disabled or the account does not provide coaching through the pilot. }
 
+  /api/billing/store/google-play:
+    get:
+      tags: [coach]
+      operationId: googlePlayStoreCatalog
+      summary: Read Android test products and the opaque account identifier for the Play purchase flow
+      description: Requires a paired app Bearer session and an account eligible to buy Buddy credits. The app obtains prices and product details from Google Play.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Eligible Google Play test products and a token to supply as the Play Billing obfuscated account ID.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GooglePlayStoreCatalog' }
+        '404': { description: Pilot disabled, ineligible account, or missing paired app authentication. }
+
+  /api/billing/store/google-play/purchases:
+    post:
+      tags: [coach]
+      operationId: googlePlayStoreVerifyPurchase
+      summary: Verify and deliver a Google Play test credit purchase to its bound BudBoost account
+      description: The server verifies the purchase with Google, records credit once and consumes it in Play. A retry uses the same purchase token. A consumable purchase already made may still be completed if Buddy access expires before verification.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [productId, purchaseToken]
+              properties:
+                productId: { type: string, minLength: 1, maxLength: 150 }
+                purchaseToken: { type: string, minLength: 8, maxLength: 4096, writeOnly: true }
+      responses:
+        '200':
+          description: The purchase was granted or is revoked. Repeating a verified request cannot duplicate credits.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GooglePlayPurchaseStatus' }
+        '202':
+          description: Google Play has not completed the payment. No credits have been delivered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GooglePlayPurchaseStatus' }
+        '400': { description: Invalid purchase or one that could not be linked to the signed-in BudBoost account. }
+        '404': { description: Pilot disabled, outside the test allowlist, or paired app authentication unavailable. }
+        '409': { description: The same purchase is being processed. }
+        '429': { description: The per-account verification budget was reached. }
+        '503': { description: Verification, consumption or local reconciliation unavailable. Retry the same token. }
+
+  /api/billing/store/google-play/rtdn:
+    post:
+      tags: [coach]
+      operationId: googlePlayStoreReceiveNotification
+      summary: Receive a signed Google Play notification from the configured Pub/Sub subscription
+      description: Requires a Google OIDC token for the configured push identity and audience. The body must identify the configured subscription. Browser sessions do not authenticate this webhook.
+      security: [{ googlePubSubAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subscription, message]
+              properties:
+                subscription: { type: string }
+                message:
+                  type: object
+                  required: [messageId, data]
+                  properties:
+                    messageId: { type: string }
+                    data: { type: string, contentEncoding: base64, writeOnly: true }
+      responses:
+        '200': { description: Notification applied, already processed, or outside the pilot. }
+        '400': { description: Invalid envelope or subscription identifier. }
+        '401': { description: Missing or invalid Google Pub/Sub identity token. }
+        '404': { description: Pilot disabled. }
+        '503': { description: Reconciliation is pending. Pub/Sub can retry. }
+
   /api/billing/asaas/webhook:
     post:
       tags: [trainers]
@@ -7609,6 +7688,11 @@ components:
         The same signed session token, carried as `Authorization: Bearer <token>` by
         the paired mobile app (obtained from `POST /api/pair/redeem`). Bearer requests
         skip the CSRF origin check; a browser never attaches this header on its own.
+    googlePubSubAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Google-signed OIDC token for the configured Pub/Sub push service account and audience.
 
     tokenAuth:
       type: http
@@ -7978,6 +8062,28 @@ components:
         checkoutUrl: { type: string, format: uri, description: Hosted Asaas Sandbox checkout only while resumable. }
         planId: { type: string }
         expiresAt: { type: integer, description: UTC milliseconds for the current or last verified period, when available. }
+
+    GooglePlayStoreCatalog:
+      type: object
+      required: [obfuscatedAccountId, products, testOnly]
+      properties:
+        obfuscatedAccountId: { type: string, description: Pass as the Play Billing obfuscated account ID. }
+        products:
+          type: array
+          items:
+            type: object
+            required: [productId, credits]
+            properties:
+              productId: { type: string }
+              credits: { type: integer, minimum: 1 }
+        testOnly: { type: boolean, const: true }
+
+    GooglePlayPurchaseStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [granted, pending, revoked] }
+        credits: { type: integer, minimum: 1, description: The original credited amount for a granted purchase. }
 
     BuddyMessage:
       type: object

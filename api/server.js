@@ -23,6 +23,7 @@ import { buddyTopupConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
+import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig } from './billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
@@ -899,6 +900,8 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'POST /api/watch/redeem', 'POST /api/watch/box', 'POST /api/oidc/app/redeem', 'PUT /api/token/data']);
 // The Asaas webhook authenticates with its own secret and never acts on a browser session.
 CSRF_EXEMPT.add('POST /api/billing/asaas/webhook');
+// Play RTDN authenticates the configured Google Pub/Sub identity and never reads a browser session.
+CSRF_EXEMPT.add('POST /api/billing/store/google-play/rtdn');
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -1679,6 +1682,7 @@ function removeAccount(u) {
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
+  try { googlePlayStore.removeUser(u.id); } catch { console.error('billing: could not remove Google Play pilot account data'); }
   try { personalSplit.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Personal split data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
@@ -2693,6 +2697,23 @@ const buddySubscriptions = createBuddySubscriptions({
   onError: message => console.error(message)
 });
 
+function readPlaySession(req) {
+  const session = sessionOf(req);
+  return session?.bearer && session.kind === 'b' ? session.user : null;
+}
+const googlePlayStore = createGooglePlayStoreRuntime({
+  env: process.env, dataDir: DATA, origin: ORIGIN, secret: SECRET, wallet: buddyApi.wallet,
+  readSession: readPlaySession, accountExists: uid => { const user = userById(uid); return !!user && !user.disabled; },
+  readBody, json, onConfigurationError: () => console.warn('Google Play pilot configuration is invalid')
+});
+if (googlePlayStore.enabled) {
+  const reconcilePlayPurchases = () => {
+    void googlePlayStore.retryUnfinished().catch(() => console.error('billing: Google Play pilot reconciliation unavailable'));
+  };
+  reconcilePlayPurchases();
+  setInterval(reconcilePlayPurchases, 60_000).unref();
+}
+
 const routes = {
   // 503 rather than a flag in a 200: the container healthcheck is `wget --spider`, which reads
   // the status and nothing else, and an instance that cannot write its data directory is exactly
@@ -2711,6 +2732,7 @@ const routes = {
     const personalSandbox = personalBilling.available(uid);
     const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
     const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
+    const googlePlayStorePilot = googlePlayStore.available(readPlaySession(req)?.id);
     // The Coach block names the provider this instance is wired to — the same fact
     // /api/coach/disclosure refuses to hand out without a session, and for the same reason: on an
     // invite-only instance, which model this box talks to is nobody's business who has not been
@@ -2751,9 +2773,9 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalSandbox || buddySubscriptionsSandbox || personalSplitSandbox ? { billing: {
+      ...(personalSandbox || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
-        ...(personalSplitSandbox ? { personalSplitSandbox: true } : {})
+        ...(personalSplitSandbox ? { personalSplitSandbox: true } : {}), ...(googlePlayStorePilot ? { googlePlayStorePilot: true } : {})
       } } : {}),
       // The community library: only to a session and only with LIBRARY=on.
       ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
@@ -3784,6 +3806,7 @@ const routes = {
   ...buddyTopups.routes,
   ...buddySubscriptions.routes,
   ...personalSplit.routes,
+  ...googlePlayStore.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty
