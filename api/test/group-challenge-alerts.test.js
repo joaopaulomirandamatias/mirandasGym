@@ -14,7 +14,7 @@ const allPushKinds = ['checkin-approved', 'achievement', 'reaction', 'comment'];
 const milestoneKind = 'collective-milestone';
 const at = hhmm => Date.parse(`${testDay}T${hhmm}:00Z`);
 
-async function fixture(t, { groups = [group], extraUsers = [] } = {}) {
+async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'challenge-alerts-'));
   const users = new Set([...members, ...extraUsers]);
   const blocked = new Set();
@@ -25,6 +25,7 @@ async function fixture(t, { groups = [group], extraUsers = [] } = {}) {
   const earned = new Map([['ana', ['days7']]]);
   const milestones = new Map();
   const belowGoal = new Set();
+  const weeklyRows = new Map();
   const profile = new Map();
   const preferred = new Map([['bia', 'browser-bia'], ['ana', 'browser-ana']]);
   const sends = [];
@@ -42,7 +43,18 @@ async function fixture(t, { groups = [group], extraUsers = [] } = {}) {
     },
     context({ challengeId, viewerId }) {
       return groups.includes(challengeId) && users.has(viewerId)
-        ? { id: challengeId, title: 'Grupo QA', timeZone: 'UTC', achievements: earned.get(viewerId) ?? [] } : null;
+        ? { id: challengeId, title: 'Grupo QA', timeZone, achievements: earned.get(viewerId) ?? [] } : null;
+    },
+    weeklyContext({ challengeId, viewerId, weekStart, includeCandidates = true }) {
+      if (!groups.includes(challengeId) || !users.has(viewerId)) return null;
+      const rows = weeklyRows.get(challengeId) ?? [];
+      const candidates = includeCandidates ? rows.filter(row => row.weekStart === weekStart &&
+        (row.kind === milestoneKind
+          ? !belowGoal.has(challengeId) && row.recipients.includes(viewerId)
+          : row.actorId !== viewerId && shareAccess(viewerId, row.actorId) && !withdrawn.has(row.checkinId)))
+        .map(({ kind, actorId, followed, epoch }) => ({ kind, actorId, epoch,
+          followedAtPublication: followed?.includes(viewerId) })) : [];
+      return { epoch: rows.length, timeZone, weekStart, candidates };
     },
     canSee({ challengeId, viewerId, authorId, checkinId, commentId, reactionUserId, followingOnly }) {
       return groups.includes(challengeId) && shareAccess(viewerId, authorId) &&
@@ -114,6 +126,17 @@ async function fixture(t, { groups = [group], extraUsers = [] } = {}) {
     failPush() { failPush = true; },
     tick: () => app.tick(),
     remove: uid => app.removeUser(uid),
+    leave(uid, challengeId = group) {
+      users.delete(uid);
+      app.record({ kind: 'membership-removed', challengeId, actorId: uid });
+    },
+    publishWeekly(data = {}) {
+      const row = { kind: 'checkin-approved', challengeId: group, weekStart: '2026-11-30', actorId: 'ana',
+        recipients: [...members], ...data };
+      const rows = weeklyRows.get(row.challengeId) ?? [];
+      const followed = [...users].filter(uid => following.has(`${uid}:${row.actorId}`));
+      weeklyRows.set(row.challengeId, [...rows, { ...row, followed, epoch: rows.length + 1 }]);
+    },
     record(id, data = {}) {
       app.record({ id, kind: 'checkin-approved', challengeId: group, actorId: 'ana',
         ownerId: 'ana', checkinId: item, createdAt: now, ...data });
@@ -442,6 +465,127 @@ test('immediate push honors browser changes and the quiet-hours TTL, and leave r
   assert.equal(list.delivery, 'off');
   f.toggle(false);
   f.remove('bia');
+  assert.equal((await f.call()).status, 404);
+});
+
+test('weekly push is an explicit browser preference and uses durable activity beyond inbox retention', async t => {
+  const f = await fixture(t, { timeZone: 'America/Sao_Paulo' });
+  const patch = (body, uid) => f.call('/preference', { uid, method: 'PATCH', body });
+  assert.equal((await f.call()).data.weeklySummary, false);
+  assert.equal((await patch({ weeklySummary: 'true' })).status, 400);
+  assert.equal((await patch({ weeklySummary: true }, 'caio')).status, 409);
+  assert.equal((await patch({ weeklySummary: true }, 'visitor')).status, 404);
+  f.publishWeekly({ checkinId: 'published-before-opt-in' });
+  const enrolled = await patch({ weeklySummary: true });
+  assert.equal(enrolled.status, 200);
+  assert.equal(enrolled.data.weeklySummary, true);
+  assert.equal(enrolled.data.delivery, 'off');
+  f.publishWeekly({ checkinId: 'approved-that-week' });
+  f.record('approved-that-week', { checkinId: 'approved-that-week' });
+  for (let i = 0; i < 150; i++) f.record(`new-inbox-event-${i}`, { checkinId: `new-inbox-row-${i}` });
+  const load = () => JSON.parse(fs.readFileSync(path.join(f.dataDir, 'challenges/activity-alerts.json'), 'utf8'));
+  assert.equal(load().events.length, 150);
+  assert.equal(load().events.some(row => row.checkinId === 'approved-that-week'), false);
+  f.restart();
+  assert.equal((await f.call()).data.weeklySummary, true);
+
+  f.profile.set('bia', { reminderPolicy: { pauseUntil: Date.parse('2026-12-07T21:30:00Z'),
+    quiet: { on: true, from: '21:30', to: '22:00', timeZone: 'Europe/London' } } });
+  for (const time of ['20:59', '21:05', '21:55']) {
+    f.advance(time, '2026-12-07');
+    await f.tick();
+    assert.deepEqual(f.sends, []);
+  }
+  f.preferred.set('bia', 'updated-browser');
+  f.advance('22:00', '2026-12-07');
+  f.failPush();
+  await f.tick();
+  assert.deepEqual(f.sends, [{
+    uid: 'bia', target: 'updated-browser', ttl: 300,
+    payload: { title: 'BudBoost', body: 'Seu resumo semanal está em Atividade.',
+      challengeId: group, tag: `budboost-challenge-${group}-week-2026-11-30`, challengeWeekStart: '2026-11-30' }
+  }]);
+  assert.equal(load().policies.find(row => row.userId === 'bia').weeklyPushWeek, '2026-11-30');
+  f.restart();
+  f.advance('17:00', '2026-12-08');
+  await f.tick();
+  assert.equal(f.sends.length, 1);
+  f.publishWeekly({ checkinId: 'a-new-week', weekStart: '2026-12-07' });
+  f.advance('22:00', '2026-12-14');
+  await f.tick();
+  assert.deepEqual(f.sends.map(row => row.payload.challengeWeekStart), ['2026-11-30', '2026-12-07']);
+  f.preferred.delete('bia');
+  assert.equal((await patch({ weeklySummary: false })).data.weeklySummary, false);
+});
+
+test('weekly push honors opt-in, audience, unmute and category cutoffs and current access', async t => {
+  const f = await fixture(t, { extraUsers: ['dora'] });
+  const patch = (body, uid) => f.call('/preference', { uid, method: 'PATCH', body });
+  f.publishWeekly({ checkinId: 'before-opt-in' });
+  await patch({ weeklySummary: true }, 'bia');
+  await patch({ weeklySummary: true, pushKinds: ['achievement'], newsAudience: 'interactions' }, 'ana');
+  f.publishWeekly({ checkinId: 'before-audience-change', actorId: 'caio' });
+  await patch({ newsAudience: 'group' }, 'bia');
+  f.publishWeekly({ checkinId: 'before-mute' });
+  await patch({ mute: { userId: 'ana', muted: true } }, 'bia');
+  f.publishWeekly({ checkinId: 'during-mute' });
+  await patch({ mute: { userId: 'ana', muted: false } }, 'bia');
+  await patch({ pushKinds: ['comment'] }, 'bia');
+  f.publishWeekly({ checkinId: 'during-disabled-category' });
+  await patch({ pushKinds: ['checkin-approved'] }, 'bia');
+  f.publishWeekly({ checkinId: 'withdrawn-later' });
+  f.withdrawn.add('withdrawn-later');
+  f.publishWeekly({ checkinId: 'blocked-later', actorId: 'caio' });
+  f.blocked.add('bia:caio');
+  f.publishWeekly({ checkinId: 'author-deleted', actorId: 'dora' });
+  f.leave('dora');
+  f.publishWeekly({ kind: milestoneKind, recipients: ['ana', 'bia'] });
+  f.belowGoal.add(group);
+  f.advance('18:00', '2026-12-07');
+  f.restart();
+  await f.tick();
+  assert.deepEqual(f.sends, []);
+  f.belowGoal.delete(group);
+  await f.tick();
+  assert.deepEqual(f.sends.map(({ uid, payload }) => [uid, payload.challengeWeekStart]), [['ana', '2026-11-30']]);
+});
+
+test('a weekly and daily digest coalesce without reading the inbox or exposing activity details', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call('/preference', { method: 'PATCH', body: { delivery: 'daily', weeklySummary: true } })).status, 200);
+  f.publishWeekly({ checkinId: 'this-week-shared' });
+  f.advance('18:01', '2026-12-07');
+  f.record('current-comment', { kind: 'comment', commentId: 'private-ref', ownerId: 'bia' });
+  await f.tick();
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0].payload.challengeWeekStart, '2026-11-30');
+  assert.match(f.sends[0].payload.body, /resumo semanal.*caixa de avisos/);
+  assert.doesNotMatch(JSON.stringify(f.sends[0].payload), /this-week-shared|private-ref|\bana\b|\bbia\b/i);
+  assert.equal((await f.call()).data.unreadCount, 1);
+  const saved = JSON.parse(fs.readFileSync(path.join(f.dataDir, 'challenges/activity-alerts.json'), 'utf8'));
+  const policy = saved.policies.find(row => row.userId === 'bia');
+  assert.equal(policy.weeklyPushWeek, '2026-11-30');
+  assert.equal(policy.pushDay, '2026-12-07');
+  assert.equal(policy.pushCursor, saved.seq);
+  f.restart();
+  await f.tick();
+  assert.equal(f.sends.length, 1);
+});
+
+test('weekly notifications stop at the local window boundary and cannot be delivered after leaving', async t => {
+  const f = await fixture(t);
+  const enable = uid => f.call('/preference', { uid, method: 'PATCH', body: { weeklySummary: true, newsAudience: 'group' } });
+  f.preferred.set('caio', 'caio-browser');
+  await enable('bia');
+  await enable('caio');
+  f.publishWeekly({ checkinId: 'shared-before-leaving' });
+  f.leave('bia');
+  f.advance('23:58', '2026-12-08');
+  await f.tick();
+  assert.deepEqual(f.sends.map(({ uid, ttl }) => [uid, ttl]), [['caio', 119]]);
+  f.advance('00:00', '2026-12-09');
+  await f.tick();
+  assert.equal(f.sends.length, 1);
   assert.equal((await f.call()).status, 404);
 });
 

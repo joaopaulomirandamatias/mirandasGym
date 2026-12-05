@@ -147,6 +147,7 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
     response => { setEntry(response); setNotice(success) }
   )
   const delivery = value => savePreference({ delivery: value }, 'Preferência de avisos salva.')
+  const weekly = weeklySummary => savePreference({ weeklySummary }, weeklySummary ? 'Aviso semanal ativado.' : 'Aviso semanal desativado.')
   const changeAudience = newsAudience => savePreference({ newsAudience }, 'Preferência de novidades salva.')
   const changeMute = (userId, muted) => savePreference({ mute: { userId, muted } }, muted ? 'Novidades silenciadas.' : 'Novidades reativadas.')
   const setPushKind = (kind, enabled) => {
@@ -198,7 +199,7 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
           ? 'Os avisos respeitam seu navegador escolhido, a pausa e o horário silencioso.'
           : 'Ative as notificações em um navegador do BudBoost para receber avisos fora do app.'}</p>
         <label className="intg-field">
-          <span className="intg-label">Frequência neste desafio</span>
+          <span className="intg-label">{typeof entry.weeklySummary === 'boolean' ? 'Frequência dos outros avisos' : 'Frequência neste desafio'}</span>
           <select className="field" value={entry.delivery} onChange={e => delivery(e.target.value)}
             disabled={busy} aria-describedby="challenge-delivery-help">
             <option value="off">Só na caixa de avisos</option>
@@ -206,6 +207,15 @@ export default function ChallengeAlerts({ challengeId, openActivity }) {
             <option value="daily" disabled={!entry.browserReady}>Resumo diário a partir das 18h</option>
           </select>
         </label>
+        {typeof entry.weeklySummary === 'boolean' && <div className="challenge-weekly-opt-in">
+          <label>
+            <input type="checkbox" checked={entry.weeklySummary}
+              disabled={busy || (!entry.browserReady && !entry.weeklySummary)} aria-describedby="challenge-weekly-help"
+              onChange={event => weekly(event.currentTarget.checked)} />
+            Receber o resumo semanal
+          </label>
+          <p className="intg-lead" id="challenge-weekly-help">A partir de segunda às 18h no fuso do desafio, quando houver destaques da semana anterior publicados após a ativação e permitidos pelas suas preferências.</p>
+        </div>}
         {Array.isArray(entry.pushKinds) && <fieldset className="challenge-push-kinds" disabled={busy} aria-describedby="challenge-push-help">
           <legend>Tipos de aviso</legend>
           <p className="intg-lead" id="challenge-push-help">

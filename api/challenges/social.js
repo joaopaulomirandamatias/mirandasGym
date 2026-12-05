@@ -46,7 +46,7 @@ export function validSocialData(group) {
 // are in the response. In particular, there is no reverse lookup of who blocked whom.
 export function memberView(group, userId, eligible) {
   const members = new Set(group.members.map(member => member.userId));
-  const follows = new Set((group.follows ?? []).filter(row => row.from === userId).map(row => row.to));
+  const follows = new Map((group.follows ?? []).filter(row => row.from === userId).map(row => [row.to, row.newsFollowedEpoch ?? 0]));
   const blocks = new Set((group.blocks ?? []).filter(row => row.from === userId).map(row => row.to));
   const blockedBy = new Set((group.blocks ?? []).filter(row => row.to === userId).map(row => row.from));
   const statuses = new Map();
@@ -59,7 +59,8 @@ export function memberView(group, userId, eligible) {
   return {
     userId, canSeeMember,
     follows: id => follows.has(id) && canSeeMember(id),
-    relationships: () => ({ following: [...follows].filter(canSeeMember), blocked: [...blocks].filter(id => members.has(id)) })
+    followedAtEpoch: (id, epoch) => follows.has(id) && follows.get(id) <= epoch && canSeeMember(id),
+    relationships: () => ({ following: [...follows.keys()].filter(canSeeMember), blocked: [...blocks].filter(id => members.has(id)) })
   };
 }
 

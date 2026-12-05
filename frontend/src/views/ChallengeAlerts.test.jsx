@@ -27,6 +27,7 @@ async function render(openActivity = vi.fn(), challengeId = 'group-a') {
 }
 
 const pushInputs = () => [...container.querySelectorAll('.challenge-push-kinds input[type="checkbox"]')]
+const weeklyInput = () => container.querySelector('.challenge-weekly-opt-in input')
 const button = label => [...container.querySelectorAll('button')].find(node => node.textContent.trim() === label)
 async function select(id, value) {
   await act(async () => {
@@ -107,6 +108,44 @@ it('keeps the legacy frequency control when the API omits push categories', asyn
   expect(container.querySelector('select').value).toBe('daily')
   expect(pushInputs()).toHaveLength(0)
   expect(container.querySelector('#challenge-news-audience')).toBeNull()
+  expect(weeklyInput()).toBeNull()
+})
+
+it('saves the weekly reminder without changing regular browser delivery', async () => {
+  const model = { ...initial, weeklySummary: false }
+  api.mockResolvedValueOnce(model).mockResolvedValueOnce({ ...model, weeklySummary: true })
+  await render()
+  expect(weeklyInput().checked).toBe(false)
+  expect(weeklyInput().labels[0].textContent.trim()).toBe('Receber o resumo semanal')
+  await act(async () => weeklyInput().click())
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', weeklySummary: true })
+  })
+  expect(weeklyInput().checked).toBe(true)
+  expect(container.querySelector('select').value).toBe('off')
+  expect(container.querySelector('[role="status"]').textContent).toBe('Aviso semanal ativado.')
+})
+
+it('allows opting out of the weekly reminder after the browser subscription is lost', async () => {
+  const model = { ...initial, browserReady: false, weeklySummary: true }
+  api.mockResolvedValueOnce(model).mockResolvedValueOnce({ ...model, weeklySummary: false })
+  await render()
+  expect(weeklyInput().disabled).toBe(false)
+  await act(async () => weeklyInput().click())
+  expect(api).toHaveBeenNthCalledWith(2, '/api/challenges/alerts/preference', {
+    method: 'PATCH', body: JSON.stringify({ id: 'group-a', weeklySummary: false })
+  })
+  expect(weeklyInput().checked).toBe(false)
+  expect(weeklyInput().disabled).toBe(true)
+})
+
+it('retains the confirmed weekly reminder setting after the save fails', async () => {
+  api.mockResolvedValueOnce({ ...initial, weeklySummary: false }).mockRejectedValueOnce({ status: 409,
+    message: 'Ative as notificações em um navegador, nas configurações do BudBoost.' })
+  await render()
+  await act(async () => weeklyInput().click())
+  expect(weeklyInput().checked).toBe(false)
+  expect(container.querySelector('[role="alert"]').textContent).toMatch(/Ative as notificações/)
 })
 
 it('keeps the browser frequency when expanding news and offers the daily digest as an explicit choice', async () => {

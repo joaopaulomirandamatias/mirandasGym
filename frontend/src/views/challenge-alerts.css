@@ -47,7 +47,8 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
   gap: 0 12px;
 }
-.challenge-push-options label {
+.challenge-push-options label,
+.challenge-weekly-opt-in label {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -55,7 +56,11 @@
   cursor: pointer;
 }
 .challenge-push-kinds:disabled .challenge-push-options label { cursor: wait; }
-.challenge-push-options input {
+.challenge-weekly-opt-in { margin-bottom: 16px; }
+.challenge-weekly-opt-in label { font-weight: 700; }
+.challenge-weekly-opt-in label:has(input:disabled) { cursor: default; }
+.challenge-push-options input,
+.challenge-weekly-opt-in input {
   flex: none;
   inline-size: 1rem;
   block-size: 1rem;

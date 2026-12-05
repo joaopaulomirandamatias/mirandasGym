@@ -218,6 +218,11 @@ function media(e) {
 // a "silent push", which Chrome counts against the site and eventually revokes. A body that is
 // not JSON still shows a notification.
 const challengePushId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value) ? value : null
+const challengePushWeek = value => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const day = new Date(value + 'T00:00:00Z')
+  return day.getUTCDay() === 1 && day.toISOString().slice(0, 10) === value ? value : null
+}
 
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
@@ -228,6 +233,9 @@ self.addEventListener('push', e => {
     // the previous notification with the same tag is closed by hand first.
     const tag = data.tag || 'opengym'
     const challengeId = challengePushId(data.challengeId)
+    const challengeWeekStart = challengePushWeek(data.challengeWeekStart)
+    const challengeTag = 'budboost-challenge-' + challengeId
+    const weeklyTag = challengeWeekStart && tag === challengeTag + '-week-' + challengeWeekStart
     try { for (const n of await self.registration.getNotifications({ tag })) n.close() } catch {}
     await self.registration.showNotification(data.title || 'openGym', {
       body: data.body || '',
@@ -236,17 +244,22 @@ self.addEventListener('push', e => {
       badge: 'badge-96.png',
       tag,
       renotify: true,
-      ...(challengeId && tag === 'budboost-challenge-' + challengeId ? { data: { challengeId } } : {})
+      ...(challengeId && (tag === challengeTag || weeklyTag) ? {
+        data: { challengeId, ...(weeklyTag ? { challengeWeekStart } : {}) }
+      } : {})
     })
   })())
 })
 self.addEventListener('notificationclick', e => {
   e.notification.close()
   const challengeId = challengePushId(e.notification.data?.challengeId)
+  const weekStart = challengePushWeek(e.notification.data?.challengeWeekStart)
+  const week = weekStart && e.notification.tag === `budboost-challenge-${challengeId}-week-${weekStart}` ? weekStart : null
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then(async clients => {
     if (challengeId) {
       const scope = self.registration.scope
-      const target = new URL('./#/desafios?' + new URLSearchParams({ id: challengeId, aba: 'avisos' }), scope).href
+      const params = new URLSearchParams({ id: challengeId, aba: week ? 'atividade' : 'avisos', ...(week ? { semana: week } : {}) })
+      const target = new URL('./#/desafios?' + params, scope).href
       const c = clients.find(client => 'focus' in client && client.url.startsWith(scope))
       if (c) {
         try {

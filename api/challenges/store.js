@@ -12,15 +12,18 @@ const unavailable = () => new ChallengeError(503, 'challenge-storage', 'O armaze
 const retainedIds = groups => new Set(groups.flatMap(group => group.checkins.map(checkin => checkin.id)));
 const publicationStates = new Set(['unseen', 'published', 'withdrawn']);
 const pairKey = ({ from, to }) => JSON.stringify(from < to ? [from, to] : [to, from]);
+const followKey = ({ from, to }) => JSON.stringify([from, to]);
 
 export function firstNewsPublication(previous, next) {
   return published(next) && !published(previous) && (!previous || previous.newsPublication === 'unseen' ||
     (previous.newsPublication === undefined && previous.status === 'pending'));
 }
 
-function withNewsPublication(previous, checkin) {
+function withNewsPublication(previous, checkin, epoch, publishedAt) {
   if (previous === checkin || previous?.newsPublication === 'withdrawn') return checkin;
-  if (firstNewsPublication(previous, checkin)) return { ...checkin, newsPublication: 'published' };
+  if (firstNewsPublication(previous, checkin)) {
+    return { ...checkin, newsPublication: 'published', newsPublishedAt: publishedAt, newsPublishedEpoch: epoch };
+  }
   if (!previous) return { ...checkin, newsPublication: 'unseen' };
   if (published(previous) && !published(checkin)) return { ...checkin, newsPublication: 'withdrawn' };
   // A legacy check-in that was already reviewed in private may have been shared and then hidden
@@ -29,24 +32,39 @@ function withNewsPublication(previous, checkin) {
   return checkin;
 }
 
-function trackNewsChanges(previous, group) {
+function trackNewsChanges(previous, group, now) {
   let next = group;
+  const newsEpoch = (previous.newsEpoch ?? 0) + 1;
+  const newMilestone = previous.collectiveMilestone === undefined && group.collectiveMilestone;
+  let publishedCheckin = false;
   if (previous.checkins !== group.checkins) {
+    const publishedAt = newMilestone?.createdAt ?? now();
     const before = new Map(previous.checkins.map(checkin => [checkin.id, checkin]));
-    next = { ...next, checkins: group.checkins.map(checkin => withNewsPublication(before.get(checkin.id), checkin)) };
+    next = { ...next, checkins: group.checkins.map(checkin => {
+      const revised = withNewsPublication(before.get(checkin.id), checkin, newsEpoch, publishedAt);
+      publishedCheckin ||= revised.newsPublishedEpoch === newsEpoch;
+      return revised;
+    }) };
   }
   const currentMembers = new Set(previous.members.map(member => member.userId));
   const joined = group.members.filter(member => !currentMembers.has(member.userId));
-  const currentBlocks = previous.blocks ?? [];
-  const oldPairs = previous.blocks === group.blocks ? null : new Set(currentBlocks.map(pairKey));
+  const oldPairs = previous.blocks === group.blocks ? null : new Set((previous.blocks ?? []).map(pairKey));
   const blocked = oldPairs ? (group.blocks ?? []).filter(row => !oldPairs.has(pairKey(row))) : [];
-  if (!joined.length && !blocked.length) return next;
+  const follows = group.follows ?? [];
+  const oldFollows = previous.follows === group.follows ? null : new Set((previous.follows ?? []).map(followKey));
+  const newFollows = oldFollows && follows.some(row => !oldFollows.has(followKey(row)));
+  if (!publishedCheckin && !newFollows && !newMilestone && !joined.length && !blocked.length) return next;
 
-  const newsEpoch = (previous.newsEpoch ?? 0) + 1;
-  const boundaries = new Map((group.newsBlocks ?? []).map(row => [pairKey(row), row]));
-  for (const { from, to } of blocked) boundaries.set(pairKey({ from, to }), { from, to, epoch: newsEpoch });
-  return { ...next, newsEpoch, newsBlocks: [...boundaries.values()],
-    members: group.members.map(member => currentMembers.has(member.userId) ? member : { ...member, newsJoinedEpoch: newsEpoch }) };
+  next = { ...next, newsEpoch };
+  if (newFollows) next.follows = follows.map(row => oldFollows.has(followKey(row)) ? row : { ...row, newsFollowedEpoch: newsEpoch });
+  if (newMilestone) next.collectiveMilestone = { ...newMilestone, newsEpoch };
+  if (joined.length) next.members = group.members.map(member => currentMembers.has(member.userId) ? member : { ...member, newsJoinedEpoch: newsEpoch });
+  if (blocked.length) {
+    const boundaries = new Map((group.newsBlocks ?? []).map(row => [pairKey(row), row]));
+    for (const row of blocked) boundaries.set(pairKey(row), { ...row, epoch: newsEpoch });
+    next.newsBlocks = [...boundaries.values()];
+  }
+  return next;
 }
 
 function validNewsHistory(group) {
@@ -56,7 +74,13 @@ function validNewsHistory(group) {
   const members = new Set(group.members.map(member => member?.userId));
   const { newsBlocks } = group;
   return group.members.every(member => member?.newsJoinedEpoch === undefined || validEpoch(member.newsJoinedEpoch)) &&
-    group.checkins.every(checkin => checkin.newsPublication === undefined || publicationStates.has(checkin.newsPublication)) &&
+    (group.follows ?? []).every(row => row.newsFollowedEpoch === undefined || validEpoch(row.newsFollowedEpoch)) &&
+    (group.collectiveMilestone?.newsEpoch === undefined || validEpoch(group.collectiveMilestone.newsEpoch)) &&
+    group.checkins.every(({ newsPublication, newsPublishedAt, newsPublishedEpoch }) =>
+      (newsPublication === undefined || publicationStates.has(newsPublication)) &&
+      (newsPublishedAt === undefined && newsPublishedEpoch === undefined ||
+        (newsPublication === 'published' || newsPublication === 'withdrawn') &&
+          Number.isSafeInteger(newsPublishedAt) && newsPublishedAt >= 0 && newsPublishedAt < 8.64e15 && validEpoch(newsPublishedEpoch))) &&
     (newsBlocks === undefined || (Array.isArray(newsBlocks) && newsBlocks.length <= members.size * (members.size - 1) / 2 &&
       newsBlocks.every(row => row && row.from !== row.to && members.has(row.from) && members.has(row.to) && validEpoch(row.epoch))));
 }
@@ -76,13 +100,13 @@ function validCollectiveMilestone(group) {
   const milestone = group.collectiveMilestone;
   if (milestone == null) return true;
   const { createdAt, recipients } = milestone;
-  if (!Number.isSafeInteger(createdAt) || createdAt < 0 || !Array.isArray(recipients)) return false;
+  if (!Number.isSafeInteger(createdAt) || createdAt < 0 || createdAt >= 8.64e15 || !Array.isArray(recipients)) return false;
   const members = new Set(group.members.map(member => member?.userId));
   return recipients.length <= members.size && new Set(recipients).size === recipients.length &&
     recipients.every(id => typeof id === 'string' && members.has(id));
 }
 
-export function createChallengeStore(dataDir) {
+export function createChallengeStore(dataDir, now = Date.now) {
   const directory = path.join(dataDir, 'challenges');
   const photos = path.join(directory, 'photos');
   const statePath = path.join(directory, 'state.json');
@@ -144,7 +168,7 @@ export function createChallengeStore(dataDir) {
     const all = read();
     const previous = all.find(entry => entry.id === group.id);
     if (!previous) return commit([...all, group]);
-    const next = trackNewsChanges(previous, group);
+    const next = trackNewsChanges(previous, group, now);
     commit(all.map(entry => entry === previous ? next : entry));
   }
 

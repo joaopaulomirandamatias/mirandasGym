@@ -6,10 +6,12 @@ import { createChallengeStore, firstNewsPublication, withoutMember } from './sto
 import { dropInteractions, memberView, published, socialView, visibleComment, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
+import { createWeeklySources, weeklyProjection, weeklyWindow } from './weekly.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
 const FEED_PAGE = 30;
+const dayFormats = new Map();
 const token = () => randomBytes(16).toString('base64url');
 const digest = code => createHash('sha256').update(code).digest('hex');
 const notFound = () => new ChallengeError(404, 'challenge-not-found', 'Desafio ou check-in não encontrado.');
@@ -90,7 +92,12 @@ function normalizeZone(value) {
 }
 
 function dayAt(instant, timeZone) {
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant);
+  if (!dayFormats.has(timeZone)) {
+    const format = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    if (dayFormats.size >= 64) dayFormats.delete(dayFormats.keys().next().value);
+    dayFormats.set(timeZone, format);
+  }
+  const parts = dayFormats.get(timeZone).formatToParts(instant);
   const part = key => parts.find(p => p.type === key).value;
   return `${part('year')}-${part('month')}-${part('day')}`;
 }
@@ -120,7 +127,8 @@ function durationOnDay(workout, day, timeZone) {
 }
 
 export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf, on = () => true, now = Date.now, onSocialEvent }) {
-  const store = createChallengeStore(dataDir);
+  const store = createChallengeStore(dataDir, now);
+  const weeklySources = createWeeklySources(dayAt);
   const budgets = createBudgets({ now, budgets: {
     read: { max: 300, windowMs: HOUR },
     photo: { max: 600, windowMs: HOUR },
@@ -389,12 +397,18 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return group.members.flatMap(({ userId }) => userId !== authorId && author.canSeeMember(userId)
       ? [{ id: userId, following: followers.has(userId) }] : []);
   }
-  function newsEpochAllows(group, viewerId, authorId, epoch) {
+  function newsEpochBoundary(group, viewerId, authorId) {
     const joinedEpoch = group.members.find(member => member.userId === viewerId)?.newsJoinedEpoch ?? 0;
     const authorEpoch = group.members.find(member => member.userId === authorId)?.newsJoinedEpoch ?? 0;
     const pairEpoch = group.newsBlocks?.find(({ from, to }) =>
       (from === viewerId && to === authorId) || (from === authorId && to === viewerId))?.epoch ?? 0;
-    return epoch >= Math.max(joinedEpoch, authorEpoch, pairEpoch);
+    return Math.max(joinedEpoch, authorEpoch, pairEpoch);
+  }
+  function canReadMilestone(group, viewerId) {
+    return !!group?.collectiveMilestone?.recipients.includes(viewerId) && collectiveReached(group);
+  }
+  function challengeWeek(group, weekStart) {
+    return weeklyWindow(group, dayAt(now(), group.timeZone), weekStart);
   }
   const social = {
     canSeePairNotice({ viewerId, event }) {
@@ -406,18 +420,18 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (!on()) return [];
       return store.read().flatMap(group => group.collectiveMilestone && alive(group.organizerId) &&
         (!challengeId || group.id === challengeId)
-        ? [{ challengeId: group.id, ...group.collectiveMilestone }] : []);
+        ? [{ challengeId: group.id, createdAt: group.collectiveMilestone.createdAt, recipients: group.collectiveMilestone.recipients }] : []);
     },
     canSeeCollectiveMilestone({ challengeId, viewerId }) {
-      const group = currentSocialGroup(challengeId, viewerId);
-      return !!group?.collectiveMilestone?.recipients.includes(viewerId) && collectiveReached(group);
+      return canReadMilestone(currentSocialGroup(challengeId, viewerId), viewerId);
     },
     canSee({ challengeId, viewerId, authorId, checkinId, commentId, parentId, reactionUserId, followingOnly, newsEpoch }) {
       const group = currentSocialGroup(challengeId, viewerId);
       if (!group) return false;
       const viewer = viewerOf(group, viewerId);
-      if (!viewer.canSeeMember(authorId) || (followingOnly && !viewer.follows(authorId))) return false;
-      if (newsEpoch !== undefined && !newsEpochAllows(group, viewerId, authorId, newsEpoch)) return false;
+      if (!viewer.canSeeMember(authorId)) return false;
+      if (followingOnly && !(newsEpoch === undefined ? viewer.follows(authorId) : viewer.followedAtEpoch(authorId, newsEpoch))) return false;
+      if (newsEpoch !== undefined && newsEpoch < newsEpochBoundary(group, viewerId, authorId)) return false;
       if (!checkinId) return !commentId && !parentId && !reactionUserId;
       const checkin = group.checkins.find(pic => pic.id === checkinId);
       if (!visibleThread(checkin, viewer)) return false;
@@ -451,6 +465,29 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       return group.members.filter(({ userId }) => userId !== viewerId && viewer.canSeeMember(userId))
         .map(({ userId }) => person(userId));
     },
+    weeklyContext({ challengeId, viewerId, weekStart, includeCandidates = true }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      if (!group) return null;
+      const window = challengeWeek(group, weekStart);
+      if (!window) return null;
+      const result = { epoch: group.newsEpoch ?? 0, timeZone: group.timeZone,
+        weekStart: window.weekStart, weekEnd: window.weekEnd, candidates: [] };
+      if (!includeCandidates) return result;
+      const viewer = viewerOf(group, viewerId);
+      const { weeks, milestoneWeek } = weeklySources(group);
+      const boundaries = new Map();
+      for (const { checkin } of weeks.get(window.weekStart) ?? []) {
+        const { userId: actorId, newsPublishedEpoch: epoch, newsPublication } = checkin;
+        if (actorId === viewerId || epoch === undefined || newsPublication !== 'published' || !visibleThread(checkin, viewer)) continue;
+        if (!boundaries.has(actorId)) boundaries.set(actorId, newsEpochBoundary(group, viewerId, actorId));
+        if (epoch < boundaries.get(actorId)) continue;
+        result.candidates.push({ kind: 'checkin-approved', actorId, epoch, followedAtPublication: viewer.followedAtEpoch(actorId, epoch) });
+      }
+      if (milestoneWeek === window.weekStart && group.collectiveMilestone.newsEpoch !== undefined && canReadMilestone(group, viewerId)) {
+        result.candidates.push({ kind: 'collective-milestone', epoch: group.collectiveMilestone.newsEpoch });
+      }
+      return result;
+    },
     context({ challengeId, viewerId, includeAchievements = true }) {
       const group = currentSocialGroup(challengeId, viewerId);
       if (!group) return null;
@@ -476,6 +513,16 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     'GET /api/challenges': guard('read', ({ user, res }) => json(res, 200, {
       challenges: store.read().filter(g => joined(g, user.id) && alive(g.organizerId)).map(g => summary(g, user.id)), limits: LIMITS
     })),
+    'GET /api/challenges/weekly': guard('read', ({ user, res, query }) => {
+      const group = currentSocialGroup(query.get('id'), user.id);
+      if (!group) throw notFound();
+      const window = challengeWeek(group, query.get('weekStart'));
+      if (!window) throw new ChallengeError(400, 'challenge-week', 'Escolha uma segunda-feira dentro do período disponível.');
+      const { weeks, milestoneWeek } = weeklySources(group);
+      const visibleMilestoneWeek = milestoneWeek && canReadMilestone(group, user.id) ? milestoneWeek : null;
+      return json(res, 200, weeklyProjection({ group, viewer: viewerOf(group, user.id), window, weeks,
+        milestoneWeek: visibleMilestoneWeek, person }));
+    }),
     'GET /api/challenges/detail': guard('read', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);
       const offset = pageOffset(query);

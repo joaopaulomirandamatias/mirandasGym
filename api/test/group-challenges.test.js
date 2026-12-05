@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import { createChallengeAlerts } from '../challenges/alerts.js';
 import { createChallengeRoutes } from '../challenges/routes.js';
 import { cleanPhoto } from '../challenges/photo.js';
+import { createChallengeStore } from '../challenges/store.js';
 
 function pngChunk(type, data = Buffer.alloc(0)) {
   const header = Buffer.alloc(4);
@@ -181,6 +182,167 @@ test('legacy pending check-ins can publish news and ambiguous legacy publication
   assert.deepEqual(f.events, []);
   assert.equal((await review(oldPending)).status, 200);
   assert.deepEqual(f.events.map(event => event.checkinId), [oldPending]);
+});
+
+test('the weekly recap uses the group week at publication, keeps private check-ins out and links late highlights', async t => {
+  const f = await fixture(t);
+  f.setTime('2026-11-01T17:00:00Z');
+  const { id, code } = await create(f.call, { ...challenge, startDate: '2026-10-31', endDate: '2026-11-01',
+    timeZone: 'America/Los_Angeles', collectiveGoalDays: 2 });
+  for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
+  const recap = (actor, weekStart) => f.call(`/weekly?id=${id}${weekStart ? `&weekStart=${weekStart}` : ''}`, { actor });
+  const submit = async (actor, shareWithGroup) => {
+    const response = await f.call('/checkin', { actor, body: { id, photo: file, shareWithGroup, newsPublishedAt: 0 } });
+    assert.equal(response.status, 201);
+    return response.data.checkin.id;
+  };
+  const review = (checkinId, status = 'approved') => f.call('/review', {
+    body: { id, checkinId, status, ...(status === 'rejected' ? { reason: 'Revisão' } : {}) }
+  });
+  const ownPrivate = await submit('organizer', false);
+  const sundayPublic = await submit('alice', true);
+  const delayedPublic = await submit('bob', true);
+  assert.deepEqual((await recap('organizer')).data.checkins, []);
+  f.setTime('2026-11-02T07:30:00Z'); // Still Sunday, after the offset change in Los Angeles.
+  assert.equal((await review(ownPrivate)).status, 200);
+  assert.equal((await review(sundayPublic)).status, 200);
+  const sunday = await recap('organizer');
+  assert.equal(sunday.status, 200);
+  assert.deepEqual(sunday.data, { weekStart: '2026-10-26', weekEnd: '2026-11-01', timeZone: 'America/Los_Angeles',
+    previousWeekStart: null, nextWeekStart: null, checkins: [
+      { checkinId: sundayPublic, user: { id: 'alice', name: 'alice' }, day: '2026-11-01' }
+    ], totalCheckins: 1, hasCollectiveMilestone: true });
+  const push = f.social.weeklyContext({ challengeId: id, viewerId: 'bob', weekStart: '2026-10-26' });
+  assert.deepEqual(push.candidates, [
+    { kind: 'checkin-approved', actorId: 'alice', epoch: push.epoch, followedAtPublication: false },
+    { kind: 'collective-milestone', epoch: push.epoch }
+  ]);
+  assert.equal((await recap(null)).status, 401);
+  assert.equal((await recap('visitor')).status, 404);
+  for (const invalid of ['2026-10-19', '2026-10-27', '2026-11-02', '2026-13-01']) {
+    assert.equal((await recap('organizer', invalid)).data.code, 'challenge-week');
+  }
+  assert.equal((await review(ownPrivate, 'rejected')).status, 200);
+  assert.equal((await recap('organizer')).data.hasCollectiveMilestone, false);
+  assert.equal(f.social.weeklyContext({ challengeId: id, viewerId: 'bob' }).candidates.length, 1);
+
+  f.setTime('2027-02-10T05:00:00Z');
+  const february = await recap('organizer');
+  assert.equal(february.data.previousWeekStart, '2026-10-26');
+  assert.equal(february.data.totalCheckins, 0);
+  assert.equal((await review(delayedPublic)).status, 200);
+  assert.equal((await recap('alice', '2026-10-26')).data.nextWeekStart, '2027-02-08');
+  assert.deepEqual((await recap('alice')).data.checkins, [
+    { checkinId: delayedPublic, user: { id: 'bob', name: 'bob' }, day: '2027-02-09' }
+  ]);
+  f.restart();
+  const latePush = f.social.weeklyContext({ challengeId: id, viewerId: 'alice', weekStart: '2027-02-08' });
+  assert.deepEqual(latePush.candidates, [{ kind: 'checkin-approved', actorId: 'bob', epoch: latePush.epoch, followedAtPublication: false }]);
+  assert.equal(latePush.epoch > push.epoch, true);
+  assert.equal((await recap('alice')).data.hasCollectiveMilestone, false, 'the same collective marker stays in its first week');
+  assert.equal((await f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'block' } })).status, 200);
+  assert.equal((await recap('alice', '2026-10-26')).data.nextWeekStart, null);
+  assert.deepEqual((await recap('alice')).data.checkins, []);
+  assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'alice' }).candidates, []);
+  assert.equal((await f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'unblock' } })).status, 200);
+  assert.equal((await recap('alice')).data.totalCheckins, 1);
+  assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'alice' }).candidates, [], 'unblocking does not readmit existing news');
+});
+
+test('weekly highlights and push eligibility use all visible source publications independently of the inbox', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { id, code } = await create(f.call, { ...challenge, endDate: '2026-10-20' });
+  for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
+  f.setTime('2026-10-14T15:00:00Z');
+  const latestPublication = Date.parse('2026-10-13T16:00:00Z');
+  const state = path.join(f.dir, 'challenges/state.json');
+  const saved = JSON.parse(fs.readFileSync(state));
+  const [group] = saved.groups;
+  group.newsEpoch += 151;
+  group.checkins = Array.from({ length: 153 }, (_, index) => {
+    const tracked = index < 151;
+    return { id: Buffer.alloc(16, index).toString('base64url'), userId: index % 2 === 0 ? 'alice' : 'bob',
+      day: tracked ? new Date(Date.parse('2026-07-31') + Math.floor(index / 2) * 86_400_000).toISOString().slice(0, 10) : '2026-10-12',
+      status: 'approved', shareWithGroup: index !== 152, bytes: 70, createdAt: latestPublication + index,
+      ...(tracked ? { newsPublication: 'published', newsPublishedEpoch: index + 3, newsPublishedAt: latestPublication + index } : {}) };
+  });
+  fs.writeFileSync(state, JSON.stringify(saved));
+  f.restart();
+  const recap = actor => f.call(`/weekly?id=${id}`, { actor }).then(response => response.data);
+  const asOrganizer = await recap('organizer');
+  assert.equal(asOrganizer.totalCheckins, 152);
+  assert.equal(asOrganizer.checkins.length, 10);
+  assert.deepEqual(asOrganizer.checkins.map(item => item.checkinId), group.checkins.slice(141, 151).reverse().map(item => item.id));
+  assert.deepEqual((await f.call(`/alerts?id=${id}`)).data.items, []);
+  assert.equal(f.social.weeklyContext({ challengeId: id, viewerId: 'organizer' }).candidates.length, 151, 'legacy sources are display only');
+  assert.equal((await f.call('/relationship', { actor: 'alice', body: { id, userId: 'organizer', operation: 'block' } })).status, 200);
+  const visible = await recap('organizer');
+  assert.equal(visible.totalCheckins, 76);
+  assert.equal(visible.checkins.every(item => item.user.id === 'bob'), true);
+  assert.equal(f.social.weeklyContext({ challengeId: id, viewerId: 'organizer' }).candidates.length, 75);
+  f.eraseUser('bob');
+  assert.equal((await recap('organizer')).totalCheckins, 0);
+  assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'organizer' }).candidates, []);
+});
+
+test('one approval records the publication and its collective milestone in the same week across midnight', async t => {
+  const f = await fixture(t);
+  const { id } = await create(f.call, { ...challenge, endDate: '2026-08-03', collectiveGoalDays: 1 });
+  const submitted = await f.call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+  assert.equal(submitted.status, 201);
+  const crossed = Date.parse('2026-08-03T02:59:59.999Z'); // Sunday in São Paulo.
+  const store = createChallengeStore(f.dir, () => crossed + 1); // Monday starts before committing the approval.
+  const [group] = store.read();
+  store.save({ ...group, checkins: [{ ...group.checkins[0], status: 'approved' }],
+    collectiveMilestone: { createdAt: crossed, recipients: ['organizer'] } });
+  f.restart();
+  f.setTime('2026-08-03T03:00:01Z');
+  const previous = await f.call(`/weekly?id=${id}&weekStart=2026-07-27`);
+  assert.equal(previous.data.hasCollectiveMilestone, true);
+  assert.deepEqual(previous.data.checkins.map(row => row.day), ['2026-08-02']);
+  const current = await f.call(`/weekly?id=${id}`);
+  assert.equal(current.data.hasCollectiveMilestone, false);
+  assert.equal(current.data.totalCheckins, 0);
+});
+
+test('refollow only admits later news while retaining group-audience and public feed access', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { id, code } = await create(f.call);
+  for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
+  const follow = operation => f.call('/relationship', { actor: 'alice', body: { id, userId: 'organizer', operation } });
+  assert.equal((await follow('follow')).status, 200);
+  assert.equal((await f.call('/alerts/preference', { actor: 'bob', method: 'PATCH', body: { id, newsAudience: 'group' } })).status, 200);
+  const publish = async () => {
+    const submitted = await f.call('/checkin', { body: { id, photo: file, shareWithGroup: true } });
+    assert.equal(submitted.status, 201);
+    const checkinId = submitted.data.checkin.id;
+    assert.equal((await f.call('/review', { body: { id, checkinId, status: 'approved' } })).status, 200);
+    return checkinId;
+  };
+  const notices = async actor => (await f.call(`/alerts?id=${id}`, { actor })).data.items.map(row => row.checkinId);
+  const first = await publish();
+  assert.deepEqual(await notices('alice'), [first]);
+  assert.equal((await follow('unfollow')).status, 200);
+  assert.deepEqual(await notices('alice'), []);
+  assert.equal((await follow('follow')).status, 200);
+  f.restart();
+  assert.deepEqual(await notices('alice'), []);
+  assert.deepEqual(await notices('bob'), [first]);
+  assert.equal((await f.call(`/checkin?id=${id}&checkinId=${first}`, { actor: 'alice' })).status, 200);
+  const beforeNew = f.social.weeklyContext({ challengeId: id, viewerId: 'alice' });
+  assert.equal(beforeNew.candidates[0].followedAtPublication, false);
+  f.setTime('2026-08-01T16:00:00Z');
+  const second = await publish();
+  assert.equal((await follow('follow')).status, 200, 'repeating the same follow does not change admission');
+  assert.deepEqual(await notices('alice'), [second]);
+  assert.deepEqual(await notices('bob'), [second, first]);
+  assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'alice' }).candidates.map(c => c.followedAtPublication), [true, false]);
+  const audience = shareWithGroup => f.call('/audience', { method: 'PATCH', body: { id, checkinId: second, shareWithGroup } });
+  assert.equal((await audience(false)).status, 200);
+  assert.equal((await audience(true)).status, 200);
+  assert.deepEqual(await notices('alice'), []);
+  assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'alice' }).candidates.map(c => c.followedAtPublication), [false]);
+  assert.equal((await f.call(`/weekly?id=${id}`, { actor: 'alice' })).data.totalCheckins, 2, 'resharing only restores the original public entry');
 });
 
 test('replies notify only the parent author and use the comment push category and ancestral visibility', async t => {

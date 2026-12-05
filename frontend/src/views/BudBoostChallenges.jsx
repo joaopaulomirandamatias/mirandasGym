@@ -12,6 +12,7 @@ import { ChallengeCalendar, ChallengeGroupStats, ChallengeHero, ChallengeRanking
 import { ChallengePeople, ChallengeReports, CheckinSocial } from './ChallengeSocial.jsx'
 import ChallengeAlerts from './ChallengeAlerts.jsx'
 import ChallengePair from './ChallengePair.jsx'
+import ChallengeWeekly, { challengeWeekOf, validChallengeWeek } from './ChallengeWeekly.jsx'
 
 const BASE = '/api/challenges'
 const checkinAudienceHint = 'Depois da aprovação, quem segue você ou recebe novidades da turma pode receber um aviso sobre o check-in compartilhado.'
@@ -550,7 +551,7 @@ function ChallengeTeams({ challenge, ranking, unassigned, userId, limits, manage
   </section>
 }
 
-function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabled, filter, selectedId, selected }) {
+function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabled, filter, selectedId, selected, fromWeekly }) {
   const [feed, setFeed] = useState({ checkins: current.checkins, next: current.nextOffset })
   const [photo, setPhoto] = useState(null)
   const noticeHeading = useRef(null)
@@ -580,9 +581,9 @@ function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabl
     done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} socialEnabled={socialEnabled} initialCommentsOpen={entry.id === selectedId} />
   return <>
     {selectedId && <div className="challenge-notice-entry">
-      {selected.loading && <p role="status">Carregando atividade do aviso…</p>}
+      {selected.loading && <p role="status">{fromWeekly ? 'Carregando check-in…' : 'Carregando atividade do aviso…'}</p>}
       <Problem>{selected.error && 'Esta atividade não está mais disponível no desafio.'}</Problem>
-      {selected.data?.checkin && <><h3 ref={noticeHeading} tabIndex={-1}>Atividade do aviso</h3>{renderEntry(selected.data.checkin)}</>}
+      {selected.data?.checkin && <><h3 ref={noticeHeading} tabIndex={-1}>{fromWeekly ? 'Check-in do resumo' : 'Atividade do aviso'}</h3>{renderEntry(selected.data.checkin)}</>}
     </div>}
     {!feedByDay.length && !selectedId && <div className="card challenge-card challenge-empty">
       <Icon name="camera" size={25} />
@@ -597,44 +598,54 @@ function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabl
 }
 
 function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, reportsOpen, toggleReports,
-  userId, limits, done, checkinId }) {
+  userId, limits, done, checkinId, weekStart, setWeek, openWeeklyCheckin }) {
   const { challenge, ranking, relationships } = current
   const socialEnabled = Array.isArray(relationships?.following) && Array.isArray(relationships?.blocked)
   const following = socialEnabled && filter === 'following'
   const [attempt, setAttempt] = useState(0)
+  const [weeklyAttempt, setWeeklyAttempt] = useState(0)
   const filtered = useRequest(following ? path('/detail', { id: challenge.id, feed: 'following' }) : null, attempt)
   const selected = useRequest(checkinId ? path('/checkin', { id: challenge.id, checkinId }) : null)
+  const currentWeek = challengeWeekOf(challenge.today)
+  const recapWeek = weekStart || currentWeek
+  const weekly = useRequest(recapWeek ? path('/weekly', { id: challenge.id, weekStart: recapWeek }) : null, weeklyAttempt)
   const shown = following ? filtered.data : current
+  const feedHeading = useRef(null)
   const peopleId = useId()
   const reportsId = useId()
-  return <section aria-labelledby="challenge-feed-title">
-    <h2 className="sec" id="challenge-feed-title">Check-ins</h2>
-    {socialEnabled && <div className="challenge-feed-tools">
-      <div className="challenge-feed-filters" role="group" aria-label="Filtrar check-ins">
-        <Button type="button" variant={!following ? 'tinted' : 'ghost'} aria-pressed={!following} onClick={() => setFilter('all')}>Todos</Button>
-        <Button type="button" variant={following ? 'tinted' : 'ghost'} aria-pressed={following} onClick={() => setFilter('following')}>Seguindo</Button>
-      </div>
-      <div className="challenge-social-actions">
-        <Button type="button" icon="personCircle" variant="ghost" aria-expanded={peopleOpen} aria-controls={peopleOpen ? peopleId : undefined}
-          onClick={togglePeople}>Pessoas</Button>
-        {challenge.isOrganizer && <Button type="button" icon="flag" variant="ghost" aria-expanded={reportsOpen}
-          aria-controls={reportsOpen ? reportsId : undefined} onClick={toggleReports}>Denúncias</Button>}
-      </div>
-    </div>}
-    {socialEnabled && peopleOpen && <div id={peopleId}><ChallengePeople challengeId={challenge.id} ranking={ranking}
-      userId={userId} relationships={relationships} done={done} /></div>}
-    {socialEnabled && challenge.isOrganizer && reportsOpen && <div id={reportsId}><ChallengeReports challengeId={challenge.id} done={done} /></div>}
-    {filtered.loading && <p role="status">Carregando os check-ins de quem você segue…</p>}
-    <Problem>{filtered.error && message(filtered.error, 'Não foi possível carregar este filtro.')}</Problem>
-    {filtered.error && <Button type="button" onClick={() => setAttempt(n => n + 1)}>Tentar filtro novamente</Button>}
-    {shown && <CheckinTimeline key={(following ? 'following' : 'all') + (checkinId || '')} current={shown}
-      challenge={challenge} userId={userId} limits={limits} done={done}
-      socialEnabled={socialEnabled} filter={filter} selected={selected} selectedId={checkinId} />}
-  </section>
+  return <>
+    <ChallengeWeekly currentWeek={currentWeek} weekStart={recapWeek} ended={challenge.phase === 'ended'} endWeek={challengeWeekOf(challenge.endDate)}
+      result={weekly} selectWeek={setWeek} openCheckin={openWeeklyCheckin} openFeed={() => feedHeading.current?.focus()}
+      retry={() => setWeeklyAttempt(n => n + 1)} />
+    <section aria-labelledby="challenge-feed-title">
+      <h2 className="sec" id="challenge-feed-title" tabIndex={-1} ref={feedHeading}>Check-ins</h2>
+      {socialEnabled && <div className="challenge-feed-tools">
+        <div className="challenge-feed-filters" role="group" aria-label="Filtrar check-ins">
+          <Button type="button" variant={!following ? 'tinted' : 'ghost'} aria-pressed={!following} onClick={() => setFilter('all')}>Todos</Button>
+          <Button type="button" variant={following ? 'tinted' : 'ghost'} aria-pressed={following} onClick={() => setFilter('following')}>Seguindo</Button>
+        </div>
+        <div className="challenge-social-actions">
+          <Button type="button" icon="personCircle" variant="ghost" aria-expanded={peopleOpen} aria-controls={peopleOpen ? peopleId : undefined}
+            onClick={togglePeople}>Pessoas</Button>
+          {challenge.isOrganizer && <Button type="button" icon="flag" variant="ghost" aria-expanded={reportsOpen}
+            aria-controls={reportsOpen ? reportsId : undefined} onClick={toggleReports}>Denúncias</Button>}
+        </div>
+      </div>}
+      {socialEnabled && peopleOpen && <div id={peopleId}><ChallengePeople challengeId={challenge.id} ranking={ranking}
+        userId={userId} relationships={relationships} done={done} /></div>}
+      {socialEnabled && challenge.isOrganizer && reportsOpen && <div id={reportsId}><ChallengeReports challengeId={challenge.id} done={done} /></div>}
+      {filtered.loading && <p role="status">Carregando os check-ins de quem você segue…</p>}
+      <Problem>{filtered.error && message(filtered.error, 'Não foi possível carregar este filtro.')}</Problem>
+      {filtered.error && <Button type="button" onClick={() => setAttempt(n => n + 1)}>Tentar filtro novamente</Button>}
+      {shown && <CheckinTimeline key={(following ? 'following' : 'all') + (checkinId || '')} current={shown}
+        challenge={challenge} userId={userId} limits={limits} done={done}
+        socialEnabled={socialEnabled} filter={filter} selected={selected} selectedId={checkinId} fromWeekly={!!weekStart} />}
+    </section>
+  </>
 }
 
 function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify, managerOpen, toggleManager,
-  section, setSection, refresh, feedControls, checkinId }) {
+  section, setSection, refresh, feedControls, checkinId, weekStart }) {
   const { challenge, ranking, collectiveProgress, individualProgress } = current
   const [formOpen, setFormOpen] = useState(Boolean(workout))
   const form = useRef(null)
@@ -672,7 +683,11 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       </div>
       {challenge.collectiveGoalDays !== undefined && collectiveProgress &&
         <CollectiveGoal goal={challenge.collectiveGoalDays} progress={collectiveProgress} />}
-      <ChallengeFeed current={current} userId={userId} limits={limits} done={done} checkinId={checkinId}
+      <ChallengeFeed current={current} userId={userId} limits={limits} done={done} checkinId={checkinId} weekStart={weekStart}
+        setWeek={week => setSection('feed', null, week)} openWeeklyCheckin={(selected, week) => {
+          feedControls.setFilter('all')
+          setSection('feed', selected, week)
+        }}
         {...feedControls} setFilter={value => { feedControls.setFilter(value); if (checkinId) setSection('feed') }} />
     </>}
     {section === 'alerts' && <ChallengeAlerts challengeId={challenge.id} openActivity={({ section: target = 'feed', checkinId }) => {
@@ -704,7 +719,7 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
   </>
 }
 
-function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close, notify, refreshIndex, requestedSection, setSection, checkinId }) {
+function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close, notify, refreshIndex, requestedSection, setSection, checkinId, weekStart }) {
   const [revision, setRevision] = useState(0)
   const [managerOpen, setManagerOpen] = useState(false)
   const [filter, setFilter] = useState('all')
@@ -728,7 +743,7 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
     {index.error && detail.data && <Button type="button" onClick={refreshIndex}>Recarregar limites</Button>}
     {detail.data && <ChallengePanel key={revision} current={detail.data} userId={userId} workout={workout} limits={index.data?.limits}
         invite={invite} saveInvite={saveInvite} done={done} close={close} notify={notify}
-        section={section} setSection={setSection} refresh={refresh} feedControls={feedControls} checkinId={checkinId}
+        section={section} setSection={setSection} refresh={refresh} feedControls={feedControls} checkinId={checkinId} weekStart={weekStart}
         managerOpen={managerOpen} toggleManager={() => setManagerOpen(open => !open)} />}
   </>
 }
@@ -741,6 +756,7 @@ function ChallengesForUser({ userId }) {
   const requestedSection = Object.keys(sectionParam).find(key => sectionParam[key] === params.get('aba')) || 'feed'
   const checkin = params.get('checkin')
   const checkinId = checkin && /^[A-Za-z0-9_-]{1,128}$/.test(checkin) ? checkin : null
+  const weekStart = requestedSection === 'feed' ? validChallengeWeek(params.get('semana')) : null
   const [revision, setRevision] = useState(0)
   const [notice, setNotice] = useState('')
   const [createdInvite, setCreatedInvite] = useState(null)
@@ -758,12 +774,15 @@ function ChallengesForUser({ userId }) {
     refreshIndex()
     setParams({}, { replace: true })
   }
-  const setSection = (next, selected) => setParams(previous => {
+  const setSection = (next, selected, week) => setParams(previous => {
     const nextParams = new URLSearchParams(previous)
-    if (next === 'feed' && !selected) nextParams.delete('aba')
+    const selectedWeek = next === 'feed' ? validChallengeWeek(week === undefined ? nextParams.get('semana') : week) : null
+    if (next === 'feed' && !selected && !selectedWeek) nextParams.delete('aba')
     else nextParams.set('aba', sectionParam[next])
     if (selected) nextParams.set('checkin', selected)
     else nextParams.delete('checkin')
+    if (selectedWeek) nextParams.set('semana', selectedWeek)
+    else nextParams.delete('semana')
     return nextParams
   }, { replace: true })
   return <>
@@ -777,7 +796,7 @@ function ChallengesForUser({ userId }) {
     {code ? <InvitePreview key={code} code={code} open={open} /> : id
       ? <ChallengeDetail key={id} id={id} userId={userId} workout={workout} index={index} refreshIndex={refreshIndex}
         invite={createdInvite?.id === id && createdInvite.invite} saveInvite={invite => setCreatedInvite({ id, invite })}
-        close={close} notify={setNotice} requestedSection={requestedSection} setSection={setSection} checkinId={checkinId} />
+        close={close} notify={setNotice} requestedSection={requestedSection} setSection={setSection} checkinId={checkinId} weekStart={weekStart} />
       : <ChallengeIndex index={index} open={open} preview={convite => { setNotice(''); setParams({ convite }) }} retry={refreshIndex} />}
   </>
 }

@@ -18,7 +18,7 @@ const isKey = value => typeof value === 'string' && KEY.test(value);
 const DELIVERY = new Set(['off', 'immediate', 'daily']);
 const PUSH_KINDS = Object.freeze(['checkin-approved', 'achievement', 'reaction', 'comment']);
 const NEWS_AUDIENCES = new Set(['following', 'group', 'interactions']);
-const PREFERENCE_FIELDS = new Set(['id', 'delivery', 'pushKinds', 'newsAudience', 'mute']);
+const PREFERENCE_FIELDS = new Set(['id', 'delivery', 'pushKinds', 'newsAudience', 'mute', 'weeklySummary']);
 const ACHIEVEMENTS = Object.freeze({
   days7: '7 dias de treino',
   days15: '15 dias de treino',
@@ -55,13 +55,30 @@ function validMute(value) {
 }
 
 const validSeq = value => Number.isSafeInteger(value) && value >= 0;
+const calendarDate = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN;
+const localDateKey = ms => new Date(ms).toISOString().slice(0, 10);
+function validWeek(day) {
+  const date = calendarDate(day);
+  return Number.isFinite(date) && localDateKey(date) === day && new Date(date).getUTCDay() === 1;
+}
+
 function validNewsPreference(policy) {
   const { newsAudience, newsPushSince, newsMutes } = policy;
   return (newsAudience === undefined || NEWS_AUDIENCES.has(newsAudience)) &&
     (newsPushSince === undefined || validSeq(newsPushSince)) &&
     (newsMutes === undefined || (Array.isArray(newsMutes) && newsMutes.length <= LIMITS.maxMembers &&
-      newsMutes.every(row => row && isKey(row.userId) && typeof row.muted === 'boolean' && validSeq(row.since)) &&
+      newsMutes.every(row => row && isKey(row.userId) && typeof row.muted === 'boolean' && validSeq(row.since) &&
+        (row.weeklySince === undefined || validSeq(row.weeklySince))) &&
       new Set(newsMutes.map(row => row.userId)).size === newsMutes.length));
+}
+
+function validWeeklyPreference({ weeklySummary, weeklyEnabledEpoch, weeklyNewsSince, weeklyKindSince, weeklyPushWeek }) {
+  return (weeklySummary === undefined || typeof weeklySummary === 'boolean') &&
+    ((weeklyEnabledEpoch === undefined && weeklySummary !== true) || validSeq(weeklyEnabledEpoch)) &&
+    (weeklyNewsSince === undefined || validSeq(weeklyNewsSince)) &&
+    (weeklyKindSince === undefined || (weeklyKindSince && typeof weeklyKindSince === 'object' && !Array.isArray(weeklyKindSince) &&
+      Object.entries(weeklyKindSince).every(([kind, epoch]) => PUSH_KINDS.includes(kind) && validSeq(epoch)))) &&
+    (weeklyPushWeek === undefined || validWeek(weeklyPushWeek));
 }
 
 function newEnoughForPush(event, policy) {
@@ -88,11 +105,34 @@ function localTime(ms, timeZone) {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
 }
 
+function weeklyDeliveryWeek(ms, timeZone) {
+  const local = localTime(ms, timeZone);
+  if (!local) return null;
+  const day = calendarDate(local.day);
+  const weekday = new Date(day).getUTCDay();
+  if (weekday !== 2 && (weekday !== 1 || local.hour < 18)) return null;
+  // Calculate Monday on the challenge's local calendar, including when the UTC offset
+  // changed during the prior week. Its local delivery window closes Wednesday at 00:00.
+  return localDateKey(day - (6 + weekday) * DAY);
+}
+
+function weeklyDeliveryTtl(ms, zone, week, ttl) {
+  if (weeklyDeliveryWeek(ms + ttl * 1000, zone) === week) return ttl;
+  let low = 0, high = ttl;
+  while (high - low > 1) {
+    const middle = Math.floor((high + low) / 2);
+    if (weeklyDeliveryWeek(ms + middle * 1000, zone) === week) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
 function load(file) {
   try {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (value?.version !== 1 || !Number.isSafeInteger(value.seq) || !Array.isArray(value.events) ||
-      !Array.isArray(value.policies) || !value.policies.every(validNewsPreference) || (value.recordedMilestones !== undefined &&
+      !Array.isArray(value.policies) || !value.policies.every(policy => validNewsPreference(policy) && validWeeklyPreference(policy)) ||
+      (value.recordedMilestones !== undefined &&
         (!Array.isArray(value.recordedMilestones) || !value.recordedMilestones.every(isKey)))) {
       throw new Error('invalid challenge activity store');
     }
@@ -189,6 +229,7 @@ export function createChallengeAlerts({
     const rows = [...grouped.values()];
     return {
       delivery: policy.delivery, pushKinds: pushKindsOf(policy), browserReady: !!browserTarget(userId, readState(userId)),
+      weeklySummary: policy.weeklySummary === true,
       newsAudience: newsAudienceOf(policy),
       newsPeople: social.newsPeople({ challengeId, viewerId: userId })
         .map(person => ({ ...person, muted: !!muteFor(policy, person.id)?.muted })),
@@ -320,50 +361,67 @@ export function createChallengeAlerts({
       const hasKinds = Object.hasOwn(body, 'pushKinds');
       const hasAudience = Object.hasOwn(body, 'newsAudience');
       const hasMute = Object.hasOwn(body, 'mute');
+      const hasWeekly = Object.hasOwn(body, 'weeklySummary');
       const kinds = hasKinds ? canonicalPushKinds(body.pushKinds) : null;
-      if ((!hasDelivery && !hasKinds && !hasAudience && !hasMute) ||
+      if ((!hasDelivery && !hasKinds && !hasAudience && !hasMute && !hasWeekly) ||
         Object.keys(body).some(field => !PREFERENCE_FIELDS.has(field)) ||
         (hasDelivery && !DELIVERY.has(body.delivery)) || (hasKinds && !kinds) ||
         (hasAudience && !NEWS_AUDIENCES.has(body.newsAudience)) ||
-        (hasMute && (!validMute(body.mute) || body.mute.userId === userId))) throw badRequest();
+        (hasMute && (!validMute(body.mute) || body.mute.userId === userId)) ||
+        (hasWeekly && typeof body.weeklySummary !== 'boolean')) throw badRequest();
       // Pending milestones recorded under the previous preference belong before its new cursor.
       reconcileCollectiveMilestones(id);
       const policy = policyFor(id, userId) ?? newPolicy(id, userId);
       if (hasMute && (body.mute.muted || !muteFor(policy, body.mute.userId)) &&
         !social.canSee({ challengeId: id, viewerId: userId, authorId: body.mute.userId })) throw groupUnavailable();
-      if (hasDelivery && body.delivery !== 'off' && !browserTarget(userId, readState(userId))) {
+      const changedWeekly = hasWeekly && body.weeklySummary !== (policy.weeklySummary === true);
+      if (((hasDelivery && body.delivery !== 'off') || (changedWeekly && body.weeklySummary)) &&
+          !browserTarget(userId, readState(userId))) {
         throw new ChallengeError(409, 'challenge-alert-browser', 'Ative as notificações em um navegador, nas configurações do BudBoost.');
       }
       const store = state();
       const next = { ...policy };
+      if (changedWeekly) next.weeklySummary = body.weeklySummary;
       const changedAudience = hasAudience && body.newsAudience !== newsAudienceOf(policy);
       const changedMute = hasMute && body.mute.muted !== !!muteFor(policy, body.mute.userId)?.muted;
+      const previousKinds = pushKindsOf(policy);
+      const changedKinds = hasKinds && (kinds.length !== previousKinds.length || kinds.some((kind, i) => kind !== previousKinds[i]));
+      const addedKinds = changedKinds ? kinds.filter(kind => !previousKinds.includes(kind)) : [];
+      let weeklyEpoch;
+      if (next.weeklySummary && (changedWeekly || changedAudience || changedMute || addedKinds.length)) {
+        const weekly = social.weeklyContext?.({ challengeId: id, viewerId: userId, includeCandidates: false });
+        if (!validSeq(weekly?.epoch)) throw groupUnavailable();
+        weeklyEpoch = weekly.epoch;
+      }
+      if (changedWeekly && next.weeklySummary) next.weeklyEnabledEpoch = weeklyEpoch;
       if (changedAudience) {
         next.newsAudience = body.newsAudience;
         next.newsPushSince = store.seq;
+        if (weeklyEpoch !== undefined) next.weeklyNewsSince = weeklyEpoch;
       }
       if (changedMute) {
         if (!muteFor(policy, body.mute.userId) && (policy.newsMutes?.length ?? 0) >= LIMITS.maxMembers) {
           throw new ChallengeError(409, 'challenge-alert-mute-limit', 'O limite de colegas silenciados foi atingido.');
         }
-        next.newsMutes = [...(policy.newsMutes ?? []).filter(row => row.userId !== body.mute.userId), { ...body.mute, since: store.seq }];
+        next.newsMutes = [...(policy.newsMutes ?? []).filter(row => row.userId !== body.mute.userId),
+          { ...body.mute, since: store.seq, ...(weeklyEpoch !== undefined ? { weeklySince: weeklyEpoch } : {}) }];
       }
       if (hasDelivery && policy.delivery !== body.delivery) {
         next.delivery = body.delivery;
         next.pushCursor = store.seq;
       }
-      const previousKinds = pushKindsOf(policy);
-      const changedKinds = hasKinds && (kinds.length !== previousKinds.length || kinds.some((kind, i) => kind !== previousKinds[i]));
       if (changedKinds) {
         next.pushKinds = kinds;
         next.pushKindSince = { ...policy.pushKindSince };
         // Skip entries recorded before a category was re-enabled without consuming other
         // categories' pending push, or removing anything from the inbox.
-        for (const kind of kinds) {
-          if (!previousKinds.includes(kind)) next.pushKindSince[kind] = store.seq;
+        for (const kind of addedKinds) next.pushKindSince[kind] = store.seq;
+        if (weeklyEpoch !== undefined && addedKinds.length) {
+          next.weeklyKindSince = { ...policy.weeklyKindSince };
+          for (const kind of addedKinds) next.weeklyKindSince[kind] = weeklyEpoch;
         }
       }
-      if (changedAudience || changedMute || changedKinds || next.delivery !== policy.delivery) {
+      if (changedWeekly || changedAudience || changedMute || changedKinds || next.delivery !== policy.delivery) {
         commit(withPolicy(store, next));
       }
       return json(res, 200, inbox(id, userId, context, 0));
@@ -402,6 +460,27 @@ export function createChallengeAlerts({
     }, true)
   };
 
+  function weekToDeliver(policy, timeZone, at, kinds) {
+    if (!policy.weeklySummary || !kinds.some(kind => kind === 'checkin-approved' || kind === 'achievement')) return null;
+    const weekStart = weeklyDeliveryWeek(at, timeZone);
+    if (!weekStart || (policy.weeklyPushWeek && policy.weeklyPushWeek >= weekStart)) return null;
+    const weekly = social.weeklyContext?.({ challengeId: policy.challengeId, viewerId: policy.userId, weekStart });
+    if (weekly?.weekStart !== weekStart || !Array.isArray(weekly.candidates)) return null;
+    const audience = newsAudienceOf(policy);
+    const eligible = weekly.candidates.some(candidate => {
+      if (!validSeq(candidate?.epoch) || candidate.epoch <= policy.weeklyEnabledEpoch) return false;
+      const kind = pushKind(candidate);
+      if (!kinds.includes(kind) || candidate.epoch <= (policy.weeklyKindSince?.[kind] ?? 0)) return false;
+      if (candidate.kind === COLLECTIVE_MILESTONE) return true;
+      if (candidate.kind !== 'checkin-approved' || audience === 'interactions' ||
+          candidate.epoch <= (policy.weeklyNewsSince ?? 0)) return false;
+      const mute = muteFor(policy, candidate.actorId);
+      return !mute?.muted && candidate.epoch > (mute?.weeklySince ?? 0) &&
+        (audience === 'group' || candidate.followedAtPublication === true);
+    });
+    return eligible ? weekStart : null;
+  }
+
   async function tick() {
     if (!enabled() || dispatching) return;
     dispatching = true;
@@ -424,35 +503,45 @@ export function createChallengeAlerts({
       const policiesInOrder = [...store.policies].sort((a, b) => (a.lastPushAt || 0) - (b.lastPushAt || 0));
       for (const policy of policiesInOrder) {
         if (deliveries.length >= MAX_PUSH_PER_TICK) break;
-        if (policy.delivery === 'off' || policy.pushCursor >= store.seq) continue;
         const { challengeId, userId } = policy;
-        const candidates = recentByGroup.get(challengeId)?.filter(event =>
-          event.seq > policy.pushCursor && unread(event, policy) && event.recipients.includes(userId));
-        if (!candidates?.length) continue;
+        const candidates = policy.delivery !== 'off' && policy.pushCursor < store.seq
+          ? recentByGroup.get(challengeId)?.filter(event =>
+            event.seq > policy.pushCursor && unread(event, policy) && event.recipients.includes(userId)) : null;
+        if ((!candidates?.length && !policy.weeklySummary) || at - latestPush.get(userId) < 15 * 60_000) continue;
         const context = isMember(challengeId, userId, false);
         if (!context) continue;
         const profile = readState(userId);
-        const zone = profile?.reminderPolicy?.quiet?.timeZone || profile?.reminder?.tz || context.timeZone;
-        const local = localTime(at, zone) || localTime(at, context.timeZone);
-        if (!local || !reminderAllowedAt(profile, at, context.timeZone)) continue;
-        if (policy.delivery === 'daily' && (local.hour < 18 || policy.pushDay === local.day)) continue;
-        if (at - latestPush.get(userId) < 15 * 60_000) continue;
+        if (!reminderAllowedAt(profile, at, context.timeZone)) continue;
         const target = browserTarget(userId, profile);
         if (!target) continue;
         const kinds = pushKindsOf(policy);
-        if (!candidates.some(event => {
-          const kind = pushKind(event);
-          return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) &&
-            newEnoughForPush(event, policy) && eventVisible(event, userId);
-        })) continue;
         const ttl = reminderQuietStartsWithin(profile, at, 300, context.timeZone) ?? 300;
         if (ttl < 1) continue;
+        const zone = profile?.reminderPolicy?.quiet?.timeZone || profile?.reminder?.tz || context.timeZone;
+        const local = candidates?.length ? localTime(at, zone) || localTime(at, context.timeZone) : null;
+        const regular = local && (policy.delivery !== 'daily' || (local.hour >= 18 && policy.pushDay !== local.day)) &&
+          candidates.some(event => {
+            const kind = pushKind(event);
+            return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) &&
+              newEnoughForPush(event, policy) && eventVisible(event, userId);
+          });
+        const week = weekToDeliver(policy, context.timeZone, at, kinds);
+        const weeklyTtl = week ? weeklyDeliveryTtl(at, context.timeZone, week, ttl) : 0;
+        const weekly = weeklyTtl > 0;
+        if (!regular && !weekly) continue;
+
+        let body = policy.delivery === 'daily' ? 'Seu resumo dos desafios está na caixa de avisos.' : 'Você tem novidade em um desafio.';
+        if (weekly) body = regular ? 'Seu resumo semanal está em Atividade. Confira também a caixa de avisos.' :
+          'Seu resumo semanal está em Atividade.';
         latestPush.set(userId, at);
-        updates.set(policy, { ...policy, pushCursor: store.seq, pushDay: local.day, lastPushAt: at });
-        deliveries.push({ userId, target, ttl, payload: {
-          title: 'BudBoost',
-          body: policy.delivery === 'daily' ? 'Seu resumo dos desafios está na caixa de avisos.' : 'Você tem novidade em um desafio.',
-          tag: `budboost-challenge-${challengeId}`, challengeId
+        updates.set(policy, { ...policy, lastPushAt: at,
+          ...(regular ? { pushCursor: store.seq, pushDay: local.day } : {}),
+          ...(weekly ? { weeklyPushWeek: week } : {}),
+        });
+        deliveries.push({ userId, target, ttl: weekly ? weeklyTtl : ttl, payload: {
+          title: 'BudBoost', body, challengeId,
+          tag: weekly ? `budboost-challenge-${challengeId}-week-${week}` : `budboost-challenge-${challengeId}`,
+          ...(weekly ? { challengeWeekStart: week } : {})
         } });
       }
       if (!deliveries.length) return;

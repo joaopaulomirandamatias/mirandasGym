@@ -44,3 +44,39 @@ it('ignores an external URL or unsafe ID and keeps existing push clicks unchange
   await emit('notificationclick', { notification: { ...show, close: vi.fn() } })
   expect(clients.openWindow).toHaveBeenCalledWith('./')
 })
+
+it('opens the week from a weekly push on the scoped Activity tab', async () => {
+  const week = '2026-11-30'
+  const { emit, registration, clients } = worker([])
+  await emit('push', { data: { json: () => ({ title: 'BudBoost', challengeId, challengeWeekStart: week,
+    tag: `budboost-challenge-${challengeId}-week-${week}`, url: 'https://other.example/' }) } })
+  const show = registration.showNotification.mock.calls[0][1]
+  expect(show.data).toEqual({ challengeId, challengeWeekStart: week })
+  await emit('notificationclick', { notification: { ...show, close: vi.fn() } })
+  expect(clients.openWindow).toHaveBeenCalledWith(scope + '#/desafios?id=grupo_1&aba=atividade&semana=2026-11-30')
+})
+
+it.each(['2026-12-01', '2026-02-30', '2026-13-01', '../outside', '2026-11-30&aba=detalhes'])('keeps an invalid week out of a normal challenge link (%s)', async week => {
+  const { emit, registration, clients } = worker([])
+  await emit('push', { data: { json: () => ({ challengeId, challengeWeekStart: week, tag: 'budboost-challenge-' + challengeId }) } })
+  const show = registration.showNotification.mock.calls[0][1]
+  expect(show.data).toEqual({ challengeId })
+  await emit('notificationclick', { notification: { ...show, close: vi.fn() } })
+  expect(clients.openWindow).toHaveBeenCalledWith(scope + '#/desafios?id=grupo_1&aba=avisos')
+})
+
+it('does not use the weekly destination when the notification tag carries a different week', async () => {
+  const { emit, registration } = worker([])
+  await emit('push', { data: { json: () => ({ challengeId, challengeWeekStart: '2026-11-30',
+    tag: `budboost-challenge-${challengeId}-week-2026-12-07` }) } })
+  expect(registration.showNotification.mock.calls[0][1].data).toBeUndefined()
+})
+
+it('keeps the regular notification in Avisos even when it carries a valid stray week', async () => {
+  const { emit, registration, clients } = worker([])
+  await emit('push', { data: { json: () => ({ challengeId, challengeWeekStart: '2026-11-30', tag: 'budboost-challenge-' + challengeId }) } })
+  const show = registration.showNotification.mock.calls[0][1]
+  expect(show.data).toEqual({ challengeId })
+  await emit('notificationclick', { notification: { ...show, close: vi.fn(), data: { challengeId, challengeWeekStart: '2026-11-30' } } })
+  expect(clients.openWindow).toHaveBeenCalledWith(scope + '#/desafios?id=grupo_1&aba=avisos')
+})

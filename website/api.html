@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>251 endpoints</span>
+    <span>252 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -9211,6 +9211,51 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-readGroupChallengeWeeklySummary">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/challenges/weekly</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the visible highlights for a week in one challenge</span>
+  </summary>
+  <div class="ep-body">
+<p>Weeks run Monday through Sunday in the challenge time zone. Only approved and shared check-ins visible to the caller count toward the summary. A visible collective milestone is reported without personal contributions.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+<p class="ep-h">Query parameters</p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">id<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">weekStart</span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc">The Monday of the requested week. Defaults to the current week in the challenge time zone.</span>
+  </div>
+</div>
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">The week and its visible highlights.<span class="r-sig">{ weekStart: string <span class="p-hint">(date)</span>, weekEnd: string <span class="p-hint">(date)</span>, timeZone: string, previousWeekStart: string | null <span class="p-hint">(date)</span>, nextWeekStart: string | null <span class="p-hint">(date)</span>, totalCheckins: integer <span class="p-hint">(0&ndash;)</span>, hasCollectiveMilestone: boolean, checkins: object[] }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid or unavailable week selection.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Challenge unavailable to this account.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-listGroupChallengeAlerts">
   <summary>
     <span class="m get">GET</span>
@@ -9238,7 +9283,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Inbox page and preferences.<span class="r-sig">{ delivery: &quot;off&quot; | &quot;immediate&quot; | &quot;daily&quot;, pushKinds: (&quot;checkin-approved&quot; | &quot;achievement&quot; | &quot;reaction&quot; | &quot;comment&quot;)[], newsAudience: &quot;following&quot; | &quot;group&quot; | &quot;interactions&quot;, newsPeople: object[], browserReady: boolean, unreadCount: integer <span class="p-hint">(0&ndash;)</span>, nextOffset: integer | null, items: object[], achievements: object[] }</span></span>
+    <span class="p-desc">Inbox page and preferences.<span class="r-sig">{ delivery: &quot;off&quot; | &quot;immediate&quot; | &quot;daily&quot;, weeklySummary: boolean <span class="p-hint">(default false)</span>, pushKinds: (&quot;checkin-approved&quot; | &quot;achievement&quot; | &quot;reaction&quot; | &quot;comment&quot;)[], newsAudience: &quot;following&quot; | &quot;group&quot; | &quot;interactions&quot;, newsPeople: object[], browserReady: boolean, unreadCount: integer <span class="p-hint">(0&ndash;)</span>, nextOffset: integer | null, items: object[], achievements: object[] }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -9260,7 +9305,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Update the caller's inbox and browser preferences for one challenge</span>
   </summary>
   <div class="ep-body">
-<p>News preferences apply to new publications. Existing memberships and follows stay in place. Browser push delivery is optional and observes the account pause and quiet hours.</p>
+<p>News preferences apply to new publications. The weekly summary is an independent browser opt-in. It observes quiet hours, account pause and eligible push categories.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -9272,6 +9317,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow">
     <span class="p-name">delivery</span>
     <span class="p-type">&quot;off&quot; | &quot;immediate&quot; | &quot;daily&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">weeklySummary</span>
+    <span class="p-type">boolean</span>
     <span class="p-desc"></span>
   </div>
   <div class="prow">
@@ -9361,7 +9411,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="m post">POST</span>
     <span class="ep-path"><code>/api/challenges/alerts/share</code></span>
     <span class="ep-chev" aria-hidden="true"></span>
-    <span class="ep-sum">Share an earned milestone with followers in this challenge</span>
+    <span class="ep-sum">Share an earned milestone with eligible members in this challenge</span>
   </summary>
   <div class="ep-body">
 

@@ -7551,6 +7551,53 @@ paths:
         '403': { description: Only the organizer can moderate reports. }
         '404': { description: Report unavailable. }
 
+  /api/challenges/weekly:
+    get:
+      tags: [shared]
+      operationId: readGroupChallengeWeeklySummary
+      summary: Read the visible highlights for a week in one challenge
+      description: Weeks run Monday through Sunday in the challenge time zone. Only approved and shared check-ins visible to the caller count toward the summary. A visible collective milestone is reported without personal contributions.
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - name: weekStart
+          in: query
+          description: The Monday of the requested week. Defaults to the current week in the challenge time zone.
+          schema: { type: string, format: date }
+      responses:
+        '200':
+          description: The week and its visible highlights.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [weekStart, weekEnd, timeZone, previousWeekStart, nextWeekStart, checkins, totalCheckins, hasCollectiveMilestone]
+                properties:
+                  weekStart: { type: string, format: date }
+                  weekEnd: { type: string, format: date }
+                  timeZone: { type: string }
+                  previousWeekStart: { type: [string, 'null'], format: date }
+                  nextWeekStart: { type: [string, 'null'], format: date }
+                  totalCheckins: { type: integer, minimum: 0 }
+                  hasCollectiveMilestone: { type: boolean }
+                  checkins:
+                    type: array
+                    maxItems: 10
+                    items:
+                      type: object
+                      required: [checkinId, user, day]
+                      properties:
+                        checkinId: { type: string }
+                        day: { type: string, format: date }
+                        user:
+                          type: object
+                          required: [id, name]
+                          properties:
+                            id: { type: string }
+                            name: { type: string }
+        '400': { description: Invalid or unavailable week selection. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenge unavailable to this account. }
+
   /api/challenges/alerts:
     get:
       tags: [shared]
@@ -7567,9 +7614,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [delivery, pushKinds, newsAudience, newsPeople, browserReady, unreadCount, items, nextOffset, achievements]
+                required: [delivery, weeklySummary, pushKinds, newsAudience, newsPeople, browserReady, unreadCount, items, nextOffset, achievements]
                 properties:
                   delivery: { enum: [off, immediate, daily] }
+                  weeklySummary: { type: boolean, default: false }
                   pushKinds:
                     type: array
                     uniqueItems: true
@@ -7616,7 +7664,7 @@ paths:
       tags: [shared]
       operationId: setGroupChallengeAlertPreference
       summary: Update the caller's inbox and browser preferences for one challenge
-      description: News preferences apply to new publications. Existing memberships and follows stay in place. Browser push delivery is optional and observes the account pause and quiet hours.
+      description: News preferences apply to new publications. The weekly summary is an independent browser opt-in. It observes quiet hours, account pause and eligible push categories.
       requestBody:
         required: true
         content:
@@ -7627,12 +7675,14 @@ paths:
               required: [id]
               anyOf:
                 - required: [delivery]
+                - required: [weeklySummary]
                 - required: [pushKinds]
                 - required: [newsAudience]
                 - required: [mute]
               properties:
                 id: { type: string }
                 delivery: { enum: [off, immediate, daily] }
+                weeklySummary: { type: boolean }
                 pushKinds:
                   type: array
                   uniqueItems: true
@@ -7675,7 +7725,7 @@ paths:
     post:
       tags: [shared]
       operationId: shareGroupChallengeAchievement
-      summary: Share an earned milestone with followers in this challenge
+      summary: Share an earned milestone with eligible members in this challenge
       requestBody:
         required: true
         content:

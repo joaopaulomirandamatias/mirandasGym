@@ -53,14 +53,14 @@ Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado 
 
 **Publicação.** D11, D12 e D13 estão disponíveis no site. O teste no Android 16 confirmou a meta coletiva, o convite e o aceite entre duas contas, e a opção de silenciar comentários. Essa validação usou uma versão de teste do app. [Site do BudBoost](https://budboost.com.br/)
 
-#### Próximos passos para incentivar a turma
+#### Novidades, comentários e resumo semanal
 
 - **D14 · Escolher de quem receber novidades.** Em **Desafio → Avisos**, manter **Quem eu sigo** como opção inicial e oferecer **Toda a turma** e **Só interações comigo**. A escolha vale para novos check-ins aprovados e compartilhados e conquistas publicadas no desafio. Ao publicar, a pessoa vê quem pode receber a novidade. Respostas, reações às próprias fotos, avisos de dupla e marcos coletivos seguem suas preferências atuais. Permitir silenciar um colega só naquele desafio, sem desfazer o acompanhamento. Antes de ativar o push para toda a turma, oferecer o resumo diário para reunir as novidades em um aviso.
   - **Aceite.** Três participantes com preferências diferentes recebem os avisos correspondentes. Trocar de opção não reenvia avisos antigos. Silenciar, bloquear, sair do grupo ou retirar uma publicação impede novos envios daquele conteúdo. Um treino no histórico privado nunca gera aviso para colegas.
 - **D15 · Responder a um comentário.** Permitir uma resposta diretamente abaixo do comentário para que a pessoa consiga agradecer, incentivar ou continuar a conversa. O autor do comentário recebe um aviso na categoria **Comentários**. Manter os controles de exclusão, denúncia e bloqueio da publicação original.
   - **Aceite.** O autor do comentário recebe um único aviso ao repetir o envio por falha de rede. Apagar ou moderar o comentário original, revogar a foto compartilhada ou perder acesso impede a leitura das respostas e suspende os avisos pendentes vinculados.
-- **D16 · Resumo semanal da turma.** Reunir em **Atividade** os check-ins compartilhados da semana e os marcos coletivos, com um atalho para abrir o feed ou enviar um incentivo a uma publicação que a pessoa pode ver. Oferecer um aviso semanal opcional, integrado às preferências e ao horário silencioso. O resumo preserva a privacidade das faltas, do calendário e da duração individual.
-  - **Aceite.** O resumo usa a semana no fuso do desafio, respeita a visibilidade ao abrir e gera no máximo um aviso semanal por participante e desafio. Se o resumo diário sair na mesma rodada de envio, a pessoa recebe um único aviso. Uma semana sem destaques visíveis não gera push.
+- **D16 · Resumo semanal da turma.** Em **Atividade**, reunir os check-ins compartilhados e os marcos coletivos de segunda a domingo no fuso do desafio. A primeira publicação aprovada define a semana do check-in. A pessoa pode abrir o feed ou ir à publicação para enviar um incentivo. Em **Avisos**, oferecer o resumo semanal no navegador a partir de segunda às 18h para a semana anterior, respeitando as preferências da pessoa, a pausa e o horário silencioso. O resumo preserva a privacidade das faltas, do calendário e da duração individual.
+  - **Aceite.** Revalidar a visibilidade ao abrir e incluir publicações de toda a semana, mesmo quando a caixa de avisos já descartou eventos. Enviar no máximo um aviso semanal por participante e desafio. Se o resumo diário sair na mesma rodada, enviar um único aviso. Só enviar quando houver um destaque visível que a pessoa aceitou receber.
 
 ### 2. Chat com o Buddy
 
