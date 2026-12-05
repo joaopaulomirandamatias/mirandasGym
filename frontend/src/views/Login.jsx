@@ -12,7 +12,7 @@ import Buddy from '../components/Buddy.jsx'
 import LanguageChip from '../components/LanguageChip.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
-import { passwordOn, PasswordRegisterForm, openPasswordSignIn } from '../components/PasswordAuth.jsx'
+import { AuthField, passwordOn, PasswordRegisterForm, openPasswordSignIn } from '../components/PasswordAuth.jsx'
 import { openDeviceLinkRedeem } from '../components/Passkeys.jsx'
 import { openLostAccess } from '../components/LostAccess.jsx'
 import { oidcOn, oidcOnly, oidcLabel, startWebSignIn, oidcArrival, clearOidcArrival, oidcErrorText } from '../lib/oidc.js'
@@ -35,18 +35,18 @@ const WELCOME_COPY = {
   },
 }
 
-function LoginLayout({ children }) {
+function LoginLayout({ children, publicEntry, createAccount }) {
   const copy = WELCOME_COPY[getLang()]
   return <div className="login-page">
     <header className="login-header">
-      <BrandLogo size={26} />
+      {publicEntry ? <a href="#/" aria-label="Página inicial do BudBoost"><BrandLogo size={26} /></a> : <BrandLogo size={26} />}
       <LanguageChip />
     </header>
     <div className="login-layout">
       <section className="login-panel" aria-labelledby="login-title">
         <div className="login-title">
-          <h1 id="login-title">{copy?.title ?? t('Sign in')}</h1>
-          {copy && <p>{copy.access}</p>}
+          <h1 id="login-title">{createAccount ? t('Create new profile') : copy?.title ?? t('Sign in')}</h1>
+          {copy && !createAccount && <p>{copy.access}</p>}
         </div>
         {children}
       </section>
@@ -61,7 +61,7 @@ function LoginLayout({ children }) {
   </div>
 }
 
-function RegisterSheet({ close }) {
+function RegisterSheet({ close, embedded = false }) {
   const { setUser, pushState, pullState, loadConfig } = useStore()
   const config = useStore(s => s.config)
   const [name, setName] = useState('')
@@ -88,34 +88,34 @@ function RegisterSheet({ close }) {
       else { await pullState(); useUI.getState().toast(t('Welcome, {0}', u.name)) }
     } catch (e) { if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') useUI.getState().toast(passkeyError(e, t('Registration failed'))) }
   }
-  const choose = pwOn && passkey && <>
+  const choose = pwOn && passkey && <div className="auth-form-method">
     <Segmented options={[{ value: 'passkey', label: t('Passkey'), icon: 'fingerprint' }, { value: 'password', label: t('Password'), icon: 'key' }]}
       value={how} onChange={setHow} />
-    <div style={{ height: 12 }} />
-  </>
+  </div>
   if (pwOn && how === 'password') return <>
-    <h3>{t('Create your profile')}</h3>
+    {!embedded && <h3>{t('Create your profile')}</h3>}
     {choose}
-    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name and a password. You sign in with both.')}</div>
+    <p className="auth-form-intro">{t('Pick a name and a password. You sign in with both.')}</p>
     <PasswordRegisterForm close={close} inviteOnly={inviteOnly} name={name} setName={setName} code={code} setCode={setCode} />
   </>
   return <>
-    <h3>{t('Create your profile')}</h3>
+    {!embedded && <h3>{t('Create your profile')}</h3>}
     {choose}
-    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name, then confirm with {0}. The passkey lives on your device, so no password needed.', bio())}</div>
-    <input ref={ref} className="input" placeholder={t('Your name')} maxLength={40} value={name} onChange={e => setName(e.target.value)} />
-    {inviteOnly && <>
-      <div style={{ height: 10 }} />
-      <input className="input" placeholder={t('Invite code')} maxLength={40} value={code}
-        onChange={e => setCode(e.target.value.toUpperCase())} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
-      <div className="dim small" style={{ marginTop: 6 }}>{t('This app is invite-only. Enter the code you were given.')}</div>
-    </>}
-    <div style={{ height: 12 }} />
-    <Button variant="primary" onClick={go}>{t('Create passkey')}</Button>
+    <p className="auth-form-intro">{t('Pick a name, then confirm with {0}. The passkey lives on your device, so no password needed.', bio())}</p>
+    <form className="auth-form" onSubmit={event => { event.preventDefault(); void go() }}>
+      <AuthField label={t('Your name')}>
+        <input ref={ref} className="input" placeholder={t('Your name')} maxLength={40} value={name} onChange={e => setName(e.target.value)} />
+      </AuthField>
+      {inviteOnly && <AuthField label={t('Invite code')} hint={t('This app is invite-only. Enter the code you were given.')}>
+        <input className="input" placeholder={t('Invite code')} maxLength={40} value={code}
+          onChange={e => setCode(e.target.value.toUpperCase())} style={{ letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }} />
+      </AuthField>}
+      <Button type="submit" variant="primary">{t('Create passkey')}</Button>
+    </form>
   </>
 }
 
-export default function Login() {
+export default function Login({ publicEntry = false, createAccount = false }) {
   useLang()
   const { setUser, adoptProfile, setGuest } = useStore()
   const config = useStore(s => s.config)
@@ -181,8 +181,15 @@ export default function Login() {
   const guest = canGuest && <Button variant="ghost" onClick={() => setGuest(true)}>{t('Continue without account')}</Button>
   const newAccount = WELCOME_COPY[getLang()]?.newAccount
 
+  if (createAccount && canRegister && !ssoOnly) return (
+    <LoginLayout publicEntry={publicEntry} createAccount>
+      <RegisterSheet embedded close={() => {}} />
+      <p className="login-hint"><a href="#/entrar">{t('Sign in')}</a></p>
+    </LoginLayout>
+  )
+
   if (ssoOnly) return (
-    <LoginLayout>
+    <LoginLayout publicEntry={publicEntry}>
       {ssoNote}
       <div className="login-actions">{ssoButton}</div>
       <p className="login-hint">{t('This server signs everyone in with {0}. New here? Signing in makes your profile.', label)}</p>
@@ -197,7 +204,7 @@ export default function Login() {
   )
 
   return (
-    <LoginLayout>
+    <LoginLayout publicEntry={publicEntry}>
       {ssoNote}
       {!passkeys && pwOn && <p className="login-notice">{t("This browser doesn't support passkeys. Sign in with your name and password instead.")}</p>}
       {!canRegister && !sso && <p className="login-notice">{canGuest

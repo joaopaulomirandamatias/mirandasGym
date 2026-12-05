@@ -191,18 +191,128 @@ test('consent revocation cancels in-flight replies even if the provider ignores 
   let provide;
   let signalStarted;
   const started = new Promise(resolve => { signalStarted = resolve; });
-  const s = setup(t, { answer: (input, args) => { signalStarted(args.signal); return new Promise(resolve => { provide = resolve; }); } });
+  const s = setup(t, {
+    routes: { readTrainingState: () => ({ workouts: [], weekTarget: 3 }) },
+    answer: (input, args) => { signalStarted(args.signal); return new Promise(resolve => { provide = resolve; }); }
+  });
   await s.provision();
   await s.consent();
+  const permission = (accepted = true) => s.call('POST /api/buddy/personalization', 'ana', { accepted, version: 1 });
+  assert.equal((await permission()).body.personalization.enabled, true);
   const pending = s.chat();
   const signal = await started;
-  assert.equal((await s.consent({ accepted: false })).body.consent, false);
+  assert.deepEqual(s.calls[0].trainingProgress, { sessionsThisWeek: 0, weeklyGoal: 3 });
+  const revoked = (await s.consent({ accepted: false })).body;
+  assert.equal(revoked.consent, false);
+  assert.equal(revoked.personalization.enabled, false);
   assert.equal(signal.aborted, true);
   assert.equal((await pending).body.code, 'cancelled');
   provide(answer);
   assert.equal((await s.status()).credits, balance);
   assert.deepEqual((await s.status()).history, []);
   assert.equal((await s.chat()).body.code, 'consent-required');
+  assert.equal((await permission()).body.code, 'consent-required');
+  assert.equal((await s.consent()).body.personalization.enabled, false);
+});
+
+test('progress consent is off for existing chats, requires its own version and stays scoped to each account', async t => {
+  const reads = [];
+  const profiles = {
+    ana: {
+      firstName: 'Nome privado', weekStart: 1, weekTarget: 4, weight: 70, reminder: { tz: 'America/Belem' },
+      workouts: [null, { d: '2025-06-08' }, { d: '2025-06-11', notes: 'Nota privada' },
+        { d: '2025-06-15', name: 'Rotina privada', images: ['foto-privada.png'] },
+        { d: '2025-06-16' }, { d: '2025-06-15-extra' }, { d: '2025-06-15', duration: 3600 }]
+    },
+    caio: { workouts: [], weekTarget: 5 }
+  };
+  const readTrainingState = uid => { reads.push(uid); return profiles[uid]; };
+  const s = setup(t, { routes: { readTrainingState } });
+  s.advance(Date.parse('2025-06-16T01:30:00Z') - s.now());
+  const enable = (userId, data = {}) => s.call('POST /api/buddy/personalization', userId, { accepted: true, version: 1, ...data });
+  const old = s.on(s.make());
+  assert.equal((await old('POST /api/buddy/consent', 'ana', { accepted: true, version: 1 })).body.personalization, undefined);
+  assert.equal((await s.status()).personalization.enabled, false);
+  assert.equal((await enable('nobody')).body.code, 'not-signed-in');
+  assert.equal((await enable('caio')).body.code, 'consent-required');
+  assert.equal((await enable('ana')).body.code, 'plan-required');
+  await s.provision();
+  await s.provision({ userId: 'caio' });
+  await s.consent({}, 'caio');
+
+  const fake = { trainingProgress: { sessionsThisWeek: 67 }, userId: 'caio' };
+  assert.equal((await s.chat(fake)).body.message.usedTrainingProgress, undefined);
+  assert.equal(s.calls[0].trainingProgress, undefined);
+  assert.deepEqual(reads, []);
+  const stale = await enable('ana', { version: 0 });
+  assert.equal(stale.body.code, 'personalization-changed');
+  assert.equal(stale.body.disclosure.version, 1);
+  assert.equal((await enable('ana', { accepted: 'true' })).body.code, 'invalid-personalization');
+  assert.equal((await enable('ana', { userId: 'caio' })).body.personalization.enabled, true);
+  assert.equal((await s.status('caio')).personalization.enabled, false);
+  assert.deepEqual(reads, []);
+  const afterRestart = s.on(s.make({ readTrainingState }));
+  assert.equal((await afterRestart('GET /api/buddy', 'ana')).body.personalization.enabled, true);
+  const requestId = s.id();
+  const personalized = await s.chat({ requestId, ...fake });
+  assert.equal(personalized.status, 200);
+  assert.equal(personalized.body.message.usedTrainingProgress, true);
+  assert.deepEqual(reads, ['ana']);
+  assert.deepEqual(s.calls[1].trainingProgress, { sessionsThisWeek: 3, weeklyGoal: 4 });
+  assert.equal((await s.chat({}, 'caio')).body.message.usedTrainingProgress, undefined);
+  const revoked = (await enable('ana', { accepted: false })).body;
+  assert.equal(revoked.personalization.enabled, false);
+  assert.equal(revoked.consent, true);
+  assert.equal(revoked.history[1].usedTrainingProgress, true);
+  assert.equal(revoked.history[1].trainingProgress, undefined);
+  assert.equal((await s.chat({ requestId })).body.replayed, true);
+  assert.equal((await s.chat({ question: 'E agora?' })).body.message.usedTrainingProgress, undefined);
+  assert.deepEqual(s.calls[3].conversation, [{ role: 'user', text: question }, { role: 'assistant', text: answer.answer }]);
+  assert.equal(s.calls[3].trainingProgress, undefined);
+  assert.deepEqual(reads, ['ana']);
+});
+
+test('progress revocation cancels its pending generation, and an absent profile sends an ordinary turn', async t => {
+  let markStarted;
+  let provide;
+  let profile = { workouts: [], weekTarget: 2 };
+  const s = setup(t, {
+    routes: { readTrainingState: () => profile },
+    answer: (input, { signal }) => {
+      markStarted(signal);
+      return new Promise(resolve => { provide = resolve; });
+    }
+  });
+  const permission = accepted => s.call('POST /api/buddy/personalization', 'ana', { accepted, version: 1 });
+  await s.provision();
+  await s.consent();
+  await permission(true);
+  const started = new Promise(resolve => { markStarted = resolve; });
+  const firstId = s.id();
+  const pending = s.chat({ requestId: firstId });
+  const signal = await started;
+  const revoked = (await permission(false)).body;
+  assert.equal(revoked.consent, true);
+  assert.equal(revoked.personalization.enabled, false);
+  assert.equal(signal.aborted, true);
+  // Re-granting immediately cannot recover a previously cancelled response.
+  await permission(true);
+  assert.equal((await pending).body.code, 'cancelled');
+  provide(answer);
+  assert.equal((await s.chat({ requestId: firstId })).body.code, 'cancelled');
+  assert.equal((await s.status()).credits, balance);
+  assert.deepEqual((await s.status()).history, []);
+
+  profile = null;
+  const plainStarted = new Promise(resolve => { markStarted = resolve; });
+  const ordinary = s.chat();
+  const plainSignal = await plainStarted;
+  assert.equal(s.calls[1].trainingProgress, undefined);
+  await permission(false);
+  assert.equal(plainSignal.aborted, false);
+  provide(answer);
+  assert.equal((await ordinary).body.message.usedTrainingProgress, undefined);
+  assert.equal((await s.status()).credits, balance - 1);
 });
 
 test('the last sponsored credit can be reserved by only one student and never grants access to their chat', async t => {

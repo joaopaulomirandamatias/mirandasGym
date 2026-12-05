@@ -215,6 +215,84 @@ test('a template suggested before consent is revoked cannot be accepted afterwar
   assert.equal(h.state('u_lea').routines.length, 1);
 });
 
+test('trainer classes manage active links and distribute templates with exact consent for each selected member', async t => {
+  const h = await start(t);
+  const { call } = h;
+  const { conn, consent } = await connected(h, { metrics: 'off', plans: 'suggest' });
+  await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_marco', free: true });
+  await call('u_admin', 'POST', '/api/admin/user/trainer/seats', { id: 'u_marco', limit: 2 });
+  const code = (await call('u_marco', 'POST', '/api/trainer/codes', { maxUses: 3 })).body.code;
+  const privateLink = async (member, scopes, accept = true) => {
+    const { body: preview } = await call(member, 'POST', '/api/sharing/code', { code });
+    const linked = await call(member, 'POST', '/api/sharing/connect', { code, scopes, consent: preview.consent });
+    assert.equal(linked.status, 200);
+    if (accept) assert.equal((await call('u_marco', 'POST', '/api/trainer/requests/answer', { id: linked.body.id, accept: true })).status, 200);
+    return linked.body.id;
+  };
+  const leaPrivate = await privateLink('u_lea', { metrics: 'view', plans: 'apply' });
+  const tim = await privateLink('u_tim', { metrics: 'view', plans: 'apply' });
+  const waiting = await privateLink('u_admin', { metrics: 'view', plans: 'apply' }, false);
+  const timOriginal = ['a', 'b', 'c', 'd'];
+  fs.writeFileSync(path.join(h.dataDir, 'state-u_tim.json'), JSON.stringify({
+    _rev: 2, unit: 'kg', week: { 1: timOriginal }, routines: timOriginal.map(id => ({ id, name: id, ex: [{ id: 'bench' }] })),
+    workouts: [4, 8, 9, 12].map((d, i) => ({ id: `w${i}`, d: addDays(today, -d), name: 'Tim’s private workout title' })),
+  }));
+
+  const root = '/api/trainer/classes';
+  const created = await call('u_marco', 'POST', root, { name: 'Beginners' });
+  assert.equal(created.status, 201);
+  const group = created.body.class;
+  assert.deepEqual(group, { id: group.id, name: 'Beginners', revision: 1, memberCount: 0 });
+  const detailPath = `/api/trainer/class?id=${group.id}&today=${today}`;
+  const save = body => call('u_marco', 'POST', `${root}/update`, { id: group.id, ...body });
+  assert.equal((await call('u_lena', 'GET', detailPath)).status, 404);
+  await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_lena', free: true });
+  assert.equal((await call('u_lena', 'GET', detailPath)).status, 404);
+  assert.deepEqual((await call('u_lena', 'GET', root)).body.classes, []);
+  assert.equal((await call('u_lena', 'POST', `${root}/delete`, { id: group.id, revision: 1 })).status, 404);
+  assert.equal((await save({ revision: 1, grantIds: [waiting] })).body.code, 'class-members');
+  assert.equal((await save({ revision: 1, grantIds: [conn.id, leaPrivate] })).body.code, 'class-members');
+  assert.equal((await save({ revision: 1, name: 'Strength', grantIds: [conn.id, tim] })).body.class.revision, 2);
+  assert.equal((await save({ revision: 1, name: 'Stale' })).body.code, 'class-changed');
+  assert.deepEqual((await call('u_marco', 'GET', root)).body.classes, [{ id: group.id, revision: 2, name: 'Strength', memberCount: 2 }]);
+
+  const detail = (await call('u_marco', 'GET', detailPath)).body;
+  assert.equal(detail.eligible.some(m => m.grantId === waiting), false);
+  assert.deepEqual(detail.members[0].levels, { metrics: 'off', plans: 'suggest' });
+  assert.equal(detail.members[0].review, undefined, 'a different link cannot reveal the student’s metrics');
+  assert.deepEqual(detail.members[1].review, { status: 'low', recentDays: 1, previousDays: 3 });
+  assert.doesNotMatch(JSON.stringify(detail), /private workout title/);
+  assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.used, 2, 'class organization cannot allocate seats');
+
+  const model = (await call('u_marco', 'POST', '/api/trainer/templates', { name: 'Squat', routineId: 'm1' })).body.template;
+  const assign = (memberIds, day) => call('u_marco', 'POST', '/api/trainer/assign', { classId: group.id, templateId: model.id, templateRevision: model.revision, memberIds, day });
+  assert.equal((await call('u_marco', 'POST', '/api/trainer/assign', { classId: group.id, routineId: 'm1', memberIds: ['u_lea'] })).status, 400);
+  const mixed = (await assign(['u_lea', 'u_tim', 'u_admin'], 1)).body;
+  assert.equal(mixed.suggested, 1, 'the gym connection suggests even when a private connection can apply');
+  assert.deepEqual(mixed.results[1], { memberId: 'u_tim', name: 'Tim', outcome: 'skipped', reason: 'week-full' });
+  assert.deepEqual(mixed.results[2], { memberId: 'u_admin', name: '', outcome: 'skipped', reason: 'not-in-class' });
+  assert.equal(h.state('u_lea').routines.length, 1);
+  assert.deepEqual(h.state('u_tim').week[1], timOriginal);
+  assert.equal((await assign(['u_tim'])).body.applied, 1);
+  assert.equal(h.state('u_tim').routines.length, 5);
+  assert.equal(h.state('u_tim').routines.at(-1).origin.sourceId, model.id);
+
+  const suggestion = (await call('u_lea', 'GET', '/api/sharing/inbox')).body.items.find(i => i.kind === 'suggest');
+  await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, consent, scopes: { metrics: 'view', plans: 'off' } });
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id: suggestion.id, accept: true })).status, 410);
+  assert.equal((await assign(['u_lea'])).body.results[0].reason, 'level');
+  assert.equal(h.state('u_lea').routines.length, 1);
+
+  assert.equal((await save({ revision: 2, grantIds: [conn.id] })).body.class.memberCount, 1);
+  assert.deepEqual((await assign(['u_tim'])).body.results[0], { memberId: 'u_tim', name: '', outcome: 'skipped', reason: 'not-in-class' });
+  assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.used, 2, 'removing a class member leaves the student connected');
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/disconnect', { id: conn.id })).status, 200);
+  assert.equal((await call('u_marco', 'GET', detailPath)).body.class.memberCount, 0);
+  assert.equal((await call('u_marco', 'POST', `${root}/delete`, { id: group.id, revision: 4 })).status, 200);
+  assert.equal((await call('u_marco', 'GET', detailPath)).status, 404);
+  assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.used, 2);
+});
+
 test('connect, share, read, assign, suggest, comment, undo, lead, disconnect: 403', async t => {
   const h = await start(t);
   const { call } = h;

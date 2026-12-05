@@ -21,11 +21,14 @@ const group = {
   startDate: '2026-12-04', endDate: '2026-12-10', timeZone: 'America/Belem', today: '2026-12-04',
   memberCount: 2, phase: 'open', isOrganizer: false,
 }
-const limits = { photoBytes: 1048576, maxDimension: 1024, maxDays: 90, maxMembers: 100 }
+const limits = { photoBytes: 1048576, maxDimension: 1024, maxDays: 90, maxMembers: 100, maxTeams: 10, maxTeamNameLength: 48 }
 const member = { id: 'member', name: 'Ana' }
 const entry = { id: 'check-in', user: member, day: group.today, status: 'pending', shareWithGroup: false }
 const detailPath = '/api/challenges/detail?id=' + group.id
 const checkinPath = '/api/challenges/checkin'
+const teamsPath = '/api/challenges/teams'
+const coral = { id: 'coral', name: 'Coral' }
+const blue = { id: 'blue', name: 'Azul-marinho' }
 
 let host, root, details
 const render = url => act(async () => {
@@ -39,6 +42,11 @@ const changeInput = (field, value) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value)
   field.dispatchEvent(new Event('input', { bubbles: true }))
 })
+const changeSelect = (field, value) => act(async () => {
+  field.value = value
+  field.dispatchEvent(new Event('change', { bubbles: true }))
+})
+const fieldByLabel = text => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === text)?.querySelector('input, select')
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -115,6 +123,135 @@ describe('desafios em grupo', () => {
     await submit(form)
     expect(sent('/api/challenges')[0]).not.toHaveProperty('collectiveGoalDays')
     expect(sent('/api/challenges')[0]).not.toHaveProperty('individualGoalDays')
+    expect(sent('/api/challenges')[0]).not.toHaveProperty('teamNames')
+  })
+
+  it('permite criar um desafio privado com duas equipes', async () => {
+    await render('/desafios')
+    await click('Novo desafio')
+    const toggle = [...host.querySelectorAll('label')].find(label => label.textContent === 'Desafio entre equipes').querySelector('input')
+    expect(toggle.checked).toBe(false)
+    await act(async () => toggle.click())
+    const first = fieldByLabel('Nome da primeira equipe')
+    expect(first.required).toBe(true)
+    expect(first.maxLength).toBe(limits.maxTeamNameLength)
+    const form = first.form
+    form.elements.namedItem('title').value = group.title
+    form.elements.namedItem('rules').value = group.rules
+    first.value = coral.name
+    fieldByLabel('Nome da segunda equipe').value = blue.name
+    await submit(form)
+    expect(sent('/api/challenges')).toEqual([expect.objectContaining({ teamNames: [coral.name, blue.name] })])
+    expect(sent('/api/challenges')[0]).not.toHaveProperty('firstTeam')
+  })
+
+  it('só mostra nomes, participantes e empate da classificação depois da adesão ao desafio', async () => {
+    details = { ...details, challenge: { ...group, teamCount: 2 }, teamRanking: [
+      { team: coral, members: [member], points: 2, rank: 1 },
+      { team: blue, members: [], points: 2, rank: 1 },
+    ], unassignedMembers: [group.organizer] }
+    await render('/desafios?convite=exemplo')
+    expect(host.textContent).toContain('Desafio entre 2 equipes')
+    expect(host.textContent).not.toContain(coral.name)
+    expect(host.textContent).not.toContain(blue.name)
+    await click('Participar do desafio')
+    expect(host.textContent).toContain('Ranking das equipes')
+    expect(host.textContent).toContain('Ranking individual')
+    expect(host.textContent).toContain('1º · Coral')
+    expect(host.textContent).toContain('1º · Azul-marinho')
+    expect(host.textContent).toContain('Sua equipe é Coral.')
+    expect(host.textContent).toContain('A transferência vale para os envios seguintes.')
+    expect(button('Gerenciar equipes')).toBeUndefined()
+  })
+
+  it('permite ao organizador criar, renomear, distribuir e remover equipes vazias', async () => {
+    mocks.user = group.organizer
+    details = { ...details, challenge: { ...group, isOrganizer: true, teamCount: 2 }, teamRanking: [
+      { team: coral, members: [], points: 0, rank: 1 },
+      { team: blue, members: [group.organizer], points: 0, rank: 1 },
+    ], unassignedMembers: [member] }
+    const request = mocks.api.getMockImplementation()
+    const newId = 'orange'
+    mocks.api.mockImplementation(async (url, opts) => {
+      if (url !== teamsPath || opts.method !== 'PATCH') return request(url, opts)
+      const { operation, teamId, name } = JSON.parse(opts.body)
+      if (operation === 'create') details.teamRanking.push({ team: { id: newId, name }, members: [], points: 0, rank: 1 })
+      if (operation === 'rename') details.teamRanking.find(row => row.team.id === teamId).team.name = name
+      if (operation === 'assign') {
+        details.unassignedMembers = teamId ? [] : [member]
+        details.teamRanking.find(row => row.team.id === newId).members = teamId ? [member] : []
+      }
+      if (operation === 'remove') details.teamRanking = details.teamRanking.filter(row => row.team.id !== teamId)
+      return { challenge: details.challenge }
+    })
+    await render('/desafios?id=' + group.id)
+    await click('Gerenciar equipes')
+    expect(button('Fechar gerenciamento').getAttribute('aria-expanded')).toBe('true')
+    const createName = fieldByLabel('Nome da equipe')
+    await changeInput(createName, 'Laranja')
+    await submit(createName.form)
+    expect(host.textContent).toContain('Equipe criada.')
+
+    const editTeam = fieldByLabel('Equipe para editar')
+    await changeSelect(editTeam, newId)
+    const editName = fieldByLabel('Nome da equipe')
+    await changeInput(editName, 'Laranja forte')
+    await submit(editName.form)
+    expect(host.textContent).toContain('Nome da equipe atualizado.')
+
+    const participant = fieldByLabel('Participante')
+    await changeSelect(participant, member.id)
+    await changeSelect(fieldByLabel('Equipe do participante'), newId)
+    await submit(participant.form)
+    expect(host.textContent).toContain('Distribuição atualizada.')
+    expect(fieldByLabel('Participante').textContent).toContain('Ana · Laranja forte')
+    await changeSelect(fieldByLabel('Participante'), member.id)
+    expect(fieldByLabel('Equipe do participante').value).toBe(newId)
+    await changeSelect(fieldByLabel('Equipe do participante'), '')
+    await submit(fieldByLabel('Participante').form)
+
+    await changeSelect(fieldByLabel('Equipe para editar'), newId)
+    await click('Remover equipe')
+    expect(sent(teamsPath).at(-1)).toMatchObject({ operation: 'assign', teamId: null })
+    await act(async () => mocks.confirm.mock.calls.at(-1)[0].onConfirm())
+    expect(host.textContent).toContain('Equipe removida.')
+    expect(sent(teamsPath)).toEqual([
+      { id: group.id, operation: 'create', name: 'Laranja' },
+      { id: group.id, operation: 'rename', teamId: newId, name: 'Laranja forte' },
+      { id: group.id, operation: 'assign', userId: member.id, teamId: newId },
+      { id: group.id, operation: 'assign', userId: member.id, teamId: null },
+      { id: group.id, operation: 'remove', teamId: newId },
+    ])
+  })
+
+  it('recarrega os pontos das equipes ao reverter uma aprovação e aprovar novamente', async () => {
+    mocks.user = group.organizer
+    details = { ...details, challenge: { ...group, isOrganizer: true, teamCount: 2 }, teamRanking: [
+      { team: coral, members: [member], points: 1, rank: 1 },
+      { team: blue, members: [group.organizer], points: 0, rank: 2 },
+    ], unassignedMembers: [], checkins: [{ ...entry, status: 'approved' }] }
+    const request = mocks.api.getMockImplementation()
+    const review = '/api/challenges/review'
+    mocks.api.mockImplementation(async (url, opts) => {
+      if (url !== review) return request(url, opts)
+      const { status, reason } = JSON.parse(opts.body)
+      const approved = status === 'approved'
+      details.checkins = [{ ...entry, status, reason }]
+      details.teamRanking = [{ ...details.teamRanking[0], points: Number(approved) }, { ...details.teamRanking[1], rank: approved ? 2 : 1 }]
+      return { checkin: details.checkins[0] }
+    })
+    await render('/desafios?id=' + group.id)
+    await click('Reverter aprovação')
+    const reason = host.querySelector('[name="reason"]')
+    reason.value = 'O registro foi enviado por engano.'
+    await submit(reason.form)
+    expect(host.textContent).toContain('1º · Azul-marinho')
+    await click('Aprovar novamente')
+    expect(host.textContent).toContain('2º · Azul-marinho')
+    expect(sent(review)).toEqual([
+      { id: group.id, checkinId: entry.id, status: 'rejected', reason: reason.value },
+      { id: group.id, checkinId: entry.id, status: 'approved' },
+    ])
   })
 
   it('mostra a meta no convite e reserva o progresso para o painel dos participantes', async () => {

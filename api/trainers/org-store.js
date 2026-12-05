@@ -10,6 +10,7 @@
  *   trainers[]     { userId, since, until, source? }          free trainers, allowed by an admin
  *   trainerSeats[] { userId, limit, expiresAt, heldMemberIds }  optional private trainer pilot
  *   trainerTemplates[] { id, ownerId, name, folder, revision, createdAt, updatedAt, routine, customEx }
+ *   trainerClasses[]   { id, ownerId, name, revision, grantIds }
  *   memberships[]  { gymId, userId, since, until }
  *   grants[]       { id, memberId, kind: 'trainer'|'lead', granteeId, gymId, scopes, status,
  *                    pairId?, consentId, created, updated, endedAt?, endedBy? }
@@ -30,7 +31,7 @@ import { consentRecord } from '../consent.js';
 
 const DAY = 86400000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 symbols, no 0/O/1/I
-const empty = () => ({ v: 1, gyms: [], staff: [], trainers: [], trainerSeats: [], trainerTemplates: [], memberships: [], grants: [], consents: [], codes: [] });
+const empty = () => ({ v: 1, gyms: [], staff: [], trainers: [], trainerSeats: [], trainerTemplates: [], trainerClasses: [], memberships: [], grants: [], consents: [], codes: [] });
 const id = prefix => prefix + crypto.randomBytes(9).toString('base64url');
 const LISTS = Object.keys(empty()).filter(k => k !== 'v');
 
@@ -94,10 +95,20 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
   const seatPlan = uid => org.trainerSeats.find(p => p.userId === uid) || null;
   const templatesOf = uid => org.trainerTemplates.filter(t => t.ownerId === uid);
   const trainerTemplate = (uid, key) => org.trainerTemplates.find(t => t.ownerId === uid && t.id === key) || null;
+  const classesOf = uid => org.trainerClasses.filter(c => c.ownerId === uid);
+  const trainerClass = (uid, key) => org.trainerClasses.find(c => c.ownerId === uid && c.id === key) || null;
+  const activeTrainerGrant = (uid, g) => !!g && g.kind === 'trainer' && g.granteeId === uid && g.status === 'active' &&
+    (g.gymId ? !!activeGym(g.gymId) && !!staffOf(g.gymId, uid, 'trainer') : isFreeTrainer(uid));
   const requireTemplateRevision = (uid, key, revision) => {
     const row = trainerTemplate(uid, key);
     if (!row) throw new OrgError(404, 'no-template', 'no such template');
     if (row.revision !== revision) throw new OrgError(409, 'template-changed', 'that template has changed');
+    return row;
+  };
+  const requireClassRevision = (uid, key, revision) => {
+    const row = trainerClass(uid, key);
+    if (!row) throw new OrgError(404, 'no-class', 'no such class');
+    if (row.revision !== revision) throw new OrgError(409, 'class-changed', 'that class has changed');
     return row;
   };
   const privateTrainerGrant = g => g.kind === 'trainer' && !g.gymId;
@@ -133,6 +144,15 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
     }
   }
 
+  function removeFromClasses(o, g) {
+    if (g.kind !== 'trainer') return;
+    for (const row of o.trainerClasses) {
+      if (row.ownerId !== g.granteeId || !row.grantIds.includes(g.id)) continue;
+      row.grantIds = row.grantIds.filter(id => id !== g.id);
+      row.revision++;
+    }
+  }
+
   function endGrant(o, g, by) {
     if (g.status === 'ended') return;
     // Revocation ends consent immediately. A dated pilot retains this student's commercial slot
@@ -144,6 +164,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
     }
     g.status = 'ended'; g.endedAt = now(); g.endedBy = by; g.updated = now();
     for (const c of o.consents) if (c.subjectId === g.id && !c.revokedAt) c.revokedAt = now();
+    removeFromClasses(o, g);
   }
   function addConsent(o, rec) { o.consents.push(rec); return rec; }
   // The gym lead row stays when its trainer row goes the private way: it is the member's
@@ -191,6 +212,42 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
       return mutate(o => {
         const row = requireTemplateRevision(uid, key, revision);
         o.trainerTemplates = o.trainerTemplates.filter(t => t !== row);
+      });
+    },
+
+    /* ---------- trainer-owned classes ---------- */
+    classesOf, trainerClass, activeTrainerGrant,
+    createTrainerClass(uid, name) {
+      return mutate(o => {
+        if (classesOf(uid).length >= 30) throw new OrgError(409, 'class-limit', 'there are already 30 classes');
+        const row = { id: id('cl_'), ownerId: uid, name, revision: 1, grantIds: [] };
+        o.trainerClasses.push(row);
+        return row;
+      });
+    },
+    updateTrainerClass(uid, key, revision, { name, grantIds }) {
+      return mutate(() => {
+        const row = requireClassRevision(uid, key, revision);
+        if (grantIds !== undefined) {
+          if (!Array.isArray(grantIds) || grantIds.length > 200) throw new OrgError(400, 'class-members', 'at most 200 active members');
+          const unique = [...new Set(grantIds)];
+          const members = new Set();
+          for (const grantId of unique) {
+            const g = grant(grantId);
+            if (!activeTrainerGrant(uid, g) || members.has(g.memberId)) throw new OrgError(409, 'class-members', 'choose active members once per class');
+            members.add(g.memberId);
+          }
+          row.grantIds = unique;
+        }
+        if (name !== undefined) row.name = name;
+        row.revision++;
+        return row;
+      });
+    },
+    deleteTrainerClass(uid, key, revision) {
+      return mutate(o => {
+        const row = requireClassRevision(uid, key, revision);
+        o.trainerClasses = o.trainerClasses.filter(c => c !== row);
       });
     },
 
@@ -467,6 +524,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
       return mutate(o => {
         const touched = new Set(o.grants.filter(g => g.kind === 'trainer' && g.granteeId === uid).map(g => g.memberId));
         for (const g of o.grants) if (g.kind === 'trainer' && g.granteeId === uid) endGrant(o, g, 'deleted');
+        for (const g of o.grants) if (g.memberId === uid) removeFromClasses(o, g);
         o.grants = o.grants.filter(g => g.memberId !== uid);
         o.consents = o.consents.filter(c => c.memberId !== uid);
         o.memberships = o.memberships.filter(m => m.userId !== uid);
@@ -474,6 +532,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
         o.trainers = o.trainers.filter(t => t.userId !== uid);
         o.trainerSeats = o.trainerSeats.filter(p => p.userId !== uid);
         o.trainerTemplates = o.trainerTemplates.filter(t => t.ownerId !== uid);
+        o.trainerClasses = o.trainerClasses.filter(c => c.ownerId !== uid);
         for (const plan of o.trainerSeats) plan.heldMemberIds = plan.heldMemberIds.filter(memberId => memberId !== uid);
         o.codes = o.codes.filter(c => c.ownerId !== uid);
         touched.delete(uid);

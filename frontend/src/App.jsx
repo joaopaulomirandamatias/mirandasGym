@@ -97,6 +97,7 @@ function lazyView(load) {
   }
 }
 const Admin = lazyView(() => import('./views/Admin.jsx'))
+const PublicWelcome = lazy(() => import('./views/PublicWelcome.jsx'))
 const CoachChat = lazyView(() => import('./views/CoachChat.jsx'))
 const BudBoostWeek = lazyView(() => import('./views/BudBoostWeek.jsx'))
 const AdaptWorkout = lazyView(() => import('./views/AdaptWorkout.jsx'))
@@ -412,7 +413,14 @@ function Shell() {
     </div>
   )
 
-  const view = l => (!authed || (BUDBOOST_SERVER && needsMobileOnboarding) ? <Login /> : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
+  const webEntry = BUD_BRANDING && !MOBILE && !DEMO && !config?.oidc &&
+    !globalThis.navigator?.standalone && !globalThis.matchMedia?.('(display-mode: standalone)')?.matches
+  const onWelcome = webEntry && !authed && loc.pathname === '/'
+  const view = l => (!authed || (BUDBOOST_SERVER && needsMobileOnboarding)
+    ? onWelcome
+      ? <Suspense fallback={<div className="public-loading"><BrandMark height={32} /></div>}><PublicWelcome /></Suspense>
+      : <Login publicEntry={webEntry} createAccount={webEntry && l.pathname === '/cadastro'} />
+    : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
     <Routes location={l}>
       <Route path="/home" element={<Home />} />
       <Route path="/central" element={<BudBoostWeek />} />
@@ -470,7 +478,7 @@ function Shell() {
           is under way the page it goes back to sits underneath (Page `under`), and as the swipe
           lands it simply stays: same key, same parent, so React keeps it instead of mounting
           the route again. */}
-      <div id="app">
+      <div id="app" className={onWelcome ? 'public-entry' : undefined}>
         <Page key={loc.pathname} loc={loc} render={view} motion={pageMotion(pathRef.current, loc.pathname, navType)} />
         {showPreview && <Page key={preview} loc={previewLoc(preview)} render={view} under scrollY={scrollPositions.get(preview) || 0} />}
       </div>

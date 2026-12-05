@@ -22,7 +22,7 @@
  * read fresh on each request, and a member nobody may see answers 404, never 403. */
 import { OrgError } from './org-store.js';
 import { CATEGORY_IDS, cleanScopes, rank } from './scopes.js';
-import { summarize, project, customNames, progressPhotos } from './projections.js';
+import { summarize, project, customNames, progressPhotos, weeklyReviewOf } from './projections.js';
 import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy } from './ops.js';
 import { originFor } from '../origin.js';
 import { publicTemplate, templateFromRoutine } from './templates.js';
@@ -86,10 +86,11 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
   const summaryLine = sums => sums.map(s => `${s.kind}${s.name ? ' ' + s.name : ''}${s.d ? ' ' + s.d : ''}`).join(', ').slice(0, 200);
 
   /** A suggestion: what it would do, worked out on a copy (so it is checked now, not at accept). */
-  function suggest(member, ops, by, grantId, message) {
+  function suggest(member, ops, by, grantId, message, exactGrant = false) {
     const S = state.read(member.id) || {};
     const preview = applyOps(JSON.parse(JSON.stringify(S)), ops, { by, t: nowMs() }).map(r => r.summary);
-    const item = log.addInbox(member.id, { kind: 'suggest', from: by, grantId, ops, summary: preview, cats: [...new Set(ops.map(o => OP_CATEGORY[o.op]))], ...(message ? { message } : {}) });
+    const item = log.addInbox(member.id, { kind: 'suggest', from: by, grantId, ops, summary: preview, cats: [...new Set(ops.map(o => OP_CATEGORY[o.op]))],
+      ...(message ? { message } : {}), ...(exactGrant ? { exactGrant: true } : {}) });
     log.append(member.id, { ev: 'suggest.new', actor: by, cat: item.cats[0], msg: summaryLine(preview) });
     notify.push(member.id, 'suggest', [by.name]);
     return item;
@@ -121,10 +122,10 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     if (e instanceof OpError || e instanceof OrgError) { json(res, e.status, { error: e.message, code: e.code }); return true; }
     return false;
   };
-  function allowTemplates(user, res) {
+  function allowTrainerTools(user, res, code = 'no-template') {
     const roles = org.rolesOf(user.id);
     if (roles.freeTrainer || roles.staff.some(s => s.role === 'trainer' && org.activeGym(s.gymId))) return true;
-    json(res, 404, { error: 'workout templates are unavailable', code: 'no-template' });
+    json(res, 404, { error: 'this trainer tool is unavailable', code });
     return false;
   }
   const ownRoutine = (own, id) => id == null || !Array.isArray(own?.routines) ? null : own.routines.find(r => r?.id != null && String(r.id) === String(id));
@@ -132,6 +133,24 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     const name = text(body?.name, 80);
     if (!name) throw new OrgError(400, 'template-name', 'a template needs a name');
     return { name, folder: text(body?.folder, 40) };
+  }
+  function className(value) {
+    const name = text(value, 80);
+    if (!name) throw new OrgError(400, 'class-name', 'a class needs a name');
+    return name;
+  }
+  function activeClassGrants(uid) {
+    return new Map(org.get().grants.filter(g => {
+      if (!org.activeTrainerGrant(uid, g)) return false;
+      const member = userById(g.memberId);
+      return !!member && !member.disabled;
+    }).map(g => [g.id, g]));
+  }
+  const classMetadata = (row, activeGrants) => ({ id: row.id, name: row.name, revision: row.revision, memberCount: row.grantIds.filter(id => activeGrants.has(id)).length });
+  const classMember = g => ({ grantId: g.id, member: person(g.memberId), gym: g.gymId ? org.gym(g.gymId)?.name || '' : null });
+  function classScope(user, g, category) {
+    const level = g.scopes?.[category];
+    return rank(level) && perms.can(user, 'view', { memberId: g.memberId }, category).ok ? level : 'off';
   }
 
   return {
@@ -242,14 +261,69 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       } catch (e) { if (opFail(res, e)) return; throw e; }
     }),
 
+    'GET /api/trainer/classes': guard('trainer.list', (req, res, user) => {
+      if (!allowTrainerTools(user, res, 'no-class')) return;
+      const grants = activeClassGrants(user.id);
+      json(res, 200, { classes: org.classesOf(user.id).map(row => classMetadata(row, grants)) });
+    }),
+
+    'GET /api/trainer/class': guard('trainer.list', (req, res, user) => {
+      if (!allowTrainerTools(user, res, 'no-class')) return;
+      const row = org.trainerClass(user.id, idOf(query(req).get('id')));
+      if (!row) return json(res, 404, { error: 'no such class', code: 'no-class' });
+      const grants = activeClassGrants(user.id);
+      const today = todayOf(req);
+      const members = row.grantIds.map(id => grants.get(id)).filter(Boolean).map(g => {
+        const metrics = classScope(user, g, 'metrics');
+        const levels = { metrics, plans: classScope(user, g, 'plans') };
+        if (metrics === 'off') return { ...classMember(g), levels };
+        const review = weeklyReviewOf(state.read(g.memberId), today);
+        lookedAt(g.memberId, actorOf(user, g.id), ['metrics']);
+        return { ...classMember(g), levels, review };
+      });
+      json(res, 200, { class: classMetadata(row, grants), members, eligible: [...grants.values()].map(classMember) });
+    }),
+
+    'POST /api/trainer/classes': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req, { limit: 32768 });
+      if (!sessionCurrent(req, res, user) || !allowTrainerTools(user, res, 'no-class')) return;
+      const row = org.createTrainerClass(user.id, className(body?.name));
+      audit(req, 'trainer.class.create', { user, msg: row.id });
+      json(res, 201, { class: classMetadata(row, new Map()) });
+    }),
+
+    'POST /api/trainer/classes/update': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req, { limit: 32768 });
+      if (!sessionCurrent(req, res, user) || !allowTrainerTools(user, res, 'no-class')) return;
+      const id = idOf(body?.id);
+      if (!org.trainerClass(user.id, id)) return json(res, 404, { error: 'no such class', code: 'no-class' });
+      const { grantIds } = body;
+      const grants = activeClassGrants(user.id);
+      const name = body.name === undefined ? undefined : className(body.name);
+      if (grantIds !== undefined && (!Array.isArray(grantIds) || grantIds.length > 200)) throw new OrgError(400, 'class-members', 'at most 200 active members');
+      if (grantIds?.some(id => !grants.has(id))) throw new OrgError(409, 'class-members', 'choose active members once per class');
+      const row = org.updateTrainerClass(user.id, id, body.revision, { name, grantIds });
+      audit(req, 'trainer.class.update', { user, msg: row.id });
+      json(res, 200, { class: classMetadata(row, grants) });
+    }),
+
+    'POST /api/trainer/classes/delete': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req, { limit: 8192 });
+      if (!sessionCurrent(req, res, user) || !allowTrainerTools(user, res, 'no-class')) return;
+      const id = idOf(body?.id);
+      org.deleteTrainerClass(user.id, id, body?.revision);
+      audit(req, 'trainer.class.delete', { user, msg: id });
+      json(res, 200, { ok: true });
+    }),
+
     'GET /api/trainer/templates': guard('trainer.list', (req, res, user) => {
-      if (!allowTemplates(user, res)) return;
+      if (!allowTrainerTools(user, res)) return;
       json(res, 200, { templates: org.templatesOf(user.id).map(publicTemplate) });
     }),
 
     'POST /api/trainer/templates': guard('trainer.answer', async (req, res, user) => {
       const body = await readBody(req, { limit: 8192 });
-      if (!sessionCurrent(req, res, user) || !allowTemplates(user, res)) return;
+      if (!sessionCurrent(req, res, user) || !allowTrainerTools(user, res)) return;
       const { name, folder } = templateMetadata(body);
       const own = state.read(user.id);
       const src = ownRoutine(own, body?.routineId);
@@ -264,7 +338,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
 
     'POST /api/trainer/templates/update': guard('trainer.answer', async (req, res, user) => {
       const body = await readBody(req, { limit: 8192 });
-      if (!sessionCurrent(req, res, user) || !allowTemplates(user, res)) return;
+      if (!sessionCurrent(req, res, user) || !allowTrainerTools(user, res)) return;
       const row = org.updateTrainerTemplate(user.id, idOf(body?.id), body?.revision, templateMetadata(body));
       audit(req, 'trainer.template.update', { user, msg: row.id });
       json(res, 200, { template: publicTemplate(row) });
@@ -272,7 +346,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
 
     'POST /api/trainer/templates/delete': guard('trainer.answer', async (req, res, user) => {
       const body = await readBody(req, { limit: 8192 });
-      if (!sessionCurrent(req, res, user) || !allowTemplates(user, res)) return;
+      if (!sessionCurrent(req, res, user) || !allowTrainerTools(user, res)) return;
       const id = idOf(body?.id);
       org.deleteTrainerTemplate(user.id, id, body?.revision);
       audit(req, 'trainer.template.delete', { user, msg: id });
@@ -288,10 +362,19 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       if (!ids.length || ids.length > 50) return json(res, 400, { error: 'one to 50 members', code: 'members' });
       const day = body.day == null || body.day === '' ? null : Number(body.day);
       if (day != null && !(Number.isInteger(day) && day >= 0 && day <= 6)) return json(res, 400, { error: 'day is 0 (Sunday) to 6', code: 'day' });
+      let classGrants = null;
+      if (body.classId != null) {
+        if (!allowTrainerTools(user, res, 'no-class')) return;
+        const row = org.trainerClass(user.id, idOf(body.classId));
+        if (!row) return json(res, 404, { error: 'no such class', code: 'no-class' });
+        if (body.templateId == null) return json(res, 400, { error: 'select a template for this class', code: 'template-source' });
+        const grants = activeClassGrants(user.id);
+        classGrants = new Map(row.grantIds.map(id => grants.get(id)).filter(Boolean).map(g => [g.memberId, g]));
+      }
       let template = null, own = null;
       if (body.templateId != null) {
         if (body.routineId != null) return json(res, 400, { error: 'select one source', code: 'template-source' });
-        if (!allowTemplates(user, res)) return;
+        if (!allowTrainerTools(user, res)) return;
         template = org.trainerTemplate(user.id, idOf(body.templateId));
         if (!template) return json(res, 404, { error: 'no such template', code: 'no-template' });
         if (template.revision !== body.templateRevision) return json(res, 409, { error: 'that template has changed', code: 'template-changed' });
@@ -313,22 +396,28 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       const by = label(user);
       const results = [];
       for (const mid of [...new Set(ids)]) {
+        const groupGrant = classGrants?.get(mid);
+        if (classGrants && !groupGrant) { results.push({ memberId: mid, name: '', outcome: 'skipped', reason: 'not-in-class' }); continue; }
         const member = userById(mid);
         // A name only for someone this trainer may see: an id list must not turn into a phone book.
-        const name = member && access(user, mid).any ? member.name : '';
+        const name = member && (groupGrant || access(user, mid).any) ? member.name : '';
         if (!member || member.disabled) { results.push({ memberId: mid, name: '', outcome: 'skipped', reason: 'not-shared' }); continue; }
         if (budgets.take('trainer.ops', user.id)) { results.push({ memberId: mid, name, outcome: 'skipped', reason: 'rate-limited' }); continue; }
-        const a = perms.can(user, 'apply', { memberId: mid }, 'plans');
-        const s = a.ok ? a : perms.can(user, 'suggest', { memberId: mid }, 'plans');
+        const plan = groupGrant ? classScope(user, groupGrant, 'plans') : null;
+        const may = action => !groupGrant || rank(plan) >= rank(action)
+          ? perms.can(user, action, { memberId: mid }, 'plans') : { ok: false, status: 403 };
+        const a = may('apply');
+        const s = a.ok ? a : may('suggest');
         if (!s.ok) { results.push({ memberId: mid, name, outcome: 'skipped', reason: s.status === 403 ? 'level' : 'not-shared' }); continue; }
+        const grantId = groupGrant?.id || s.via;
         try {
           if (a.ok) {
-            applyFor(member, ops, by, { grantId: a.via });
-            if (message) log.addInbox(mid, { kind: 'comment', from: by, grantId: a.via, text: message, about: routine.name });
+            applyFor(member, ops, by, { grantId });
+            if (message) log.addInbox(mid, { kind: 'comment', from: by, grantId, text: message, about: routine.name });
             notify.push(mid, 'change', [user.name]);
             results.push({ memberId: mid, name, outcome: 'applied' });
           } else {
-            suggest(member, ops, by, s.via, message);
+            suggest(member, ops, by, grantId, message, !!groupGrant);
             results.push({ memberId: mid, name, outcome: 'suggested' });
           }
         } catch (e) {
@@ -475,7 +564,9 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
           return json(res, 200, { ok: true, status: 'declined' });
         }
         const trainer = userById(item.from?.id);
-        if (!item.cats?.length || !item.cats.every(cat => perms.can(trainer, 'suggest', { memberId: user.id }, cat).ok)) {
+        const maySuggest = cat => perms.can(trainer, 'suggest', { memberId: user.id }, cat).ok &&
+          (!item.exactGrant || (g.memberId === user.id && org.activeTrainerGrant(trainer.id, g) && rank(g.scopes?.[cat]) >= rank('suggest')));
+        if (!item.cats?.length || !item.cats.every(maySuggest)) {
           done('expired');
           return json(res, 410, { error: 'sharing changed, so the suggestion expired', code: 'expired' });
         }

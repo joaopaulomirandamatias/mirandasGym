@@ -86,6 +86,8 @@ function weeklyReview(workouts, today) {
   return { status: previousDays - recentDays >= 2 ? 'low' : 'steady', recentDays, previousDays };
 }
 
+export const weeklyReviewOf = (S, today) => weeklyReview(dated(S), today);
+
 function weightTrend(S, today, days = 14) {
   const bw = records(S?.bodyweight).filter(e => isISO(e.d) && num(e.w) > 0).sort((a, b) => (a.d < b.d ? -1 : 1));
   if (!bw.length) return null;

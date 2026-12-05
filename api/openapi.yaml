@@ -5457,6 +5457,147 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /api/trainer/classes:
+    get:
+      tags: [trainers]
+      operationId: trainerListClasses
+      summary: List the trainer's own classes
+      responses:
+        '200':
+          description: The caller's classes and their current active member counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [classes]
+                properties:
+                  classes: { type: array, items: { $ref: '#/components/schemas/TrainerClass' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: An active trainer role is required. }
+        '429': { description: Over the account budget. }
+    post:
+      tags: [trainers]
+      operationId: trainerCreateClass
+      summary: Create an empty class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 80 }
+      responses:
+        '201':
+          description: The private class. Creating a class does not create a student connection.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrainerClassResult' }
+        '400': { description: Missing class name. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: An active trainer role is required. }
+        '409': { description: The trainer already has 30 classes. }
+        '429': { description: Over the account budget. }
+
+  /api/trainer/class:
+    get:
+      tags: [trainers]
+      operationId: trainerClassDetail
+      summary: Read the roster and authorized weekly review for an owned class
+      parameters:
+        - { name: id, in: query, required: true, schema: { type: string } }
+        - { name: today, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Current members, each member's permissions, and active connections eligible for the roster.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [class, members, eligible]
+                properties:
+                  class: { $ref: '#/components/schemas/TrainerClass' }
+                  members:
+                    type: array
+                    items:
+                      allOf:
+                        - { $ref: '#/components/schemas/TrainerClassConnection' }
+                        - type: object
+                          required: [levels]
+                          properties:
+                            levels:
+                              type: object
+                              required: [metrics, plans]
+                              properties:
+                                metrics: { type: string, enum: ['off', view] }
+                                plans: { type: string, enum: ['off', view, suggest, apply] }
+                            review:
+                              description: Omitted unless the roster connection grants access to stats.
+                              type: object
+                              required: [status]
+                              properties:
+                                status: { type: string, enum: [unknown, low, steady] }
+                                recentDays: { type: integer, minimum: 0, maximum: 7 }
+                                previousDays: { type: integer, minimum: 0, maximum: 7 }
+                  eligible: { type: array, items: { $ref: '#/components/schemas/TrainerClassConnection' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Class unavailable to the caller. }
+        '429': { description: Over the account budget. }
+
+  /api/trainer/classes/update:
+    post:
+      tags: [trainers]
+      operationId: trainerUpdateClass
+      summary: Rename a class or replace its roster
+      description: The roster uses one of the caller's active trainer grants per member. A class does not change consent or seat usage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, revision]
+              properties:
+                id: { type: string }
+                revision: { type: integer, minimum: 1 }
+                name: { type: string, minLength: 1, maxLength: 80 }
+                grantIds: { type: array, maxItems: 200, items: { type: string } }
+      responses:
+        '200':
+          description: The updated class and its new revision.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TrainerClassResult' }
+        '400': { description: Invalid class name or roster. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Class unavailable to the caller. }
+        '409': { description: Stale class revision or a roster outside the caller's active trainer connections. }
+        '429': { description: Over the account budget. }
+
+  /api/trainer/classes/delete:
+    post:
+      tags: [trainers]
+      operationId: trainerDeleteClass
+      summary: Delete an owned class and its roster
+      description: Students keep their individual connections, training plans and history.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, revision]
+              properties:
+                id: { type: string }
+                revision: { type: integer, minimum: 1 }
+      responses:
+        '200': { description: Class deleted. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Class unavailable to the caller. }
+        '409': { description: Stale class revision. }
+        '429': { description: Over the account budget. }
+
   /api/trainer/templates:
     get:
       tags: [trainers]
@@ -5542,23 +5683,26 @@ paths:
       operationId: trainerAssign
       summary: Assign an owned routine or a reusable template
       description: >-
-        Copies a routine or template to up to 50 members with the needed custom exercises and without media. Use routineId or templateId and templateRevision. Optionally schedule a weekday (day, 0 is Sunday). Each member has an applied, suggested or skipped result. A routine can update its earlier copy. Templates create new copies and preserve scheduled sessions.
+        Copies a routine or template to up to 50 members with the needed custom exercises and without media. Use routineId or templateId and templateRevision. With classId, use a template and each selected recipient's current class connection. Optionally schedule a weekday (day, 0 is Sunday). Each member has an applied, suggested or skipped result. A routine can update its earlier copy. Templates create new copies and preserve scheduled sessions.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
+              required: [memberIds]
+              dependentRequired: { classId: [templateId, templateRevision] }
               properties:
                 memberIds: { type: array, items: { type: string }, maxItems: 50 }
                 routineId: { type: string }
                 templateId: { type: string }
                 templateRevision: { type: integer, minimum: 1 }
-                day: { type: integer, minimum: 0, maximum: 6 }
+                classId: { type: string }
+                day: { type: [integer, 'null'], minimum: 0, maximum: 6 }
                 message: { type: string, maxLength: 300 }
       responses:
         '200':
-          description: Done.
+          description: Results by recipient, with applied, suggested and skipped totals. Skips can include `not-in-class`, `level` or `week-full`.
           content:
             application/json:
               schema: { type: object }
@@ -5569,10 +5713,11 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '404':
-          description: Routine, template or trainer feature unavailable.
+          description: Routine, template, class or trainer feature unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '409': { description: The template revision no longer matches. }
         '429':
           description: Over the account budget (`rate-limited`).
           content:
@@ -6114,7 +6259,7 @@ paths:
           description: Account status, disclosure and up to 50 exchanges. A paid trainer pool returns funding trainer, the pool balance and an opaque fundingKey to include when sending a message. Available even when generation is disabled.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/BuddyAccount' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /api/buddy/personal-credits:
@@ -6161,10 +6306,10 @@ paths:
                 version: { type: integer, description: Required when accepting. }
       responses:
         '200':
-          description: Updated account status. Revocation cancels pending generation.
+          description: Updated account status. Revocation also disables workout personalization and cancels pending generation.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/BuddyAccount' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '409':
           description: The disclosure version changed.
@@ -6173,6 +6318,61 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '503':
           description: Buddy is off or storage is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/buddy/personalization:
+    post:
+      tags: [coach]
+      operationId: setBuddyPersonalization
+      summary: Authorize or disable including weekly workout progress in Buddy messages
+      description: Off by default. Authorization is separate from chat consent. If authorized and synced data is available, the sender's weekly logged session count and optional numeric goal may be included for the provider. Revocation stops future inclusion and cancels pending messages that included progress. An earlier personalized exchange stays in account history and is excluded from future provider context.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accepted]
+              properties:
+                accepted: { type: boolean }
+                version: { type: integer, description: Required when accepting. Use the workout personalization disclosure version. }
+      responses:
+        '200':
+          description: Account status with the updated progress permission.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyAccount' }
+        '400':
+          description: A boolean accepted value is required (`invalid-personalization`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Authorization requires current chat consent and an eligible plan (`consent-required` or `plan-required`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: The progress disclosure version changed (`personalization-changed`).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    required: [disclosure]
+                    properties:
+                      disclosure: { $ref: '#/components/schemas/BuddyDisclosure' }
+        '429':
+          description: Request limit reached (`rate-limited`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Buddy is off (`buddy-off`) or storage is unavailable (`storage-error`). You can revoke while generation is off.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6187,7 +6387,7 @@ paths:
           description: Updated account status and empty history. Pending messages are cancelled.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/BuddyAccount' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /api/buddy/chat:
@@ -6212,7 +6412,13 @@ paths:
           description: Reply with curated references, remaining credits and replay status.
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                required: [message, credits, replayed]
+                properties:
+                  message: { $ref: '#/components/schemas/BuddyMessage' }
+                  credits: { type: integer }
+                  replayed: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '402':
           description: Insufficient credits.
@@ -6353,6 +6559,12 @@ paths:
                 timeZone: { type: string, description: IANA time zone. }
                 collectiveGoalDays: { type: integer, minimum: 1, description: Optional cap of inclusive challenge days multiplied by the server's member limit. }
                 individualGoalDays: { type: integer, minimum: 1, description: Optional per-member target capped by the shorter of the inclusive period and collective goal. }
+                teamNames:
+                  type: array
+                  description: Omit for an individual challenge. Supplying names enables teams with an organizer-managed roster.
+                  minItems: 2
+                  maxItems: 10
+                  items: { type: string, minLength: 1, maxLength: 48 }
       responses:
         '201':
           description: Created challenge and expiring invite.
@@ -6360,7 +6572,7 @@ paths:
             application/json:
               schema: { type: object }
         '400':
-          description: Invalid challenge details or goal outside the allowed range.
+          description: Invalid challenge details, goal or team names.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6429,6 +6641,7 @@ paths:
                     properties:
                       collectiveGoalDays: { type: integer, minimum: 1 }
                       individualGoalDays: { type: integer, minimum: 1 }
+                      teamCount: { type: integer, minimum: 2, maximum: 10 }
                   collectiveProgress:
                     type: object
                     required: [completedDays, reached]
@@ -6442,9 +6655,97 @@ paths:
                     properties:
                       completedDays: { type: integer, minimum: 0 }
                       reached: { type: boolean }
+                  teamRanking:
+                    type: array
+                    description: Present for team challenges. Points count distinct approved member-days credited to the team at submission. Members show the current roster. Tied teams share the same rank.
+                    items:
+                      type: object
+                      required: [team, members, points, rank]
+                      properties:
+                        team: { type: object, properties: { id: { type: string }, name: { type: string } } }
+                        members:
+                          type: array
+                          items: { type: object, properties: { id: { type: string }, name: { type: string } } }
+                        points: { type: integer, minimum: 0 }
+                        rank: { type: integer, minimum: 1 }
+                  unassignedMembers:
+                    type: array
+                    description: Current challenge members awaiting team assignment. Present for team challenges.
+                    items: { type: object, properties: { id: { type: string }, name: { type: string } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/teams:
+    patch:
+      tags: [shared]
+      operationId: changeGroupChallengeTeams
+      summary: Manage teams and their rosters in a private challenge
+      description: Only the organizer can change teams before the challenge ends. Reassignment affects subsequent check-ins. A team can be removed if it has no members or check-in history and at least two teams remain.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [id, operation, name]
+                  properties:
+                    id: { type: string }
+                    operation: { const: create }
+                    name: { type: string, minLength: 1, maxLength: 48 }
+                - type: object
+                  additionalProperties: false
+                  required: [id, operation, teamId, name]
+                  properties:
+                    id: { type: string }
+                    operation: { const: rename }
+                    teamId: { type: string }
+                    name: { type: string, minLength: 1, maxLength: 48 }
+                - type: object
+                  additionalProperties: false
+                  required: [id, operation, teamId]
+                  properties:
+                    id: { type: string }
+                    operation: { const: remove }
+                    teamId: { type: string }
+                - type: object
+                  additionalProperties: false
+                  required: [id, operation, userId, teamId]
+                  properties:
+                    id: { type: string }
+                    operation: { const: assign }
+                    userId: { type: string }
+                    teamId: { type: ['string', 'null'], description: Null leaves the member unassigned. }
+      responses:
+        '200':
+          description: Updated challenge summary.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: Invalid request or duplicate team name.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Feature disabled, challenge unavailable, member absent or unknown team.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Challenge ended or individual, team limit reached, or team cannot be removed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6551,7 +6852,7 @@ paths:
                 code: { type: string }
       responses:
         '200':
-          description: Challenge summary for a valid invitation, with any configured goal targets.
+          description: Challenge summary for a valid invitation, with any configured goal targets and team count. Rosters and rankings require membership.
           content:
             application/json:
               schema: { type: object }
@@ -7196,6 +7497,69 @@ components:
         exp: { type: integer, nullable: true }
         used: { type: integer, nullable: true, description: Last use, to the minute. }
         kind: { type: string, enum: [calendar], description: Set on a calendar feed's token, which only its feed takes. }
+    BuddyDisclosure:
+      type: object
+      required: [version, provider, text]
+      properties:
+        version: { type: integer }
+        provider: { type: string }
+        text: { type: string }
+
+    BuddyMessage:
+      type: object
+      required: [requestId, question, answer, createdAt, sources]
+      properties:
+        requestId: { type: string }
+        question: { type: string }
+        answer: { type: string }
+        createdAt: { type: integer, description: UTC milliseconds. }
+        usedTrainingProgress: { type: boolean, const: true, description: Present only if the request included weekly progress with the provider. }
+        sources:
+          type: array
+          items:
+            type: object
+            required: [title, url]
+            properties:
+              title: { type: string }
+              url: { type: string, format: uri }
+
+    BuddyAccount:
+      type: object
+      required: [enabled, plan, access, expiresAt, consent, credits, spentCredits, price, history, limits, disclosure]
+      properties:
+        enabled: { type: boolean }
+        plan: { type: string, enum: [none, buddy] }
+        access: { type: boolean }
+        expiresAt: { type: [integer, 'null'], description: UTC milliseconds. }
+        consent: { type: boolean }
+        credits: { type: integer }
+        spentCredits: { type: integer }
+        price: { type: integer }
+        funding: { type: string, enum: [trainer] }
+        fundingKey: { type: string }
+        topups:
+          type: object
+          properties:
+            available: { type: integer }
+            canBuy: { type: boolean }
+        personalization:
+          type: object
+          required: [enabled, disclosure]
+          properties:
+            enabled: { type: boolean, description: Separate consent to include weekly progress. False by default. }
+            disclosure: { $ref: '#/components/schemas/BuddyDisclosure' }
+        history:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/BuddyMessage' }
+        limits:
+          type: object
+          properties:
+            questionChars: { type: integer }
+            history: { type: integer }
+            requestsPerDay: { type: integer }
+        disclosure: { $ref: '#/components/schemas/BuddyDisclosure' }
+
     Error:
       type: object
       required: [error]
@@ -7651,6 +8015,32 @@ components:
             each custom exercise's `media`).
         _ts: { type: number, description: 'When this workout was last edited after it was logged, ms, for merging two devices'' copies.' }
       additionalProperties: true
+
+    TrainerClass:
+      type: object
+      required: [id, name, revision, memberCount]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        revision: { type: integer, minimum: 1 }
+        memberCount: { type: integer, minimum: 0 }
+    TrainerClassResult:
+      type: object
+      required: [class]
+      properties:
+        class: { $ref: '#/components/schemas/TrainerClass' }
+    TrainerClassConnection:
+      type: object
+      required: [grantId, member, gym]
+      properties:
+        grantId: { type: string }
+        member:
+          type: object
+          required: [id, name]
+          properties:
+            id: { type: string }
+            name: { type: string }
+        gym: { type: [string, 'null'] }
 
     Routine:
       type: object

@@ -2,6 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import path from 'node:path';
 import { createWindow } from '../../rate-limit.js';
 import { answerBuddy, MAX_QUESTION_CHARS } from './index.js';
+import { summarizeTrainingProgress } from './progress.js';
 import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js';
 import { createSponsorStore } from './sponsor-store.js';
 
@@ -21,6 +22,11 @@ const DISCLOSURE = {
   provider: 'OpenAI',
   text: 'Ao continuar, você permite que o BudBoost envie à OpenAI a pergunta e até seis mensagens recentes deste chat para elaborar uma resposta. Até 50 trocas recentes ficam na sua conta. Você pode apagar o histórico ou revogar a permissão a qualquer momento. Evite incluir dados pessoais ou informações de saúde sensíveis.'
 };
+const PROGRESS_DISCLOSURE = {
+  version: 1,
+  provider: DISCLOSURE.provider,
+  text: 'Se você ativar, o BudBoost pode enviar à OpenAI a contagem de treinos registrados na semana e sua meta semanal em número de treinos, quando definida. O resumo vem da sua conta sincronizada. Você pode desativar o uso do progresso a qualquer momento e seguir conversando. As respostas anteriores ficam no histórico até você apagar.'
+};
 
 const ERRORS = {
   'not-signed-in': [401, 'Entre para usar o Buddy.'],
@@ -30,6 +36,8 @@ const ERRORS = {
   'invalid-consent': [400, 'Informe se você aceita enviar mensagens ao provedor.'],
   'consent-changed': [409, 'Leia o aviso atualizado antes de aceitar.'],
   'consent-required': [403, 'Autorize o envio ao provedor antes de conversar com o Buddy.'],
+  'invalid-personalization': [400, 'Informe se você aceita enviar seu progresso ao provedor.'],
+  'personalization-changed': [409, 'Leia o aviso atualizado antes de autorizar o uso do progresso.'],
   'plan-required': [403, 'Seu plano atual precisa incluir acesso ao Buddy.'],
   'funding-changed': [409, 'A origem dos créditos mudou. Atualize a conversa antes de enviar.'],
   'insufficient-credits': [402, 'Seus créditos do Buddy acabaram.'],
@@ -52,6 +60,7 @@ const ERRORS = {
 const isPending = request => request.status === 'pending';
 const hasAccess = (state, time) => state.plan === 'buddy' && (state.expiresAt === null || state.expiresAt > time);
 const hasConsent = state => state.consent?.version === DISCLOSURE.version;
+const hasProgressConsent = state => hasConsent(state) && state.trainingConsent?.version === PROGRESS_DISCLOSURE.version;
 const topupOf = (state, orderId) => state.topups?.find(lot => lot.orderId === orderId);
 const usableLot = lot => !!lot?.active && lot.credits - lot.spent >= PRICE;
 function personalBalance(state) {
@@ -72,7 +81,8 @@ const finish = (request, status, time) => Object.assign(request, { status, settl
 const validUserId = uid => typeof uid === 'string' && uid.length > 0 && uid.length <= 64;
 const accessVersion = state => state.accessVersion ?? 0;
 const advanceAccessVersion = state => { state.accessVersion = accessVersion(state) + 1; };
-const contextOf = history => history.slice(-3).flatMap(({ question, answer }) => [
+// A past answer may repeat workout totals. Keep it readable in history without sending it again.
+const contextOf = history => history.slice(-3).filter(item => item.usedTrainingProgress !== true).flatMap(({ question, answer }) => [
   { role: 'user', text: question }, { role: 'assistant', text: answer }
 ]);
 
@@ -83,7 +93,7 @@ const contextOf = history => history.slice(-3).flatMap(({ question, answer }) =>
 export function createBuddyRoutes({
   dir, secret, json, readBody, readSession, requireAdmin, userById, audit, enabled = false,
   memberCycle = () => null, ownerCycle = () => null, topupsOffered = () => false,
-  answer = answerBuddy, now = Date.now
+  readTrainingState, answer = answerBuddy, now = Date.now
 }) {
   const store = createBuddyStore({ dir, secret, now });
   const sponsors = createSponsorStore({
@@ -93,6 +103,7 @@ export function createBuddyRoutes({
   const requestBudget = createWindow({ max: 120, now });
   const chatBudget = createWindow({ max: 12, now });
   const adminBudget = createWindow({ max: 60, now });
+  const supportsProgress = typeof readTrainingState === 'function';
   const limits = { questionChars: MAX_QUESTION_CHARS, history: MAX_HISTORY_EXCHANGES, requestsPerDay: MAX_DAILY_REQUESTS };
 
   const fail = (res, code, extra = {}, headers) => {
@@ -143,6 +154,7 @@ export function createBuddyRoutes({
       consent: hasConsent(state), credits, spentCredits: state.spentCredits, price: PRICE,
       ...(cycle ? { funding: 'trainer', fundingKey: fundingKey(uid, cycle) } : {}),
       ...(canBuy || state.topups?.length > 0 ? { topups: { available: (balance || personalBalance(state)).extra, canBuy } } : {}),
+      ...(supportsProgress ? { personalization: { enabled: hasProgressConsent(state), disclosure: PROGRESS_DISCLOSURE } } : {}),
       history: state.history, limits, disclosure: DISCLOSURE
     };
   }
@@ -154,10 +166,11 @@ export function createBuddyRoutes({
     return { plan, credits, expiresAt, spentCredits, accessVersion: accessVersion(state) };
   }
 
-  function cancelPending(uid, state) {
+  function cancelPending(state, matches = isPending) {
     const time = now();
-    for (const request of state.requests.filter(isPending)) finish(request, 'cancelled', time);
-    inFlight.get(uid)?.abort();
+    const pending = state.requests.filter(matches);
+    for (const request of pending) finish(request, 'cancelled', time);
+    return pending.length > 0;
   }
 
   const routes = {
@@ -175,17 +188,45 @@ export function createBuddyRoutes({
       if (accepted && version !== DISCLOSURE.version) return fail(res, 'consent-changed', { disclosure: DISCLOSURE });
       if (accepted && !enabled) return fail(res, 'buddy-off');
       const state = store.read(uid);
-      if (!accepted) cancelPending(uid, state);
+      if (!accepted) {
+        cancelPending(state);
+        delete state.trainingConsent;
+      }
       state.consent = accepted ? { version, acceptedAt: now() } : null;
       store.write(uid, state);
+      if (!accepted) inFlight.get(uid)?.abort();
+      return json(res, 200, account(req, uid, state));
+    }),
+
+    'POST /api/buddy/personalization': handle(async (req, res, uid) => {
+      const { accepted, version } = await readBody(req);
+      if (!authorized(req, uid)) return fail(res, 'not-signed-in');
+      if (typeof accepted !== 'boolean') return fail(res, 'invalid-personalization');
+      const state = store.read(uid);
+      let cancelled = false;
+      if (accepted) {
+        if (!enabled || !supportsProgress) return fail(res, 'buddy-off');
+        if (!hasConsent(state)) return fail(res, 'consent-required');
+        if (!funding(uid, state).source) return fail(res, 'plan-required');
+        if (version !== PROGRESS_DISCLOSURE.version) {
+          return fail(res, 'personalization-changed', { disclosure: PROGRESS_DISCLOSURE });
+        }
+        state.trainingConsent = { version, acceptedAt: now() };
+      } else {
+        delete state.trainingConsent;
+        cancelled = cancelPending(state, request => isPending(request) && request.usedTrainingProgress === true);
+      }
+      store.write(uid, state);
+      if (cancelled) inFlight.get(uid)?.abort();
       return json(res, 200, account(req, uid, state));
     }),
 
     'DELETE /api/buddy/history': handle((req, res, uid) => {
       const state = store.read(uid);
-      cancelPending(uid, state);
+      cancelPending(state);
       state.history = [];
       store.write(uid, state);
+      inFlight.get(uid)?.abort();
       return json(res, 200, account(req, uid, state));
     }),
 
@@ -225,11 +266,14 @@ export function createBuddyRoutes({
       if (daily.length >= MAX_DAILY_REQUESTS) return throttled(res, Math.ceil((daily[0].createdAt + REQUEST_AGE_MS - time) / 1000));
       if (inFlight.size >= MAX_ACTIVE_REQUESTS) return fail(res, 'busy');
 
+      const trainingProgress = supportsProgress && hasProgressConsent(state)
+        ? summarizeTrainingProgress(readTrainingState(uid), time) : null;
+      const progressFlag = trainingProgress ? { usedTrainingProgress: true } : {};
       const sponsor = cycle ? { ownerId: cycle.ownerId, startsAt: cycle.startsAt } : null;
       const topupId = balance && balance.included < PRICE ? balance.nextLot?.orderId : null;
       if (cycle && !sponsors.reserve(cycle, uid, requestId)) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
       state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending',
-        ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) });
+        ...progressFlag, ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) });
       try { store.write(uid, state); }
       catch (error) {
         if (sponsor) sponsors.settle(sponsor, uid, requestId, false);
@@ -244,7 +288,8 @@ export function createBuddyRoutes({
           controller.signal.addEventListener('abort', () => resolve({ code: controller.signal.reason === 'timeout' ? 'timeout' : 'cancelled' }), { once: true });
           timer = setTimeout(() => controller.abort('timeout'), TIMEOUT_MS);
         });
-        const provided = answer({ question, conversation: contextOf(state.history) }, { signal: controller.signal });
+        const provided = answer({ question, conversation: contextOf(state.history),
+          ...(trainingProgress ? { trainingProgress } : {}) }, { signal: controller.signal });
         result = await Promise.race([provided, stopped]);
       } catch {
         result = { code: 'provider-error' };
@@ -266,7 +311,7 @@ export function createBuddyRoutes({
         return fail(res, request?.status === 'interrupted' ? 'interrupted' : 'cancelled');
       }
       const validSession = authorized(req, uid);
-      if (!validSession || !validFunding || !hasConsent(current)) {
+      if (!validSession || !validFunding || !hasConsent(current) || (trainingProgress && !hasProgressConsent(current))) {
         finish(request, 'cancelled', now());
         store.write(uid, current);
         release();
@@ -280,7 +325,7 @@ export function createBuddyRoutes({
         return fail(res, code, { credits: funding(uid, current).credits });
       }
 
-      const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time };
+      const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time, ...progressFlag };
       finish(request, 'done', now());
       if (sponsor) current.sponsorReceipt = { ...sponsor, requestId };
       else if (lot) lot.spent += PRICE;
@@ -323,11 +368,13 @@ export function createBuddyRoutes({
         return json(res, 409, { code: 'balance-changed', error: 'O saldo mudou desde a consulta.', spentCredits: state.spentCredits });
       }
       // Access may be revoked immediately. A top-up waits for an in-flight debit to settle.
-      if (plan === 'none' || (expiresAt !== null && expiresAt <= now())) cancelPending(userId, state);
+      const revoked = plan === 'none' || (expiresAt !== null && expiresAt <= now());
+      if (revoked) cancelPending(state);
       else if (state.requests.some(isPending)) return fail(res, 'pending');
       Object.assign(state, { plan, credits, expiresAt });
       advanceAccessVersion(state);
       store.write(userId, state);
+      if (revoked) inFlight.get(userId)?.abort();
       audit?.(req, 'admin.buddy.access', { user: admin, target });
       return json(res, 200, adminAccount(state));
     }, { admin: true })

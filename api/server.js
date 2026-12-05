@@ -2640,6 +2640,7 @@ const personalBilling = createPersonalBilling({
 });
 const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
+  readTrainingState: readStateCached,
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
   topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.available(uid)
 });

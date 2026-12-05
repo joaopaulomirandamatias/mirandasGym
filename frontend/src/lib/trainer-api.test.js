@@ -9,6 +9,10 @@ import { applyOps, cleanOps } from '../../../api/trainers/ops.js'
 const m = (id, name, summary = {}, extra = {}) => ({ grantId: 'g' + id, member: { id, name }, summary: { flags: [], ...summary }, ...extra })
 
 describe('sortMembers', () => {
+  it('alphabetizes two tied members when the attention order has no stats to distinguish them', () => {
+    const rows = [{ member: { id: 'z', name: 'Zara' } }, { member: { id: 'a', name: 'Ana' } }]
+    expect(sortMembers(rows).map(row => row.member.id)).toEqual(['a', 'z'])
+  })
   const list = [
     m('a', 'Anna', { lastWorkout: '2026-11-04', streak: 3 }),
     m('b', 'Ben', { lastWorkout: '2026-10-20', streak: 0, flags: [{ kind: 'inactive', days: 16 }, { kind: 'missed', n: 2 }] }),

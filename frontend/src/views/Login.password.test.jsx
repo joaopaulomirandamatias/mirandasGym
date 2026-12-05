@@ -85,7 +85,7 @@ describe('Login with password sign-in', () => {
     const sheet = mount(mocks.sheets[0](() => {}))
     expect(sheet.querySelector('.seg')).toBeNull()
     expect(sheet.querySelector('input[placeholder="Repeat the password"]')).toBeTruthy()
-    expect(buttons(sheet)).toContain('Create profile')
+    expect(buttons(sheet)).toContain('Create new profile')
   })
 
   it('where both work, creating a profile starts on the passkey and switches to a password', () => {
@@ -95,7 +95,7 @@ describe('Login with password sign-in', () => {
     const sheet = mount(mocks.sheets[0](() => {}))
     expect(buttons(sheet)).toContain('Create passkey')
     act(() => button(sheet, 'Password').click())
-    expect(buttons(sheet)).toContain('Create profile')
+    expect(buttons(sheet)).toContain('Create new profile')
     expect(sheet.querySelector('input[placeholder="Invite code"]')).toBeTruthy()
     expect(sheet.querySelector('input[autocomplete="new-password"]')).toBeTruthy()
   })

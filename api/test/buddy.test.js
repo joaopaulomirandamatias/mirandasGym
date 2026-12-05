@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { answerBuddy, BUDDY_MODEL, prepareBuddyTurn } from '../coach/buddy/index.js';
+import { summarizeTrainingProgress } from '../coach/buddy/progress.js';
 
 test('Buddy retrieves relevant Portuguese sources and bounds conversation context', () => {
   const turn = prepareBuddyTurn({ question: 'Como progredir na musculação para hipertrofia?' });
@@ -32,6 +33,37 @@ test('Buddy limits model work and only returns approved citations', async () => 
   });
   assert.ok(reply.ok);
   assert.equal(reply.sources[0].url, 'https://www.who.int/publications/i/item/9789240015128');
+});
+
+test('the model receives only bounded weekly counts from the optional structured progress', async () => {
+  const question = 'Como ajustar minha rotina de treino?';
+  const prompts = [];
+  const adapter = { async invoke({ prompt, system }) {
+    prompts.push(JSON.parse(prompt));
+    assert.match(system, /não suponha progresso nem meta/);
+    return { code: 0, text: '{"answer":"Uma resposta curta.","sourceIds":[]}' };
+  } };
+  await answerBuddy({ question, trainingProgress: { sessionsThisWeek: 3, weeklyGoal: 4, notes: 'Privado' } }, { adapter });
+  await answerBuddy({ question, trainingProgress: { sessionsThisWeek: 0, weeklyGoal: '4', name: 'Privado' } }, { adapter });
+  await answerBuddy({ question, trainingProgress: { sessionsThisWeek: 100, weeklyGoal: 3 } }, { adapter });
+  await answerBuddy({ question }, { adapter });
+  assert.deepEqual(prompts.map(data => data.trainingProgress), [
+    { sessionsThisWeek: 3, weeklyGoal: 4 }, { sessionsThisWeek: 0 }, undefined, undefined
+  ]);
+});
+
+test('the projection counts calendar sessions within the configured week up to today', () => {
+  const date = Date.parse('2025-06-15T12:00:00Z');
+  const workouts = ['2025-06-13', '2025-06-14', '2025-06-14', '2025-06-15', '2025-06-16'].map(d => ({ d }));
+  assert.deepEqual(summarizeTrainingProgress({ workouts, weekStart: 6 }, date), { sessionsThisWeek: 3 });
+  assert.deepEqual(summarizeTrainingProgress({ workouts, weekStart: 0 }, date), { sessionsThisWeek: 1 });
+  assert.deepEqual(summarizeTrainingProgress({ workouts, weekStart: 7, reminder: { tz: 'Bad/Zone' } }, date),
+    { sessionsThisWeek: 4 });
+  assert.deepEqual(summarizeTrainingProgress({ workouts, scheduleMode: 'week', weekTarget: 5 }, date),
+    { sessionsThisWeek: 4 });
+  assert.deepEqual(summarizeTrainingProgress({ workouts: Array(110).fill({ d: '2025-06-15' }), weekTarget: 100 }, date),
+    { sessionsThisWeek: 99 });
+  assert.equal(summarizeTrainingProgress(null, date), null);
 });
 
 test('Buddy uses the existing OpenAI adapter with a bounded structured request', async () => {

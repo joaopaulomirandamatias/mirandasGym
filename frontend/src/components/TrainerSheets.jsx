@@ -15,6 +15,7 @@ import DateField from './DateField.jsx'
 import Icon from './Icon.jsx'
 import { TemplatePreview, templateError } from './TrainerTemplates.jsx'
 import { templateText as tt } from './trainer-template-text.js'
+import { classText as ct } from './trainer-class-text.js'
 
 async function copyText(s, toast) {
   try { await navigator.clipboard.writeText(s); toast(t('Copied')) } catch { toast(s) }
@@ -85,16 +86,17 @@ export function GymCodeSheet({ gym, close }) {
 }
 
 /** Assign one of my routines to `members` ({ member, levels }[]), optionally onto a weekday. */
-export function AssignSheet({ members, close, done }) {
+export function AssignSheet({ members, close, done, classId }) {
   const toast = useUI(s => s.toast)
   const S = useStore(s => s.S)
   const uid = useStore(s => s.user?.id)
   const server = useStore(s => s.sync?.server)
   const owner = useRef({ uid, server })
-  const routines = (S.routines || []).filter(r => r && r.ex?.length)
+  const routines = classId ? [] : (S.routines || []).filter(r => r && r.ex?.length)
   const [templates, setTemplates] = useState(null)
   const [selected, setSelected] = useState(null)
   const [sendError, setSendError] = useState(null)
+  const [result, setResult] = useState(null)
   const [day, setDay] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
@@ -114,8 +116,9 @@ export function AssignSheet({ members, close, done }) {
     setBusy(true)
     setSendError(null)
     const source = choice.model ? { templateId: choice.model.id, templateRevision: choice.model.revision } : { routineId: choice.routineId }
-    assignRoutine({ memberIds: members.map(m => m.member.id), ...source, day: day === '' ? null : +day, message: msg.trim() || undefined })
+    assignRoutine({ memberIds: members.map(m => m.member.id), ...source, classId, day: day === '' ? null : +day, message: msg.trim() || undefined })
       .then(r => {
+        if (classId) { setResult(r); done?.(r); return }
         const full = choice.model && r.results?.some(row => row.reason === 'week-full')
         if (full) {
           const message = tt('This day already has four routines for at least one student. Choose another day or send without a day.')
@@ -126,14 +129,23 @@ export function AssignSheet({ members, close, done }) {
       })
       .catch(e => {
         setBusy(false)
-        setSendError(templateError(e))
+        setSendError(e?.data?.code === 'no-class' ? ct('This class is unavailable.') : templateError(e))
         if (e?.data?.code === 'template-changed' || e?.data?.code === 'no-template') loadTemplates()
       })
   }
   if (uid !== owner.current.uid || server !== owner.current.server) return null
+  if (result) return <>
+    <h3>{ct('Assignment results')}</h3>
+    <Section title={assignResult(result)}>
+      {(result.results || []).map(row => <Row key={row.memberId} title={row.name || ct('Unavailable student')} subtitle={
+        row.outcome === 'applied' ? t('Added directly') : row.outcome === 'suggested' ? t('As a suggestion') :
+          ({ 'not-in-class': ct('Class connection unavailable'), 'week-full': ct('Day already has four routines'), level: t('Skipped, plans not shared') }[row.reason] || ct('Could not assign template'))} />)}
+    </Section>
+    <Button onClick={close}>{t('Done')}</Button>
+  </>
   if (templates === null && !choices.length) return <><h3>{t('Assign a routine')}</h3><p>{t('Loading…')}</p></>
   if (!choices.length) return <><h3>{t('Assign a routine')}</h3>
-    <p className="intg-lead">{t('Build the routine in your own Plan tab first. It goes out as a copy, yours stays yours.')}</p>
+    <p className="intg-lead">{classId ? ct('Choose a saved template to send to the class.') : t('Build the routine in your own Plan tab first. It goes out as a copy, yours stays yours.')}</p>
     <Button onClick={close}>{t('Close')}</Button></>
   return <>
     <h3>{t('Assign a routine')}</h3>

@@ -235,6 +235,85 @@ describe('trainer workout templates', () => {
   })
 })
 
+describe('trainer classes', () => {
+  const group = { id: 'cl_strength', revision: 2, name: 'Strength', memberCount: 2 }
+  const lea = { grantId: 'g1', member: { id: 'u_lea', name: 'Lea Sommer' }, levels: { plans: 'apply', metrics: 'view' }, gym: null,
+    review: { status: 'low', recentDays: 1, previousDays: 3 } }
+  const tim = { grantId: 'g2', member: { id: 'u_tim', name: 'Tim Roth' }, levels: { plans: 'off', metrics: 'off' }, gym: 'FitBox' }
+  const jo = { grantId: 'g3', member: { id: 'u_jo', name: 'Jo Keller' }, gym: null }
+  const library = async () => {
+    mocks.answers['/api/trainer/classes'] = { classes: [group] }
+    mocks.answers['/api/trainer/class'] = { class: group, members: [lea, tim], eligible: [lea, tim, jo] }
+    const page = render(<TrainerPage />)
+    await settle()
+    await click(byText(page, 'Classes'))
+    const sheet = render(mocks.sheets[0](() => {}))
+    await settle()
+    return sheet
+  }
+  const field = (host, value) => act(() => {
+    const input = host.querySelector('#trainer-class-name')
+    const setValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set
+    setValue.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const openGroup = async sheet => {
+    await act(async () => { [...sheet.querySelectorAll('button')].find(b => b.textContent.includes('Strength')).click() })
+  }
+
+  it('creates a class, edits its roster and confirms deletion', async () => {
+    const sheet = await library()
+    mocks.answers['POST /api/trainer/classes'] = { class: group }
+    await click(byText(sheet, 'New class'))
+    await field(sheet, 'Strength')
+    await act(async () => { byText(sheet, 'Save class').click() })
+    expect(mocks.posts).toContainEqual(['/api/trainer/classes', { name: 'Strength' }])
+    expect(sheet.textContent).toContain('Unknown frequency')
+    expect(sheet.textContent).toContain('Low frequency')
+
+    await click(byText(sheet, 'Edit class'))
+    await field(sheet, 'Strength group')
+    await click(sheet.querySelector('[aria-label="Select Tim Roth"]'))
+    await click(sheet.querySelector('[aria-label="Select Jo Keller"]'))
+    mocks.answers['POST /api/trainer/classes/update'] = () => {
+      mocks.answers['/api/trainer/class'] = { class: { ...group, name: 'Strength group', revision: 3 }, members: [lea, jo], eligible: [lea, tim, jo] }
+      return mocks.answers['/api/trainer/class']
+    }
+    await act(async () => { byText(sheet, 'Save class').click() })
+    expect(mocks.posts).toContainEqual(['/api/trainer/classes/update', { id: group.id, revision: 2, name: 'Strength group', grantIds: ['g1', 'g3'] }])
+    expect(sheet.textContent).toContain('Strength group')
+    expect(sheet.textContent).not.toContain('Tim Roth')
+
+    const { confirmSheet } = await import('../sheets.jsx')
+    await click(byText(sheet, 'Delete class'))
+    mocks.answers['/api/trainer/classes'] = { classes: [] }
+    await act(async () => { await confirmSheet.mock.calls.at(-1)[0].onConfirm() })
+    expect(mocks.posts).toContainEqual(['/api/trainer/classes/delete', { id: group.id, revision: 3 }])
+    expect(sheet.textContent).toContain('You have no classes yet.')
+  })
+
+  it('assigns a saved template to selected authorized students and shows the server result for each', async () => {
+    const sheet = await library()
+    await openGroup(sheet)
+    const timRow = [...sheet.querySelectorAll('.lrow')].find(e => e.textContent.includes('Tim Roth'))
+    expect(timRow.querySelector('[role="checkbox"]')).toBeNull()
+    expect(timRow.textContent).toContain('Unknown frequency')
+    mocks.answers['/api/trainer/templates'] = { templates: [{ id: 'tm_class', revision: 7, name: 'Full body', folder: '', routine: { ex: [{ id: '0025' }] } }] }
+    await click(sheet.querySelector('[aria-label="Select Lea Sommer"]'))
+    await click(byText(sheet, 'Assign template'))
+    const assignment = render(mocks.sheets[1](() => {}))
+    await settle()
+    expect(assignment.textContent).toContain('Template · Full body')
+    expect(assignment.textContent).not.toContain('Strong 5x5')
+    mocks.answers['POST /api/trainer/assign'] = { applied: 0, suggested: 0, skipped: 1, results: [{ memberId: 'u_lea', name: 'Lea Sommer', reason: 'week-full', outcome: 'skipped' }] }
+    await act(async () => { byText(assignment, 'Send to 1').click() })
+    expect(mocks.posts).toContainEqual(['/api/trainer/assign', { classId: group.id, templateId: 'tm_class', templateRevision: 7, memberIds: ['u_lea'], day: null }])
+    expect(assignment.textContent).toContain('Assignment results')
+    expect(assignment.textContent).toContain('Lea Sommer')
+    expect(assignment.textContent).toContain('Day already has four routines')
+  })
+})
+
 describe('one member', () => {
   it('shows only the shared tabs, the comments, and who assigned what', async () => {
     mocks.params = { id: 'u_lea' }

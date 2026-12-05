@@ -26,7 +26,7 @@ O piloto inclui convite com leitura do regulamento, check-in com foto, revisão 
 - Fazer check-in com uma foto da atividade. Os participantes veem os próprios envios e o conteúdo compartilhado com o grupo. Quem organiza pode validar ou rejeitar um envio com justificativa.
 - Montar o ranking por **dias com check-in válido**, com até um ponto por participante por dia e posição compartilhada em caso de empate. O servidor calcula a classificação e atualiza o ranking ao mudar a validação.
 - Permitir a retirada da foto e a saída do desafio. Exibir no envio quem verá a imagem, remover os metadados de localização e limitar o acesso aos participantes autorizados.
-- Usar o treino registrado como atalho para o check-in, mantendo a publicação da foto sob controle da pessoa. Avaliar desafios por equipe e metas coletivas após validar o formato individual.
+- Usar o treino registrado como atalho para o check-in, mantendo a publicação da foto sob controle da pessoa. Em desafios entre equipes, o organizador distribui os membros, e o ranking conta os dias aprovados da equipe em que a pessoa enviou a foto. Transferências valem para os próximos envios.
 
 **Aceite do MVP.** Duas contas entram pelo convite, registram fotos, recebem a mesma classificação nos dispositivos e têm as fotos isoladas de usuários de fora do grupo. Enviar duas vezes no mesmo dia gera no máximo um ponto.
 
@@ -36,7 +36,7 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 - O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. Os testes usam respostas simuladas. A assinatura Personal no Sandbox pode financiar uma franquia de créditos compartilhados com alunos de teste vinculados. Divisão da franquia por aluno e oferta para grupos de amigos seguem no roadmap. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
 - Transformar o mascote em um parceiro de conversa sobre academia, treino, recuperação e nutrição voltada à atividade física. Começar em português do Brasil, com sugestões como adaptar um treino ao tempo disponível ou entender como progredir nas cargas.
-- Reaproveitar a estrutura de chat e ligar o histórico de treinos, as metas e o contexto da conversa somente quando a pessoa permitir. Mostrar quando uma sugestão considera esses dados e permitir excluir o histórico de chat.
+- Com autorização específica, o Buddy considera a contagem semanal de treinos registrados e a meta numérica ativa. A pessoa pode desativar esse uso e apagar o histórico de chat. A interface identifica respostas que levaram o progresso em conta.
 - Definir o que cada plano inclui. Mostrar saldo e custo antes de enviar quando houver cobrança. O servidor verifica o acesso, reserva o crédito e registra um débito único por resposta concluída. Falhas e reenvios da mesma mensagem não cobram em duplicidade.
 - Oferecer orientação geral para atividade física e alimentação. Quando a conversa envolver sintomas, lesões ou condutas clínicas, orientar a buscar avaliação profissional.
 
@@ -58,7 +58,7 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 **Modelo inicial de revenda.** O personal contrata um pacote de vagas por aluno ativo e define o preço do acompanhamento que vende. Na primeira fase, ele cobra o aluno pelo próprio canal, e o BudBoost cobra a mensalidade do personal. A margem do personal depende da diferença entre o preço de venda e os custos de vaga, cobrança e atendimento. Preços e faixas de vagas ficam para validar no piloto.
 
 - **Ativação e controle de vagas.** O personal envia um convite. O aluno cria sua conta, aceita o vínculo e escolhe o que compartilha. Contabilizar a vaga após aceite, mostrar ocupação e vencimento, e liberar vagas encerradas no próximo ciclo definido pelo plano.
-- **Prescrição e acompanhamento.** Criar rotinas, duplicar treinos para alunos, programar dias e comentar sessões. A revisão semanal compara dois períodos de sete dias concluídos e permite filtrar baixa frequência quando o aluno compartilha estatísticas. O personal pode guardar rotinas próprias em pastas, revisar o modelo e atribuir uma cópia a cada aluno autorizado.
+- **Prescrição e acompanhamento.** Criar rotinas, duplicar treinos para alunos, programar dias e comentar sessões. A revisão semanal compara dois períodos de sete dias concluídos e permite filtrar baixa frequência quando o aluno compartilha estatísticas. O personal pode organizar alunos vinculados em turmas, acompanhar quem autorizou estatísticas e atribuir uma cópia de um modelo aos alunos autorizados na turma.
 - **Limites de acesso.** Separar a vaga comercial do consentimento de dados. Cada personal vê somente o que o aluno autorizou. Ao sair da relação, o aluno mantém sua conta e o histórico. O personal perde acesso aos dados revogados.
 - **Oferta comercial.** Usar o Asaas no piloto de mensalidades do personal pelo site. Manter a cobrança do aluno pelo personal no primeiro ciclo. A próxima fase pode permitir que o personal defina a mensalidade do aluno no BudBoost e receba sua parte pelo split do Asaas.
 

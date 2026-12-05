@@ -7,7 +7,7 @@
 // instead of its name (EmailRow). Passkeys stay the default wherever this appears; the rules
 // themselves are the server's (api/password.js and the password block in api/server.js), this
 // only words them.
-import { useEffect, useRef, useState } from 'react'
+import { cloneElement, useEffect, useId, useRef, useState } from 'react'
 import { useStore, hasData } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
@@ -19,6 +19,7 @@ import { MOBILE } from '../lib/mobile.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
 import { connectWithPassword } from '../lib/remote.js'
 import { oidcOn, oidcLabel, startWebSignIn } from '../lib/oidc.js'
+import './auth-fields.css'
 
 // The server's floor (api/password.js MIN_LENGTH), checked here first so the common mistake is
 // answered without a round trip. The server still decides.
@@ -92,6 +93,18 @@ const appPasswordTransport = BUDBOOST_SERVER ? [connectWithPassword] : []
 
 const field = { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false }
 const codeStyle = { letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }
+const passwordHint = () => t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)
+
+export function AuthField({ label, hint, children }) {
+  const id = useId()
+  return <div className="auth-field">
+    <label>
+      <span>{label}</span>
+      {hint ? cloneElement(children, { 'aria-describedby': id }) : children}
+    </label>
+    {hint && <p className="auth-field-hint" id={id}>{hint}</p>}
+  </div>
+}
 
 /* Sign in with name (or the profile's sign-in e-mail) and password, or — one tap away — redeem a reset code from the admin, which
    sets a new password and signs in. `onPasskey`, when given, offers the passkey instead. The
@@ -132,38 +145,42 @@ export function PasswordSignInSheet({ close, onPasskey }) {
   }
   return <>
     <h3>{reset ? t('Reset your password') : t('Sign in with password')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>{reset
+    <p className="auth-form-intro">{reset
       ? t('Enter the code your admin gave you and choose a new password. It signs you out everywhere else.')
-      : t('Use your profile name (or the e-mail you added to it) and your password.')}</div>
-    <form onSubmit={submit} noValidate>
+      : t('Use your profile name (or the e-mail you added to it) and your password.')}</p>
+    <form className="auth-form" onSubmit={submit} noValidate>
       {/* One field for both: the server looks an entry with an "@" up as an e-mail first. Not
           type="email", which would refuse a plain name. */}
-      <input ref={nameRef} className="input" name="username" autoComplete="username" placeholder={t('Name or e-mail')} maxLength={254}
-        value={name} onChange={e => setName(e.target.value)} {...field} />
-      <div style={{ height: 10 }} />
+      <AuthField label={t('Name or e-mail')}>
+        <input ref={nameRef} className="input" name="username" autoComplete="username" placeholder={t('Name or e-mail')} maxLength={254}
+          value={name} onChange={e => setName(e.target.value)} {...field} />
+      </AuthField>
       {reset ? <>
-        <input className="input" name="reset-code" autoComplete="one-time-code" placeholder={t('Reset code')} maxLength={20}
-          value={code} onChange={e => setCode(e.target.value.toUpperCase())} {...field} style={codeStyle} />
-        <div style={{ height: 10 }} />
-        <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('New password')}
-          value={next} onChange={e => setNext(e.target.value)} />
-        <div style={{ height: 10 }} />
-        <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
-          value={again} onChange={e => setAgain(e.target.value)} />
-        <div className="dim small" style={{ marginTop: 6 }}>{t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)}</div>
-      </> : <input className="input" type="password" name="password" autoComplete="current-password" placeholder={t('Password')}
-        value={pw} onChange={e => setPw(e.target.value)} />}
+        <AuthField label={t('Reset code')}>
+          <input className="input" name="reset-code" autoComplete="one-time-code" placeholder={t('Reset code')} maxLength={20}
+            value={code} onChange={e => setCode(e.target.value.toUpperCase())} {...field} style={codeStyle} />
+        </AuthField>
+        <AuthField label={t('New password')} hint={passwordHint()}>
+          <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('New password')}
+            value={next} onChange={e => setNext(e.target.value)} />
+        </AuthField>
+        <AuthField label={t('Repeat the password')}>
+          <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
+            value={again} onChange={e => setAgain(e.target.value)} />
+        </AuthField>
+      </> : <AuthField label={t('Password')}>
+        <input className="input" type="password" name="password" autoComplete="current-password" placeholder={t('Password')}
+          value={pw} onChange={e => setPw(e.target.value)} />
+      </AuthField>}
       {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
-      <div style={{ height: 12 }} />
       <Button type="submit" variant="primary" disabled={busy}>{reset ? t('Set password & sign in') : t('Sign in')}</Button>
     </form>
-    <div style={{ height: 8 }} />
-    <Button type="button" variant="ghost" className="dim" onClick={() => { setErr(null); setMode(reset ? 'signin' : 'reset') }}>
-      {reset ? t('Sign in with password') : t('Have a reset code from your admin?')}</Button>
-    {onPasskey && !reset && webauthnOK() && <>
-      <div style={{ height: 8 }} />
-      <Button type="button" icon="fingerprint" onClick={() => { close(); onPasskey() }}>{t('Sign in with passkey')}</Button>
-    </>}
+    <div className="auth-form-links">
+      <Button type="button" variant="ghost" className="dim" onClick={() => { setErr(null); setMode(reset ? 'signin' : 'reset') }}>
+        {reset ? t('Sign in with password') : t('Have a reset code from your admin?')}</Button>
+      {onPasskey && !reset && webauthnOK() &&
+        <Button type="button" icon="fingerprint" onClick={() => { close(); onPasskey() }}>{t('Sign in with passkey')}</Button>}
+    </div>
   </>
 }
 export const openPasswordSignIn = onPasskey => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} />)
@@ -204,29 +221,29 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
     } catch (e) { setErr(passwordError(e)) }
     finally { setBusy(false) }
   }
-  return <form onSubmit={submit} noValidate>
-    <input className="input" name="username" autoComplete="username" placeholder={t('Your name')} maxLength={40}
-      value={name} onChange={e => setName(e.target.value)} {...field} />
-    <div style={{ height: 10 }} />
-    <input className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail (optional)')} maxLength={254}
-      value={email} onChange={e => setEmail(e.target.value)} {...field} />
-    <div className="dim small" style={{ marginTop: 6 }}>{t('Lets you sign in with it instead of your name. Nothing is ever sent to it.')}</div>
-    {inviteOnly && <>
-      <div style={{ height: 10 }} />
+  return <form className="auth-form" onSubmit={submit} noValidate>
+    <AuthField label={t('Your name')}>
+      <input className="input" name="username" autoComplete="username" placeholder={t('Your name')} maxLength={40}
+        value={name} onChange={e => setName(e.target.value)} {...field} />
+    </AuthField>
+    <AuthField label={t('E-mail (optional)')} hint={t('Lets you sign in with it instead of your name. Nothing is ever sent to it.')}>
+      <input className="input" type="email" name="email" autoComplete="email" inputMode="email" placeholder={t('E-mail (optional)')} maxLength={254}
+        value={email} onChange={e => setEmail(e.target.value)} {...field} />
+    </AuthField>
+    {inviteOnly && <AuthField label={t('Invite code')} hint={t('This app is invite-only. Enter the code you were given.')}>
       <input className="input" placeholder={t('Invite code')} maxLength={40} value={code}
         onChange={e => setCode(e.target.value.toUpperCase())} style={codeStyle} />
-      <div className="dim small" style={{ marginTop: 6 }}>{t('This app is invite-only. Enter the code you were given.')}</div>
-    </>}
-    <div style={{ height: 10 }} />
-    <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('Password')}
-      value={pw} onChange={e => setPw(e.target.value)} />
-    <div style={{ height: 10 }} />
-    <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
-      value={again} onChange={e => setAgain(e.target.value)} />
-    <div className="dim small" style={{ marginTop: 6 }}>{t('At least {0} characters. A few unrelated words make a good one.', MIN_PASSWORD)}</div>
+    </AuthField>}
+    <AuthField label={t('Password')} hint={passwordHint()}>
+      <input className="input" type="password" name="new-password" autoComplete="new-password" placeholder={t('Password')}
+        value={pw} onChange={e => setPw(e.target.value)} />
+    </AuthField>
+    <AuthField label={t('Repeat the password')}>
+      <input className="input" type="password" name="new-password-again" autoComplete="new-password" placeholder={t('Repeat the password')}
+        value={again} onChange={e => setAgain(e.target.value)} />
+    </AuthField>
     {err && <div className="small" role="alert" style={errStyle}>{err}</div>}
-    <div style={{ height: 12 }} />
-    <Button type="submit" variant="primary" disabled={busy}>{t('Create profile')}</Button>
+    <Button type="submit" variant="primary" disabled={busy}>{t('Create new profile')}</Button>
   </form>
 }
 
@@ -237,7 +254,7 @@ function PasswordRegisterSheet({ close }) {
   const [code, setCode] = useState('')
   return <>
     <h3>{t('Create your profile')}</h3>
-    <div className="muted small" style={{ marginBottom: 14 }}>{t('Pick a name and a password. You sign in with both.')}</div>
+    <p className="auth-form-intro">{t('Pick a name and a password. You sign in with both.')}</p>
     <PasswordRegisterForm close={close} inviteOnly={!!config?.invite_only} name={name} setName={setName} code={code} setCode={setCode} />
   </>
 }

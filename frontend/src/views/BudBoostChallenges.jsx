@@ -96,6 +96,7 @@ function InvitePreview({ code, open }) {
     {data && <>
       <h3>{data.challenge.title}</h3>
       <ChallengeRules challenge={data.challenge} />
+      {data.challenge.teamCount && <p className="intg-lead">Desafio entre {data.challenge.teamCount} equipes. A organização distribui os participantes após a adesão.</p>}
       {data.challenge.collectiveGoalDays !== undefined && <p className="intg-lead">
         Meta coletiva de {validDaysLabel(data.challenge.collectiveGoalDays)}.{' '}
         Cada participante pode somar um dia válido por dia do desafio.
@@ -118,6 +119,7 @@ function CreateChallenge({ create, limits }) {
     return { startDate: today, endDate: today }
   })
   const [collectiveInput, setCollectiveInput] = useState('')
+  const [withTeams, setWithTeams] = useState(false)
   const changeDate = event => {
     const { name, value } = event.currentTarget
     setDates(previous => ({ ...previous, [name]: value }))
@@ -129,7 +131,7 @@ function CreateChallenge({ create, limits }) {
     ? Math.min(duration, collectiveDays) : null
   const submit = event => {
     event.preventDefault()
-    const body = Object.fromEntries(new FormData(event.currentTarget))
+    const { firstTeam, secondTeam, ...body } = Object.fromEntries(new FormData(event.currentTarget))
     body.title = body.title.trim()
     body.rules = body.rules.trim()
     body.timeZone = body.timeZone.trim()
@@ -137,6 +139,7 @@ function CreateChallenge({ create, limits }) {
       if (body[field]) body[field] = Number(body[field])
       else delete body[field]
     }
+    if (withTeams) body.teamNames = [firstTeam, secondTeam]
     action.run(() => post('', body), create)
   }
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'
@@ -148,6 +151,14 @@ function CreateChallenge({ create, limits }) {
     <Field label="Último dia"><TextField name="endDate" type="date" value={dates.endDate} onChange={changeDate} required /></Field>
     <Field label="Fuso horário"><TextField name="timeZone" defaultValue={zone} maxLength={80} required autoCapitalize="none" spellCheck={false} /></Field>
     <p className="intg-lead">O desafio pode durar até {limits.maxDays} dias. O fuso define quando começa um novo dia para todos os participantes.</p>
+    {limits.maxTeams >= 2 && <label className="row" style={{ alignItems: 'start', marginBottom: 14 }}>
+      <input type="checkbox" checked={withTeams} onChange={event => setWithTeams(event.currentTarget.checked)} />
+      <span>Desafio entre equipes</span>
+    </label>}
+    {withTeams && <>
+      <Field label="Nome da primeira equipe"><TextField name="firstTeam" maxLength={limits.maxTeamNameLength} required /></Field>
+      <Field label="Nome da segunda equipe"><TextField name="secondTeam" maxLength={limits.maxTeamNameLength} required /></Field>
+    </>}
     <Field label="Meta coletiva em dias válidos (opcional)">
       <TextField name="collectiveGoalDays" type="number" min={1} max={maxCollectiveDays} step={1} inputMode="numeric"
         value={collectiveInput} onChange={event => setCollectiveInput(event.currentTarget.value)} aria-describedby="collective-goal-help" />
@@ -186,7 +197,7 @@ function ChallengeIndex({ index, open, preview, retry }) {
     {index.data && <>
       <Section title="Meus desafios">
         {index.data.challenges.map(challenge => <Row key={challenge.id} title={challenge.title} icon="trophy"
-          subtitle={`${PHASE[challenge.phase]} · ${members(challenge.memberCount)}`} accessory="chevron"
+          subtitle={`${PHASE[challenge.phase]} · ${members(challenge.memberCount)}${challenge.teamCount ? ` · ${challenge.teamCount} equipes` : ''}`} accessory="chevron"
           onClick={() => open({ challenge })} />)}
         {!index.data.challenges.length && <Row title="Você ainda não participa de um desafio." />}
       </Section>
@@ -311,7 +322,8 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes }
     onConfirm: () => action.run(() => post('/withdraw', identity), () => done('Check-in retirado.')),
   })
   const name = own ? 'Você' : person(entry.user)
-  const canReview = challenge.isOrganizer && entry.status === 'pending'
+  const canReview = challenge.isOrganizer && (entry.status === 'pending' || !!challenge.teamCount)
+  const canReject = canReview && entry.status !== 'rejected'
   return <article className="card">
     <h3>{name}</h3>
     <p className="intg-lead">{dateLabel(entry.day)} · {STATUS[entry.status]}</p>
@@ -321,14 +333,16 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes }
     {entry.reason && <p style={{ overflowWrap: 'anywhere' }}>Motivo da rejeição · {entry.reason}</p>}
     <div className="row" style={{ flexWrap: 'wrap' }}>
       <Button type="button" variant="tinted" aria-expanded={showing} onClick={toggle}>{showing ? 'Fechar foto' : 'Ver foto'}</Button>
-      {canReview && <>
-        <Button type="button" variant="tinted" disabled={action.busy} onClick={() => review('approved')}>Aprovar</Button>
-        <Button type="button" variant="ghost" disabled={action.busy} aria-expanded={rejecting} onClick={() => setRejecting(v => !v)}>Rejeitar</Button>
-      </>}
+      {canReview && entry.status !== 'approved' && <Button type="button" variant="tinted" disabled={action.busy} onClick={() => review('approved')}>
+        {entry.status === 'rejected' ? 'Aprovar novamente' : 'Aprovar'}
+      </Button>}
+      {canReject && <Button type="button" variant="ghost" disabled={action.busy} aria-expanded={rejecting} onClick={() => setRejecting(v => !v)}>
+        {entry.status === 'approved' ? 'Reverter aprovação' : 'Rejeitar'}
+      </Button>}
       {own && <Button type="button" variant="danger" disabled={action.busy} onClick={withdraw}>Retirar check-in</Button>}
     </div>
     {showing && <CheckinPhoto challengeId={challenge.id} checkinId={entry.id} maxBytes={maxBytes} name={person(entry.user)} />}
-    {canReview && rejecting && <form onSubmit={reject} style={{ marginTop: 12 }}>
+    {canReject && rejecting && <form onSubmit={reject} style={{ marginTop: 12 }}>
       <Field label="Motivo da rejeição"><TextArea name="reason" maxLength={240} rows={2} required /></Field>
       <Button type="submit" variant="danger" disabled={action.busy}>Confirmar rejeição</Button>
     </form>}
@@ -389,7 +403,107 @@ function IndividualGoal({ challenge, progress, done }) {
   </GoalProgressCard>
 }
 
-function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify }) {
+function TeamManager({ challengeId, ranking, unassigned, limits, done }) {
+  const action = useAction()
+  const canAdd = ranking.length < limits.maxTeams
+  const [editId, setEditId] = useState(canAdd ? '' : ranking[0].team.id)
+  const editing = ranking.find(row => row.team.id === editId)
+  const [name, setName] = useState(editing?.team.name ?? '')
+  const [assignment, setAssignment] = useState({ userId: '', teamId: '' })
+  const roster = [
+    ...unassigned.map(member => ({ member, team: null })),
+    ...ranking.flatMap(({ team, members }) => members.map(member => ({ member, team }))),
+  ]
+  const request = (change, notice) => action.run(() => api(path('/teams'), {
+    method: 'PATCH', body: JSON.stringify({ id: challengeId, ...change }),
+  }), () => done(notice))
+  const changeEditing = event => {
+    const id = event.currentTarget.value
+    setEditId(id)
+    setName(ranking.find(row => row.team.id === id)?.team.name ?? '')
+  }
+  const save = event => {
+    event.preventDefault()
+    if (editing) request({ operation: 'rename', teamId: editId, name }, 'Nome da equipe atualizado.')
+    else request({ operation: 'create', name }, 'Equipe criada.')
+  }
+  const remove = () => confirmSheet({
+    title: `Remover a equipe ${editing.team.name}?`, confirmText: 'Remover equipe', cancelText: 'Cancelar', danger: true,
+    onConfirm: () => request({ operation: 'remove', teamId: editId }, 'Equipe removida.'),
+  })
+  const selectMember = event => {
+    const userId = event.currentTarget.value
+    setAssignment({ userId, teamId: roster.find(({ member }) => member.id === userId)?.team?.id ?? '' })
+  }
+  const saveAssignment = event => {
+    event.preventDefault()
+    request({ operation: 'assign', userId: assignment.userId, teamId: assignment.teamId || null }, 'Distribuição atualizada.')
+  }
+  const canRemove = editing && ranking.length > 2 && !editing.members.length && !editing.points
+  return <>
+    <form className="card" onSubmit={save}>
+      <h3>Editar equipes</h3>
+      <Field label="Equipe para editar">
+        <select className="field" value={editId} onChange={changeEditing}>
+          {canAdd && <option value="">Nova equipe</option>}
+          {ranking.map(({ team }) => <option key={team.id} value={team.id}>{team.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Nome da equipe">
+        <TextField value={name} onChange={event => setName(event.currentTarget.value)} maxLength={limits.maxTeamNameLength} required />
+      </Field>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <Button type="submit" variant="primary" disabled={action.busy}>{editing ? 'Salvar nome da equipe' : 'Adicionar equipe'}</Button>
+        {canRemove && <Button type="button" variant="danger" disabled={action.busy} onClick={remove}>Remover equipe</Button>}
+      </div>
+    </form>
+    <form className="card" onSubmit={saveAssignment}>
+      <h3>Distribuir participantes</h3>
+      <Field label="Participante">
+        <select className="field" value={assignment.userId} onChange={selectMember} required>
+          <option value="">Selecione um participante</option>
+          {roster.map(({ member, team }) => <option key={member.id} value={member.id}>{person(member)} · {team?.name ?? 'Sem equipe'}</option>)}
+        </select>
+      </Field>
+      <Field label="Equipe do participante">
+        <select className="field" value={assignment.teamId} onChange={event => setAssignment({ ...assignment, teamId: event.currentTarget.value })}>
+          <option value="">Sem equipe</option>
+          {ranking.map(({ team }) => <option key={team.id} value={team.id}>{team.name}</option>)}
+        </select>
+      </Field>
+      <Button type="submit" variant="primary" disabled={action.busy || !assignment.userId}>Salvar equipe do participante</Button>
+    </form>
+    <Problem>{action.error}</Problem>
+  </>
+}
+
+function ChallengeTeams({ challenge, ranking, unassigned, userId, limits, managerOpen, toggleManager, done }) {
+  const managerId = useId()
+  const viewerTeam = ranking.find(row => row.members.some(member => member.id === userId))?.team
+  const roster = list => <span style={{ overflowWrap: 'anywhere' }}>{list.map(member => member.id === userId ? 'Você' : person(member)).join(', ')}</span>
+  const canManage = challenge.isOrganizer && challenge.phase !== 'ended' && !!limits?.maxTeams
+  return <section aria-labelledby="challenge-teams-title" style={{ marginBottom: 16 }}>
+    <h2 className="sec" id="challenge-teams-title">Ranking das equipes</h2>
+    <p className="intg-intro">Cada participante soma um ponto por dia com check-in aprovado para a equipe do envio. A transferência vale para os envios seguintes. Empates dividem a posição.</p>
+    <p className="intg-intro">A pontuação é recalculada quando um check-in perde a aprovação, é retirado ou alguém sai do desafio.</p>
+    <p className="intg-intro">{viewerTeam ? `Sua equipe é ${viewerTeam.name}.` : 'Você está sem equipe. Enquanto aguarda a distribuição, seus envios contam para o ranking individual e para a meta coletiva, se houver.'}</p>
+    <Section>
+      {ranking.map(row => <Row key={row.team.id} title={`${row.rank}º · ${row.team.name}`} value={points(row.points)}
+        subtitle={row.members.length ? roster(row.members) : 'Equipe sem participantes'} />)}
+      {unassigned.length > 0 && <Row title="Sem equipe" subtitle={roster(unassigned)} />}
+    </Section>
+    {canManage && <>
+      <Button type="button" variant="tinted" aria-expanded={managerOpen} aria-controls={managerId} onClick={toggleManager}>
+        {managerOpen ? 'Fechar gerenciamento' : 'Gerenciar equipes'}
+      </Button>
+      <div id={managerId} hidden={!managerOpen} style={{ marginTop: 12 }}>
+        {managerOpen && <TeamManager challengeId={challenge.id} ranking={ranking} unassigned={unassigned} limits={limits} done={done} />}
+      </div>
+    </>}
+  </section>
+}
+
+function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify, managerOpen, toggleManager }) {
   const { challenge, ranking, collectiveProgress, individualProgress } = current
   const [feed, setFeed] = useState({ checkins: current.checkins, next: current.nextOffset })
   const [photo, setPhoto] = useState(null)
@@ -418,11 +532,13 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       progress={collectiveProgress} hint="Cada participante pode somar um dia válido por dia do desafio." achieved="A turma atingiu a meta." />}
     {challenge.collectiveGoalDays && <IndividualGoal challenge={challenge} progress={individualProgress} done={done} />}
     {challenge.isOrganizer && challenge.phase !== 'ended' && <InviteTools challenge={challenge} invite={invite} save={saveInvite} notify={notify} busy={action.busy} />}
+    {current.teamRanking && <ChallengeTeams challenge={challenge} ranking={current.teamRanking} unassigned={current.unassignedMembers}
+      userId={userId} limits={limits} managerOpen={managerOpen} toggleManager={toggleManager} done={done} />}
     {canCheckin && limits && <CheckinForm challenge={challenge} userId={userId} initialWorkout={workout} limits={limits} done={done} />}
     {challenge.phase === 'open' && ownTodayStatus === 'pending' && <p className="intg-intro">Seu check-in de hoje aguarda revisão.</p>}
     {challenge.phase === 'open' && ownTodayStatus === 'approved' && <p className="intg-intro">Seu check-in de hoje foi aprovado.</p>}
     <section aria-labelledby="challenge-ranking-title">
-      <h2 className="sec" id="challenge-ranking-title">Ranking</h2>
+      <h2 className="sec" id="challenge-ranking-title">{current.teamRanking ? 'Ranking individual' : 'Ranking'}</h2>
       <p className="intg-intro">Cada dia com check-in aprovado vale um ponto. Participantes empatados dividem a posição.</p>
       <Section>
         {ranking.map(entry => <Row key={entry.user.id} title={`${entry.rank}º · ${entry.user.id === userId ? 'Você' : person(entry.user)}`} value={points(entry.points)} />)}
@@ -443,6 +559,7 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
 
 function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close, notify, refreshIndex }) {
   const [revision, setRevision] = useState(0)
+  const [managerOpen, setManagerOpen] = useState(false)
   const detail = useRequest(path('/detail', { id }), revision)
   const refresh = () => setRevision(n => n + 1)
   const done = text => {
@@ -460,7 +577,8 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
         <Button type="button" variant="ghost" onClick={refresh}>Atualizar</Button>
       </header>
       <ChallengePanel key={revision} current={detail.data} userId={userId} workout={workout} limits={index.data?.limits}
-        invite={invite} saveInvite={saveInvite} done={done} close={close} notify={notify} />
+        invite={invite} saveInvite={saveInvite} done={done} close={close} notify={notify}
+        managerOpen={managerOpen} toggleManager={() => setManagerOpen(open => !open)} />
     </>}
   </>
 }

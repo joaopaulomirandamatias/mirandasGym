@@ -1,13 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../durable.js';
-import { ChallengeError } from './limits.js';
+import { ChallengeError, LIMITS } from './limits.js';
 
 const MIB = 1024 * 1024;
 const PHOTO_NAME = /^([A-Za-z0-9_-]{22})\.png(?:\.tmp)?$/;
 const PHOTO_ID = /^[A-Za-z0-9_-]{22}$/;
 const unavailable = () => new ChallengeError(503, 'challenge-storage', 'O armazenamento dos desafios está indisponível.');
 const retainedIds = groups => new Set(groups.flatMap(group => group.checkins.map(checkin => checkin.id)));
+
+function validTeams(group) {
+  const { teams, members, checkins } = group;
+  if (teams === undefined) return true;
+  if (!Array.isArray(teams) || teams.length < 2 || teams.length > LIMITS.maxTeams) return false;
+  if (teams.some(team => typeof team?.id !== 'string' || !team.id || typeof team.name !== 'string' || !team.name)) return false;
+  const ids = new Set(teams.map(team => team.id));
+  if (ids.size !== teams.length) return false;
+  const validAssignment = item => item && (item.teamId === undefined || ids.has(item.teamId));
+  return members.every(validAssignment) && checkins.every(validAssignment);
+}
 
 export function createChallengeStore(dataDir) {
   const directory = path.join(dataDir, 'challenges');
@@ -39,7 +50,7 @@ export function createChallengeStore(dataDir) {
     }
     if (state?.version !== 1 || !Array.isArray(state.groups) || state.groups.some(group =>
       !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
-      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)))) {
+      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) || !validTeams(group))) {
       throw unavailable();
     }
     // A crash after moving an upload into place but before committing its reference leaves an

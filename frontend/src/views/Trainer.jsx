@@ -25,7 +25,9 @@ import Icon from '../components/Icon.jsx'
 import TrainerMember, { Avatar, FlagPill } from '../components/TrainerMember.jsx'
 import { reviewText } from '../components/trainer-review-text.js'
 import TrainerTemplates from '../components/TrainerTemplates.jsx'
+import TrainerClasses from '../components/TrainerClasses.jsx'
 import { templateText } from '../components/trainer-template-text.js'
+import { classText } from '../components/trainer-class-text.js'
 import { InviteSheet, GymCodeSheet, AssignSheet, CommentSheet, WeighSheet, WorkoutEditSheet, WorkoutAddSheet, MeasureSheet } from '../components/TrainerSheets.jsx'
 
 // Held for this visit of the dashboard only (never stored): going from the list to a member and
@@ -166,7 +168,10 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
         <button className="iconbtn" onClick={invite} aria-label={t('Connect a member')}><Icon name="qr" /></button>
       </div>
     </div>
-    {canUseTemplates && <Button size="sm" variant="tinted" onClick={() => openSheet(close => <TrainerTemplates close={close} />)}>{templateText('Workout templates')}</Button>}
+    {canUseTemplates && <div className="tr-code-a">
+      <Button size="sm" variant="tinted" onClick={() => openSheet(close => <TrainerClasses close={close} />)}>{classText('Classes')}</Button>
+      <Button size="sm" variant="tinted" onClick={() => openSheet(close => <TrainerTemplates close={close} />)}>{templateText('Workout templates')}</Button>
+    </div>}
     {overview?.canInviteFree && overview.seats && <SeatPlan seats={overview.seats} />}
     {overview?.canInviteFree && billing && !MOBILE && <Button onClick={() => nav('/trainer/billing')}>Testar assinatura de vagas</Button>}
     <Requests overview={overview} reload={reload} />

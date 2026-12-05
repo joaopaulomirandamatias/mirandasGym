@@ -21,7 +21,12 @@ export const getMembers = () => api('/api/trainer/members?' + q({ today: todayIS
 export const photoBlob = (memberId, hash) => apiBlob('/api/trainer/member/photo?' + q({ id: memberId, hash }), { expectSize: 25 * 1048576 })
 export const getMember = (id, before) => api('/api/trainer/member?' + q({ id, before, today: todayISO() }))
 export const sendOps = (memberId, ops, message) => post('/api/trainer/ops', { memberId, ops, message })
-export const assignRoutine = ({ memberIds, routineId, templateId, templateRevision, day, message }) => post('/api/trainer/assign', { memberIds, routineId, templateId, templateRevision, day, message })
+export const assignRoutine = ({ memberIds, routineId, templateId, templateRevision, classId, day, message }) => post('/api/trainer/assign', { memberIds, routineId, templateId, templateRevision, classId, day, message })
+export const getTrainerClasses = () => api('/api/trainer/classes')
+export const getTrainerClass = id => api('/api/trainer/class?' + q({ id, today: todayISO() }))
+export const createTrainerClass = name => post('/api/trainer/classes', { name })
+export const updateTrainerClass = draft => post('/api/trainer/classes/update', draft)
+export const deleteTrainerClass = ({ id, revision }) => post('/api/trainer/classes/delete', { id, revision })
 export const getTrainerTemplates = () => api('/api/trainer/templates')
 export const createTrainerTemplate = draft => post('/api/trainer/templates', draft)
 export const updateTrainerTemplate = draft => post('/api/trainer/templates/update', draft)
@@ -77,13 +82,14 @@ export function sortMembers(list, sort = 'attention', query = '', filter = 'all'
     : filter === 'inactive' ? has(m, 'inactive') || (m.summary?.lastWorkout === null)
     : true
   const last = m => m.summary?.lastWorkout || ''
+  const byName = (a, b) => String(a.member?.name || '').localeCompare(String(b.member?.name || ''))
   const by = {
-    name: (a, b) => String(a.member?.name || '').localeCompare(String(b.member?.name || '')),
+    name: byName,
     last: (a, b) => (last(a) < last(b) ? 1 : last(a) > last(b) ? -1 : 0),
     streak: (a, b) => (b.summary?.streak ?? -1) - (a.summary?.streak ?? -1),
     attention: (a, b) => attentionOf(b) - attentionOf(a) || (last(a) < last(b) ? -1 : last(a) > last(b) ? 1 : 0),
   }[sort] || (() => 0)
-  return list.filter(m => hit(m) && keep(m)).sort((a, b) => (!!a.paused - !!b.paused) || by(a, b) || by.name(a, b))
+  return list.filter(m => hit(m) && keep(m)).sort((a, b) => (!!a.paused - !!b.paused) || by(a, b) || byName(a, b))
 }
 
 /** One flag as a short pill: { kind, text, tone }. */

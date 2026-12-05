@@ -57,7 +57,20 @@ test('Buddy uses API sessions, account isolation and origin checks with generati
   const caio = { Authorization: `Bearer ${token('caio')}` };
   const admin = { Authorization: `Bearer ${token('owner')}` };
   assert.equal((await request('/api/buddy')).status, 401);
-  assert.equal((await request('/api/buddy', { headers: ana })).body.enabled, false);
+  const initial = (await request('/api/buddy', { headers: ana })).body;
+  assert.equal(initial.enabled, false);
+  assert.equal(initial.personalization.enabled, false);
+  assert.equal(initial.personalization.disclosure.provider, 'OpenAI');
+
+  const progressEndpoint = '/api/buddy/personalization';
+  const progressChange = { method: 'POST', body: { accepted: true, version: initial.personalization.disclosure.version } };
+  const foreignHeaders = { ...ana, Origin: 'https://other.example', 'Sec-Fetch-Site': 'cross-site' };
+  assert.equal((await request(progressEndpoint, progressChange)).status, 401);
+  assert.equal((await request(progressEndpoint, { ...progressChange, headers: foreignHeaders })).body.code, 'origin-mismatch');
+  assert.equal((await request(progressEndpoint, { ...progressChange, headers: ana })).body.code, 'buddy-off');
+  const revoked = await request(progressEndpoint, { method: 'POST', body: { accepted: false }, headers: ana });
+  assert.equal(revoked.status, 200);
+  assert.equal(revoked.body.personalization.enabled, false);
 
   const adminAccess = '/api/admin/buddy/access';
   const targetAccess = adminAccess + '?userId=ana';

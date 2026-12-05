@@ -72,6 +72,62 @@ it('presents the current disclosure and asks for explicit consent before showing
   expect(host.textContent).toContain('2 créditos')
 })
 
+it('requires a separate, current authorization for workout progress and labels the turns that included it', async () => {
+  const previous = account().disclosure
+  const disclosure = { version: 2, text: 'A contagem e a meta semanal podem ser enviadas à OpenAI.' }
+  const updated = { ...disclosure, version: 3, text: 'Confira o novo aviso para o uso da meta semanal.' }
+  const personalization = { enabled: false, disclosure }
+  mocks.api.mockResolvedValueOnce(account({ consent: false, personalization }))
+    .mockResolvedValueOnce(account({ personalization }))
+    .mockRejectedValueOnce(apiError('personalization-changed', 409, { disclosure: updated }))
+    .mockResolvedValueOnce(account({ personalization: { enabled: true, disclosure: updated } }))
+    .mockImplementationOnce(async (_, options) => ({ credits: 1, message: answer(JSON.parse(options.body), { usedTrainingProgress: true }) }))
+    .mockImplementationOnce(async () => account({ credits: 1, personalization: { enabled: false, disclosure: updated },
+      history: [answer(sendCalls()[0], { usedTrainingProgress: true })] }))
+  await mount()
+  expect(host.textContent).toContain(previous.text)
+  expect(button('Autorizar uso do progresso')).toBeUndefined()
+  await click('Aceito e quero conversar')
+  expect(host.textContent).toContain(disclosure.text)
+  expect(mocks.api.mock.calls).toHaveLength(2)
+  await click('Autorizar uso do progresso')
+  expect(mocks.api.mock.calls[2]).toEqual(['/api/buddy/personalization', { method: 'POST', body: '{"accepted":true,"version":2}' }])
+  expect(host.textContent).toContain(updated.text)
+  expect(host.querySelector('textarea')).toBeTruthy()
+  await click('Autorizar uso do progresso')
+  expect(mocks.api.mock.calls[3][1].body).toBe('{"accepted":true,"version":3}')
+  await type('O que posso fazer no próximo treino?')
+  await click('Enviar mensagem')
+  expect(host.querySelector('[role=log]').textContent).toContain('Progresso de treino incluído no envio.')
+  expect(sendCalls()[0]).not.toHaveProperty('trainingProgress')
+  await click('Desativar uso do progresso')
+  expect(mocks.api.mock.calls[5]).toEqual(['/api/buddy/personalization', { method: 'POST', body: '{"accepted":false}' }])
+  expect(button('Autorizar uso do progresso')).toBeTruthy()
+  expect(host.querySelector('textarea')).toBeTruthy()
+  expect(host.querySelector('[role=log]').textContent).toContain('Progresso de treino incluído no envio.')
+})
+
+it('lets a user disable progress while a reply is running and retains the request ID until cancellation is confirmed', async () => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  const disclosure = { version: 1, text: 'Autorize o uso da sua meta de treino.' }
+  const progress = { enabled: true, disclosure }
+  mocks.api.mockResolvedValueOnce(account({ personalization: progress })).mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(account({ personalization: { ...progress, enabled: false } }))
+    .mockRejectedValueOnce(apiError('cancelled', 409))
+  await mount()
+  await type('Como ajustar meu ritmo?')
+  await click('Enviar mensagem')
+  await click('Desativar uso do progresso')
+  await act(async () => finish({ message: answer(sendCalls()[0], { usedTrainingProgress: true }), credits: 1 }))
+  expect(host.querySelector('[role=log]')).toBeNull()
+  expect(host.querySelector('textarea').value).toBe('Como ajustar meu ritmo?')
+  await click('Tentar a mesma mensagem')
+  expect(sendCalls()[1]).toEqual(sendCalls()[0])
+  expect(host.querySelector('textarea').readOnly).toBe(false)
+  expect(host.querySelector('[role=alert]').textContent).toContain('Nenhum crédito foi usado')
+})
+
 it('reuses the ID after an unknown timeout and starts a new ID after a definitive failure', async () => {
   mocks.api.mockResolvedValueOnce(account())
     .mockRejectedValueOnce(Object.assign(new Error('transport timeout'), { code: 'timeout' }))

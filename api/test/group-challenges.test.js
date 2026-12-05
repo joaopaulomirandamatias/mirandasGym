@@ -297,6 +297,101 @@ test('collective progress counts approved local member-days up to the target and
   assert.deepEqual((await detail('organizer')).collectiveProgress, { completedDays: 0, reached: false });
 });
 
+test('teams are optional, their rosters are private, and only the organizer can manage them', async t => {
+  const { call, setTime } = await fixture(t);
+  const { limits } = (await call()).data;
+  for (const teamNames of [null, ['Coral'], ['Força', 'FORCA'], ['Coral', ' '], Array.from({ length: limits.maxTeams + 1 }, (_, i) => `Equipe ${i}`)]) {
+    assert.equal((await call('', { body: { ...challenge, teamNames } })).status, 400);
+  }
+  const individual = await create(call);
+  const old = (await call(`/detail?id=${individual.id}`)).data;
+  assert.equal('teamCount' in old.challenge, false);
+  assert.equal('teamRanking' in old, false);
+  assert.equal('unassignedMembers' in old, false);
+  const { id, code } = await create(call, { ...challenge, teamNames: ['Coral', 'Azul-marinho'] });
+  const preview = (await call('/preview', { actor: 'visitor', body: { code } })).data;
+  assert.equal(preview.challenge.teamCount, 2);
+  assert.equal('teams' in preview.challenge, false);
+  assert.equal('teamRanking' in preview, false);
+  assert.equal('unassignedMembers' in preview, false);
+  assert.equal((await call(`/detail?id=${id}`, { actor: 'visitor' })).status, 404);
+  await call('/join', { actor: 'alice', body: { code } });
+  const detail = actor => call(`/detail?id=${id}`, { actor }).then(res => res.data);
+  const board = await detail('alice');
+  assert.deepEqual(board.teamRanking.map(row => [row.team.name, row.rank, row.points]), [['Coral', 1, 0], ['Azul-marinho', 1, 0]]);
+  assert.deepEqual(board.unassignedMembers.map(member => member.id), ['organizer', 'alice']);
+  const change = (operation, fields, actor = 'organizer') => call('/teams', { method: 'PATCH', actor, body: { id, operation, ...fields } });
+  const coral = board.teamRanking[0].team.id;
+  assert.equal((await change('create', { name: 'Laranja' }, null)).status, 401);
+  assert.equal((await change('create', { name: 'Laranja' }, 'visitor')).status, 404);
+  assert.equal((await change('assign', { teamId: coral, userId: 'alice' }, 'alice')).status, 403);
+  assert.equal((await change('assign', { teamId: coral, userId: 'visitor' })).status, 404);
+  assert.equal((await change('assign', { teamId: 'other-team', userId: 'alice' })).status, 404);
+  assert.equal((await change('assign', { teamId: coral, userId: 'alice', points: 800 })).status, 400);
+  assert.equal((await change('create', { id: individual.id, name: 'Laranja' })).data.code, 'challenge-teams-inactive');
+  assert.equal((await change('remove', { teamId: coral })).data.code, 'challenge-team-in-use');
+  assert.equal((await change('create', { name: 'Laranja' })).data.challenge.teamCount, 3);
+  const orange = (await detail('organizer')).teamRanking.find(row => row.team.name === 'Laranja').team.id;
+  assert.equal((await change('rename', { teamId: orange, name: ' coral ' })).status, 400);
+  assert.equal((await change('rename', { teamId: orange, name: 'Laranja forte' })).status, 200);
+  assert.equal((await change('assign', { teamId: orange, userId: 'alice' })).status, 200);
+  assert.equal((await detail('alice')).teamRanking.find(row => row.team.id === orange).members[0].id, 'alice');
+  assert.equal((await change('remove', { teamId: orange })).data.code, 'challenge-team-in-use');
+  assert.equal((await change('assign', { teamId: null, userId: 'alice' })).status, 200);
+  assert.equal((await change('remove', { teamId: orange })).data.challenge.teamCount, 2);
+  for (let index = 2; index < limits.maxTeams; index++) assert.equal((await change('create', { name: `Equipe ${index}` })).status, 200);
+  assert.equal((await change('create', { name: 'Excedente' })).data.code, 'challenge-team-limit');
+  setTime('2026-08-02T03:00:00Z');
+  assert.equal((await change('assign', { teamId: coral, userId: 'alice' })).data.code, 'challenge-ended');
+});
+
+test('each approved local day scores for the team at submission; reversals and departure recalculate without opening photos', async t => {
+  const { call, restart, setTime, eraseUser } = await fixture(t);
+  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 8, teamNames: ['Coral', 'Azul-marinho', 'Reserva'] });
+  for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
+  const detail = actor => call(`/detail?id=${id}`, { actor }).then(res => res.data);
+  const team = name => detail('organizer').then(data => data.teamRanking.find(row => row.team.name === name).team.id);
+  const [coral, blue] = await Promise.all([team('Coral'), team('Azul-marinho')]);
+  const assign = (userId, teamId) => call('/teams', { method: 'PATCH', body: { id, operation: 'assign', userId, teamId } });
+  const submit = (actor, teamId) => call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false, teamId, points: 99 } });
+  const review = (checkinId, status = 'approved') => call('/review', { body: { id, checkinId, status, reason: 'Não foi possível confirmar a atividade.' } });
+  const scores = (actor = 'organizer') => detail(actor).then(data => data.teamRanking.map(row => [row.team.name, row.points, row.rank]));
+
+  await assign('alice', coral);
+  await assign('bob', blue);
+  const a1 = (await submit('alice', blue)).data.checkin;
+  const b1 = (await submit('bob')).data.checkin;
+  const unassigned = (await submit('organizer', blue)).data.checkin;
+  assert.equal(a1.day, '2026-07-31');
+  assert.equal((await submit('alice')).status, 409);
+  await assign('alice', blue);
+  await assign('organizer', blue);
+  for (const item of [a1, b1, unassigned]) assert.equal((await review(item.id)).status, 200);
+  assert.deepEqual(await scores('alice'), [['Coral', 1, 1], ['Azul-marinho', 1, 1], ['Reserva', 0, 3]]);
+  assert.equal((await detail('bob')).collectiveProgress.completedDays, 3);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${a1.id}`, { actor: 'bob' })).status, 404);
+  assert.deepEqual((await detail('bob')).checkins.map(item => item.user.id), ['bob']);
+  assert.equal((await call('/teams', { method: 'PATCH', body: { id, operation: 'remove', teamId: coral } })).data.code, 'challenge-team-in-use');
+
+  setTime('2026-08-01T03:00:00Z');
+  const a2 = (await submit('alice', coral)).data.checkin;
+  assert.equal(a2.day, '2026-08-01');
+  await review(a2.id);
+  restart();
+  assert.deepEqual(await scores('bob'), [['Azul-marinho', 2, 1], ['Coral', 1, 2], ['Reserva', 0, 3]]);
+  await review(b1.id, 'rejected');
+  assert.deepEqual(await scores(), [['Coral', 1, 1], ['Azul-marinho', 1, 1], ['Reserva', 0, 3]]);
+  await review(b1.id);
+  await call('/withdraw', { actor: 'alice', body: { id, checkinId: a2.id } });
+  assert.deepEqual(await scores(), [['Coral', 1, 1], ['Azul-marinho', 1, 1], ['Reserva', 0, 3]]);
+  await call('/leave', { actor: 'alice', body: { id } });
+  assert.equal((await call(`/detail?id=${id}`, { actor: 'alice' })).status, 404);
+  assert.deepEqual(await scores(), [['Azul-marinho', 1, 1], ['Coral', 0, 2], ['Reserva', 0, 2]]);
+  eraseUser('bob');
+  assert.deepEqual(await scores(), [['Coral', 0, 1], ['Azul-marinho', 0, 1], ['Reserva', 0, 1]]);
+  assert.equal((await detail('organizer')).ranking[0].points, 1);
+});
+
 test('photo authorization follows explicit audience, approval, leave, withdrawal and account deletion', async t => {
   const { call, dir, restart, eraseUser } = await fixture(t);
   const { id, code } = await create(call);

@@ -23,8 +23,10 @@ const ERROR_TEXT = {
   'history-cleared': 'Esta resposta já foi removida do histórico.',
   'insufficient-credits': 'Seus créditos do Buddy acabaram.',
   interrupted: 'O envio foi interrompido. Nenhum crédito foi usado.',
+  'invalid-personalization': 'Não foi possível salvar sua escolha de personalização.',
   'invalid-request': 'Confira o tamanho da mensagem e tente novamente.',
   pending: 'A resposta ainda está sendo preparada. Aguarde alguns instantes e tente a mesma mensagem.',
+  'personalization-changed': 'O aviso sobre o uso do progresso foi atualizado. Leia a nova versão antes de autorizar.',
   'plan-required': 'Seu plano precisa incluir o chat do Buddy.',
   'provider-error': 'O Buddy não conseguiu responder. Nenhum crédito foi usado.',
   'rate-limited': 'Você atingiu o limite de mensagens. Tente novamente mais tarde.',
@@ -88,6 +90,7 @@ function Exchange({ message }) {
           </li>)}</ul>
         </div>}
       </div>
+      {message.usedTrainingProgress === true && <div className="msg-t">Progresso de treino incluído no envio.</div>}
       {Number.isFinite(message.createdAt) && <time className="msg-t" dateTime={new Date(message.createdAt).toISOString()}>
         {formatDate.format(message.createdAt)}
       </time>}
@@ -156,7 +159,30 @@ export default function BuddyChat() {
       }
     } catch (cause) {
       if (current() && cause?.data?.code === 'consent-changed' && cause.data.disclosure) {
-        setAccount(previous => ({ ...previous, consent: false, disclosure: cause.data.disclosure }))
+        setAccount(previous => ({ ...previous, consent: false, disclosure: cause.data.disclosure,
+          ...(previous.personalization ? { personalization: { ...previous.personalization, enabled: false } } : {}) }))
+      }
+      throw cause
+    }
+  })
+
+  const onPersonalization = accepted => run('privacy', async current => {
+    try {
+      const payload = accepted ? { accepted, version: account.personalization.disclosure.version } : { accepted }
+      const next = validatedAccount(await post('/personalization', payload))
+      if (!current()) return
+      setAccount(next)
+      if (retry && next.history.some(message => message.requestId === retry.requestId)) {
+        setRetry(null)
+        setDraft('')
+      }
+      setNotice(accepted ? 'Uso do progresso ativado.' : 'Uso do progresso desativado para as próximas mensagens.')
+    } catch (cause) {
+      if (current() && cause?.data?.code === 'personalization-changed' && cause.data.disclosure) {
+        setAccount(previous => ({ ...previous, personalization: { enabled: false, disclosure: cause.data.disclosure } }))
+      }
+      if (current() && cause?.data?.code === 'consent-required') {
+        setAccount(previous => ({ ...previous, consent: false, personalization: { ...previous.personalization, enabled: false } }))
       }
       throw cause
     }
@@ -211,7 +237,8 @@ export default function BuddyChat() {
         setRetry(settled ? null : request)
         const credits = cause?.data?.credits
         if (Number.isSafeInteger(credits)) setAccount(previous => ({ ...previous, credits }))
-        if (code === 'consent-required') setAccount(previous => ({ ...previous, consent: false }))
+        if (code === 'consent-required') setAccount(previous => ({ ...previous, consent: false,
+          ...(previous.personalization ? { personalization: { ...previous.personalization, enabled: false } } : {}) }))
         if (code === 'plan-required') setAccount(previous => ({ ...previous, access: false }))
         if (code === 'buddy-off') setAccount(previous => ({ ...previous, enabled: false }))
         throw cause
@@ -221,6 +248,9 @@ export default function BuddyChat() {
 
   const offline = account && !account.enabled
   const disclosure = account?.disclosure
+  const personalization = account?.personalization
+  const progressDisclosure = personalization?.disclosure
+  const canGrantProgress = account?.enabled && account.access && progressDisclosure?.text && Number.isInteger(progressDisclosure.version)
   const canGrant = account?.enabled && account.access && !account.consent && disclosure?.text && Number.isInteger(disclosure.version)
   const showPrivacy = account && (account.consent || account.history.length > 0 || retry)
   const privacyLocked = !!busy && busy !== 'chat'
@@ -254,6 +284,13 @@ export default function BuddyChat() {
       <h2 id={`${id}-privacy`}>Privacidade da conversa</h2>
       <p className="small">{disclosure.text}</p>
       <Button type="button" variant="primary" icon="lock" disabled={!!busy} onClick={() => onConsent(true)}>Aceito e quero conversar</Button>
+    </section>}
+    {account?.consent && (personalization?.enabled || canGrantProgress) && <section className="card" aria-labelledby={`${id}-progress`}>
+      <h2 id={`${id}-progress`}>Personalizar com meu progresso</h2>
+      <p className="small">{progressDisclosure?.text}</p>
+      {personalization.enabled
+        ? <Button type="button" variant="plain" icon="lock" disabled={privacyLocked} onClick={() => onPersonalization(false)}>Desativar uso do progresso</Button>
+        : <Button type="button" icon="lock" disabled={!!busy} onClick={() => onPersonalization(true)}>Autorizar uso do progresso</Button>}
     </section>}
     {account?.history.length > 0 && <section aria-label="Histórico da conversa" style={{ marginBlockEnd: 16 }}>
       <div className="msgs" role="log" aria-label="Mensagens">

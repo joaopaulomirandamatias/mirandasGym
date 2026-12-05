@@ -1,0 +1,26 @@
+.auth-form {
+  display: grid;
+  gap: 16px;
+}
+
+.auth-form-intro, .auth-field-hint {
+  color: var(--label-2);
+  line-height: 1.55;
+  font-size: .875rem;
+}
+
+.auth-form-intro { margin: 0 0 18px; }
+.auth-form-method { margin-block-end: 16px; }
+.auth-field { min-width: 0; }
+.auth-field > label { display: grid; gap: 7px; }
+.auth-field > label > span { font-size: .9rem; font-weight: 650; }
+.auth-field .input {
+  min-height: 48px;
+  padding: 12px 14px;
+  line-height: 1.35;
+  border: 1px solid var(--label-3);
+}
+.auth-field .input::placeholder { color: transparent; }
+.auth-field-hint { margin: 7px 0 0; }
+.auth-form > .btn { margin-block-start: 4px; min-height: 47px; }
+.auth-form-links { display: grid; gap: 8px; margin-block-start: 12px; }

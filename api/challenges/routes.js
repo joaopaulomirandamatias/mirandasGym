@@ -13,6 +13,8 @@ const notFound = () => new ChallengeError(404, 'challenge-not-found', 'Desafio o
 const forbidden = () => new ChallengeError(403, 'organizer-required', 'Só quem organiza o desafio pode executar esta ação.');
 const ended = () => new ChallengeError(409, 'challenge-ended', 'Este desafio já terminou.');
 const joined = (group, uid) => group.members.some(member => member.userId === uid);
+const TEAM_FIELDS = Object.freeze({ create: ['name'], rename: ['teamId', 'name'], remove: ['teamId'], assign: ['userId', 'teamId'] });
+const invalidTeam = message => new ChallengeError(400, 'challenge-team-invalid', message);
 
 function text(value, max, required = true) {
   const clean = typeof value === 'string' ? value.normalize('NFC').replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, '').trim() : '';
@@ -20,6 +22,40 @@ function text(value, max, required = true) {
     throw new ChallengeError(400, 'challenge-text', `Preenche o texto com até ${max} caracteres.`);
   }
   return clean;
+}
+
+const nameKey = name => name.normalize('NFD').replace(/\p{Mark}/gu, '').toLocaleLowerCase('pt-BR');
+
+function teamName(value, teams, exceptId) {
+  const name = text(value, LIMITS.maxTeamNameLength).replace(/\s+/gu, ' ');
+  if (teams.some(team => team.id !== exceptId && nameKey(team.name) === nameKey(name))) {
+    throw invalidTeam('Escolha nomes diferentes para as equipes.');
+  }
+  return name;
+}
+
+function initialTeams(names) {
+  if (names === undefined) return undefined;
+  if (!Array.isArray(names) || names.length < 2 || names.length > LIMITS.maxTeams) {
+    throw invalidTeam(`Informe entre 2 e ${LIMITS.maxTeams} equipes para o desafio.`);
+  }
+  const teams = [];
+  for (const name of names) teams.push({ id: token(), name: teamName(name, teams) });
+  return teams;
+}
+
+function validTeamChange(body) {
+  if (!body || typeof body.id !== 'string' || typeof body.operation !== 'string' || !Object.hasOwn(TEAM_FIELDS, body.operation)) return false;
+  const fields = TEAM_FIELDS[body.operation];
+  return Object.keys(body).length === fields.length + 2 && ['id', 'operation', ...fields].every(field => Object.hasOwn(body, field));
+}
+
+function withSharedRank(board) {
+  let place = 0;
+  return board.map((row, index) => {
+    if (index === 0 || row.points !== board[index - 1].points) place = index + 1;
+    return { ...row, rank: place };
+  });
 }
 
 function isoDate(value) {
@@ -119,13 +155,14 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     if (group.organizerId !== uid) throw forbidden();
   }
   function summary(group, uid) {
-    const { id, title, rules, startDate, endDate, timeZone, organizerId, members, collectiveGoalDays, individualGoalDays } = group;
+    const { id, title, rules, startDate, endDate, timeZone, organizerId, members, collectiveGoalDays, individualGoalDays, teams } = group;
     const today = dayAt(now(), timeZone);
     return {
       id, title, rules, startDate, endDate, timeZone, organizer: person(organizerId), isOrganizer: organizerId === uid,
       memberCount: members.filter(member => alive(member.userId)).length, today, phase: phase(group, today),
       ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays }),
-      ...(individualGoalDays === undefined ? {} : { individualGoalDays })
+      ...(individualGoalDays === undefined ? {} : { individualGoalDays }),
+      ...(teams === undefined ? {} : { teamCount: teams.length })
     };
   }
   function makeInvite(endDate) {
@@ -163,21 +200,57 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       ...(userId === uid && workoutId ? { workoutId } : {})
     };
   }
-  function ranking(group) {
+  function approvedDays(group) {
     const days = new Map();
     for (const checkin of group.checkins) {
       if (checkin.status !== 'approved') continue;
-      if (!days.has(checkin.userId)) days.set(checkin.userId, new Set());
-      days.get(checkin.userId).add(checkin.day);
+      if (!days.has(checkin.userId)) days.set(checkin.userId, new Map());
+      const own = days.get(checkin.userId);
+      if (!own.has(checkin.day)) own.set(checkin.day, checkin.teamId);
     }
-    const board = group.members.filter(member => alive(member.userId))
+    return days;
+  }
+  function ranking(members, days) {
+    const board = members
       .map(({ userId, joinedAt }) => ({ user: person(userId), joinedAt, points: days.get(userId)?.size || 0 }))
       .sort((a, b) => b.points - a.points || a.joinedAt - b.joinedAt || a.user.id.localeCompare(b.user.id));
-    let place = 0;
-    return board.map(({ user, points }, index) => {
-      if (index === 0 || points !== board[index - 1].points) place = index + 1;
-      return { user, points, rank: place };
-    });
+    return withSharedRank(board.map(({ user, points }) => ({ user, points })));
+  }
+  function teamBoards(teams, members, days) {
+    if (!teams) return {};
+    const rows = new Map(teams.map(({ id, name }) => [id, { team: { id, name }, points: 0, members: [] }]));
+    const unassignedMembers = [];
+    for (const member of members) {
+      const roster = rows.get(member.teamId)?.members ?? unassignedMembers;
+      roster.push(person(member.userId));
+      for (const teamId of days.get(member.userId)?.values() ?? []) {
+        const row = rows.get(teamId);
+        if (row) row.points++;
+      }
+    }
+    return { teamRanking: withSharedRank([...rows.values()].sort((a, b) => b.points - a.points)), unassignedMembers };
+  }
+  function changeTeams(group, { operation, teamId, userId, name }) {
+    const { teams, members, checkins } = group;
+    if (!teams) throw new ChallengeError(409, 'challenge-teams-inactive', 'Este desafio é individual.');
+    if (operation === 'create') {
+      if (teams.length >= LIMITS.maxTeams) throw new ChallengeError(409, 'challenge-team-limit', `O desafio pode ter até ${LIMITS.maxTeams} equipes.`);
+      return { ...group, teams: [...teams, { id: token(), name: teamName(name, teams) }] };
+    }
+    if (teamId !== null && !teams.some(team => team.id === teamId)) throw notFound();
+    if (operation === 'assign') {
+      if (!joined(group, userId) || !alive(userId)) throw notFound();
+      return { ...group, members: members.map(member => member.userId === userId ? { ...member, teamId: teamId ?? undefined } : member) };
+    }
+    if (teamId === null) throw invalidTeam('Selecione a equipe.');
+    if (operation === 'rename') {
+      const nextName = teamName(name, teams, teamId);
+      return { ...group, teams: teams.map(team => team.id === teamId ? { ...team, name: nextName } : team) };
+    }
+    if (teams.length <= 2 || members.some(member => member.teamId === teamId) || checkins.some(pic => pic.teamId === teamId)) {
+      throw new ChallengeError(409, 'challenge-team-in-use', 'Para remover uma equipe, o desafio precisa manter pelo menos duas. A equipe deve estar vazia e sem histórico de check-ins.');
+    }
+    return { ...group, teams: teams.filter(team => team.id !== teamId) };
   }
   function goalProgress(goalDays, validDays) {
     return { completedDays: Math.min(goalDays, validDays), reached: validDays >= goalDays };
@@ -213,9 +286,12 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const feed = group.checkins.filter(checkin => canReadPhoto(group, checkin, user.id)).reverse();
       const checkins = feed.slice(offset, offset + FEED_PAGE).map(checkin => viewCheckin(group, checkin, user.id));
       const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
-      const board = ranking(group);
+      const members = group.members.filter(member => alive(member.userId));
+      const days = approvedDays(group);
+      const board = ranking(members, days);
       return json(res, 200, { challenge, ranking: board, checkins, ownTodayStatus,
-        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null, ...goalProgressFor(challenge, board, user.id) });
+        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null, ...goalProgressFor(challenge, board, user.id),
+        ...teamBoards(group.teams, members, days) });
     }),
     'POST /api/challenges': guard('write', ({ user, res, body }) => {
       const all = store.read();
@@ -235,13 +311,24 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
         throw new ChallengeError(400, 'challenge-collective-goal', `Define uma meta coletiva inteira entre 1 e ${maxCollectiveDays} dias válidos.`);
       }
       if (individualGoalDays !== undefined) validateIndividualGoal(individualGoalDays, collectiveGoalDays, duration);
+      const teams = initialTeams(body.teamNames);
       const invite = makeInvite(endDate);
       const group = { id: token(), title, rules, timeZone, startDate, endDate, organizerId: user.id,
         members: [{ userId: user.id, joinedAt: now() }], checkins: [], invite: invite.record,
         ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays }),
-        ...(individualGoalDays === undefined ? {} : { individualGoalDays }) };
+        ...(individualGoalDays === undefined ? {} : { individualGoalDays }),
+        ...(teams === undefined ? {} : { teams }) };
       store.save(group);
       return json(res, 201, { challenge: summary(group, user.id), invite: { code: invite.code, expiresAt: invite.expiresAt } });
+    }, { body: true }),
+    'PATCH /api/challenges/teams': guard('write', ({ user, res, body }) => {
+      if (!validTeamChange(body)) throw invalidTeam('Confira os dados da alteração da equipe.');
+      const group = groupOf(body.id, user.id);
+      requireOrganizer(group, user.id);
+      if (phase(group, dayAt(now(), group.timeZone)) === 'ended') throw ended();
+      const next = changeTeams(group, body);
+      store.save(next);
+      return json(res, 200, { challenge: summary(next, user.id) });
     }, { body: true }),
     'PATCH /api/challenges/individual-goal': guard('write', ({ user, res, body }) => {
       if (!body || !Object.hasOwn(body, 'id') || typeof body.id !== 'string' ||
@@ -284,8 +371,9 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (existing && existing.status !== 'rejected') throw new ChallengeError(409, 'already-checked-in', 'Já há um check-in deste dia.');
       const workoutId = body.workoutId == null ? null : checkWorkout(body.workoutId, readState?.(user.id), day, group.timeZone);
       const data = cleanPhoto(body.photo);
+      const teamId = group.members.find(member => member.userId === user.id).teamId;
       const checkin = { id: token(), userId: user.id, day, createdAt, status: 'pending', shareWithGroup: body.shareWithGroup,
-        bytes: data.length, ...(workoutId ? { workoutId } : {}) };
+        bytes: data.length, ...(workoutId ? { workoutId } : {}), ...(teamId ? { teamId } : {}) };
       store.savePhoto({ ...group, checkins: [...group.checkins.filter(pic => pic !== existing), checkin] }, checkin, data);
       return json(res, 201, { checkin: viewCheckin(group, checkin, user.id) });
     }, { body: true }),
