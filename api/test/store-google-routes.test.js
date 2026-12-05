@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { createGooglePlayPublisher } from '../billing/store-google-provider.js';
 import { createGooglePlayBilling } from '../billing/store-google-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
 import { deriveKey, open } from '../integrations/crypto.js';
@@ -60,7 +61,8 @@ function fixture(t, options = {}) {
       grants.set(input.orderId, input);
     }
   };
-  const construct = () => createGooglePlayBilling({ cfg, file, secret: SECRET, provider, now: () => time, wallet: options.wallet || wallet,
+  const construct = () => createGooglePlayBilling({ cfg, file, secret: SECRET, provider: options.provider ?? provider,
+    now: () => time, wallet: options.wallet || wallet,
     readSession: req => users.has(req.uid) ? { id: req.uid } : null, readBody: async req => req.body,
     accountExists: uid => users.has(uid), pushSubscription: PACKAGE_SUBSCRIPTION, verifyPushToken: async token => token === 'fake.google.jwt',
     json: (res, status, body) => Object.assign(res, { status, body }) });
@@ -126,6 +128,44 @@ test('a single verified test pack binds the Play purchase to the signed-in BudBo
   assert.equal((await f.submit(token, 'caio')).status, 400);
   assert.equal((await f.submit(token, 'dora')).status, 404);
   assert.equal(f.effects.length, 1);
+});
+
+test('a Google lookup that first returns 404 is recoverable and the verified recarga is delivered once', async t => {
+  const token = 'receipt-lookup-delayed';
+  const lookupPath = `/androidpublisher/v3/applications/${PACKAGE}/purchases/productsv2/tokens/${token}`;
+  const consumePath = `/androidpublisher/v3/applications/${PACKAGE}/purchases/products/${PRODUCT}/tokens/${token}:consume`;
+  const requests = [];
+  let canonical;
+  const provider = createGooglePlayPublisher({ packageName: PACKAGE, getAccessToken: async () => 'fixture-access',
+    async fetchImpl(url, { method }) {
+      requests.push([method, new URL(url).pathname]);
+      if (method === 'POST') {
+        const line = canonical.productLineItem[0];
+        canonical = { ...canonical, acknowledgementState: ACKNOWLEDGED, productLineItem: [
+          { ...line, productOfferDetails: { ...line.productOfferDetails, consumptionState: CONSUMED } },
+        ] };
+        return new Response(null, { status: 204 });
+      }
+      return canonical ? Response.json(canonical) : new Response('upstream fixture', { status: 404 });
+    },
+  });
+  const f = fixture(t, { provider });
+
+  assert.deepEqual(await f.submit(token), { status: 503, body: {
+    code: 'store-provider-unavailable', error: 'store-provider-unavailable',
+  } });
+  assert.deepEqual(requests, [['GET', lookupPath]]);
+  assert.equal(f.total(), 0);
+  assert.equal(fs.existsSync(f.file), false);
+
+  canonical = await f.receipt(token);
+  const granted = { status: 200, body: { status: 'granted', credits: 10 } };
+  assert.deepEqual(await f.submit(token), granted);
+  f.restart();
+  assert.deepEqual(await f.submit(token), granted);
+  assert.equal(f.total(), 10);
+  assert.equal(f.effects.length, 1);
+  assert.deepEqual(requests, [['GET', lookupPath], ['GET', lookupPath], ['POST', consumePath], ['GET', lookupPath]]);
 });
 
 test('unbound, mismatched, malformed, future, real production and already consumed purchases issue no credits', async t => {

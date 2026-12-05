@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
 import { personalSplitConfig } from '../billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from '../billing/personal-split-routes.js';
@@ -26,6 +27,7 @@ const env = { ASAAS_PERSONAL_SPLIT_SANDBOX: '1', ASAAS_SANDBOX_API_KEY: 'sandbox
 
 function fixture(t) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-split-routes-'));
+  const ordersFile = path.join(directory, 'orders');
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const cfg = personalSplitConfig(env, 'https://budboost.example');
   const requests = [];
@@ -37,9 +39,11 @@ function fixture(t) {
   let customer = customerId;
   let credit = null;
   let subscriptionStatus = 'ACTIVE';
+  let subscriptionDeleted = false;
   let eventNo = 0;
   let orderId;
   let cancelFails = false;
+  let checkoutCancel = () => Response.json({ id: checkoutId, status: 'CANCELED' });
   let lookupUnavailable = false;
   const provider = createAsaasSandbox({ ...cfg, now: () => now, fetchImpl: async (url, { method, body }) => {
     const target = new URL(url);
@@ -64,20 +68,21 @@ function fixture(t) {
       return value ? Response.json(value) : new Response('', { status: 404 });
     }
     if (pathname === '/subscriptions/' + subscriptionId && method === 'GET') {
+      if (!subscriptionStatus) return new Response(null, { status: 404 });
       return Response.json({ id: subscriptionId, status: subscriptionStatus, customer, externalReference: orderId,
-        cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: 100, split: splitTemplate });
+        cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: 100, split: splitTemplate, deleted: subscriptionDeleted });
     }
     if (pathname === '/subscriptions/' + subscriptionId && method === 'DELETE') return cancelFails
       ? new Response('', { status: 503 }) : Response.json({ id: subscriptionId, deleted: true });
     if (pathname === '/checkouts/' + checkoutId + '/cancel' && method === 'POST') {
-      return Response.json({ id: checkoutId, status: 'CANCELED' });
+      return checkoutCancel();
     }
     assert.fail('Unexpected Sandbox request in fixture');
   } });
   let app;
   function restart() {
     app?.stop();
-    app = createPersonalSplitRoutes({ cfg, provider, ordersFile: path.join(directory, 'orders'), ledgerFile: path.join(directory, 'ledger'),
+    app = createPersonalSplitRoutes({ cfg, provider, ordersFile, ledgerFile: path.join(directory, 'ledger'),
       readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
       json: (_res, status, body) => ({ status, body }), now: () => now,
       userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
@@ -101,12 +106,21 @@ function fixture(t) {
   const confirmCheckout = () => send('CHECKOUT_PAID', { checkout: {
     id: checkoutId, externalReference: orderId, status: 'PAID', chargeTypes: ['RECURRENT'],
   } });
+  const readOrders = () => JSON.parse(fs.readFileSync(ordersFile, 'utf8'));
   return { call, create, pay, send, confirmCheckout, requests, restart, get orderId() { return orderId; },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
     setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
-    setPaidSplit(value) { paidSplit = value; },
+    setPaidSplit(value) { paidSplit = value; }, setCheckoutCancel(fn) { checkoutCancel = fn; },
+    savedOrder() { return readOrders().orders.find(order => order.id === orderId); },
+    seedLegacyCancellation() {
+      const saved = readOrders();
+      saved.orders.find(order => order.id === orderId).checkoutCancelSent = true;
+      fs.writeFileSync(ordersFile, JSON.stringify(saved));
+      restart();
+    },
     setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
-    setSubscriptionStatus(value) { subscriptionStatus = value; }, failCancel(value) { cancelFails = value; },
+    setSubscriptionStatus(value) { subscriptionStatus = value; }, setSubscriptionDeleted() { subscriptionDeleted = true; },
+    failCancel(value) { cancelFails = value; },
     failLookup(value) { lookupUnavailable = value; } };
 }
 
@@ -237,6 +251,161 @@ test('cancellation is private, retryable across provider failure and independent
   assert.equal(f.requests.filter(item => item.method === 'DELETE').length, 2);
   assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
 });
+
+test('an inconclusive checkout cancellation stays retryable across restart and ignores the old sent flag', async t => {
+  const f = fixture(t);
+  await f.create();
+  const cancel = () => f.call(learner, 'POST', '/cancel', { orderId: f.orderId });
+  f.setCheckoutCancel(() => Response.json({ id: checkoutId, status: 'ACTIVE' }));
+  assert.equal((await cancel()).status, 503);
+  f.seedLegacyCancellation();
+  for (const result of [null, { status: 'CANCELED' }, { id: 'unrelated_checkout', status: 'CANCELED' },
+    { id: checkoutId, status: 'CANCELED', externalReference: 'unrelated_order' }]) {
+    f.setCheckoutCancel(() => result ? Response.json(result) : new Response(null, { status: 404 }));
+    assert.equal((await cancel()).status, 503);
+    const [order] = (await f.call(learner)).body.orders;
+    assert.equal(order.status, 'cancelling');
+    assert.equal(order.canCancel, true);
+    assert.equal(order.checkoutUrl, undefined);
+  }
+  f.setCheckoutCancel(() => Response.json({ id: checkoutId, status: 'CANCELED', externalReference: f.orderId }));
+  assert.equal((await cancel()).body.orders[0].status, 'cancelled');
+  assert.equal((await cancel()).body.orders[0].status, 'cancelled');
+  assert.equal(f.savedOrder().checkoutCancelSent, undefined);
+  assert.equal(f.requests.filter(item => item.pathname === '/checkouts/' + checkoutId + '/cancel').length, 6);
+});
+
+test('a confirmed cancellation webhook stops retries after a checkout cancellation returned an empty body', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.setCheckoutCancel(() => new Response(null, { status: 200 }));
+  const cancel = () => f.call(learner, 'POST', '/cancel', { orderId: f.orderId });
+  assert.equal((await cancel()).status, 503);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelling');
+  await f.send('CHECKOUT_CANCELED', { checkout: { id: checkoutId, externalReference: f.orderId,
+    status: 'CANCELED', chargeTypes: ['RECURRENT'] } });
+  assert.equal((await cancel()).body.orders[0].status, 'cancelled');
+  f.restart();
+  assert.equal((await cancel()).body.orders[0].status, 'cancelled');
+  assert.equal(f.requests.filter(item => item.pathname === '/checkouts/' + checkoutId + '/cancel').length, 1);
+});
+
+test('unverified checkout responses do not cause an unbounded retry burst', async t => {
+  const f = fixture(t);
+  await f.create();
+  const cancel = () => f.call(learner, 'POST', '/cancel', { orderId: f.orderId });
+  const attempts = () => f.requests.filter(item => item.pathname === '/checkouts/' + checkoutId + '/cancel').length;
+  f.setCheckoutCancel(() => Response.json({ id: checkoutId, status: 'ACTIVE' }));
+  for (let i = 0; i < 10; i++) assert.equal((await cancel()).status, 503);
+  assert.equal(attempts(), 8);
+  assert.equal(f.savedOrder().cancelRequested, true);
+  f.setTime('2027-01-20T12:06:00Z');
+  f.setCheckoutCancel(() => Response.json({ id: checkoutId, status: 'EXPIRED' }));
+  assert.equal((await cancel()).body.orders[0].status, 'expired');
+  assert.equal(attempts(), 9);
+});
+
+test('a verified expiry closes an unresolved checkout and a later paid event still reconciles the charge', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.setCheckoutCancel(() => new Response(null, { status: 503 }));
+  assert.equal((await f.call(learner, 'POST', '/cancel', { orderId: f.orderId })).status, 503);
+  const checkout = { id: checkoutId, externalReference: f.orderId, chargeTypes: ['RECURRENT'] };
+  await f.send('CHECKOUT_EXPIRED', { checkout: { ...checkout, status: 'ACTIVE' } });
+  await f.send('CHECKOUT_EXPIRED', { checkout: { ...checkout, externalReference: 'unrelated_order', status: 'EXPIRED' } });
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelling');
+  await f.send('CHECKOUT_EXPIRED', { checkout: { ...checkout, status: 'EXPIRED' } });
+  await f.send('CHECKOUT_CANCELED', { checkout: { ...checkout, status: 'CANCELED' } });
+  const expired = (await f.call(learner)).body;
+  assert.equal(expired.orders[0].status, 'expired');
+  assert.equal(expired.orders[0].canCancel, false);
+  assert.equal(expired.offers[0].canStartCheckout, true);
+  assert.equal(f.savedOrder().cancelRequested, false);
+
+  f.pay();
+  await f.confirmCheckout();
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelled');
+  assert.equal(f.requests.filter(item => item.method === 'DELETE').length, 1);
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
+});
+
+test('a PAID cancellation result preserves the request until a witnessed payment links the renewal', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.setCheckoutCancel(() => Response.json({ id: checkoutId, status: 'PAID' }));
+  const cancel = () => f.call(learner, 'POST', '/cancel', { orderId: f.orderId });
+  assert.equal((await cancel()).body.orders[0].status, 'cancelling');
+  f.restart();
+  await f.send('CHECKOUT_CANCELED', { checkout: { id: checkoutId, status: 'CANCELED', chargeTypes: ['RECURRENT'] } });
+  assert.equal((await cancel()).body.orders[0].status, 'cancelling');
+  assert.equal(f.requests.filter(item => item.pathname === '/checkouts/' + checkoutId + '/cancel').length, 1);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+
+  f.pay();
+  await f.confirmCheckout();
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelled');
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
+});
+
+test('a cancellation already in flight stops the subscription bound concurrently by verified payment', async t => {
+  const f = fixture(t);
+  await f.create();
+  const cancellationWaiting = Promise.withResolvers();
+  const providerResponse = Promise.withResolvers();
+  f.setCheckoutCancel(() => {
+    cancellationWaiting.resolve();
+    return providerResponse.promise;
+  });
+  const cancel = () => f.call(learner, 'POST', '/cancel', { orderId: f.orderId });
+  const first = cancel();
+  await cancellationWaiting.promise;
+  const duplicate = cancel();
+  f.pay();
+  const paid = f.confirmCheckout();
+  try {
+    for (let attempt = 0; attempt < 50 && !f.savedOrder().subscriptionId; attempt++) await delay(10);
+    assert.equal(f.savedOrder().subscriptionId, subscriptionId);
+  } finally {
+    providerResponse.resolve(new Response(null, { status: 503 }));
+  }
+  const [cancelled, replay, reconciled] = await Promise.all([first, duplicate, paid]);
+  assert.equal(cancelled.body.orders[0].status, 'cancelled');
+  assert.equal(replay.body.orders[0].status, 'cancelled');
+  assert.equal(reconciled, true);
+  assert.equal(f.requests.filter(item => item.pathname === '/checkouts/' + checkoutId + '/cancel').length, 1);
+  assert.equal(f.requests.filter(item => item.method === 'DELETE' && item.pathname === '/subscriptions/' + subscriptionId).length, 1);
+  const [entry] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.equal(entry.trainerNetCents, 4800);
+});
+
+for (const confirmation of ['absent', 'deleted']) {
+  test(`a deletion notice is retried until the same subscription is verified ${confirmation}`, async t => {
+    const f = fixture(t);
+    await f.create();
+    f.pay();
+    await f.confirmCheckout();
+    const before = (await f.call(trainer, 'GET', '/statement')).body.entries;
+    const sendDeleted = () => f.send('SUBSCRIPTION_DELETED', { subscription: {
+      id: subscriptionId, externalReference: f.orderId, deleted: true,
+    } }, '2027-01-20 09:15:00', 'evt_subscription_deleted_once');
+    const lookups = () => f.requests.filter(item => item.method === 'GET' && item.pathname === '/subscriptions/' + subscriptionId).length;
+    assert.equal(lookups(), 1);
+    await assert.rejects(sendDeleted, /verification pending/);
+    assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+    assert.equal(lookups(), 2);
+
+    f.restart();
+    if (confirmation === 'absent') f.setSubscriptionStatus(null);
+    else f.setSubscriptionDeleted();
+    assert.equal(await sendDeleted(), true);
+    assert.equal(await sendDeleted(), true);
+    assert.equal(lookups(), 3);
+    assert.equal(f.savedOrder().subscriptionId, subscriptionId);
+    assert.equal((await f.call(learner)).body.orders[0].status, 'cancelled');
+    assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, before);
+    assert.equal(f.requests.filter(item => item.method === 'DELETE').length, 0);
+  });
+}
 
 test('a stale receipt does not clear a verified refund hold, and a verified newer denial restores it', async t => {
   const f = fixture(t);

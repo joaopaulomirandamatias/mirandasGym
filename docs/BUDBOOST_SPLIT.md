@@ -65,6 +65,8 @@ Configure o webhook da conta emissora em `/api/billing/asaas/webhook` para event
 
 Inclua `SUBSCRIPTION_SPLIT_DISABLED` no webhook do A4. O evento solicita uma consulta da assinatura vinculada. Se o Asaas confirmar a desativação do modelo de repasse, o servidor solicita a interrupção das próximas cobranças. Os repasses já registrados continuam no extrato e podem receber ajustes de estornos posteriores. [Eventos de assinatura](https://docs.asaas.com/docs/eventos-para-assinaturas) · [Consulta de assinatura](https://docs.asaas.com/reference/recuperar-uma-unica-assinatura)
 
+Ao testar o cancelamento, confira que uma resposta inconclusiva do Asaas mantém o pedido em conferência e permite nova tentativa. O aviso autenticado de cancelamento ou expiração encerra o checkout. Se o checkout já foi pago, a confirmação da cobrança ainda passa pela conciliação. Se chegar `SUBSCRIPTION_DELETED` e a consulta ainda mostrar a assinatura ativa, o servidor pede a reentrega do aviso. O extrato permanece disponível quando a exclusão é confirmada. [Cancelar checkout](https://docs.asaas.com/reference/cancelar-um-checkout) · [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout)
+
 As operações no navegador estão documentadas em [OpenAPI](../api/openapi.yaml) e no [guia de API](../website/api.html). A rota de retorno do checkout é `/#/personal-split`.
 
 ## Conciliação manual

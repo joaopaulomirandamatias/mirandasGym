@@ -241,6 +241,7 @@
 }
 .site-last h2 { font-size: clamp(1.8rem, 4vw, 2.8rem); }
 .site-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; padding-block: 32px; }
+.site-footer nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; }
 .site-footer p { margin: 0; font-size: .87rem; }
 
 @media (max-width: 920px) {

@@ -7,6 +7,10 @@ import { matchesPersonalSplitRule, matchesPersonalSubscriptionSplit, personalSpl
 
 const PREFIX = 'personal_split_';
 const CHECKOUT_MINUTES = 20;
+const CANCELLATION_SWEEP_MS = 5 * 60_000;
+const CHECKOUT_OUTCOMES = new Set(['CANCELED', 'EXPIRED', 'PAID']);
+const CHECKOUT_STATES = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_CANCELED', 'CANCELED'],
+  ['CHECKOUT_EXPIRED', 'EXPIRED'], ['CHECKOUT_PAID', 'PAID']]);
 const OPEN = new Set(['creating', 'ready', 'pending', 'review']);
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const REVERSED = new Set(['REFUNDED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS',
@@ -69,7 +73,8 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
   const orders = createBillingStore(ordersFile);
   const ledger = createPersonalSplitStore(ledgerFile);
   const offers = [...cfg.offers.values()];
-  const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
+  const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 },
+    checkoutCancel: { max: 8, windowMs: CANCELLATION_SWEEP_MS } }, now });
   const cancellations = new Map();
   const readOrders = () => orders.read().orders;
   const orderBy = id => readOrders().find(order => order.id === id);
@@ -102,8 +107,8 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
 
   function displayStatus(order) {
     if (order.cancelled) return 'cancelled';
-    if (order.cancelRequested) return 'cancelling';
     if (order.closed) return 'expired';
+    if (order.cancelRequested) return 'cancelling';
     if (order.review || Object.keys(order.pendingChecks || {}).length) return 'review';
     if (order.inactive) return 'suspended';
     if (order.subscriptionId) {
@@ -155,6 +160,27 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     order.cancelled = true;
     order.cancelRequested = false;
     delete order.checkoutUrl;
+    delete order.checkoutCancelSent;
+  }
+
+  function observeCheckoutOutcome(order, status) {
+    if (order.subscriptionId || order.checkoutPaid) return;
+    if (status === 'PAID') {
+      order.checkoutPaid = true;
+      order.status = 'pending';
+    } else if (order.cancelled || order.closed) return;
+    else if (status === 'CANCELED') cancelled(order);
+    else if (status === 'EXPIRED') {
+      order.closed = true;
+      order.cancelRequested = false;
+    }
+    delete order.checkoutUrl;
+    delete order.checkoutCancelSent;
+  }
+
+  async function cancelRenewal(order) {
+    await asaas.cancelSubscription(order.subscriptionId);
+    edit(order.id, draft => { if (draft.subscriptionId === order.subscriptionId) cancelled(draft); });
   }
 
   async function finishCancellation(id) {
@@ -162,19 +188,28 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     const order = orderBy(id);
     if (!order?.cancelRequested || order.cancelled || order.closed) return;
     const operation = (async () => {
-      if (order.subscriptionId) {
-        await asaas.cancelSubscription(order.subscriptionId);
-        edit(id, draft => { if (draft.subscriptionId === order.subscriptionId) cancelled(draft); });
-      } else if (order.checkoutId && !order.checkoutCancelSent) {
-        const result = await asaas.cancelCheckout(order.checkoutId);
-        // A null result may also be a checkout that has just moved to a subscription.
-        // Keep the cancellation intent until the signed event or a bound subscription arrives.
-        edit(id, draft => {
-          if (draft.subscriptionId || !result) return;
-          if (result.status === 'CANCELED' && (!result.id || result.id === order.checkoutId)) cancelled(draft);
-          else draft.checkoutCancelSent = true;
-        });
+      if (order.subscriptionId) return cancelRenewal(order);
+      if (!order.checkoutId || order.checkoutPaid) return;
+      // Old checkoutCancelSent values did not prove cancellation. Only a bound terminal
+      // snapshot can settle the request. Coalesce concurrent attempts and bound manual retries.
+      if (budgets.take('checkoutCancel', id)) throw retry();
+      let result, lookupError;
+      try { result = await asaas.cancelCheckout(order.checkoutId); }
+      catch (error) { lookupError = error; }
+      const current = orderBy(id);
+      if (!current) return;
+      // A receipt might have bound the subscription while checkout cancellation was in flight.
+      if (current.subscriptionId && current.cancelRequested && stillOpen(current)) return cancelRenewal(current);
+      if (current.checkoutPaid) return;
+      const proven = current.checkoutId === order.checkoutId && result?.id === order.checkoutId &&
+        sameReference(result, id) && CHECKOUT_OUTCOMES.has(result.status);
+      if (!current.cancelRequested || current.cancelled || current.closed) {
+        if (proven && result.status === 'PAID') edit(id, draft => observeCheckoutOutcome(draft, 'PAID'));
+        return;
       }
+      if (lookupError) throw lookupError;
+      if (!proven) throw retry();
+      edit(id, draft => observeCheckoutOutcome(draft, result.status));
     })();
     cancellations.set(id, operation);
     try { await operation; }
@@ -342,7 +377,8 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
 
   async function handleCheckout(order, event) {
     const { checkout } = event;
-    if (checkout.invalidReference || (checkout.reference ? checkout.reference !== order.id : checkout.id !== order.checkoutId) ||
+    if (CHECKOUT_STATES.get(event.type) !== checkout.status || checkout.invalidReference ||
+        (checkout.reference ? checkout.reference !== order.id : checkout.id !== order.checkoutId) ||
         (order.checkoutId && checkout.id !== order.checkoutId) || checkout.chargeTypes?.length !== 1 ||
         checkout.chargeTypes[0] !== 'RECURRENT') return;
     const accepted = edit(order.id, (draft, all) => {
@@ -350,18 +386,13 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
           all.some(other => other.id !== draft.id && other.checkoutId === checkout.id)) return false;
       draft.checkoutId ||= checkout.id;
       if (!draft.subscriptionId && !draft.checkoutPaid) {
-        if (checkout.status === 'ACTIVE' && event.type === 'CHECKOUT_CREATED' && !draft.cancelled && !draft.closed) {
+        if (checkout.status === 'ACTIVE' && !draft.cancelled && !draft.closed) {
           if (activeLink(draft) && !draft.cancelRequested) {
             draft.status = 'ready';
             draft.checkoutUrl ||= asaasSandboxCheckoutUrl(checkout.id);
           } else draft.cancelRequested = true;
         }
-        if (checkout.status === 'EXPIRED' && event.type === 'CHECKOUT_EXPIRED') draft.closed = true;
-        if (checkout.status === 'CANCELED' && event.type === 'CHECKOUT_CANCELED') cancelled(draft);
-        if (checkout.status === 'PAID' && event.type === 'CHECKOUT_PAID') {
-          draft.checkoutPaid = true;
-          draft.status = 'pending';
-        }
+        if (CHECKOUT_OUTCOMES.has(checkout.status)) observeCheckoutOutcome(draft, checkout.status);
       }
       return true;
     });
@@ -405,9 +436,14 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
       else if (payment) await reconcilePayment(order, event, payment.id);
       else if (!order.cancelled && subscription?.id === order.subscriptionId) {
         const result = await asaas.lookupPersonalSplitSubscription(subscription.id);
-        if (!result && event.type !== 'SUBSCRIPTION_DELETED') throw retry();
+        const current = orderBy(order.id);
+        if (current?.cancelled || current?.subscriptionId !== subscription.id) return true;
+        const deletion = event.type === 'SUBSCRIPTION_DELETED';
+        if (!result && !deletion) throw retry();
+        if (result && (result.id !== subscription.id || (deletion &&
+            (result.deleted !== true || !sameReference(result, order.id))))) throw retry();
         edit(order.id, draft => {
-          if (!result) cancelled(draft);
+          if (deletion) cancelled(draft);
           else if (matchingSubscription(draft, result)) checkSubscription(draft, result);
           else {
             draft.review = true;
@@ -521,7 +557,7 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     } catch { onError('Could not read Personal Sandbox subscriptions.'); }
     finally { sweeping = false; }
   }
-  const sweep = setInterval(() => { void retryCancellations(); }, 5 * 60_000);
+  const sweep = setInterval(() => { void retryCancellations(); }, CANCELLATION_SWEEP_MS);
   sweep.unref?.();
 
   return { routes, available, handleWebhook, removeUser, stop() { clearInterval(sweep); budgets.stop(); } };

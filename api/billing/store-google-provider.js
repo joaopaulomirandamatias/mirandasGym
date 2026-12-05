@@ -64,7 +64,7 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
   }
   const root = `${PUBLISHER}/applications/${encodeURIComponent(packageName)}/purchases`;
 
-  async function request(path, method, notFound = false) {
+  async function request(path, method, { allowGone = false } = {}) {
     async function send(token) {
       if (!bearer(token)) throw new PlayProviderError('store-provider-auth-unavailable', 503);
       try {
@@ -80,7 +80,8 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      if (notFound && (response.status === 404 || response.status === 410)) return null;
+      // A 404 does not establish that a receipt is permanently gone. Let the caller retry it.
+      if (allowGone && response.status === 410) return null;
       throw new PlayProviderError('store-provider-rejected', response.status);
     }
     if (method === 'POST') return;
@@ -121,7 +122,7 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
   return {
     packageName,
     listVoidedPurchases,
-    lookupPurchase: purchaseToken => request(`/productsv2/tokens/${safeToken(purchaseToken)}`, 'GET', true),
+    lookupPurchase: purchaseToken => request(`/productsv2/tokens/${safeToken(purchaseToken)}`, 'GET', { allowGone: true }),
     consumePurchase(productId, purchaseToken) {
       if (typeof productId !== 'string' || !PLAY_PRODUCT.test(productId)) throw new Error('invalid Google Play product');
       return request(`/products/${encodeURIComponent(productId)}/tokens/${safeToken(purchaseToken)}:consume`, 'POST');

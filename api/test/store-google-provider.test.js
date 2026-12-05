@@ -54,11 +54,13 @@ test('publisher refreshes once after a rejected access token and hides upstream 
     async getAccessToken(args) { tokenArgs.push(args); return CREDENTIAL; }, async fetchImpl() {
       requests++;
       if (requests === 1) return new Response('private upstream text', { status: 401 });
-      if (requests === 2) return new Response(null, { status: 404 });
+      if (requests === 2) return new Response('private upstream text', { status: 404 });
+      if (requests === 3) return new Response(null, { status: 410 });
       return new Response('private upstream text', { status: 403 });
     } });
-  assert.equal(await app.lookupPurchase('testtoken-a'), null);
+  await assert.rejects(app.lookupPurchase('testtoken-a'), { code: 'store-provider-rejected', status: 404 });
   assert.deepEqual(tokenArgs, [undefined, { rejected: CREDENTIAL }]);
+  assert.equal(await app.lookupPurchase('testtoken-gone'), null);
   await assert.rejects(app.consumePurchase(PRODUCT, 'testtoken-a'), error => error.message === 'store-provider-rejected' && error.status === 403);
 });
 
