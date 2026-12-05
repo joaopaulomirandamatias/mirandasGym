@@ -42,6 +42,8 @@ Envie o AAB para a faixa de testes internos do Google Play Console e confira o `
 
 Os perfis do Expo recusam certificados de assinatura desativados para novas distribuições. No APK direto, a verificação também confere o certificado efetivo na versão mínima do Android e exige a prova de rotação que conserva os dados instalados e bloqueia o retorno à assinatura anterior. [Verificação e rotação de assinaturas](https://developer.android.com/tools/apksigner)
 
+O perfil `preview` pode incorporar uma prova de rotação já aprovada. O ambiente de compilação recebe o arquivo em `BUDBOOST_ANDROID_APK_LINEAGE_FILE` e o Expo injeta a credencial da chave sucessora. O processo automático exige API mínima 28, a primeira versão do Android que verifica a linhagem. O projeto ainda declara API mínima 24. Aparelhos nas APIs 24 a 27 exigem o certificado anterior para atualizar a instalação existente, e esse certificado está bloqueado. [Variáveis de arquivo no Expo](https://docs.expo.dev/eas/environment-variables/) · [Rotação de chaves no Android](https://source.android.com/docs/security/features/apksigning/v3)
+
 ## Piloto iOS
 
 A recarga de créditos já tem integração StoreKit 2 e verificação do Sandbox no servidor. O roteiro do iPhone detalha a vinculação da compra, estornos, recuperação e o que verificar em TestFlight. [Piloto StoreKit](BUDBOOST_STOREKIT.md)

@@ -24,7 +24,7 @@ build:
     - eas/inject_android_credentials
     - eas/run_gradle
     - run:
-        name: Verify and name the signed Android artifact
+        name: Prepare and verify the signed Android artifact
         command: |
           set -eu
           export LC_ALL=C
@@ -41,36 +41,11 @@ build:
               exit 1
             fi
           }
-          verify_direct_apk_rotation() {
-            if ! lineage=$("$1" lineage --in "$2" --print-certs); then
-              printf '%s\n' 'O APK direto precisa da prova de rotação da assinatura anterior.' >&2
-              exit 1
-            fi
-            if ! printf '%s\n' "$lineage" | awk -v previous="$blocked_certificate_sha256" '
-              /^Signer #[0-9]+ in lineage certificate SHA-256 digest: / { old = ($NF == previous) }
-              old && /^Has installed data capability: true$/ { keep_data = 1 }
-              old && /^Has rollback capability[[:space:]]*: false$/ { block_rollback = 1 }
-              END { if (!(keep_data && block_rollback)) exit 1 }
-            '; then
-              printf '%s\n' 'A rotação precisa preservar dados instalados e bloquear o retorno à chave anterior.' >&2
-              exit 1
-            fi
-          }
-
           case "$EAS_BUILD_PROFILE" in
             preview)
               set -- android/app/build/outputs/apk/fdroid/release/*.apk
               test "$#" -eq 1 && test -f "$1" || exit 1
-              build_tools="${ANDROID_HOME}/build-tools/35.0.0"
-              # A rotated APK can use different signers at the minimum Android version
-              # and on modern devices. The old key cannot be the fallback signer either.
-              min_sdk=$("$build_tools/aapt" dump badging "$1" | sed -nE "s/^sdkVersion:'([0-9]+)'$/\1/p")
-              test -n "$min_sdk"
-              verification=$("$build_tools/apksigner" verify --print-certs "$1")
-              verify_signer_fingerprints "$verification"
-              verification=$("$build_tools/apksigner" verify --print-certs --min-sdk-version "$min_sdk" --max-sdk-version "$min_sdk" "$1")
-              verify_signer_fingerprints "$verification"
-              verify_direct_apk_rotation "$build_tools/apksigner" "$1"
+              node scripts/prepare-direct-android-apk.mjs "$1" "${ANDROID_HOME}/build-tools/35.0.0" "$blocked_certificate_sha256"
               mv "$1" "$(dirname "$1")/BudBoost-Android.apk"
               ;;
             play-internal)
