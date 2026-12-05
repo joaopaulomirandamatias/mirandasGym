@@ -15,6 +15,21 @@ const base = (over = {}) => ({
 const clone = o => JSON.parse(JSON.stringify(o))
 const ids = xs => (xs || []).map(x => x.id)
 
+it('combines reminder quiet hours and a pause set from different devices', () => {
+  const prev = base({ reminderPolicy: { quiet: { on: false, from: '22:00', to: '07:00', timeZone: 'UTC' }, pauseUntil: null } })
+  const web = clone(prev)
+  web._ts = 100
+  web.reminderPolicy.quiet.on = true
+  stampEdits(prev, web, 100)
+  const phone = clone(prev)
+  phone._ts = 200
+  phone.reminderPolicy.pauseUntil = 100000
+  stampEdits(prev, phone, 200)
+  expect(mergeStates(web, phone).reminderPolicy).toEqual({
+    quiet: { on: true, from: '22:00', to: '07:00', timeZone: 'UTC' }, pauseUntil: 100000
+  })
+})
+
 describe('newerOf / unionById / mergeBodyweight', () => {
   it('picks the later _ts, first argument on a tie or missing stamps', () => {
     const a = { _ts: 5 }, b = { _ts: 9 }

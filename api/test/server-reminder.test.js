@@ -128,6 +128,39 @@ const sub = { userId: 'u_test_1', endpoint: 'https://localhost/x', keys: { p256d
 const firings = log => (log.match(/reminder firing u_test_1 r1/g) || []).length;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
+test('a paused reminder is consumed for the day and does not fire when resumed inside its window', async t => {
+  const late = hhmmMinusMinutes(2);
+  if (!late.sameDay) return t.skip('just after midnight UTC — a same-day window cannot be set up');
+  const h = await startServer(t, [sub]);
+  const state = path.join(h.dataDir, 'state-u_test_1.json');
+  const database = path.join(h.dataDir, 'db.json');
+  const consumed = () => JSON.parse(fs.readFileSync(database, 'utf8')).users.find(user => user.id === 'u_test_1').lastReminder;
+  fs.writeFileSync(state, goodState(late.hhmm, { reminderPolicy: { pauseUntil: Date.now() + 3600000 } }));
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !consumed()) await wait(150);
+  assert.ok(consumed(), h.log);
+  assert.equal(firings(h.log), 0);
+  fs.writeFileSync(state, goodState(late.hhmm, { reminderPolicy: { pauseUntil: null } }));
+  await wait(800);
+  assert.equal(firings(h.log), 0, h.log);
+});
+
+test('quiet at the original scheduled minute prevents catch-up when it already ended', async t => {
+  const late = hhmmMinusMinutes(3);
+  const end = hhmmMinusMinutes(1);
+  if (!late.sameDay || !end.sameDay) return t.skip('just after midnight UTC — a same-day window cannot be set up');
+  const h = await startServer(t, [sub]);
+  fs.writeFileSync(path.join(h.dataDir, 'state-u_test_1.json'), goodState(late.hhmm, {
+    reminderPolicy: { quiet: { on: true, from: late.hhmm, to: end.hhmm, timeZone: 'UTC' } }
+  }));
+  const database = path.join(h.dataDir, 'db.json');
+  const consumed = () => JSON.parse(fs.readFileSync(database, 'utf8')).users.find(user => user.id === 'u_test_1').lastReminder;
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !consumed()) await wait(150);
+  assert.ok(consumed(), h.log);
+  assert.equal(firings(h.log), 0);
+});
+
 test('a reminder whose minute passed 3 minutes ago still fires — once', async t => {
   const late = hhmmMinusMinutes(3);
   if (!late.sameDay) return t.skip('just after midnight UTC — a same-day window cannot be set up');

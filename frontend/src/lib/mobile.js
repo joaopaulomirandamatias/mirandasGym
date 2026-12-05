@@ -10,12 +10,13 @@
 // Like the demo build, MOBILE is replaced at build time, so all of this folds away in
 // web bundles; the Capacitor plugins are only ever imported behind it.
 import { t, tn } from './i18n-core.js'
-import { isoOf, todayISO } from './format.js'
+import { isoOf, localTZ, todayISO } from './format.js'
 import { effectiveRoutineIds } from './history.js'
 import { NUDGE_COPY, lineIndex, nudgeFor, nudgeMinute, toneOf } from './nudge.js'
 import { excusedOn } from './day-notes.js'
 import { stateJson } from './state-json.js'
 import { buildCheckinNotifications, checkinNames, reminderOf, CHECKIN_WINDOW_DAYS, CHECKIN_ID_BASE } from './checkin-reminder.js'
+import { reminderAllowedAt } from '../../../api/reminder-policy.js'
 
 export const MOBILE = import.meta.env.VITE_MOBILE === '1'
 
@@ -237,43 +238,65 @@ const reminderChannels = S => import('./reminder-sounds.js')
   .catch(() => [null, null])
 export const onChannel = (list, channelId) => (channelId ? list.map(n => ({ ...n, channelId })) : list)
 
-// (Re)schedule the workout-day reminder: one one-off notification per future calendar date in
-// the bounded window. Cheap enough to run after any state change — the plan or the reminder time
-// may just have been edited. `interactive` gates the OS permission prompt to the Settings toggle;
-// a background resync never pops a dialog.
-export async function syncReminder(S, interactive = false) {
-  // The gym reminder (lib/gym-reminder.js) decides on the phone whether to go off, from what it
-  // was last told about today: told again here, after every save and on every return to the app.
-  if (MOBILE) import('./gym-reminder.js').then(m => m.pushGymStatus(S)).catch(() => {})
+const reminderIds = [
+  ...LEGACY_REMINDER_IDS,
+  ...Array.from({ length: REMINDER_WINDOW_DAYS }, (_, d) => ({ id: REMINDER_ID_BASE + d })),
+  ...Array.from({ length: NUDGE_WINDOW_DAYS }, (_, d) => ({ id: NUDGE_ID_BASE + d })),
+  ...Array.from({ length: CHECKIN_WINDOW_DAYS }, (_, d) => ({ id: CHECKIN_ID_BASE + d })),
+]
+
+async function replaceReminderSchedule(S, interactive, current) {
   try {
     const { LocalNotifications } = await import('@capacitor/local-notifications')
-    await LocalNotifications.cancel({ notifications: [
-      ...LEGACY_REMINDER_IDS,
-      ...Array.from({ length: REMINDER_WINDOW_DAYS }, (_, d) => ({ id: REMINDER_ID_BASE + d })),
-      ...Array.from({ length: NUDGE_WINDOW_DAYS }, (_, d) => ({ id: NUDGE_ID_BASE + d })),
-      ...Array.from({ length: CHECKIN_WINDOW_DAYS }, (_, d) => ({ id: CHECKIN_ID_BASE + d })),
-    ] }).catch(() => {})
+    if (!current() && !interactive) return true
+    if (current()) await LocalNotifications.cancel({ notifications: reminderIds })
     const r = S.reminder
     // The check-in reminder (lib/checkin-reminder.js) is its own switch: on without the workout one.
     const checkin = reminderOf(S).on
     // The background check (lib/nudge-check.js) follows what is scheduled: nothing, nothing to check.
     const check = notifications => import('./nudge-check.js').then(m => m.armNudgeCheck(S, notifications)).catch(() => {})
-    if (!r?.on && !checkin) { await check([]); return true }
+    if (!r?.on && !checkin) {
+      if (current()) await check([])
+      return true
+    }
     let perm = await LocalNotifications.checkPermissions()
     if (perm.display !== 'granted' && interactive) perm = await LocalNotifications.requestPermissions()
+    if (!current()) return perm.display === 'granted'
     if (perm.display !== 'granted') { await check([]); return false }
     // Settings → Reminders → Sounds (lib/reminder-sounds.js): each kind on the channel of its sound.
     const [workoutCh, checkinCh] = await reminderChannels(S)
-    const notifications = onChannel(r?.on ? [...buildReminderNotifications(S), ...buildNudgeNotifications(S)] : [], workoutCh)
-    const checkins = onChannel(checkin ? buildCheckinNotifications(S, { t, names: keys => checkinNames(S, keys, t) }) : [], checkinCh)
+    const now = new Date()
+    const timeZone = localTZ()
+    const allowed = notification => reminderAllowedAt(S, notification.schedule.at.getTime(), timeZone)
+    const scheduledWorkout = r?.on ? [...buildReminderNotifications(S, now), ...buildNudgeNotifications(S, now)] : []
+    const scheduledCheckin = checkin ? buildCheckinNotifications(S, { now, t, names: keys => checkinNames(S, keys, t) }) : []
+    const notifications = onChannel(scheduledWorkout.filter(allowed), workoutCh)
+    const checkins = onChannel(scheduledCheckin.filter(allowed), checkinCh)
     // Exact when Android allows it; the "Alarms & reminders" screen only from the Settings switch (lib/exact-alarm.js).
-    if (notifications.length || checkins.length) {
+    if (current() && (notifications.length || checkins.length)) {
       const { withoutAlarmPrompt } = await import('./exact-alarm.js')
-      await LocalNotifications.schedule({ notifications: await withoutAlarmPrompt(LocalNotifications, [...notifications, ...checkins], { prompt: interactive }) })
+      const ready = await withoutAlarmPrompt(LocalNotifications, [...notifications, ...checkins], { prompt: interactive })
+      if (current()) await LocalNotifications.schedule({ notifications: ready })
     }
-    await check(notifications)
+    if (current()) await check(notifications)
     return true
   } catch (e) { return false }
+}
+
+// Settings permissions stay interactive. Background jobs that have not reached the bridge yet
+// may be skipped when a newer snapshot arrived. Serial bridge calls let the newest cancellation
+// and replacement win even when the previous schedule call was already in flight.
+let reminderQueue = Promise.resolve()
+let reminderSyncVersion = 0
+export function syncReminder(S, interactive = false) {
+  // Location uses its own checks and notification settings, independently of these three ranges.
+  if (MOBILE) import('./gym-reminder.js').then(m => m.pushGymStatus(S)).catch(() => {})
+  const version = ++reminderSyncVersion
+  const current = () => version === reminderSyncVersion
+  const run = () => (current() || interactive) ? replaceReminderSchedule(S, interactive, current) : true
+  const result = reminderQueue.then(run)
+  reminderQueue = result
+  return result
 }
 
 // Capacitor emits appStateChange when the native shell returns to the foreground. The visibility

@@ -1,23 +1,32 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 /* syncReminder hands what it scheduled to the background check (lib/nudge-check.js), and nothing
    once nothing is scheduled: the check follows the notifications, never the other way round. */
-const mocks = vi.hoisted(() => ({ perm: 'granted', schedule: vi.fn(async () => {}), arm: vi.fn(async () => true) }))
+const mocks = vi.hoisted(() => ({
+  perm: 'granted', cancel: vi.fn(), request: vi.fn(), schedule: vi.fn(), arm: vi.fn(async () => true),
+}))
 vi.mock('@capacitor/local-notifications', () => ({
   LocalNotifications: {
-    cancel: vi.fn(async () => {}),
+    cancel: (...a) => mocks.cancel(...a),
     checkPermissions: async () => ({ display: mocks.perm }),
-    requestPermissions: async () => ({ display: mocks.perm }),
+    requestPermissions: (...a) => mocks.request(...a),
     schedule: (...a) => mocks.schedule(...a),
   }
 }))
 vi.mock('./nudge-check.js', () => ({ armNudgeCheck: (...a) => mocks.arm(...a) }))
 
 import { syncReminder } from './mobile.js'
+import { localTZ } from './format.js'
 
 const S = reminder => ({ reminder, routines: [{ id: 'push', name: 'Push' }], week: { 0: ['push'], 1: ['push'], 2: ['push'], 3: ['push'], 4: ['push'], 5: ['push'], 6: ['push'] }, workouts: [] })
 
-beforeEach(() => { mocks.perm = 'granted'; mocks.schedule.mockClear(); mocks.arm.mockClear() })
+beforeEach(() => {
+  mocks.perm = 'granted'
+  mocks.cancel.mockReset().mockResolvedValue(undefined)
+  mocks.request.mockReset().mockImplementation(async () => ({ display: mocks.perm }))
+  mocks.schedule.mockReset().mockResolvedValue(undefined)
+  mocks.arm.mockClear()
+})
 
 describe('syncReminder and the background check', () => {
   it('hands over exactly what it scheduled', async () => {
@@ -32,6 +41,108 @@ describe('syncReminder and the background check', () => {
     mocks.perm = 'denied'
     await syncReminder(S({ on: true, nudge: true, time: '08:00' }))
     expect(mocks.arm.mock.calls.map(c => c[1])).toEqual([[], []])
+    expect(mocks.schedule).not.toHaveBeenCalled()
+  })
+})
+
+describe('local reminder policy', () => {
+  const withCheckins = state => ({
+    ...state, workouts: [{ d: '2026-12-04', routineId: 'push' }],
+    checkinReminder: { on: true, time: '07:30', items: { weight: { every: 1, since: '2026-12-01' } } },
+  })
+  const quiet = (from, to) => ({ on: true, from, to, timeZone: localTZ() })
+  const scheduled = () => mocks.schedule.mock.calls.at(-1)?.[0].notifications || []
+  const kind = id => id >= 4000 ? 'checkin' : id >= 2000 ? 'nudge' : 'workout'
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 11, 5, 7, 0))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('blocks all three kinds across midnight and keeps alerts on the opening boundary', async () => {
+    const state = withCheckins(S({ on: true, nudge: true, time: '08:00' }))
+    await syncReminder(state)
+    expect(new Set(scheduled().map(n => kind(n.id)))).toEqual(new Set(['workout', 'nudge', 'checkin']))
+    mocks.schedule.mockClear()
+
+    const muted = { ...state, reminderPolicy: { quiet: quiet('19:00', '09:00') } }
+    expect(await syncReminder(muted)).toBe(true)
+    expect(mocks.schedule).not.toHaveBeenCalled()
+    expect(mocks.arm).toHaveBeenLastCalledWith(muted, [])
+
+    const morning = { ...muted, reminder: { ...muted.reminder, time: '09:00' } }
+    await syncReminder(morning)
+    expect(scheduled().length).toBeGreaterThan(0)
+    expect(scheduled().every(n => kind(n.id) === 'workout' && n.schedule.at.getHours() === 9)).toBe(true)
+    expect(mocks.arm).toHaveBeenLastCalledWith(morning, scheduled())
+  })
+
+  it('schedules only future alerts past a pause and restores future alerts on early resume', async () => {
+    const state = withCheckins(S({ on: true, nudge: true, time: '08:00' }))
+    const pauseUntil = new Date(2026, 11, 6, 8, 0).getTime()
+    const paused = { ...state, reminderPolicy: { pauseUntil } }
+    expect(await syncReminder(paused)).toBe(true)
+    expect(scheduled().every(n => n.schedule.at.getTime() >= pauseUntil)).toBe(true)
+    expect(scheduled().some(n => kind(n.id) === 'workout' && n.schedule.at.getTime() === pauseUntil)).toBe(true)
+    expect(mocks.arm).toHaveBeenLastCalledWith(paused, scheduled().filter(n => kind(n.id) !== 'checkin'))
+
+    vi.setSystemTime(new Date(2026, 11, 5, 10, 0))
+    await syncReminder({ ...state, reminderPolicy: { pauseUntil: null } })
+    expect(scheduled().some(n => kind(n.id) === 'nudge' && n.schedule.at.getDate() === 5)).toBe(true)
+    expect(scheduled().every(n => n.schedule.at.getTime() > Date.now())).toBe(true)
+  })
+
+  it('cancels an already running old schedule before a newer pause can complete', async () => {
+    let finishOld
+    let pending = []
+    mocks.schedule.mockImplementationOnce(({ notifications }) => new Promise(resolve => {
+      finishOld = () => { pending = notifications; resolve() }
+    }))
+    mocks.cancel.mockImplementation(async () => { pending = [] })
+    const state = S({ on: true, nudge: false, time: '08:00' })
+    const old = syncReminder(state)
+    await vi.waitFor(() => expect(finishOld).toBeTypeOf('function'))
+
+    const paused = { ...state, reminderPolicy: { quiet: quiet('07:00', '09:00') } }
+    const latest = syncReminder(paused)
+    expect(mocks.cancel).toHaveBeenCalledTimes(1)
+    finishOld()
+    await Promise.all([old, latest])
+
+    expect(mocks.cancel).toHaveBeenCalledTimes(2)
+    const cancelled = mocks.cancel.mock.calls.at(-1)[0].notifications.map(item => item.id)
+    expect(cancelled).not.toContain(42) // Rest timer
+    expect(cancelled).not.toContain(3000) // Gym geofence
+    expect(mocks.schedule).toHaveBeenCalledTimes(1)
+    expect(pending).toEqual([])
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(paused, [])
+  })
+
+  it('keeps the interactive permission request and skips stale background work', async () => {
+    let allow
+    mocks.perm = 'prompt'
+    mocks.request.mockImplementationOnce(() => new Promise(resolve => {
+      allow = () => { mocks.perm = 'granted'; resolve({ display: 'granted' }) }
+    }))
+    const state = S({ on: true, nudge: false, time: '08:00' })
+    const interactive = syncReminder(state, true)
+    await vi.waitFor(() => expect(allow).toBeTypeOf('function'))
+
+    const stale = syncReminder({ ...state, reminderPolicy: { quiet: quiet('07:00', '09:00') } })
+    const latest = syncReminder(state)
+    allow()
+    expect(await Promise.all([interactive, stale, latest])).toEqual([true, true, true])
+
+    expect(mocks.request).toHaveBeenCalledTimes(1)
+    expect(mocks.cancel).toHaveBeenCalledTimes(2)
+    expect(mocks.schedule).toHaveBeenCalledTimes(1)
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, scheduled())
+  })
+
+  it('reports failure when the OS does not cancel the existing reminders', async () => {
+    mocks.cancel.mockRejectedValueOnce(new Error('cancel failed'))
+    expect(await syncReminder(S({ on: true, time: '08:00' }))).toBe(false)
     expect(mocks.schedule).not.toHaveBeenCalled()
   })
 })

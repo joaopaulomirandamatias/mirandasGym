@@ -23,6 +23,7 @@ import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
 import { reminderOf as checkinReminderOf, dueKeys as checkinDueKeys, dueKind as checkinDueKind, checkinPush } from './checkin-reminder.js';
+import { reminderAllowedAt, reminderQuietStartsWithin } from './reminder-policy.js';
 import { verifyError, isMisconfigured, originHint } from './verify-error.js';
 import {
   hashPassword, verifyPassword, needsRehash, passwordProblem, passwordLength, nameKey, BusyError,
@@ -49,7 +50,7 @@ import { createIntegrations } from './integrations/index.js';
 import { integrationRoutes } from './integrations/routes.js';
 import { buildIcs } from './integrations/calendar.js';
 import { deriveKey, seal as sealText, open as openSealed } from './integrations/crypto.js';
-import { excusedOn, nudgeFor, nudgeWindowOpen, toneOf } from './nudge.js';
+import { excusedOn, nudgeFor, nudgeMinute, nudgeWindowOpen, toneOf } from './nudge.js';
 import { wrappedPushYear, wrappedSummary, wrappedPushOwed, wrappedPush } from './wrapped.js';
 import { createOrgStore } from './trainers/org-store.js';
 import { trainerRoutes } from './trainers/routes.js';
@@ -355,7 +356,7 @@ if (Array.isArray(db.subs)) {
 // older client) still gets everything, as before. A resting device with no subscription of its
 // own gets nothing: the phone in the bag must not ring for a rest timed on the desktop. The
 // client re-sends its subscription with its id on every boot, so an id that changed heals there.
-async function sendPush(userId, payload, deviceId) {
+async function sendPush(userId, payload, deviceId, ttl) {
   let subs = db.subs.filter(s => s.userId === userId);
   if (deviceId) subs = subs.filter(s => !s.deviceId || s.deviceId === deviceId);
   if (!subs.length) return;
@@ -374,13 +375,11 @@ async function sendPush(userId, payload, deviceId) {
         continue;
       }
       // urgency 'high' is the one lever we have over delivery speed — iOS/Android throttle
-      // low-urgency background push more aggressively under battery-saving modes. TTL is left
-      // at the library default (long) so a briefly-offline device still gets it once reconnected,
-      // rather than risking it being dropped for the sake of shaving off latency that TTL doesn't
-      // actually control anyway.
+      // low-urgency background push more aggressively under battery-saving modes. Scheduled
+      // notices can shorten TTL so the push provider does not queue them into quiet hours.
       try {
         await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, body,
-          { urgency: 'high', timeout: PUSH_TIMEOUT_MS, agent: PUSH_AGENT });
+          { urgency: 'high', timeout: PUSH_TIMEOUT_MS, agent: PUSH_AGENT, ...(ttl == null ? {} : { TTL: ttl }) });
       } catch (e) {
         console.error('push send failed', userId, e.statusCode, e.body || e.message);
         // 404/410: the push service says the subscription is gone. 403: it refuses our VAPID
@@ -445,15 +444,16 @@ const deviceIdOf = v => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(v
 // each user's reminder fires by their own clock, wherever they and their phone actually are.
 function userNow(tz) {
   try {
+    const instant = new Date();
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz, hour12: false,
       year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
-    }).formatToParts(new Date());
+    }).formatToParts(instant);
     const g = t => parts.find(p => p.type === t)?.value;
     const date = `${g('year')}-${g('month')}-${g('day')}`;
     // Weekday is derived from the zone's own date, not the server's — a Sunday-evening review
     // has to be Sunday where the user is, which is what the reminder already assumes for time.
-    return { date, hhmm: `${g('hour')}:${g('minute')}`, weekday: new Date(date + 'T12:00:00Z').getUTCDay() };
+    return { date, hhmm: `${g('hour')}:${g('minute')}`, weekday: new Date(date + 'T12:00:00Z').getUTCDay(), at: instant.getTime() };
   } catch { return null; } // unknown/invalid tz string — skip this user rather than guess
 }
 // The tick used to want the exact minute: `reminder.time === now.hhmm`, checked every 10 s. Any
@@ -471,6 +471,16 @@ const hhmmToMin = v => {
 // Minutes since the reminder's time on the user's clock; negative before it, NaN when either
 // side does not parse. Same-day only — a 23:55 reminder is not owed at 00:05 the next day.
 const minutesLate = (time, now) => hhmmToMin(now.hhmm) - hhmmToMin(time);
+
+function sendScheduledPush(userId, state, local, lateMinutes, timeZone, payload) {
+  const scheduledAt = (Math.floor(local.at / 60_000) - lateMinutes) * 60_000;
+  if (!reminderAllowedAt(state, scheduledAt, timeZone) || !reminderAllowedAt(state, local.at, timeZone)) return false;
+  const ttl = state?.reminderPolicy?.quiet?.on === true
+    ? reminderQuietStartsWithin(state, local.at, 3600, timeZone) ?? 3600
+    : undefined;
+  sendPush(userId, payload, undefined, ttl);
+  return true;
+}
 // The tick reads every subscribed user's state file every 10 s. Most of those files do not
 // change between ticks; a stat is far cheaper than a read and a parse of a state that can be
 // megabytes, and it keeps the tick short — a slow tick was one more way to miss the minute.
@@ -530,6 +540,7 @@ function writeStateAs(uid, fn, { skipIf = null, allowEmpty = false } = {}) {
   delete next.active;
   atomicWrite(stateFile(uid), JSON.stringify(next));
   stateCache.delete(uid);
+  stateSummaries.delete(uid);
   if (MEDIA_ON) { try { MEDIA.noteState(uid, next); } catch (e) { console.error('media noteState', e); } }
   try { integrations.onStateWrite(uid, cur, next); } catch (e) { console.error('integrations onStateWrite', e); }
   return result;
@@ -585,6 +596,7 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
   // the old revision until some later write happened to land on a different tick. This is the
   // only writer of a state file in the tree, so evicting here is the whole fix.
   stateCache.delete(uid);
+  stateSummaries.delete(uid);
   // Starts (or stops) the grace clock of every stored file this write stopped (or started)
   // referencing. Bookkeeping only: the state is already saved, so nothing here may turn a
   // successful write into an error.
@@ -608,10 +620,12 @@ function nudgeTick(user, S, now) {
   const rid = nudgeFor(S, now.date);
   if (!rid) return;
   const routine = (S.routines || []).find(r => r?.id === rid);
-  console.log('nudge firing', user.id, rid);
   user.lastNudge = now.date;
   saveDb();
-  sendPush(user.id, nudgePush(S.lang, toneOf(S.reminder), routine, now.date));
+  const late = hhmmToMin(now.hhmm) - nudgeMinute(S.reminder.time);
+  if (sendScheduledPush(user.id, S, now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
+    console.log('nudge firing', user.id, rid);
+  }
 }
 // What the tick needs to know before it reads a whole state: the reminder settings and whether
 // the Coach was agreed to, kept per user against the state file's mtime and size. The state cache
@@ -645,17 +659,19 @@ function stateSummary(uid) {
 // clock, with the same catch-up window and once-per-date rule as the workout reminder
 // (`user.lastCheckin`). Its own switch: it goes out with the workout reminder off too.
 function checkinTick(user, sum) {
-  const now = userNow(sum.chk.tz || 'UTC');
+  const timeZone = sum.chk.tz || 'UTC';
+  const now = userNow(timeZone);
   if (!now || user.lastCheckin === now.date || sum.chkSettled === now.date) return;
   const late = minutesLate(sum.chk.time, now);
   if (!(late >= 0 && late <= REMINDER_WINDOW_MIN)) return;
   const S = readStateCached(user.id);
   const kind = checkinDueKind(checkinDueKeys(S, now.date));
   if (!kind) { sum.chkSettled = now.date; return; }
-  console.log('checkin reminder firing', user.id, kind);
   user.lastCheckin = now.date;
   saveDb();
-  sendPush(user.id, checkinPush(S?.lang, kind));
+  if (sendScheduledPush(user.id, S, now, late, timeZone, checkinPush(S?.lang, kind))) {
+    console.log('checkin reminder firing', user.id, kind);
+  }
 }
 // "Your year in openGym" (wrapped.js): once per user and year, on Dec 1 from 18:00 server time.
 // The year it went out for is written to db.json before the send, so a crash after it, a restart
@@ -681,7 +697,8 @@ setInterval(() => {
       if (wrappedYear && sum && user.wrappedPush !== wrappedYear) wrappedTick(user, sum, wrappedYear);
       if (sum?.chk?.on) checkinTick(user, sum);
       if (!sum?.rem.on) continue;
-      const now = userNow(sum.rem.tz || 'UTC');
+      const timeZone = sum.rem.tz || 'UTC';
+      const now = userNow(timeZone);
       if (!now) continue;
       const late = minutesLate(sum.rem.time, now);
       const reminderOpen = late >= 0 && late <= REMINDER_WINDOW_MIN && user.lastReminder !== now.date && sum.settled !== now.date;
@@ -698,10 +715,11 @@ setInterval(() => {
       const rid = effectiveRoutineId(S, now.date);
       if (!rid) { sum.settled = now.date; continue; } // rest day — nothing planned
       const routine = (S.routines || []).find(r => r?.id === rid);
-      console.log('reminder firing', user.id, rid);
       user.lastReminder = now.date;
       saveDb();
-      sendPush(user.id, dayReminderPush(S.lang, routine));
+      if (sendScheduledPush(user.id, S, now, late, timeZone, dayReminderPush(S.lang, routine))) {
+        console.log('reminder firing', user.id, rid);
+      }
     } catch (e) {
       console.error('reminder tick', user.id, e);
     }

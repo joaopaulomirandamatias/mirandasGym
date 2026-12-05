@@ -72,6 +72,7 @@ jobs:
               - 'api/coach/prompts/**'
               - 'api/sync-stamps.js'
               - 'api/nudge-copy.js'
+              - 'api/reminder-policy.js'
               - 'api/server.js'
               - 'api/test/fixtures/**'
               - 'catalogue/**'

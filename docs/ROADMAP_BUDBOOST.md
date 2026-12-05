@@ -11,7 +11,7 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 | Identidade BudBoost | Implementada na web e no código dos apps | Nome e logo BudBoost na entrada e na instalação, Buddy na entrada e na tela de treinos, português do Brasil como idioma inicial, coral `#FF6B35`, marinho `#101826` e branco-gelo `#F5F7FA`. |
 | Conta obrigatória | Ativa no servidor | Criar conta e entrar em `budboost.com.br` pelo Android e pelo navegador. O app já vem com o servidor configurado. Uma sessão anônima não pode consultar dados de perfil. |
 | Sincronização do perfil | Validada no navegador | O cadastro foi testado no Android e em navegadores com tela de computador e celular. Uma pesagem criada no computador apareceu no celular após entrar e recarregar. Outra pesagem ficou no navegador durante uma queda de rede simulada e chegou ao servidor quando a conexão voltou. |
-| Android | Build 61 validado no emulador | O APK assinado foi instalado sobre a versão anterior com a mesma chave. Na abertura, exibiu a marca BudBoost e o Buddy em português. Uma conta criada no navegador entrou no APK pelo servidor já configurado. |
+| Android | Build 62 validado no emulador | O APK assinado foi instalado sobre a versão anterior. Na abertura, exibiu a marca BudBoost e o Buddy em português. Uma conta criada pelo servidor de testes entrou no APK sem configurar o endereço. |
 | iPhone | Aguarda assinatura da Apple | Renovar a sessão do Apple Developer, registrar um iPhone de teste e instalar o IPA gerado pelo Expo. |
 | Lembretes e metas | Configuração verificada | No emulador, o lembrete por dia de treino aceitou ativação e mostrou o campo de horário. Lembretes de academia e de registro aparecem no app. O menu web e a chave pública de notificações estão acessíveis. A entrega em segundo plano em aparelhos reais continua como teste de aceitação. |
 | Central semanal | Publicada no Railway | A mesma conta abriu a central no domínio do BudBoost em navegadores com tela de computador e celular. A tela mostra o progresso da semana, o próximo treino e o acesso aos lembretes. |
@@ -45,7 +45,8 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 ### 3. Central de metas e lembretes
 
 - Reunir plano semanal, progresso da meta e lembretes em um lugar. Oferecer mensagens amigáveis do Buddy quando a pessoa ativar os incentivos.
-- Permitir horário silencioso, frequência por tipo de aviso e pausa temporária. Evitar lembretes duplicados quando um treino já foi registrado ou mais de um dispositivo está conectado.
+- Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. Os aplicativos atualizam os agendamentos locais ao receber o perfil sincronizado. A versão nativa com esses controles fica para a próxima build.
+- Ajustar a frequência por tipo de aviso e evitar lembretes duplicados quando um treino já foi registrado ou mais de um dispositivo está conectado.
 - Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.
 
 **Aceite do MVP.** A pessoa escolhe quando ser avisada, consegue pré-visualizar um alerta e pode desligar cada tipo de aviso. Treinos feitos no prazo ficam fora dos alertas de treino perdido.

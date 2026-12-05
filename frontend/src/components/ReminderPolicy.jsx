@@ -1,0 +1,138 @@
+import { useEffect, useId, useMemo, useState } from 'react'
+import { localTZ } from '../lib/format.js'
+import { useStore } from '../store/useStore.js'
+import { Button, Row, Section, SelectRow, Switch } from './ui.jsx'
+
+const DEFAULT_FROM = '22:00'
+const DEFAULT_TO = '07:00'
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000
+const MAX_TIMER_MS = 2 ** 31 - 1
+const CLOCK_TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
+const BRAZIL_ZONES = ['America/Sao_Paulo', 'America/Belem', 'America/Manaus', 'America/Rio_Branco', 'America/Noronha']
+const pauseDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeStyle: 'short' })
+const zoneSearch = {
+  placeholder: 'Buscar fuso horário',
+  emptyLabel: 'Nenhum fuso encontrado.',
+  match: (option, query) => normalizeZoneName(option.label).includes(normalizeZoneName(query.trim())),
+}
+
+function normalizeZoneName(text) {
+  return text.normalize('NFD').replace(/\p{Diacritic}/gu, '').replaceAll('_', ' ').toLowerCase()
+}
+
+function validZone(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z][A-Za-z0-9_+/-]*$/.test(value)) return false
+  try { new Intl.DateTimeFormat('pt-BR', { timeZone: value }); return true }
+  catch { return false }
+}
+
+const validClock = value => typeof value === 'string' && CLOCK_TIME.test(value)
+
+function policyOf(stored, deviceZone) {
+  const quiet = stored?.quiet
+  const validInterval = validClock(quiet?.from) && validClock(quiet?.to) && quiet.from !== quiet.to
+  const validTimeZone = validZone(quiet?.timeZone)
+  const { pauseUntil } = stored || {}
+  return {
+    quiet: {
+      on: quiet?.on === true && validInterval && validTimeZone,
+      from: validInterval ? quiet.from : DEFAULT_FROM,
+      to: validInterval ? quiet.to : DEFAULT_TO,
+      timeZone: validTimeZone ? quiet.timeZone : deviceZone,
+    },
+    pauseUntil: Number.isSafeInteger(pauseUntil) && pauseUntil > 0 && pauseUntil <= 8.64e15 ? pauseUntil : null,
+  }
+}
+
+function zoneOptions(deviceZone, selectedZone) {
+  const available = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : []
+  const shortcuts = [selectedZone, deviceZone, ...BRAZIL_ZONES, 'UTC'].filter(validZone)
+  return [...new Set([...shortcuts, ...available])].map(value => ({ value, label: value }))
+}
+
+function useActivePause(expires) {
+  const [, update] = useState(0)
+  const active = expires > Date.now() ? expires : null
+  useEffect(() => {
+    if (!active) return
+    let timer
+    const onTime = () => {
+      const left = active - Date.now()
+      if (left <= 0) update(n => n + 1)
+      else timer = setTimeout(onTime, Math.min(left, MAX_TIMER_MS))
+    }
+    onTime()
+    return () => clearTimeout(timer)
+  }, [active])
+  return active
+}
+
+export default function ReminderPolicy() {
+  const stored = useStore(s => s.S.reminderPolicy)
+  const update = useStore(s => s.update)
+  const deviceZone = localTZ()
+  const { quiet, pauseUntil } = policyOf(stored, deviceZone)
+  const activePause = useActivePause(pauseUntil)
+  const options = useMemo(() => quiet.on ? zoneOptions(deviceZone, quiet.timeZone) : [], [deviceZone, quiet.on, quiet.timeZone])
+  const [hourError, setHourError] = useState(false)
+  const [preview, setPreview] = useState(false)
+  const previewId = useId()
+
+  const saveQuiet = patch => {
+    const current = policyOf(useStore.getState().S.reminderPolicy, deviceZone)
+    const next = { ...current.quiet, ...patch }
+    if (next.from === next.to) {
+      setHourError(true)
+      return
+    }
+    setHourError(false)
+    update(s => { s.reminderPolicy = { ...current, quiet: next } })
+  }
+  const changeTime = name => event => {
+    const value = event.currentTarget.value
+    if (validClock(value)) saveQuiet({ [name]: value })
+  }
+  const savePause = value => update(s => {
+    s.reminderPolicy = { ...policyOf(s.reminderPolicy, deviceZone), pauseUntil: value }
+  })
+  const untilTomorrow = () => {
+    const tomorrow = new Date()
+    tomorrow.setHours(24, 0, 0, 0)
+    savePause(tomorrow.getTime())
+  }
+  const resume = () => savePause(null)
+
+  return <Section title="Horário e pausa dos lembretes">
+    <Row icon="moon" iconTint="var(--indigo)" title="Horário silencioso">
+      <Switch checked={quiet.on} onChange={on => saveQuiet({ on })} aria-label="Horário silencioso" />
+    </Row>
+    {quiet.on && <>
+      <Row icon="clock" title="Início do horário silencioso">
+        <input type="time" className="timef" value={quiet.from} onChange={changeTime('from')} aria-label="Início do horário silencioso" />
+      </Row>
+      <Row icon="clock" title="Fim do horário silencioso" subtitle={quiet.from > quiet.to ? 'No dia seguinte' : undefined}>
+        <input type="time" className="timef" value={quiet.to} onChange={changeTime('to')} aria-label="Fim do horário silencioso" />
+      </Row>
+      {hourError && <p className="intg-problem" role="alert">Escolha horários diferentes para o início e o fim.</p>}
+      <SelectRow icon="globe" title="Fuso do horário silencioso" value={quiet.timeZone} options={options} stackedValue search={zoneSearch}
+        onChange={timeZone => saveQuiet({ timeZone })} />
+    </>}
+    <Row icon={activePause ? 'bellSlash' : 'pause'} title="Pausa dos lembretes" subtitle={<span role="status">
+      {activePause ? `Pausados até ${pauseDate.format(activePause)}` : 'Sem pausa ativa'}
+    </span>} />
+    <div className="intg-chips" role="group" aria-label="Controle da pausa">
+      {activePause ? <Button type="button" variant="tinted" icon="play" onClick={resume}>Retomar lembretes</Button> : <>
+        <Button type="button" variant="tinted" onClick={untilTomorrow}>Pausar até amanhã</Button>
+        <Button type="button" variant="tinted" onClick={() => savePause(Date.now() + WEEK_MS)}>Pausar por 7 dias</Button>
+      </>}
+    </div>
+    <Row icon="bell" title="Exemplo de lembrete">
+      <Button type="button" variant="ghost" aria-expanded={preview} aria-controls={previewId} onClick={() => setPreview(open => !open)}>
+        {preview ? 'Fechar prévia' : 'Ver prévia'}
+      </Button>
+    </Row>
+    <div id={previewId} hidden={!preview} role="region" aria-label="Prévia do lembrete de treino">
+      <Row icon="bell" iconTint="var(--acc-ink)" title="BudBoost · Lembrete de treino" subtitle="Seu treino de hoje está no plano. Abra o BudBoost para começar." />
+    </div>
+  </Section>
+}
