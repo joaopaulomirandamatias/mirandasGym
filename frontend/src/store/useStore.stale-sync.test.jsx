@@ -28,7 +28,8 @@ const flush = async (n = 20) => { for (let i = 0; i < n; i++) await Promise.reso
 // Every call waits for the test: { path, method, body, resolve, reject }.
 let calls = []
 const pending = () => calls.filter(c => !c.done)
-const call = (method, path = '/api/data') => pending().find(c => c.method === method && c.path === path)
+const call = (method, path = '/api/data', except = null) => pending()
+  .find(c => c.method === method && c.path === path && c !== except)
 const answer = (c, v) => { c.done = true; c.resolve(v) }
 const refuse = (c, e) => { c.done = true; c.reject(e) }
 const conflict = (state, rev) => Object.assign(new Error('conflict'), { status: 409, data: { error: 'conflict', state, rev } })
@@ -36,7 +37,10 @@ const putsSince = i => calls.slice(i).filter(c => c.method === 'PUT').map(c => c
 // Whatever is still waiting gets an ordinary answer, so nothing hangs into the next test.
 async function drain() {
   for (let round = 0; round < 10 && pending().length; round++) {
-    for (const c of pending()) answer(c, c.method === 'PUT' ? { ok: true, rev: 99 } : { state: null, rev: 0 })
+    for (const c of pending()) {
+      if (c.path === '/api/config') answer(c, { signed_in: true, coach: null })
+      else answer(c, c.method === 'PUT' ? { ok: true, rev: 99 } : { state: null, rev: 0 })
+    }
     await flush()
   }
 }
@@ -77,7 +81,7 @@ afterEach(async () => {
   useStore.getState().setUser(null)
   await drain()
   localStorage.clear()
-  useStore.setState({ S: clone(DEF), user: null, ready: false })
+  useStore.setState({ S: clone(DEF), user: null, ready: false, config: null })
 })
 
 describe('a push answered after another account signed in', () => {
@@ -188,7 +192,7 @@ describe('a pull answered after another account signed in', () => {
     useStore.getState().setUser(B, { adopt: true })
     const adoption = useStore.getState().adoptProfile(async () => false)
     await flush()
-    const getB = pending().find(c => c.method === 'GET' && c !== getA)
+    const getB = call('GET', '/api/data', getA)
     expect(getB).toBeTruthy()
     answer(getB, { state: clone(SERVER_B), rev: 40 })
     await adoption
@@ -236,7 +240,7 @@ describe('an adoption interrupted by another sign-in', () => {
     const adoptB = useStore.getState().adoptProfile(async () => false)
     await flush()
     expect(adoptB).not.toBe(adoptA)
-    const getB = pending().find(c => c.method === 'GET' && c !== getA)
+    const getB = call('GET', '/api/data', getA)
     expect(getB).toBeTruthy()
 
     answer(getA, { state: clone(SERVER_A), rev: 4 })

@@ -45,11 +45,13 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado em cada grupo. Ao ativar, o BudBoost usa o navegador preferido da pessoa ou a última inscrição identificada. O resumo diário pode sair a partir das 18h no fuso da conta, respeitando pausa e horário silencioso. A pessoa escolhe quais conquistas compartilha. O aviso na tela bloqueada traz uma mensagem genérica e leva à caixa do desafio, que confere o acesso antes de mostrar os registros.
 
-#### Controle de avisos e próximas melhorias
+#### Preferências de aviso, metas coletivas e duplas
 
 - **D11 · Escolher os avisos de cada desafio.** Em **Avisos → Tipos de aviso**, cada participante escolhe as categorias de push que quer receber. As opções são check-ins, conquistas, curtidas e incentivos, e comentários. A escolha é privada e vale apenas naquele desafio. A caixa interna continua com todos os avisos permitidos. Desligar uma categoria suprime os envios pendentes dela. Reativá-la vale para atividades novas.
 - **D12 · Celebrar a meta coletiva.** A aba **Atividade** mostra o progresso do grupo e comemora quando os dias aprovados atingem a meta. O primeiro cruzamento gera um aviso com push opcional na categoria Conquistas. O aviso omite fotos, nomes, horários e contribuições individuais. Se uma revisão reduzir a pontuação, o cartão volta ao progresso em andamento. Alcançar a meta outra vez mantém o aviso original.
 - **D13 · Duplas de incentivo.** Na aba **Dupla**, duas pessoas do mesmo desafio podem formar uma parceria por convite e aceite. Uma propõe a meta semanal e a outra confirma. O progresso soma um dia por pessoa por dia com check-in aprovado e compartilhado desde o aceite, no fuso do desafio. A dupla pode trocar incentivos predefinidos em particular. Os avisos são privados e seguem a preferência Curtidas e incentivos. Bloqueio, saída ou encerramento da dupla interrompem as interações e os avisos. Fotos, duração e calendário pessoal continuam sujeitos às permissões atuais.
+
+**Publicação.** D11, D12 e D13 estão disponíveis no site. O teste no Android 16 confirmou a meta coletiva, o convite e o aceite entre duas contas, e a opção de silenciar comentários. Essa validação usou uma versão de teste do app. [Site do BudBoost](https://budboost.com.br/)
 
 ### 2. Chat com o Buddy
 
