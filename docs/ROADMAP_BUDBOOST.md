@@ -20,7 +20,7 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 
 ### 1. Desafios em grupo
 
-O piloto inclui convite com leitura do regulamento, check-in com foto, revisão e classificação. O atalho fica no treino registrado. Os testes cobrem isolamento das fotos e limite diário. Falta validar as telas com duas contas no ambiente publicado.
+O piloto inclui convite com leitura do regulamento, check-in com foto, revisão e classificação. O atalho fica no treino registrado. O fluxo de convite, foto privada e aprovação já foi validado com duas contas no Railway. O novo objetivo coletivo soma os dias aprovados dos participantes até a meta da turma, com o mesmo fuso e a mesma regra de pontuação do ranking.
 
 - Criar um desafio privado, com convite por link, período, fuso horário e regulamento visível antes da adesão.
 - Fazer check-in com uma foto da atividade. Os participantes veem os próprios envios e o conteúdo compartilhado com o grupo. Quem organiza pode validar ou rejeitar um envio com justificativa.
@@ -64,6 +64,8 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 **Aceite do MVP.** Um personal com duas vagas convida alunos, publica um treino para cada um e acompanha somente os dados compartilhados. O terceiro aceite respeita o limite do pacote. Ao encerrar o vínculo, o aluno conserva seus treinos e o personal deixa de acessá-los.
 
 ### 5. Cobrança pelo Asaas
+
+O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. O acesso a vagas reflete estornos e os vínculos dos alunos continuam sujeitos ao consentimento.
 
 | Oferta | Fluxo do piloto | Aceite |
 | --- | --- | --- |

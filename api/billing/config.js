@@ -1,0 +1,27 @@
+const ACCOUNT = /^[\w-]{1,64}$/;
+const PLAN = /^[a-z0-9-]{1,36}$/;
+
+export function personalBillingConfig(env, origin) {
+  if (env.ASAAS_PERSONAL_SANDBOX !== '1') return null;
+  const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
+  const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
+  const accounts = env.ASAAS_PERSONAL_SANDBOX_ACCOUNTS?.split(',').map(value => value.trim()).filter(Boolean) || [];
+  const plans = JSON.parse(env.ASAAS_PERSONAL_SANDBOX_PLANS || '[]');
+  const site = new URL(origin);
+  if (site.protocol !== 'https:' ||
+      site.username || site.password || !apiKey || webhookToken?.length < 32 || !webhookToken ||
+      accounts.length === 0 || accounts.length > 25 || accounts.some(uid => !ACCOUNT.test(uid)) ||
+      !Array.isArray(plans) || plans.length === 0 || plans.length > 8) {
+    throw new Error('invalid personal billing sandbox configuration');
+  }
+  const catalog = plans.map(plan => {
+    if (!plan || typeof plan.id !== 'string' || !PLAN.test(plan.id) || typeof plan.label !== 'string' ||
+        !plan.label.trim() || plan.label.length > 64 || !Number.isSafeInteger(plan.seats) || plan.seats < 1 || plan.seats > 1000 ||
+        !Number.isSafeInteger(plan.amountCents) || plan.amountCents < 500 || plan.amountCents > 1_000_000) {
+      throw new Error('invalid personal billing plan');
+    }
+    return { id: plan.id, label: plan.label.trim(), seats: plan.seats, amountCents: plan.amountCents };
+  });
+  if (new Set(catalog.map(plan => plan.id)).size !== catalog.length) throw new Error('duplicate sandbox billing plan');
+  return { apiKey, webhookToken, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/trainer/billing', site).href };
+}

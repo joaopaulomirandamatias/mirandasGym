@@ -11,6 +11,7 @@ import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { dateLocale, t } from '../lib/i18n.js'
+import { MOBILE } from '../lib/mobile.js'
 import { fmtDaysAgo, todayISO } from '../lib/format.js'
 import { categoryLabel } from '../lib/sharing-api.js'
 import {
@@ -118,11 +119,13 @@ function SeatPlan({ seats }) {
     <Row title={seatT('Occupied seats')} value={t('{0} of {1}', seats.occupied, seats.limit)}
       subtitle={seats.held > 0 ? seatT('{0} in use · {1} held until renewal', seats.used, seats.held) : undefined} />
     <Row title={seatT('Available seats')} value={seats.available}
-      subtitle={expired ? seatT('Plan expired on {0}', until) : until ? seatT('Plan expires on {0}', until) : seatT('No expiration')} />
+      subtitle={expired && !seats.expiresAt ? 'Aguardando aprovação de um ciclo' : expired ? seatT('Plan expired on {0}', until) : until ? seatT('Plan expires on {0}', until) : seatT('No expiration')} />
   </Section>
 }
 
 function MemberList({ list, overview, reload, selected, setSelected, openMember, currentId, loading }) {
+  const nav = useNavigate()
+  const billing = useStore(s => s.config?.billing?.personalSandbox === true)
   const openSheet = useUI(s => s.openSheet)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('attention')
@@ -149,6 +152,7 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
       </div>
     </div>
     {overview?.canInviteFree && overview.seats && <SeatPlan seats={overview.seats} />}
+    {overview?.canInviteFree && billing && !MOBILE && <Button onClick={() => nav('/trainer/billing')}>Testar assinatura de vagas</Button>}
     <Requests overview={overview} reload={reload} />
     {n > 0 && <>
       <SearchField value={query} onChange={setQuery} onClear={() => setQuery('')} placeholder={t('Search members')} aria-label={t('Search members')} />

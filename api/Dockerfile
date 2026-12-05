@@ -60,6 +60,7 @@ COPY oidc ./oidc
 COPY integrations ./integrations
 COPY trainers ./trainers
 COPY challenges ./challenges
+COPY billing ./billing
 COPY sources ./sources
 ENV NODE_ENV=production
 ENV PORT=3000

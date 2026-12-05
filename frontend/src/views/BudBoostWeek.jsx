@@ -68,6 +68,10 @@ export default function BudBoostWeek() {
         sub={active ? t('In progress') : next ? `${fmtDate(next.iso)} · ${nextName}`
           : (pt ? 'Adicione um treino ao seu plano para organizar a semana.' : 'Add a workout to your plan to organize the week.')} />
       <Button variant="primary" icon={active || todayWorkout ? 'play' : 'calendar'} onClick={openNext}>{nextLabel}</Button>
+      {!active && S.routines.some(routine => routine.ex?.length) && <Button icon="clock" onClick={() => {
+        const id = next?.routines.find(routine => routine.ex?.length)?.id
+        nav('/adapt-workout' + (id ? '?routineId=' + encodeURIComponent(id) : ''))
+      }}>{pt ? 'Adaptar treino ao meu dia' : 'Fit a workout into my day'}</Button>}
     </section>
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}

@@ -1,0 +1,225 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+
+const API = 'https://api-sandbox.asaas.com/v3';
+const CHECKOUT_ORIGIN = 'https://sandbox.asaas.com';
+const CHECKOUT_PATH = '/checkoutSession/show';
+const ID = /^[A-Za-z0-9_-]{1,160}$/;
+const EVENT_ID = /^[A-Za-z0-9_&-]{1,200}$/; // The event ID can end with "&<sequence>".
+const STATES = /^[A-Z][A-Z_]{0,63}$/;
+const EVENT_RESOURCE = new Map(Object.entries({
+  CHECKOUT_CREATED: 'checkout',
+  CHECKOUT_PAID: 'checkout',
+  CHECKOUT_CANCELED: 'checkout',
+  CHECKOUT_EXPIRED: 'checkout',
+  PAYMENT_CREATED: 'payment',
+  PAYMENT_CONFIRMED: 'payment',
+  PAYMENT_RECEIVED: 'payment',
+  PAYMENT_OVERDUE: 'payment',
+  PAYMENT_DELETED: 'payment',
+  PAYMENT_RESTORED: 'payment',
+  PAYMENT_CREDIT_CARD_CAPTURE_REFUSED: 'payment',
+  PAYMENT_REFUNDED: 'payment',
+  PAYMENT_PARTIALLY_REFUNDED: 'payment',
+  PAYMENT_REFUND_IN_PROGRESS: 'payment',
+  PAYMENT_REFUND_DENIED: 'payment',
+  PAYMENT_CHARGEBACK_REQUESTED: 'payment',
+  PAYMENT_CHARGEBACK_DISPUTE: 'payment',
+  PAYMENT_AWAITING_CHARGEBACK_REVERSAL: 'payment',
+  SUBSCRIPTION_CREATED: 'subscription',
+  SUBSCRIPTION_UPDATED: 'subscription',
+  SUBSCRIPTION_INACTIVATED: 'subscription',
+  SUBSCRIPTION_DELETED: 'subscription',
+}));
+
+export class AsaasError extends Error {
+  constructor(message, code, status, upstreamStatus) {
+    super(message);
+    this.name = 'AsaasError';
+    this.code = code;
+    this.status = status;
+    this.upstreamStatus = upstreamStatus;
+  }
+}
+
+const badRequest = message => new AsaasError(message, 'asaas-invalid-request', 400);
+const badResponse = () => new AsaasError('Asaas returned an unexpected response.', 'asaas-invalid-response', 502);
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const idOf = value => typeof value === 'string' && ID.test(value) ? value : null;
+const stateOf = value => typeof value === 'string' && STATES.test(value) ? value : null;
+const referenceOf = value => typeof value === 'string' && value.length > 0 && value.length <= 200 && value.trim() === value && !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
+
+function dateOf(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const at = Date.parse(`${value}T00:00:00.000Z`);
+  return Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === value ? value : null;
+}
+
+function centsOf(value) {
+  if (typeof value !== 'number' && typeof value !== 'string') return null;
+  const parts = /^(\d{1,14})(?:\.(\d{1,2}))?$/.exec(String(value));
+  if (!parts) return null;
+  const cents = Number(parts[1]) * 100 + Number((parts[2] || '').padEnd(2, '0'));
+  return Number.isSafeInteger(cents) ? cents : null;
+}
+
+function refundedCentsOf(refunds) {
+  if (refunds == null) return 0;
+  if (!Array.isArray(refunds)) return null;
+  let total = 0;
+  for (const refund of refunds) {
+    if (!object(refund) || !stateOf(refund.status)) return null;
+    if (refund.status !== 'DONE') continue;
+    const cents = centsOf(refund.value);
+    if (cents === null || !Number.isSafeInteger(total + cents)) return null;
+    total += cents;
+  }
+  return total;
+}
+
+function normalizeCheckout(raw) {
+  return {
+    id: idOf(raw.id), status: stateOf(raw.status), reference: referenceOf(raw.externalReference),
+    chargeTypes: Array.isArray(raw.chargeTypes) ? raw.chargeTypes.map(stateOf).filter(Boolean) : [],
+  };
+}
+
+function normalizePayment(raw) {
+  return {
+    id: idOf(raw.id), status: stateOf(raw.status), billingType: stateOf(raw.billingType),
+    amountCents: centsOf(raw.value), reference: referenceOf(raw.externalReference),
+    refundedAmountCents: refundedCentsOf(raw.refunds),
+    checkoutId: idOf(raw.checkoutSession), subscriptionId: idOf(raw.subscription),
+    dueDate: dateOf(raw.dueDate), originalDueDate: dateOf(raw.originalDueDate),
+    paymentDate: dateOf(raw.paymentDate), deleted: raw.deleted === true,
+  };
+}
+
+function normalizeSubscription(raw) {
+  return {
+    id: idOf(raw.id), status: stateOf(raw.status), amountCents: centsOf(raw.value),
+    reference: referenceOf(raw.externalReference), nextDueDate: dateOf(raw.nextDueDate),
+    cycle: stateOf(raw.cycle), billingType: stateOf(raw.billingType), deleted: raw.deleted === true,
+  };
+}
+
+const normalizeResource = { checkout: normalizeCheckout, payment: normalizePayment, subscription: normalizeSubscription };
+
+/** Project the fields used in reconciliation. Authenticate before calling this on a webhook. */
+export function normalizeAsaasWebhook(body) {
+  const resource = EVENT_RESOURCE.get(body?.event);
+  if (!resource && typeof body?.event === 'string' && STATES.test(body.event)) return null;
+  if (resource && typeof body.id === 'string' && EVENT_ID.test(body.id) && object(body[resource])) {
+    const item = normalizeResource[resource](body[resource]);
+    if (item.id) return { id: body.id, type: body.event, [resource]: item };
+  }
+  throw new AsaasError('Invalid Asaas event.', 'asaas-invalid-event', 400);
+}
+
+function callbackUrl(value) {
+  const url = typeof value === 'string' && URL.parse(value);
+  if (!url || url.protocol !== 'https:' || url.username || url.password) throw badRequest('Invalid checkout return URL.');
+  return url.href;
+}
+
+const dateBrazil = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+function checkoutUrl(id, link) {
+  const url = typeof link === 'string' && URL.parse(link);
+  if (url && url.origin === CHECKOUT_ORIGIN && !url.username && !url.password && !url.hash) {
+    if (url.pathname === `${CHECKOUT_PATH}/${id}` && !url.search) return url.href;
+    if (url.pathname === CHECKOUT_PATH && url.search === `?id=${id}`) return url.href;
+  }
+  return `${CHECKOUT_ORIGIN}${CHECKOUT_PATH}?id=${id}`;
+}
+
+const digest = value => createHash('sha256').update(value, 'utf8').digest();
+
+export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 10000 } = {}) {
+  const tokenConfigured = typeof webhookToken === 'string' && webhookToken.length > 0;
+  const tokenDigest = digest(tokenConfigured ? webhookToken : '');
+
+  function verifyWebhookToken(token) {
+    const present = typeof token === 'string' && token.length > 0 && token.length <= 4096;
+    const equal = timingSafeEqual(tokenDigest, digest(present ? token : ''));
+    return equal && present && tokenConfigured;
+  }
+
+  async function request(path, { body, allowMissing = false } = {}) {
+    if (typeof apiKey !== 'string' || !apiKey || /\s/.test(apiKey)) {
+      throw new AsaasError('Asaas Sandbox credentials are missing or invalid.', 'asaas-unconfigured', 503);
+    }
+    const headers = { accept: 'application/json', access_token: apiKey, 'user-agent': 'BudBoost' };
+    const options = { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) };
+    if (body) {
+      options.method = 'POST';
+      options.body = JSON.stringify(body);
+      headers['content-type'] = 'application/json';
+    }
+    let response;
+    try { response = await fetchImpl(API + path, options); }
+    catch { throw new AsaasError('Asaas Sandbox could not be reached.', 'asaas-unavailable', 503); }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (allowMissing && response.status === 404) return null;
+      const unavailable = response.status === 429 || response.status >= 500;
+      throw new AsaasError('Asaas Sandbox refused the request.', 'asaas-request-failed', unavailable ? 503 : 502, response.status);
+    }
+    let data;
+    try { data = await response.json(); }
+    catch { throw badResponse(); }
+    if (!object(data)) throw badResponse();
+    return data;
+  }
+
+  async function createCheckout({ kind, reference, amountCents, name, description, callback, minutesToExpire = 30, nextDueDate } = {}) {
+    const recurring = kind === 'subscription';
+    if (!recurring && kind !== 'topup') throw badRequest('Invalid checkout kind.');
+    if (!referenceOf(reference)) throw badRequest('Invalid checkout reference.');
+    if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || centsOf(amountCents / 100) !== amountCents) throw badRequest('Invalid checkout amount.');
+    if (!Number.isInteger(minutesToExpire) || minutesToExpire < 10 || minutesToExpire > 1440) throw badRequest('Invalid checkout expiration.');
+    if (typeof name !== 'string' || !name.trim() || name.length > 200 || (description !== undefined && (typeof description !== 'string' || description.length > 500))) {
+      throw badRequest('Invalid checkout description.');
+    }
+    const body = {
+      billingTypes: ['CREDIT_CARD'], chargeTypes: [recurring ? 'RECURRENT' : 'DETACHED'],
+      minutesToExpire, externalReference: reference,
+      callback: {
+        successUrl: callbackUrl(callback?.successUrl), cancelUrl: callbackUrl(callback?.cancelUrl),
+        expiredUrl: callbackUrl(callback?.expiredUrl),
+      },
+      items: [{ name: name.trim(), description: description?.trim() || name.trim(), quantity: 1, value: amountCents / 100 }],
+    };
+    if (recurring) {
+      const dueDate = dateOf(nextDueDate ?? dateBrazil.format(now()));
+      if (!dueDate) throw badRequest('Invalid first subscription due date.');
+      body.subscription = { cycle: 'MONTHLY', nextDueDate: dueDate };
+    }
+    const data = await request('/checkouts', { body });
+    const id = idOf(data.id);
+    if (!id) throw badResponse();
+    return { id, url: checkoutUrl(id, data.link) };
+  }
+
+  async function lookup(collection, id, project) {
+    if (!idOf(id)) throw badRequest('Invalid Asaas resource ID.');
+    const data = await request(`/${collection}/${id}`, { allowMissing: true });
+    if (!data) return null;
+    const resource = project(data);
+    if (resource.id !== id || !resource.status) throw badResponse();
+    return resource;
+  }
+
+  async function listCheckoutPayments(checkoutId) {
+    if (!idOf(checkoutId)) throw badRequest('Invalid Asaas checkout ID.');
+    const query = new URLSearchParams({ checkoutSession: checkoutId, limit: '10' });
+    const result = await request(`/payments?${query}`);
+    if (!Array.isArray(result.data) || result.data.length > 10 || result.hasMore === true) throw badResponse();
+    return result.data.filter(object).map(normalizePayment).filter(p => p.id && p.status && p.checkoutId === checkoutId);
+  }
+
+  return {
+    createCheckout, verifyWebhookToken, listCheckoutPayments,
+    lookupPayment: id => lookup('payments', id, normalizePayment),
+    lookupSubscription: id => lookup('subscriptions', id, normalizeSubscription),
+  };
+}

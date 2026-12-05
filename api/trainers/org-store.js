@@ -53,7 +53,7 @@ export const normalizeCode = v => {
 export const OFFER_DAYS = 30;
 const hashCode = norm => crypto.createHash('sha256').update('trainer-code:' + norm).digest('hex');
 
-export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) {
+export function createOrgStore({ file, now = Date.now, leadMode = 'row', billingSeat = () => null } = {}) {
   let org = load();
   const LEAD = leadModeOf(leadMode);
 
@@ -94,11 +94,16 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
   const privateTrainerGrant = g => g.kind === 'trainer' && !g.gymId;
 
   function seatUsage(uid, at = now()) {
-    const plan = seatPlan(uid);
+    const paid = billingSeat(uid);
+    const plan = paid || seatPlan(uid);
     if (!plan) return null;
-    const active = new Set(org.grants.filter(g => privateTrainerGrant(g) && g.granteeId === uid && g.status === 'active').map(g => g.memberId));
+    const grants = org.grants.filter(g => privateTrainerGrant(g) && g.granteeId === uid);
+    const active = new Set(grants.filter(g => g.status === 'active').map(g => g.memberId));
     const expired = plan.expiresAt !== null && plan.expiresAt <= at;
-    const held = new Set(!expired && plan.expiresAt !== null ? plan.heldMemberIds : []);
+    const heldMemberIds = paid
+      ? grants.filter(g => g.status === 'ended' && g.endedAt >= paid.startsAt && g.heldSeat).map(g => g.memberId)
+      : plan.heldMemberIds;
+    const held = new Set(!expired && plan.expiresAt !== null ? heldMemberIds : []);
     for (const memberId of active) held.delete(memberId);
     const occupied = active.size + held.size;
     return { held, summary: {
@@ -124,6 +129,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
     // Revocation ends consent immediately. A dated pilot retains this student's commercial slot
     // until renewal, and the same student may resume it during that cycle without using another.
     if (g.status === 'active' && privateTrainerGrant(g)) {
+      g.heldSeat = true;
       const plan = seatPlan(g.granteeId);
       if (plan?.expiresAt > now() && !plan.heldMemberIds.includes(g.memberId)) plan.heldMemberIds.push(g.memberId);
     }
@@ -195,6 +201,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
       }
       return mutate(o => {
         if (!isFreeTrainer(uid)) throw new OrgError(409, 'not-free', 'enable private training for this user first');
+        if (billingSeat(uid)) throw new OrgError(409, 'trainer-seats-managed', 'this seat plan follows the billing sandbox');
         let plan = seatPlan(uid);
         if (!plan) {
           plan = { userId: uid, limit, expiresAt: null, heldMemberIds: [] };

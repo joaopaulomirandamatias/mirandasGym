@@ -1,0 +1,202 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { personalBillingConfig } from '../billing/config.js';
+import { createPersonalBilling } from '../billing/routes.js';
+import { billingCycle } from '../billing/store.js';
+import { createOrgStore } from '../trainers/org-store.js';
+
+const card = 'CREDIT_CARD';
+const uid = 'u_personal';
+const plans = [{ id: 'starter', label: 'Sandbox 2 vagas', seats: 2, amountCents: 990 }];
+const when = input => Date.parse(input);
+
+function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-billing-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let time = when('2026-01-31T13:00:00Z');
+  const file = path.join(dir, 'billing.json');
+  let current, checkout;
+  const payments = new Map();
+  const subs = new Map();
+  const createCalls = [];
+  const mock = {
+    verifyWebhookToken: token => token === 'test-webhook',
+    listCheckoutPayments: async id => [...payments.values()].filter(payment => payment.checkoutId === id),
+    lookupPayment: async id => payments.get(id) || null,
+    lookupSubscription: async id => subs.get(id) || null,
+    createCheckout: async input => {
+      checkout = { id: 'checkout_test', reference: input.reference };
+      createCalls.push(input);
+      return { id: checkout.id, url: 'https://sandbox.asaas.com/checkoutSession/show?id=checkout_test' };
+    }
+  };
+  const org = createOrgStore({ now: () => time, billingSeat: id => current.seatPlan(id) });
+  org.setFreeTrainer(uid, true);
+  org.setFreeTrainer('u_other', true);
+  const boot = () => {
+    current = createPersonalBilling({
+      cfg: { accounts: new Set([uid]), catalog: plans, returnUrl: 'https://budboost.test/#/trainer/billing' },
+      file, canTrain: org.isFreeTrainer, now: () => time, provider: mock,
+      readSession: req => req.user && { id: req.user }, readBody: async req => req.body,
+      json: (res, status, body, headers) => Object.assign(res, { status, body, headers })
+    });
+  };
+  boot();
+  async function call(pathKey, { user = uid, body, token = null } = {}) {
+    const result = {};
+    await current.routes[pathKey]({ user, body, headers: { 'asaas-access-token': token } }, result);
+    return result;
+  }
+  const start = (user = uid) => call('POST /api/billing/personal', { user, body: { planId: plans[0].id } });
+  const status = (user = uid) => call('GET /api/billing/personal', { user });
+  function event(type, id, resource, row, token = 'test-webhook') {
+    return call('POST /api/billing/asaas/webhook', { token, body: { event: type, id, [resource]: row } });
+  }
+  function payment(id, values = {}) {
+    payments.set(id, {
+      id, subscriptionId: 'sub_test', checkoutId: null, status: 'CONFIRMED',
+      dueDate: '2026-01-31', amountCents: plans[0].amountCents, billingType: card, refundedAmountCents: 0,
+      ...values
+    });
+    return payments.get(id);
+  }
+  function subscription(values = {}) {
+    subs.set('sub_test', { id: 'sub_test', amountCents: plans[0].amountCents, cycle: 'MONTHLY', billingType: card, status: 'ACTIVE', ...values });
+  }
+  const pay = (type, id, paymentId, fields = {}) => event(type, id, 'payment', { id: paymentId, subscription: 'sub_test', ...fields });
+  return { start, status, pay, event, payment, subscription, org, mock, boot, file, createCalls,
+    checkout: () => ({ id: checkout.id, externalReference: checkout.reference }), setTime: input => { time = when(input); } };
+}
+
+test('sandbox requires an explicit allowlist, a bounded catalog and secure return site', () => {
+  assert.equal(personalBillingConfig({}, 'https://budboost.test'), null);
+  const env = {
+    ASAAS_PERSONAL_SANDBOX: '1', ASAAS_SANDBOX_API_KEY: 'test',
+    ASAAS_SANDBOX_WEBHOOK_TOKEN: 'test'.repeat(8), ASAAS_PERSONAL_SANDBOX_ACCOUNTS: uid,
+    ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify(plans)
+  };
+  const cfg = personalBillingConfig(env, 'https://budboost.test');
+  assert.deepEqual(cfg.catalog, plans);
+  assert.ok(cfg.accounts.has(uid));
+  assert.throws(() => personalBillingConfig(env, 'http://budboost.test'));
+  assert.throws(() => personalBillingConfig({ ...env, ASAAS_PERSONAL_SANDBOX_ACCOUNTS: '' }, 'https://budboost.test'));
+  assert.throws(() => personalBillingConfig({ ...env, ASAAS_PERSONAL_SANDBOX_PLANS: '[{}]' }, 'https://budboost.test'));
+  assert.equal(billingCycle('2026-02-31'), null);
+  assert.equal(billingCycle('2026-01-31').expiresAt, when('2026-02-28T03:00:00Z'));
+  assert.equal(billingCycle('2026-02-28', 31).expiresAt, when('2026-03-31T03:00:00Z'));
+});
+
+test('a browser cannot activate seats or create duplicate simultaneous checkouts', async t => {
+  const f = fixture(t);
+  assert.equal((await f.start('u_other')).status, 404);
+  assert.equal((await f.status(null)).status, 404);
+  const pending = await Promise.all([f.start(), f.start()]);
+  assert.deepEqual(pending.map(result => result.status).sort(), [201, 409]);
+  assert.equal(f.createCalls.length, 1);
+  assert.equal((await f.start()).status, 200);
+  assert.equal((await f.status()).body.plan.limit, 0);
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+  assert.equal(f.org.trainerSeats('u_other'), null);
+  assert.equal((await f.event('CHECKOUT_PAID', 'forged', 'checkout', f.checkout(), 'wrong')).status, 401);
+  assert.equal((await f.status()).body.plan.limit, 0);
+  assert.equal((await f.event('CHECKOUT_PAID', 'check', 'checkout', f.checkout())).status, 503);
+});
+
+test('canonical checkout confirmation, duplicate notifications, month end and subsequent refund', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id, amountCents: 1 });
+  assert.equal((await f.event('CHECKOUT_PAID', 'wrong-amount', 'checkout', checkout)).status, 200);
+  assert.equal((await f.status()).body.plan.limit, 0);
+
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  assert.equal((await f.event('CHECKOUT_PAID', 'ok', 'checkout', checkout)).status, 200);
+  assert.equal((await f.event('CHECKOUT_PAID', 'ok', 'checkout', checkout)).status, 200);
+  assert.equal((await f.pay('PAYMENT_RECEIVED', 'duplicate-payment', 'pay_initial')).status, 200);
+  assert.equal((await f.status()).body.plan.expiresAt, when('2026-02-28T03:00:00Z'));
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+  assert.equal((await f.start()).status, 409);
+
+  f.payment('pay_next', { dueDate: '2026-02-28', status: 'RECEIVED' });
+  await f.pay('PAYMENT_RECEIVED', 'renewal', 'pay_next');
+  assert.equal((await f.status()).body.plan.expiresAt, when('2026-02-28T03:00:00Z'));
+  f.setTime('2026-03-01T15:00:00Z');
+  f.boot();
+  assert.equal((await f.status()).body.plan.expiresAt, when('2026-03-31T03:00:00Z'));
+
+  f.payment('pay_next', { dueDate: '2026-02-28', status: 'RECEIVED', refundedAmountCents: 100 });
+  await f.pay('PAYMENT_PARTIALLY_REFUNDED', 'partial', 'pay_next');
+  await f.pay('PAYMENT_CONFIRMED', 'late-paid', 'pay_next');
+  assert.equal((await f.status()).body.plan.limit, 0);
+  assert.equal(f.org.trainerSeats(uid).available, 0);
+  assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0].payments.length, 2);
+});
+
+test('a cancelled subscription preserves current paid seats and can be replaced after expiry', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.subscription({ status: 'INACTIVE' });
+  const checkout = f.checkout();
+  await f.event('SUBSCRIPTION_INACTIVATED', 'too-early', 'subscription', { id: 'sub_test' });
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+  assert.equal((await f.status()).body.canStartCheckout, false);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+  f.setTime('2026-03-01T13:00:00Z');
+  assert.equal((await f.status()).body.canStartCheckout, true);
+});
+
+test('a paid package holds a stopped student’s seat during the cycle while revoking the grant', async t => {
+  const f = fixture(t);
+  const { org } = f;
+  await f.start();
+  f.subscription();
+  const checkout = f.checkout();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+  const code = { ownerId: uid, kind: 'trainer', uses: 0 };
+  const request = memberId => org.connect({ memberId, code, scopes: { workouts: 'view' }, lang: 'pt-BR' }).grant;
+  const first = request('u_a');
+  org.answer(uid, first.id, true);
+  org.answer(uid, request('u_b').id, true);
+  org.endGrant(first.id, 'member');
+  assert.equal(org.trainerSeats(uid).held, 1);
+  assert.throws(() => org.answer(uid, request('u_c').id, true), { code: 'trainer-seats-full' });
+  assert.equal(org.answer(uid, request('u_a').id, true).status, 'active');
+});
+
+test('local timeout cannot start a second checkout, and a late refund binds without activating seats', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.setTime('2026-01-31T14:00:00Z');
+  assert.equal((await f.status()).body.checkout.status, 'reconciling');
+  assert.equal((await f.start()).status, 409);
+  assert.equal(f.createCalls.length, 1);
+
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id, status: 'REFUNDED', refundedAmountCents: 990 });
+  assert.equal((await f.event('CHECKOUT_PAID', 'late', 'checkout', checkout)).status, 200);
+  assert.equal((await f.status()).body.plan.limit, 0);
+  assert.equal((await f.status()).body.canStartCheckout, false);
+});
+
+test('a suspended trainer’s refund is reconciled before the trainer can return', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout);
+  f.org.setFreeTrainer(uid, false);
+  assert.equal((await f.status()).status, 404);
+  f.payment('pay_initial', { checkoutId: checkout.id, status: 'REFUNDED' });
+  assert.equal((await f.pay('PAYMENT_REFUNDED', 'refunded', 'pay_initial')).status, 200);
+  f.org.setFreeTrainer(uid, true);
+  assert.equal((await f.status()).body.plan.limit, 0);
+});

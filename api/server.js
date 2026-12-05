@@ -16,6 +16,8 @@ import * as coachConfig from './coach/config.js';
 import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
 import { createBuddyRoutes } from './coach/buddy/routes.js';
+import { personalBillingConfig } from './billing/config.js';
+import { createPersonalBilling } from './billing/routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
@@ -220,7 +222,10 @@ function ownerId() {
 const isOwner = user => !!user && isAdmin(user) && user.id === ownerId();
 // Studios, roles and grants (org.json), each member's sharing log (share/<uid>.json), and the one
 // check every trainer, gym and library route asks (permissions.js).
-const org = createOrgStore({ file: path.join(DATA, 'org.json'), leadMode: TRAINERS_LEAD_ACCESS });
+const org = createOrgStore({
+  file: path.join(DATA, 'org.json'), leadMode: TRAINERS_LEAD_ACCESS,
+  billingSeat: uid => personalBilling.seatPlan(uid)
+});
 const shareLog = createShareLog({ dir: path.join(DATA, 'share'), keepDays: Math.max(0, +(process.env.SHARE_LOG_DAYS || 365) || 0) });
 const perms = createPermissions({
   org, userById: id => db.users.find(u => u.id === id) || null, isAdmin, isOwner,
@@ -864,6 +869,8 @@ const clearCookie = COOKIE === LEGACY_COOKIE
 // The connector's OAuth registration and token exchange (oauth.js) are called by the assistant's
 // own server: the code and verifier in the body are the credential, and no cookie is read.
 const CSRF_EXEMPT = new Set(['POST /api/oauth/register', 'POST /api/oauth/token', 'POST /api/oauth/revoke', 'POST /api/pair/redeem', 'POST /api/watch/redeem', 'POST /api/watch/box', 'POST /api/oidc/app/redeem', 'PUT /api/token/data']);
+// The Asaas webhook authenticates with its own secret and never acts on a browser session.
+CSRF_EXEMPT.add('POST /api/billing/asaas/webhook');
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -1021,7 +1028,7 @@ const gunzipBody = raw => {
     throw new HttpError(400, 'invalid gzip');
   }
 };
-function readBody(req, { gzip = false } = {}) {
+function readBody(req, { gzip = false, limit = MAX_BODY } = {}) {
   return new Promise((resolve, reject) => {
     let size = 0, over = false; const chunks = [];
     req.on('data', d => {
@@ -1033,10 +1040,10 @@ function readBody(req, { gzip = false } = {}) {
         // reset before it has parsed the answer reports a dropped connection instead of the
         // 413. A client that keeps streaming past twice the cap is not a mistaken one, and is
         // cut off.
-        if (size > 2 * MAX_BODY) req.destroy();
+        if (size > 2 * limit) req.destroy();
         return;
       }
-      if (size > MAX_BODY) {
+      if (size > limit) {
         over = true; chunks.length = 0;
         reject(new HttpError(413, 'body too large'));
         return;
@@ -1641,6 +1648,7 @@ function removeAccount(u) {
   // The Coach's own record of them: plans waiting for a yes, the job history, the cohort switch.
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
+  try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
@@ -2596,6 +2604,16 @@ const groupChallenges = createChallengeRoutes({
   dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress,
   on: () => GROUP_CHALLENGES
 });
+let billingConfig;
+try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
+catch { console.warn('Personal billing sandbox configuration is invalid'); }
+const personalBilling = createPersonalBilling({
+  cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
+  canTrain: uid => {
+    const user = userById(uid);
+    return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
+  }
+});
 
 const routes = {
   // 503 rather than a flag in a 200: the container healthcheck is `wget --spider`, which reads
@@ -2651,6 +2669,7 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
+      ...(personalBilling.available(readSession(req)?.id) ? { billing: { personalSandbox: true } } : {}),
       // The community library: only to a session and only with LIBRARY=on.
       ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
       // Which integrations this server offers (only to a session, like the Coach block). Absent
@@ -3676,6 +3695,7 @@ const routes = {
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
   ...buddyApi.routes,
   ...groupChallenges.routes,
+  ...personalBilling.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty

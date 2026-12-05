@@ -43,15 +43,39 @@ async function start(t, env = {}) {
   child.stderr.on('data', d => h.log += d);
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   const port = await boundPort(child, () => h.log);
-  h.call = async (who, method, p, body) => {
+  h.call = async (who, method, p, body, headers = {}) => {
     const r = await fetch(`http://127.0.0.1:${port}${p}`, {
-      method, headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: `gymsid=${mint(who)}` } : {}) },
+      method, headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: `gymsid=${mint(who)}` } : {}), ...headers },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
     return { status: r.status, body: await r.json().catch(() => null), headers: r.headers };
   };
   return h;
 }
+
+test('the billing sandbox applies its account and webhook checks through the normal HTTP server', async t => {
+  const token = 'temporary-test-token'.repeat(2);
+  const h = await start(t, {
+    ORIGIN: 'https://budboost.test',
+    ASAAS_PERSONAL_SANDBOX: '1',
+    ASAAS_SANDBOX_API_KEY: 'sandbox-fixture',
+    ASAAS_SANDBOX_WEBHOOK_TOKEN: token,
+    ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'u_marco',
+    ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify([{ id: 'test', label: 'Teste', seats: 2, amountCents: 990 }])
+  });
+  const { call } = h;
+  const webhook = '/api/billing/asaas/webhook';
+  const verify = { 'asaas-access-token': token };
+  assert.equal((await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_marco', free: true })).status, 200);
+  assert.equal((await call(null, 'GET', '/api/config')).body.billing, undefined);
+  assert.equal((await call('u_lea', 'GET', '/api/billing/personal')).status, 404);
+  assert.equal((await call('u_marco', 'GET', '/api/config')).body.billing.personalSandbox, true);
+  assert.equal((await call('u_marco', 'GET', '/api/billing/personal')).body.plan.limit, 0);
+  assert.equal((await call('u_marco', 'POST', '/api/billing/personal', { planId: 'other' })).status, 400);
+  assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT' })).status, 401);
+  assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT' }, verify)).status, 200);
+  assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT', value: 'a'.repeat(64 * 1024) }, verify)).status, 413);
+});
 
 test('the whole road: gym, trainer, code, consent, confirm, change, disconnect, log, export, delete', async t => {
   const h = await start(t);

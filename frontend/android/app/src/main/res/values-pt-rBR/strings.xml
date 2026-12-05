@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rest_countdown_channel_name">Contagem regressiva do descanso</string>
+    <string name="rest_channel_name">Cronômetro de descanso</string>
+    <string name="rest_quiet_channel_name">Cronômetro de descanso sem vibração</string>
+    <string name="rest_channel_desc">Mostra o descanso entre séries na área de notificações e na tela bloqueada quando permitido.</string>
+    <string name="workout_channel_name">Treino em andamento</string>
+    <string name="workout_channel_desc">Mostra a próxima série e o descanso. Você pode registrar a série pela notificação.</string>
+</resources>

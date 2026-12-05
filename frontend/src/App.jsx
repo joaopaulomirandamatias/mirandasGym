@@ -99,6 +99,8 @@ function lazyView(load) {
 const Admin = lazyView(() => import('./views/Admin.jsx'))
 const CoachChat = lazyView(() => import('./views/CoachChat.jsx'))
 const BudBoostWeek = lazyView(() => import('./views/BudBoostWeek.jsx'))
+const AdaptWorkout = lazyView(() => import('./views/AdaptWorkout.jsx'))
+const PersonalBilling = lazyView(() => import('./views/PersonalBilling.jsx'))
 const BuddyChat = lazyView(() => import('./views/BuddyChat.jsx'))
 const BudBoostChallenges = lazyView(() => import('./views/BudBoostChallenges.jsx'))
 const Connect = lazyView(() => import('./views/Connect.jsx'))
@@ -413,6 +415,8 @@ function Shell() {
     <Routes location={l}>
       <Route path="/home" element={<Home />} />
       <Route path="/central" element={<BudBoostWeek />} />
+      {BUD_BRANDING && <Route path="/adapt-workout" element={<AdaptWorkout />} />}
+      {BUD_BRANDING && user && !MOBILE && <Route path="/trainer/billing" element={<PersonalBilling key={user.id} />} />}
       {BUD_BRANDING && user && <Route path="/buddy" element={<BuddyChat key={user.id} />} />}
       {BUD_BRANDING && user && <Route path="/desafios" element={<BudBoostChallenges key={user.id} />} />}
       {/* A module switched off (Settings → Modules, lib/modules.js) takes its screens with it: the

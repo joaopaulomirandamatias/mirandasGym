@@ -14,6 +14,8 @@ const PAGE = '/desafios'
 const PHASE = { upcoming: 'Agendado', open: 'Em andamento', ended: 'Encerrado' }
 const STATUS = { pending: 'Aguardando validação', approved: 'Aprovado', rejected: 'Rejeitado' }
 const pending = { loading: true }
+const DAY_MS = 86400000
+const goalNumber = new Intl.NumberFormat('pt-BR')
 const dateLabel = date => date.split('-').reverse().join('/')
 const person = user => user?.name || 'Participante'
 const members = n => n === 1 ? '1 participante' : `${n} participantes`
@@ -92,6 +94,10 @@ function InvitePreview({ code, open }) {
     {data && <>
       <h3>{data.challenge.title}</h3>
       <ChallengeRules challenge={data.challenge} />
+      {data.challenge.collectiveGoalDays !== undefined && <p className="intg-lead">
+        Meta coletiva de {goalNumber.format(data.challenge.collectiveGoalDays)} {data.challenge.collectiveGoalDays === 1 ? 'dia válido' : 'dias válidos'}.
+        Cada participante pode somar um dia válido por dia do desafio.
+      </p>}
       <Problem>{join.error}</Problem>
       <Button type="button" variant="primary" disabled={join.busy} onClick={() => join.run(() => post('/join', { code }), open)}>
         {join.busy ? 'Entrando…' : 'Participar do desafio'}
@@ -100,26 +106,44 @@ function InvitePreview({ code, open }) {
   </section>
 }
 
-function CreateChallenge({ create, maxDays }) {
+function CreateChallenge({ create, limits }) {
   const action = useAction()
+  const [dates, setDates] = useState(() => {
+    const today = todayISO()
+    return { startDate: today, endDate: today }
+  })
+  const changeDate = event => {
+    const { name, value } = event.currentTarget
+    setDates(previous => ({ ...previous, [name]: value }))
+  }
+  const duration = (Date.parse(dates.endDate) - Date.parse(dates.startDate)) / DAY_MS + 1
+  const maxCollectiveDays = duration >= 1 && duration <= limits.maxDays ? duration * limits.maxMembers : undefined
   const submit = event => {
     event.preventDefault()
     const body = Object.fromEntries(new FormData(event.currentTarget))
     body.title = body.title.trim()
     body.rules = body.rules.trim()
     body.timeZone = body.timeZone.trim()
+    if (body.collectiveGoalDays) body.collectiveGoalDays = Number(body.collectiveGoalDays)
+    else delete body.collectiveGoalDays
     action.run(() => post('', body), create)
   }
-  const today = todayISO()
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'
   return <form className="card" onSubmit={submit}>
     <h2>Novo desafio privado</h2>
     <Field label="Nome do desafio"><TextField name="title" maxLength={80} required /></Field>
     <Field label="Regulamento"><TextArea name="rules" maxLength={2000} rows={4} required /></Field>
-    <Field label="Primeiro dia"><TextField name="startDate" type="date" defaultValue={today} required /></Field>
-    <Field label="Último dia"><TextField name="endDate" type="date" defaultValue={today} required /></Field>
+    <Field label="Primeiro dia"><TextField name="startDate" type="date" value={dates.startDate} onChange={changeDate} required /></Field>
+    <Field label="Último dia"><TextField name="endDate" type="date" value={dates.endDate} onChange={changeDate} required /></Field>
     <Field label="Fuso horário"><TextField name="timeZone" defaultValue={zone} maxLength={80} required autoCapitalize="none" spellCheck={false} /></Field>
-    <p className="intg-lead">O desafio pode durar até {maxDays} dias. O fuso define quando começa um novo dia para todos os participantes.</p>
+    <p className="intg-lead">O desafio pode durar até {limits.maxDays} dias. O fuso define quando começa um novo dia para todos os participantes.</p>
+    <Field label="Meta coletiva em dias válidos (opcional)">
+      <TextField name="collectiveGoalDays" type="number" min={1} max={maxCollectiveDays} step={1} inputMode="numeric" aria-describedby="collective-goal-help" />
+    </Field>
+    <p className="intg-lead" id="collective-goal-help">
+      Cada participante soma um dia válido quando seu check-in é aprovado.
+      {maxCollectiveDays > 0 && ` Neste período, a meta pode ser de até ${goalNumber.format(maxCollectiveDays)} dias válidos somados pela turma.`}
+    </p>
     <Problem>{action.error}</Problem>
     <Button type="submit" variant="primary" disabled={action.busy}>{action.busy ? 'Criando…' : 'Criar desafio'}</Button>
   </form>
@@ -148,7 +172,7 @@ function ChallengeIndex({ index, open, preview, retry }) {
           onClick={() => open({ challenge })} />)}
         {!index.data.challenges.length && <Row title="Você ainda não participa de um desafio." />}
       </Section>
-      {creating ? <CreateChallenge create={open} maxDays={index.data.limits.maxDays} />
+      {creating ? <CreateChallenge create={open} limits={index.data.limits} />
         : <Button type="button" icon="plus" variant="primary" onClick={() => setCreating(true)}>Novo desafio</Button>}
     </>}
   </>
@@ -304,8 +328,18 @@ function MoreCheckins({ id, offset, append }) {
   </>
 }
 
+function CollectiveGoal({ goal, progress }) {
+  const { completedDays, reached } = progress
+  return <section className="card" aria-labelledby="challenge-collective-title">
+    <h2 id="challenge-collective-title">Meta coletiva</h2>
+    <p>{goalNumber.format(completedDays)} de {goalNumber.format(goal)} {goal === 1 ? 'dia válido' : 'dias válidos'}</p>
+    <progress aria-labelledby="challenge-collective-title" value={completedDays} max={goal} style={{ width: '100%', accentColor: 'var(--acc)' }} />
+    <p className="small muted">{reached ? 'A turma atingiu a meta.' : 'Cada participante pode somar um dia válido por dia do desafio.'}</p>
+  </section>
+}
+
 function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify }) {
-  const { challenge, ranking } = current
+  const { challenge, ranking, collectiveProgress } = current
   const [feed, setFeed] = useState({ checkins: current.checkins, next: current.nextOffset })
   const [photo, setPhoto] = useState(null)
   const action = useAction()
@@ -329,6 +363,7 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       <p className="muted">{PHASE[challenge.phase]} · {members(challenge.memberCount)}</p>
       <ChallengeRules challenge={challenge} />
     </section>
+    {challenge.collectiveGoalDays && collectiveProgress && <CollectiveGoal goal={challenge.collectiveGoalDays} progress={collectiveProgress} />}
     {challenge.isOrganizer && challenge.phase !== 'ended' && <InviteTools challenge={challenge} invite={invite} save={saveInvite} notify={notify} busy={action.busy} />}
     {canCheckin && limits && <CheckinForm challenge={challenge} userId={userId} initialWorkout={workout} limits={limits} done={done} />}
     {challenge.phase === 'open' && ownTodayStatus === 'pending' && <p className="intg-intro">Seu check-in de hoje aguarda revisão.</p>}

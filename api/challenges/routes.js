@@ -106,11 +106,12 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     if (group.organizerId !== uid) throw forbidden();
   }
   function summary(group, uid) {
-    const { id, title, rules, startDate, endDate, timeZone, organizerId, members } = group;
+    const { id, title, rules, startDate, endDate, timeZone, organizerId, members, collectiveGoalDays } = group;
     const today = dayAt(now(), timeZone);
     return {
       id, title, rules, startDate, endDate, timeZone, organizer: person(organizerId), isOrganizer: organizerId === uid,
-      memberCount: members.filter(member => alive(member.userId)).length, today, phase: phase(group, today)
+      memberCount: members.filter(member => alive(member.userId)).length, today, phase: phase(group, today),
+      ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays })
     };
   }
   function makeInvite(endDate) {
@@ -164,6 +165,11 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       return { user, points, rank: place };
     });
   }
+  function collectProgress(goalDays, board) {
+    if (goalDays === undefined) return {};
+    const validDays = board.reduce((days, row) => days + row.points, 0);
+    return { collectiveProgress: { completedDays: Math.min(goalDays, validDays), reached: validDays >= goalDays } };
+  }
   function openCheckin(group, id) {
     const checkin = group.checkins.find(pic => pic.id === id);
     if (!checkin || !alive(checkin.userId)) throw notFound();
@@ -182,8 +188,9 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const feed = group.checkins.filter(checkin => canReadPhoto(group, checkin, user.id)).reverse();
       const checkins = feed.slice(offset, offset + FEED_PAGE).map(checkin => viewCheckin(group, checkin, user.id));
       const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
-      return json(res, 200, { challenge, ranking: ranking(group), checkins, ownTodayStatus,
-        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null });
+      const board = ranking(group);
+      return json(res, 200, { challenge, ranking: board, checkins, ownTodayStatus,
+        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null, ...collectProgress(challenge.collectiveGoalDays, board) });
     }),
     'POST /api/challenges': guard('write', ({ user, res, body }) => {
       const all = store.read();
@@ -193,14 +200,19 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const title = text(body.title, 80);
       const rules = text(body.rules, 2000);
       const timeZone = normalizeZone(body.timeZone);
-      const { startDate, endDate } = body;
+      const { startDate, endDate, collectiveGoalDays } = body;
       const duration = (isoDate(endDate) - isoDate(startDate)) / DAY + 1;
       if (duration < 1 || duration > LIMITS.maxDays || endDate < dayAt(now(), timeZone)) {
         throw new ChallengeError(400, 'challenge-date', `Escolhe um período de até ${LIMITS.maxDays} dias que ainda não tenha terminado.`);
       }
+      const maxCollectiveDays = duration * LIMITS.maxMembers;
+      if (collectiveGoalDays !== undefined && (!Number.isSafeInteger(collectiveGoalDays) || collectiveGoalDays < 1 || collectiveGoalDays > maxCollectiveDays)) {
+        throw new ChallengeError(400, 'challenge-collective-goal', `Define uma meta coletiva inteira entre 1 e ${maxCollectiveDays} dias válidos.`);
+      }
       const invite = makeInvite(endDate);
       const group = { id: token(), title, rules, timeZone, startDate, endDate, organizerId: user.id,
-        members: [{ userId: user.id, joinedAt: now() }], checkins: [], invite: invite.record };
+        members: [{ userId: user.id, joinedAt: now() }], checkins: [], invite: invite.record,
+        ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays }) };
       store.save(group);
       return json(res, 201, { challenge: summary(group, user.id), invite: { code: invite.code, expiresAt: invite.expiresAt } });
     }, { body: true }),

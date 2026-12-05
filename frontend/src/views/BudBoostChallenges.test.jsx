@@ -21,7 +21,7 @@ const group = {
   startDate: '2026-12-04', endDate: '2026-12-10', timeZone: 'America/Belem', today: '2026-12-04',
   memberCount: 2, phase: 'open', isOrganizer: false,
 }
-const limits = { photoBytes: 1048576, maxDimension: 1024, maxDays: 90 }
+const limits = { photoBytes: 1048576, maxDimension: 1024, maxDays: 90, maxMembers: 100 }
 const member = { id: 'member', name: 'Ana' }
 const entry = { id: 'check-in', user: member, day: group.today, status: 'pending', shareWithGroup: false }
 const detailPath = '/api/challenges/detail?id=' + group.id
@@ -34,7 +34,7 @@ const render = url => act(async () => {
 const button = text => [...host.querySelectorAll('button')].find(el => el.textContent.trim() === text)
 const click = text => act(async () => button(text).click())
 const submit = form => act(async () => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
-const sent = url => mocks.api.mock.calls.filter(([path]) => path === url).map(([, opts]) => JSON.parse(opts.body))
+const sent = url => mocks.api.mock.calls.filter(([path, opts]) => path === url && opts?.body).map(([, opts]) => JSON.parse(opts.body))
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -44,7 +44,7 @@ beforeEach(() => {
   details = { challenge: group, checkins: [], ranking: [], nextOffset: null }
   mocks.api.mockImplementation(async (url, opts) => {
     if (url === '/api/challenges' && !opts) return { challenges: [group], limits }
-    if (url === '/api/challenges/preview' || url === '/api/challenges/join') return { challenge: group }
+    if (url === '/api/challenges' || url === '/api/challenges/preview' || url === '/api/challenges/join') return { challenge: details.challenge }
     if (url === detailPath) return details
     return { ok: true }
   })
@@ -75,6 +75,56 @@ describe('desafios em grupo', () => {
     await click('Participar do desafio')
     expect(sent('/api/challenges/join')).toEqual([{ code: 'exemplo' }])
     expect(host.querySelector('h1').textContent).toBe(group.title)
+    expect(host.querySelector('progress')).toBeNull()
+  })
+
+  it('limita a meta coletiva pela duração e envia o valor como inteiro', async () => {
+    await render('/desafios')
+    await click('Novo desafio')
+    const input = host.querySelector('[name="collectiveGoalDays"]')
+    const form = input.form
+    expect(Number(input.max)).toBe(limits.maxMembers)
+    const changeDate = async (name, value) => act(async () => {
+      const field = form.elements.namedItem(name)
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      setValue.call(field, value)
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await changeDate('startDate', '2026-12-04')
+    await changeDate('endDate', '2026-12-10')
+    expect(Number(input.max)).toBe(7 * limits.maxMembers)
+    form.elements.namedItem('title').value = group.title
+    form.elements.namedItem('rules').value = group.rules
+    input.value = '17'
+    await submit(form)
+    expect(sent('/api/challenges')).toEqual([expect.objectContaining({
+      startDate: '2026-12-04', endDate: '2026-12-10', collectiveGoalDays: 17,
+    })])
+  })
+
+  it('envia o desafio sem o campo da meta quando o formulário fica em branco', async () => {
+    await render('/desafios')
+    await click('Novo desafio')
+    const form = host.querySelector('[name="collectiveGoalDays"]').form
+    form.elements.namedItem('title').value = group.title
+    form.elements.namedItem('rules').value = group.rules
+    await submit(form)
+    expect(sent('/api/challenges')[0]).not.toHaveProperty('collectiveGoalDays')
+  })
+
+  it('mostra a meta no convite e reserva o progresso para o painel dos participantes', async () => {
+    details = { ...details, challenge: { ...group, collectiveGoalDays: 12 }, collectiveProgress: { completedDays: 4, reached: false } }
+    await render('/desafios?convite=exemplo')
+    expect(host.textContent).toContain('Meta coletiva de 12 dias válidos')
+    expect(host.querySelector('progress')).toBeNull()
+    await click('Participar do desafio')
+    expect(host.textContent).toContain('4 de 12 dias válidos')
+    expect(host.querySelector('progress').getAttribute('value')).toBe('4')
+    expect(host.querySelector('progress').getAttribute('max')).toBe('12')
+    details = { ...details, collectiveProgress: { completedDays: 12, reached: true } }
+    await click('Atualizar')
+    expect(host.textContent).toContain('A turma atingiu a meta.')
+    expect(host.querySelector('progress').getAttribute('value')).toBe('12')
   })
 
   it('envia a foto sem compartilhamento por padrão e vincula um treino no fuso do desafio', async () => {

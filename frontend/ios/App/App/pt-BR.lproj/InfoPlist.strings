@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Usamos a câmera para ler o QR code da academia, fotografar seu progresso e registrar exercícios ou séries para você conferir a execução.";
+"NSMicrophoneUsageDescription" = "Usamos o microfone para registrar o áudio dos seus vídeos de exercícios e dos avisos de voz que você grava para o cronômetro de descanso.";
+"NSPhotoLibraryAddUsageDescription" = "Usamos esta permissão para salvar no Fotos as imagens que você cria no BudBoost, como cartões de treino e comparações de progresso. A permissão permite apenas adicionar imagens.";

@@ -6239,12 +6239,18 @@ paths:
                 startDate: { type: string, format: date }
                 endDate: { type: string, format: date }
                 timeZone: { type: string, description: IANA time zone. }
+                collectiveGoalDays: { type: integer, minimum: 1, description: Optional cap of inclusive challenge days multiplied by the server's member limit. }
       responses:
         '201':
           description: Created challenge and expiring invite.
           content:
             application/json:
               schema: { type: object }
+        '400':
+          description: Invalid challenge details or a collective goal outside the allowed range.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: Feature disabled or challenge unavailable to the caller.
@@ -6299,7 +6305,7 @@ paths:
           schema: { type: integer, minimum: 0 }
       responses:
         '200':
-          description: Challenge, paginated check-ins, next offset, ranking and the caller’s check-in status for the current day.
+          description: Challenge, paginated check-ins, next offset, ranking, caller’s current-day check-in status and optional collectiveProgress with completedDays and reached.
           content:
             application/json:
               schema: { type: object }
@@ -6621,6 +6627,71 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+
+  /api/billing/personal:
+    get:
+      tags: [trainers]
+      operationId: sandboxPersonalBilling
+      summary: Read sandbox seat plans and the current checkout for the caller
+      responses:
+        '200':
+          description: Sandbox catalog, verified current seat cycle and resumable hosted checkout.
+          content:
+            application/json:
+              schema: { type: object }
+        '404':
+          description: Sandbox disabled or account lacks access.
+    post:
+      tags: [trainers]
+      operationId: sandboxPersonalCheckout
+      summary: Start a hosted Asaas Sandbox subscription checkout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [planId]
+              properties:
+                planId: { type: string }
+      responses:
+        '200':
+          description: Existing checkout for the same plan.
+        '201':
+          description: A checkout was created. This does not confirm payment.
+        '400':
+          description: Unknown sandbox plan.
+        '404':
+          description: Sandbox disabled or account lacks access.
+        '409':
+          description: Active subscription or another checkout in progress.
+        '429':
+          description: Checkout request budget reached.
+        '503':
+          description: The provider did not confirm the creation.
+
+  /api/billing/asaas/webhook:
+    post:
+      tags: [trainers]
+      operationId: receiveAsaasSandboxWebhook
+      summary: Reconcile a sandbox event against the provider's current records
+      security: []
+      parameters:
+        - name: asaas-access-token
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Event applied, already processed, or unrelated to the pilot.
+        '400':
+          description: Invalid event.
+        '401':
+          description: Invalid webhook token.
+        '404':
+          description: Sandbox disabled.
+        '503':
+          description: Retry after transient reconciliation or storage failure.
 
 components:
   securitySchemes:

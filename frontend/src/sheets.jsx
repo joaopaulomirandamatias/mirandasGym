@@ -4184,13 +4184,15 @@ export function repeatWorkout(w, close) {
 // A built session (components/SessionBuilder.jsx, lib/session-builder.js) as a freestyle workout
 // dated today: each exercise built the way one added to a running session is (buildSessionEntry),
 // so it opens at last time's numbers, or the pick's own sets and reps for an exercise new to you.
-export function startBuiltSession(cfgs, name, close) {
+export function startBuiltSession(cfgs, name, close, { fixed = false } = {}) {
   const st = S()
   if (st.active) { toast(t('Finish the current workout first.')); return }
   const go = bw => {
     if (S().active) { toast(t('Finish the current workout first.')); return }
     const now = S()
-    const entries = cfgs.map(c => ({ id: c.id, ...buildSessionEntry(now, c.id, c, null) }))
+    const entries = cfgs.map(c => fixed
+      ? { id: c.id, ...buildPlannedEntry(now, c, null, { noProg: true }), noProg: true }
+      : { id: c.id, ...buildSessionEntry(now, c.id, c, null) })
     update(s => {
       s.active = {
         id: uid(), d: todayISO(), start: Date.now(), routineIds: [],
