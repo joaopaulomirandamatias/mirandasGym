@@ -24,14 +24,23 @@ const cookie = { Cookie: `gymsid=${mintSession('u_test_1')}` };
 const other = { Cookie: `gymsid=${mintSession('u_test_2')}` };
 const keys = { p256dh: 'p', auth: 'a' };
 
-async function startServer(t, subs = []) {
+async function startServer(t, subs = [], { mockDelivery = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-pushstatus-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({
     users: [{ id: 'u_test_1', name: 'One', created: new Date().toISOString() }, { id: 'u_test_2', name: 'Two', created: new Date().toISOString() }],
     creds: [], subs, invites: []
   }));
-  const child = spawn(process.execPath, ['server.js'], {
+  const deliveryStub = `
+    import { createRequire } from 'node:module';
+    const webpush = createRequire(process.cwd() + '/package.json')('web-push');
+    webpush.sendNotification = async ({ endpoint }, body) => {
+      console.log('push-fixture ' + JSON.stringify({ endpoint, body: JSON.parse(body) }));
+      if (endpoint.endsWith('/unaccepted')) throw Object.assign(new Error('provider unavailable'), { statusCode: 503 });
+    };
+  `;
+  const args = mockDelivery ? ['--import', 'data:text/javascript,' + encodeURIComponent(deliveryStub)] : [];
+  const child = spawn(process.execPath, [...args, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost' }
   });
@@ -48,6 +57,37 @@ async function startServer(t, subs = []) {
 const readDb = h => JSON.parse(fs.readFileSync(path.join(h.dataDir, 'db.json'), 'utf8'));
 const post = (h, p, body, hdr = cookie) => fetch(`${h.api}${p}`, { method: 'POST', headers: { ...hdr, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 const status = (h, endpoint, hdr = cookie) => fetch(`${h.api}/api/push/status?endpoint=${encodeURIComponent(endpoint)}`, { headers: hdr }).then(r => r.json());
+
+test('a test notification uses the latest subscription of this browser and reports provider acceptance', async t => {
+  const sub = (path, deviceId, userId = 'u_test_1') => ({
+    userId, endpoint: `https://push.example/${path}`, keys, deviceId, created: '2026-01-01T00:00:00.000Z',
+  });
+  const h = await startServer(t, [
+    sub('legacy'), sub('older', 'dev_thisbrowser'), sub('expected', 'dev_thisbrowser'),
+    sub('elsewhere', 'dev_otherbrowser'), sub('unaccepted', 'dev_badbrowser'),
+    sub('other-account', 'dev_thisbrowser', 'u_test_2'), sub('private-browser', 'dev_otheraccount', 'u_test_2'),
+  ], { mockDelivery: true });
+  const send = (deviceId, hdr = cookie) => post(h, '/api/push/test-device', { deviceId }, hdr);
+  const deliveries = () => h.log.split('\n').filter(line => line.startsWith('push-fixture ')).map(line => JSON.parse(line.slice('push-fixture '.length)));
+
+  assert.equal((await send('dev_thisbrowser', {})).status, 401);
+  assert.equal((await send(null)).status, 400);
+  const otherAccount = await send('dev_otheraccount');
+  assert.equal(otherAccount.status, 409);
+  assert.equal((await otherAccount.json()).code, 'push-test-subscription');
+  assert.deepEqual(deliveries(), []);
+
+  const accepted = await send('dev_thisbrowser');
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(await accepted.json(), { ok: true });
+  assert.deepEqual(deliveries().map(item => item.endpoint), ['https://push.example/expected']);
+  assert.equal(deliveries()[0].body.title, 'BudBoost');
+
+  const unaccepted = await send('dev_badbrowser');
+  assert.equal(unaccepted.status, 502);
+  assert.equal((await unaccepted.json()).code, 'push-test-unaccepted');
+  assert.deepEqual(deliveries().map(item => item.endpoint), ['https://push.example/expected', 'https://push.example/unaccepted']);
+});
 
 test('status tells whether the server holds the endpoint; subscribe is an upsert that keeps created and stores the device id', async t => {
   const h = await startServer(t);

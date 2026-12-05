@@ -137,4 +137,10 @@ export async function syncPushSubscription() {
   return true
 }
 
-export const sendTestPush = () => api('/api/push/test', { method: 'POST', body: '{}' })
+export async function sendTestPush() {
+  const id = deviceId()
+  if (!id) throw Object.assign(new Error('No browser device ID'), { code: 'push-test-device-id' })
+  const result = await api('/api/push/test-device', { method: 'POST', body: JSON.stringify({ deviceId: id }) })
+  if (result?.ok !== true) throw new Error('Push test was not accepted')
+  return result
+}

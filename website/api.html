@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>245 endpoints</span>
+    <span>249 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -2430,6 +2430,54 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-pushTestDevice">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/push/test-device</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Test push on one browser</span>
+  </summary>
+  <div class="ep-body">
+<p>Uses only the caller's latest subscription for this browser device ID. The 200 response confirms acceptance by the push service. The user still checks whether the notification appeared on the device.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">deviceId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(&le; 64 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">The push service accepted the notification.<span class="r-sig"><a href="#schema-Ok">Ok</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid or missing browser device ID.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">No subscription for this browser on the caller's account.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">The test notification rate limit was reached.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">502</span>
+    <span class="p-desc">The push service did not accept the notification.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-pushRestTimer">
   <summary>
     <span class="m post">POST</span>
@@ -4127,6 +4175,120 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">Reconciliation is pending. Pub/Sub can retry.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-appleStoreCatalog">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/billing/store/apple/products</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the App Store test products and purchase account UUID</span>
+  </summary>
+  <div class="ep-body">
+<p>Eligible accounts need a paired app Bearer session. StoreKit supplies the localized App Store price.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Sandbox products and the account UUID to bind the StoreKit transaction.<span class="r-sig">{ mode: always &quot;sandbox&quot;, appAccountToken: string <span class="p-hint">(uuid)</span>, recoveryProductIds: (string <span class="p-hint">(&le; 100 chars)</span>)[], products: object[] }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pilot disabled</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The purchase account could not be loaded.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-appleStoreVerifyPurchase">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/billing/store/apple/purchase</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Verify a sandbox StoreKit consumable and reconcile the bound account's Buddy credits</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">signedTransactionInfo<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Original StoreKit transaction JWS.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">The purchase reached a terminal grant or revocation and may be finished in StoreKit.<span class="r-sig">{ status: &quot;granted&quot; | &quot;revoked&quot; }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid transaction or account binding.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pilot disabled or not available to the paired account.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">Account verification budget reached. Retry according to Retry-After.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Verification or reconciliation unavailable. Retry the same signed transaction.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-appleStoreReceiveNotification">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/billing/store/apple/notifications</code><span class="ep-chip public">public</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Receive an App Store Server Notifications V2 event for the Sandbox</span>
+  </summary>
+  <div class="ep-body">
+<p>The request authenticates through the Apple signature on the envelope and on any nested transaction used for reconciliation.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">signedPayload<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Original Apple V2 notification JWS.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Notification applied</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid notification or signature.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Pilot disabled.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Verification or reconciliation is pending. The Sandbox attempts notification delivery once.</span>
   </div>
     </div>
   </div>

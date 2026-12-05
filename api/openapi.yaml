@@ -3205,6 +3205,36 @@ paths:
               schema: { $ref: '#/components/schemas/Ok' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/push/test-device:
+    post:
+      tags: [push]
+      operationId: pushTestDevice
+      summary: Test push on one browser
+      description: >-
+        Uses only the caller's latest subscription for this browser device ID.
+        The 200 response confirms acceptance by the push service. The user still
+        checks whether the notification appeared on the device.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deviceId]
+              properties:
+                deviceId: { type: string, minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+      responses:
+        '200':
+          description: The push service accepted the notification.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Ok' }
+        '400': { description: Invalid or missing browser device ID. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: No subscription for this browser on the caller's account. }
+        '429': { description: The test notification rate limit was reached. }
+        '502': { description: The push service did not accept the notification. }
+
   /api/push/rest-timer:
     post:
       tags: [push]

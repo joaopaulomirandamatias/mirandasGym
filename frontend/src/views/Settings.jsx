@@ -1842,6 +1842,8 @@ const nudgeNote = S => S.reminder?.nudge
 function PushCard({ S, update, toast }) {
   const [on, setOn] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const testPending = useRef(false)
   const supported = pushSupported()
 
   // "On" means the server holds this browser's subscription, not merely that the browser has
@@ -1870,8 +1872,28 @@ function PushCard({ S, update, toast }) {
     setBusy(false)
   }
   const test = async () => {
-    try { await sendTestPush(); toast(t('Test sent! Should pop up any second')) }
-    catch (e) { toast(e.message || t('Test failed')) }
+    if (!on || busy || testPending.current) return
+    testPending.current = true
+    setTesting(true)
+    try {
+      await sendTestPush()
+      toast('O serviço de notificações aceitou o teste. Confira neste navegador.')
+    } catch (e) {
+      const code = e?.data?.code || e?.code
+      if (code === 'push-test-subscription') {
+        setOn(false)
+        toast('Ative as notificações deste navegador antes de testar.')
+      } else if (code === 'push-test-unaccepted') {
+        toast('O serviço de notificações recusou o teste.')
+      } else if (code === 'push-test-device-id') {
+        toast('Não foi possível identificar este navegador para o teste.')
+      } else {
+        toast('Não foi possível enviar a notificação de teste. Tente de novo.')
+      }
+    } finally {
+      testPending.current = false
+      setTesting(false)
+    }
   }
 
   if (!supported) return <>
@@ -1891,7 +1913,7 @@ function PushCard({ S, update, toast }) {
         : null}
     >
       <Row icon="bell" iconTint="var(--red)" title={t('Push notifications')} subtitle={t('Rest-timer alerts, even if openGym is closed.')}>
-        <Switch checked={on} disabled={busy} onChange={toggle} />
+        <Switch checked={on} disabled={busy || testing} onChange={toggle} />
       </Row>
       {on && (
         <Row icon="calendar" iconTint="var(--orange)" title={t('Workout day reminder')}>
@@ -1910,7 +1932,9 @@ function PushCard({ S, update, toast }) {
       {on && <CheckinReminderRow />}
       {on && <WrappedNotifyRow S={S} update={update} />}
     </Section>
-    {on && <div style={{ marginTop: -12, marginBottom: 22 }}><Button size="sm" icon="bell" onClick={test}>{t('Send test notification')}</Button></div>}
+    {on && <div style={{ marginTop: -12, marginBottom: 22 }}>
+      <Button size="sm" icon="bell" onClick={test} disabled={busy || testing} aria-busy={testing}>Testar neste navegador</Button>
+    </div>}
     <ReminderDestination browserId={deviceId()} subscribed={on} verifyBrowser={busy ? undefined : async () => (await syncPushSubscription() ? deviceId() : undefined)} />
   </>
 }

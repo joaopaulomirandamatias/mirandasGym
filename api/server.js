@@ -373,8 +373,9 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
     const latest = deviceId && subs.findLast(s => s.deviceId === deviceId);
     subs = latest ? [latest] : [];
   } else if (deviceId) subs = subs.filter(s => !s.deviceId || s.deviceId === deviceId);
-  if (!subs.length) return;
+  if (!subs.length) return null;
   const body = JSON.stringify(payload);
+  let accepted = false;
   let dirty = false;
   let next = 0;
   const worker = async () => {
@@ -394,6 +395,7 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
       try {
         await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, body,
           { urgency: 'high', timeout: PUSH_TIMEOUT_MS, agent: PUSH_AGENT, ...(ttl == null ? {} : { TTL: ttl }) });
+        accepted = true;
       } catch (e) {
         console.error('push send failed', userId, e.statusCode, e.body || e.message);
         // 404/410: the push service says the subscription is gone. 403: it refuses our VAPID
@@ -414,6 +416,7 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
   // memory, so only the copy on disk lags: the next saveDb() that succeeds, from any route,
   // writes it out, and a restart re-reads the old file and prunes it again on the next send.
   if (dirty) { try { saveDb(); } catch (e) { console.error('push: could not save db.json', e.message); } }
+  return accepted;
 }
 
 // Rest-timer alerts: client schedules on start/extend, cancels on skip or on-screen completion —
@@ -3557,6 +3560,21 @@ const routes = {
     if (pushThrottled(res, PUSH_TESTS, user)) return;
     await sendPush(user.id, testPush(readStateCached(user.id)?.lang));
     json(res, 200, { ok: true });
+  },
+
+  'POST /api/push/test-device': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req, { limit: 1024 });
+    const deviceId = deviceIdOf(body?.deviceId);
+    if (!deviceId) return json(res, 400, { error: 'valid deviceId required' });
+    if (pushThrottled(res, PUSH_TESTS, user)) return;
+    const payload = { ...testPush(readStateCached(user.id)?.lang || DEFAULT_LANG), title: 'BudBoost' };
+    // Use the same strict destination as a scheduled reminder for a chosen browser.
+    const accepted = await sendPush(user.id, payload, deviceId, undefined, true);
+    if (accepted === null) return json(res, 409, { code: 'push-test-subscription', error: 'No push subscription for this browser.' });
+    if (!accepted) return json(res, 502, { code: 'push-test-unaccepted', error: 'The push service did not accept the test notification.' });
+    return json(res, 200, { ok: true });
   },
 
   'POST /api/push/rest-timer': async (req, res) => {

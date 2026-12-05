@@ -6,12 +6,18 @@ const calls = []
 // What the server answers each POST /api/push/subscribe, in order; an Error is thrown the way
 // api() throws one (message and status). Empty: { ok: true }.
 const subscribeAnswers = []
+const testAnswers = []
 const refusal = (status, message) => Object.assign(new Error(message), { status })
 vi.mock('./api.js', () => ({
   api: vi.fn(async (path, opts) => {
     calls.push([path, opts?.method || 'GET', opts?.body ? JSON.parse(opts.body) : null])
     if (path === '/api/push/public-key') return { key: KEY }
     if (path.startsWith('/api/push/status')) return serverHas ? { subscribed: true, deviceId: serverDevice === MINE ? localStorage.getItem('gym_device') : serverDevice } : { subscribed: false }
+    if (path === '/api/push/test-device' && testAnswers.length) {
+      const answer = testAnswers.shift()
+      if (answer instanceof Error) throw answer
+      return answer
+    }
     if (path === '/api/push/subscribe' && subscribeAnswers.length) {
       const a = subscribeAnswers.shift()
       if (a instanceof Error) throw a
@@ -55,6 +61,7 @@ const posts = () => calls.filter(c => c[0] === '/api/push/subscribe').map(c => c
 beforeEach(() => {
   calls.length = 0
   subscribeAnswers.length = 0
+  testAnswers.length = 0
   made = 1
   reg.pushManager.subscribe.mockClear()
   serverHas = true
@@ -79,6 +86,41 @@ describe('deviceId', () => {
     const { deviceId } = await import('./push.js')
     localStorage.setItem('gym_device', 'dev_aaaaaaaa')
     expect(deviceId()).toBe('dev_aaaaaaaa')
+  })
+})
+
+describe('sendTestPush', () => {
+  it('targets only the current browser independently of the saved reminder destination', async () => {
+    const { sendTestPush } = await import('./push.js')
+    localStorage.setItem('gym_device', 'dev_browser_a')
+    serverDevice = 'dev_browser_b'
+    await expect(sendTestPush()).resolves.toEqual({ ok: true })
+    expect(calls).toEqual([['/api/push/test-device', 'POST', { deviceId: 'dev_browser_a' }]])
+  })
+
+  it.each([400, 404, 409, 502])('does not fall back to an account-wide send after %s', async status => {
+    const { sendTestPush } = await import('./push.js')
+    localStorage.setItem('gym_device', 'dev_browser_a')
+    testAnswers.push(refusal(status, 'Rejected'))
+    await expect(sendTestPush()).rejects.toMatchObject({ status })
+    expect(calls).toEqual([['/api/push/test-device', 'POST', { deviceId: 'dev_browser_a' }]])
+  })
+
+  it('rejects a response that does not explicitly confirm acceptance', async () => {
+    const { sendTestPush } = await import('./push.js')
+    localStorage.setItem('gym_device', 'dev_browser_a')
+    testAnswers.push({})
+    await expect(sendTestPush()).rejects.toThrow('Push test was not accepted')
+    expect(calls).toHaveLength(1)
+  })
+
+  it('sends no network request when browser storage is unavailable', async () => {
+    const { sendTestPush } = await import('./push.js')
+    vi.stubGlobal('localStorage', { getItem: () => { throw new DOMException('Unavailable', 'SecurityError') } })
+    try {
+      await expect(sendTestPush()).rejects.toMatchObject({ code: 'push-test-device-id' })
+      expect(calls).toEqual([])
+    } finally { vi.unstubAllGlobals() }
   })
 })
 

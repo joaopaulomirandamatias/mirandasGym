@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from './Settings.jsx'
-import { syncPushSubscription } from '../lib/push.js'
+import { sendTestPush, syncPushSubscription } from '../lib/push.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -76,6 +76,7 @@ afterEach(() => {
 const mount = async () => { await act(async () => { root.render(<Settings page="reminders" />) }) }
 const rowTitled = title => [...host.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === title)
 const switchIn = row => row.querySelector('[role="switch"]') || row.querySelector('input[type="checkbox"]') || row.querySelector('button')
+const buttonTitled = title => [...host.querySelectorAll('button')].find(button => button.textContent === title)
 
 // What the switch reads when Settings opens. "On" is the server holding this browser's
 // subscription; when the server cannot be asked, the browser's own side stands in. A server that
@@ -139,5 +140,41 @@ describe('Settings — what the Notifications switch shows when it opens', () =>
     const clear = [...host.querySelectorAll('button')].find(el => el.textContent === 'Receber em todos os dispositivos')
     await act(async () => { clear.click() })
     expect(mocks.S.reminderPolicy).toEqual({ preferredBrowserId: null, pauseUntil: null })
+  })
+})
+
+describe('Settings — push test for this browser', () => {
+  afterEach(() => vi.mocked(sendTestPush).mockReset())
+
+  it('blocks duplicate clicks and says what was confirmed in Portuguese', async () => {
+    let accept
+    vi.mocked(sendTestPush).mockImplementationOnce(() => new Promise(resolve => { accept = resolve }))
+    await mount()
+    const test = buttonTitled('Testar neste navegador')
+    await act(async () => { test.click(); test.click() })
+    expect(sendTestPush).toHaveBeenCalledTimes(1)
+    expect(test.disabled).toBe(true)
+    expect(mocks.toast).not.toHaveBeenCalled()
+    await act(async () => { accept({ ok: true }) })
+    expect(test.disabled).toBe(false)
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('O serviço de notificações aceitou o teste. Confira neste navegador.')
+  })
+
+  it('prompts the user to re-enable notifications when this browser has no subscription', async () => {
+    vi.mocked(sendTestPush).mockRejectedValueOnce({ status: 409, data: { code: 'push-test-subscription' } })
+    await mount()
+    await act(async () => { buttonTitled('Testar neste navegador').click() })
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('Ative as notificações deste navegador antes de testar.')
+    expect(switchIn(rowTitled('Push notifications')).getAttribute('aria-checked')).toBe('false')
+    expect(buttonTitled('Testar neste navegador')).toBeUndefined()
+  })
+
+  it('shows provider failure and allows a new test when the subscription still exists', async () => {
+    vi.mocked(sendTestPush).mockRejectedValueOnce({ status: 502, data: { code: 'push-test-unaccepted' } })
+    await mount()
+    const test = buttonTitled('Testar neste navegador')
+    await act(async () => { test.click() })
+    expect(mocks.toast).toHaveBeenCalledExactlyOnceWith('O serviço de notificações recusou o teste.')
+    expect(test.disabled).toBe(false)
   })
 })
