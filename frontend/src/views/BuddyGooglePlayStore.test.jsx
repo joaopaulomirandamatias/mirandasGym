@@ -53,7 +53,7 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => { act(() => root.unmount()); host.remove() })
+afterEach(() => { act(() => root.unmount()); host.remove(); vi.useRealTimers() })
 
 const mount = (view = <BuddyGooglePlayStore userId="ana" />) => act(async () => { root.render(view) })
 const button = label => [...host.querySelectorAll('button')].find(node => node.textContent.trim() === label)
@@ -78,6 +78,65 @@ it('passes the exact Play quote and server binding, and updates the wallet after
   expect(host.textContent).toContain('7 créditos na sua conta individual')
   expect(h.api.mock.calls.filter(([path]) => path.endsWith('/purchases')).map(([, opts]) => JSON.parse(opts.body)))
     .toEqual(Array(2).fill({ productId, purchaseToken }))
+})
+
+it('refreshes the wallet when a pending purchase disappears between Play queries', async () => {
+  vi.useFakeTimers()
+  const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(25_000) })
+  const requests = path => h.api.mock.calls.filter(([url]) => url === path).length
+  const fetch = h.api.getMockImplementation()
+  let resolveInitialBalance
+  const initialBalance = new Promise(resolve => { resolveInitialBalance = resolve })
+  h.api.mockImplementation((path, options) => path === '/api/buddy' && requests(path) === 1
+    ? initialBalance : fetch(path, options))
+  purchases = [{ productId, purchaseToken, state: 'pending' }]
+  await mount()
+  expect(host.textContent).toContain('ainda está confirmando')
+
+  await tick()
+  expect(h.plugin.queryPurchases).toHaveBeenCalledTimes(2)
+  expect(requests('/api/buddy')).toBe(1)
+
+  // The server received confirmation and consumed the purchase before this query.
+  purchases = []
+  balance = 7
+  await tick()
+  expect(host.textContent).not.toContain('ainda está confirmando')
+  expect(host.textContent).not.toContain('Recarga confirmada')
+  expect(host.textContent).toContain('7 créditos na sua conta individual')
+  expect(requests(`${endpoint}/purchases`)).toBe(1)
+  expect(requests('/api/buddy')).toBe(2)
+
+  await act(async () => { resolveInitialBalance({ fundingOptions: [{ source: 'individual', credits: 0 }] }) })
+  expect(host.textContent).toContain('7 créditos na sua conta individual')
+
+  await click('Verificar compras')
+  expect(h.plugin.queryPurchases).toHaveBeenCalledTimes(4)
+  expect(requests('/api/buddy')).toBe(3)
+})
+
+it('ignores a pending-purchase balance response after the account changes', async () => {
+  vi.useFakeTimers()
+  purchases = [{ productId, purchaseToken, state: 'pending' }]
+  await mount(<BuddyGooglePlayStore key="ana" userId="ana" />)
+
+  const fetch = h.api.getMockImplementation()
+  let resolveOldBalance
+  const oldBalance = new Promise(resolve => { resolveOldBalance = resolve })
+  h.api.mockImplementation(async (path, options) => path === '/api/buddy' && h.state.user.id === 'ana'
+    ? oldBalance : fetch(path, options))
+  purchases = []
+  await act(async () => { await vi.advanceTimersByTimeAsync(25_000) })
+  expect(h.api.mock.calls.filter(([path]) => path === '/api/buddy')).toHaveLength(2)
+
+  h.state = { ...h.state, user: { id: 'bia' } }
+  balance = 3
+  await mount(<BuddyGooglePlayStore key="bia" userId="bia" />)
+  expect(host.textContent).toContain('3 créditos na sua conta individual')
+
+  await act(async () => { resolveOldBalance({ fundingOptions: [{ source: 'individual', credits: 7 }] }) })
+  expect(host.textContent).toContain('3 créditos na sua conta individual')
+  expect(host.textContent).not.toContain('7 créditos na sua conta individual')
 })
 
 it('hides direct access when the backend pilot or Play install is unavailable', async () => {

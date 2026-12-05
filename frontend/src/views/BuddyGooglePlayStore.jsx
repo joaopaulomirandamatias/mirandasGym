@@ -26,16 +26,19 @@ export default function BuddyGooglePlayStore({ userId }) {
 
   useEffect(() => {
     if (!offered) return
-    const session = { live: true }
+    const session = { live: true, pending: 0 }
     ref.current = session
     const active = () => session.live && useStore.getState().user?.id === uid && eligible(useStore.getState().config)
     const change = patch => { if (active()) setScreen(current => ({ ...current, ...patch })) }
     let eventHandle
+    let balanceRevision = 0
 
     async function balance() {
       if (!active()) return
+      const revision = ++balanceRevision
       try {
         const data = await api('/api/buddy', { cache: 'no-store' })
+        if (revision !== balanceRevision) return
         const individual = data?.fundingOptions?.find(option => option.source === 'individual')
         change({ balance: Number.isSafeInteger(individual?.credits) ? individual.credits : null })
       } catch { /* Retrying the purchase can still work when the separate balance lookup fails. */ }
@@ -54,12 +57,15 @@ export default function BuddyGooglePlayStore({ userId }) {
       session.checking = true
       void session.recovery.refresh().then(result => {
         if (!result || !active()) return
+        // A server notification may deliver and consume a pending purchase between Play queries.
+        const pendingCleared = session.pending > 0 && result.pending === 0
+        session.pending = result.pending
         session.unfinished = !!(result.pending || result.retry)
         change({ purchaseError: false, pending: result.pending, retry: result.retry,
           ...(result.granted ? { notice: `Recarga confirmada. Sua conta recebeu ${creditsText(result.granted)}.` } : {}),
           ...(result.revoked ? { notice: 'O Google Play cancelou ou estornou a recarga.' } : {}),
           ...(result.rejected ? { error: 'O BudBoost não conseguiu validar uma compra para esta conta.' } : {}) })
-        if (result.granted || result.revoked) void balance()
+        if (result.granted || result.revoked || pendingCleared) void balance()
       }).catch(() => {
         session.unfinished = true
         change({ purchaseError: true })

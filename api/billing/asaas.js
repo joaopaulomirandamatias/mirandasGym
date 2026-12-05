@@ -300,6 +300,8 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
         matches.push({
           enabled: typeof item.enabled === 'boolean' ? item.enabled : null,
           interrupted: typeof item.interrupted === 'boolean' ? item.interrupted : null,
+          apiVersion: Number.isSafeInteger(item.apiVersion) ? item.apiVersion : null,
+          hasAuthToken: typeof item.hasAuthToken === 'boolean' ? item.hasAuthToken : null,
           events: item.events.filter(event => EVENT_RESOURCE.has(event))
         });
       }

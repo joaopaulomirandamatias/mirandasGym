@@ -21,7 +21,7 @@ const env = { ...credentials,
 };
 
 const allEvents = asaasBillingWebhookEvents({ recurring: true, split: true });
-const registration = (events, overrides) => ({ url: webhook, enabled: true, interrupted: false, id: 'private-registration',
+const registration = (events, overrides) => ({ url: webhook, enabled: true, interrupted: false, apiVersion: 3, hasAuthToken: true, id: 'private-registration',
   email: 'private@example.invalid', authToken: 'private-provider-token', events, ...overrides });
 
 test('preflight uses isolated read-only Sandbox requests, checks all four catalogs and never emits provider data', async () => {
@@ -67,6 +67,47 @@ test('reports missing events individually and distinguishes queue, endpoint, and
   }
 });
 
+test('all pilots require a v3 registration with evidence of a configured token', async () => {
+  const cases = [
+    [[registration(allEvents, { hasAuthToken: false })], 'token-ausente'],
+    [[registration(allEvents, { apiVersion: 2 })], 'versao-incompativel'],
+    [[registration(allEvents, { hasAuthToken: undefined })], 'metadados-nao-confirmados'],
+    [[registration(allEvents, { apiVersion: undefined })], 'metadados-nao-confirmados'],
+    [[registration(allEvents, { apiVersion: '3', hasAuthToken: 'true' })], 'metadados-nao-confirmados'],
+    [[registration(allEvents, { hasAuthToken: false }), registration(allEvents, { apiVersion: 2 })], 'token-ausente'],
+  ];
+  for (const [rows, expected] of cases) {
+    const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env,
+      fetchImpl: input => new URL(input).pathname === '/v3/wallets/'
+        ? Response.json({ data: [{ id: issuer }] }) : Response.json({ data: rows, hasMore: false }) });
+    assert.equal(result.ready, false);
+    assert.equal(result.pilots.A4.issuerWallet, 'conferido');
+    for (const entry of Object.values(result.pilots)) assert.equal(entry.webhook, expected);
+  }
+});
+
+test('only events from eligible webhook registrations at the exact endpoint contribute to readiness', async () => {
+  const missing = 'SUBSCRIPTION_CREATED';
+  const rows = [
+    registration(allEvents.filter(event => event !== missing)),
+    registration([missing], { hasAuthToken: false }),
+    registration([missing], { hasAuthToken: undefined }),
+    registration([missing], { apiVersion: 2 }),
+    registration([missing], { interrupted: true }),
+    registration([missing], { enabled: false }),
+    registration([missing], { url: `${origin}/another-endpoint` }),
+  ];
+  const options = { origin, pilots: ['A2', 'A3'], env, fetchImpl: () => Response.json({ data: rows, hasMore: false }) };
+  const partial = await runAsaasPreflight(options);
+  assert.equal(partial.ready, false);
+  assert.equal(partial.pilots.A2.webhook, 'conferido');
+  assert.equal(partial.pilots.A3.webhook, 'eventos-ausentes');
+  assert.deepEqual(partial.pilots.A3.missingEvents, [missing]);
+
+  rows.push(registration([missing]));
+  assert.equal((await runAsaasPreflight(options)).ready, true);
+});
+
 test('pagination is bounded and reports failures without leaking the provider response', async () => {
   let requests = 0;
   let response = () => Response.json({ data: [registration(allEvents)], hasMore: true });
@@ -98,8 +139,12 @@ test('no provider request is made for malformed input, missing credentials or a 
   await assert.rejects(runAsaasPreflight({ ...options, pilots: ['__proto__'], env }));
 });
 
-test('the adapter returns only webhook state and known billing events', async () => {
+test('the adapter returns only webhook state, typed metadata and known billing events', async () => {
   const provider = createAsaasSandbox({ apiKey: credentials.ASAAS_SANDBOX_API_KEY,
-    fetchImpl: () => Response.json({ data: [registration(['CHECKOUT_PAID', 'UNRELATED_EVENT'])], hasMore: false }) });
-  assert.deepEqual(await provider.webhookRegistrations(webhook), [{ enabled: true, interrupted: false, events: ['CHECKOUT_PAID'] }]);
+    fetchImpl: () => Response.json({ data: [registration(['CHECKOUT_PAID', 'UNRELATED_EVENT']),
+      registration([], { apiVersion: '3', hasAuthToken: 'private-metadata-value' })], hasMore: false }) });
+  assert.deepEqual(await provider.webhookRegistrations(webhook), [
+    { enabled: true, interrupted: false, apiVersion: 3, hasAuthToken: true, events: ['CHECKOUT_PAID'] },
+    { enabled: true, interrupted: false, apiVersion: null, hasAuthToken: null, events: [] },
+  ]);
 });

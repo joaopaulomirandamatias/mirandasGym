@@ -17,7 +17,15 @@ const PILOTS = {
 function webhookConfig(rows) {
   if (!rows.length) return { status: 'url-ausente', events: new Set() };
   const active = rows.filter(row => row.enabled === true && row.interrupted === false);
-  if (active.length) return { status: PASS, events: new Set(active.flatMap(row => row.events)) };
+  if (active.length) {
+    const current = active.filter(row => row.apiVersion === 3);
+    // Asaas reports whether a token is registered. Verifying its value requires a real delivery.
+    const authenticated = current.filter(row => row.hasAuthToken === true);
+    if (authenticated.length) return { status: PASS, events: new Set(authenticated.flatMap(row => row.events)) };
+    if (current.length && current.every(row => row.hasAuthToken === false)) return { status: 'token-ausente', events: new Set() };
+    if (active.every(row => row.apiVersion !== null && row.apiVersion !== 3)) return { status: 'versao-incompativel', events: new Set() };
+    return { status: 'metadados-nao-confirmados', events: new Set() };
+  }
   if (rows.some(row => row.interrupted === true && row.enabled === true)) return { status: 'fila-interrompida', events: new Set() };
   if (rows.every(row => row.enabled === false)) return { status: 'webhook-desativado', events: new Set() };
   return { status: 'estado-nao-confirmado', events: new Set() };
