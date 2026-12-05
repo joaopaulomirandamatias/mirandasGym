@@ -87,7 +87,7 @@ describe('desafios em grupo', () => {
     await click('Participar do desafio')
     expect(sent('/api/challenges/join')).toEqual([{ code: 'exemplo' }])
     expect(host.querySelector('h1').textContent).toBe(group.title)
-    expect(host.querySelector('progress')).toBeNull()
+    expect(host.querySelector('progress[aria-label="Período do desafio"]')).toBeTruthy()
   })
 
   it('limita a meta individual pela duração e pela meta coletiva e envia os dois valores como inteiros', async () => {
@@ -155,6 +155,7 @@ describe('desafios em grupo', () => {
     expect(host.textContent).not.toContain(coral.name)
     expect(host.textContent).not.toContain(blue.name)
     await click('Participar do desafio')
+    await click('Ranking')
     expect(host.textContent).toContain('Ranking das equipes')
     expect(host.textContent).toContain('Ranking individual')
     expect(host.textContent).toContain('1º · Coral')
@@ -185,6 +186,7 @@ describe('desafios em grupo', () => {
       return { challenge: details.challenge }
     })
     await render('/desafios?id=' + group.id)
+    await click('Ranking')
     await click('Gerenciar equipes')
     expect(button('Fechar gerenciamento').getAttribute('aria-expanded')).toBe('true')
     const createName = fieldByLabel('Nome da equipe')
@@ -245,8 +247,11 @@ describe('desafios em grupo', () => {
     const reason = host.querySelector('[name="reason"]')
     reason.value = 'O registro foi enviado por engano.'
     await submit(reason.form)
+    await click('Ranking')
     expect(host.textContent).toContain('1º · Azul-marinho')
+    await click('Atividade')
     await click('Aprovar novamente')
+    await click('Ranking')
     expect(host.textContent).toContain('2º · Azul-marinho')
     expect(sent(review)).toEqual([
       { id: group.id, checkinId: entry.id, status: 'rejected', reason: reason.value },
@@ -262,16 +267,19 @@ describe('desafios em grupo', () => {
     expect(host.textContent).toContain('Meta individual de 3 dias válidos por participante')
     expect(host.querySelector('progress')).toBeNull()
     await click('Participar do desafio')
+    await click('Detalhes')
     expect(host.textContent).toContain('4 de 12 dias válidos')
-    expect(host.querySelector('progress').getAttribute('value')).toBe('4')
-    expect(host.querySelector('progress').getAttribute('max')).toBe('12')
+    expect(host.querySelector('.card progress').getAttribute('value')).toBe('4')
+    expect(host.querySelector('.card progress').getAttribute('max')).toBe('12')
+    await click('Meu progresso')
     expect(host.textContent).toContain('1 de 3 dias válidos')
     expect(button('Editar meta individual')).toBeUndefined()
     details = { ...details, collectiveProgress: { completedDays: 12, reached: true }, individualProgress: { completedDays: 3, reached: true } }
     await click('Atualizar')
-    expect(host.textContent).toContain('A turma atingiu a meta.')
     expect(host.textContent).toContain('Você atingiu sua meta no desafio.')
-    expect(host.querySelector('progress').getAttribute('value')).toBe('12')
+    await click('Detalhes')
+    expect(host.textContent).toContain('A turma atingiu a meta.')
+    expect(host.querySelector('.card progress').getAttribute('value')).toBe('12')
   })
 
   it('permite ao organizador incluir e remover a meta individual de um desafio coletivo existente', async () => {
@@ -292,6 +300,7 @@ describe('desafios em grupo', () => {
       return { challenge: details.challenge }
     })
     await render('/desafios?id=' + group.id)
+    await click('Meu progresso')
     await click('Definir meta individual')
     const input = host.querySelector('[name="individualGoalDays"]')
     expect(Number(input.max)).toBe(3)
@@ -326,6 +335,45 @@ describe('desafios em grupo', () => {
     expect(host.textContent).toContain('Check-in enviado para validação.')
   })
 
+  it('abre o formulário pelo resumo e mantém a foto privada por padrão', async () => {
+    await render('/desafios?id=' + group.id)
+    expect(host.querySelector('[name="photo"]')).toBeNull()
+    await click('Fazer check-in')
+    expect(host.querySelector('[name="photo"]')).toBeTruthy()
+    expect(host.querySelector('[name="share"]').checked).toBe(false)
+    expect(button('Fazer check-in').getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('mostra o mapa e as conquistas com os dias aprovados além da página do feed', async () => {
+    const dates = ['2026-11-28', '2026-11-29', '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04']
+    details = {
+      ...details,
+      challenge: { ...group, startDate: dates[0] },
+      checkins: [{ ...entry, status: 'approved' }],
+      ownApprovedDays: dates,
+      ownApprovedActivity: dates.map((day, i) => ({ day, durationSeconds: i === 6 ? null : 6000 })),
+      nextOffset: 30,
+      groupStats: { approvedCheckins: 9, activeDays: 7, activeMembers: 2 },
+    }
+    await render('/desafios?id=' + group.id)
+    await click('Meu progresso')
+    const time = day => host.querySelector(`time[datetime="${day}"]`).parentElement
+    expect(time('2026-12-04').dataset.level).toBe('untimed')
+    expect(time('2026-12-03').dataset.level).toBe('long')
+    await act(async () => time('2026-12-03').click())
+    expect(host.querySelector('.challenge-calendar-note').textContent).toContain('1 h 40 min')
+    await act(async () => host.querySelector('[aria-label="Mês anterior"]').click())
+    expect(time('2026-11-30').dataset.level).toBe('long')
+    const badge = title => [...host.querySelectorAll('.challenge-badges li')].find(el => el.textContent.startsWith(title))
+    expect(badge('7 dias de treino').dataset.unlocked).toBe('true')
+    expect(badge('10 horas de treino').dataset.unlocked).toBe('true')
+    expect(badge('15 dias de treino').dataset.unlocked).toBe('false')
+    expect(mocks.apiBlob).not.toHaveBeenCalled()
+    await click('Detalhes')
+    expect(host.textContent).toContain('Check-ins aprovados9')
+    expect(host.textContent).toContain('Participantes ativos2')
+  })
+
   it('preserva o estado do próprio check-in quando ele está fora da primeira página', async () => {
     details = { ...details, ownTodayStatus: 'pending', nextOffset: 30 }
     await render('/desafios?id=' + group.id)
@@ -342,7 +390,9 @@ describe('desafios em grupo', () => {
     ] }
     mocks.apiBlob.mockResolvedValue(new Blob(['foto']))
     await render('/desafios?id=' + group.id)
-    expect(host.textContent.match(/1º ·/g)).toHaveLength(2)
+    await click('Ranking')
+    expect([...host.querySelectorAll('.challenge-rank-position')].map(node => node.textContent)).toEqual(['1º', '1º'])
+    await click('Atividade')
     expect(mocks.apiBlob).not.toHaveBeenCalled()
     await click('Ver foto')
     expect(mocks.apiBlob).toHaveBeenCalledWith(`/api/challenges/photo?id=${group.id}&checkinId=${entry.id}`, { expectSize: limits.photoBytes })
@@ -361,6 +411,7 @@ describe('desafios em grupo', () => {
 
   it('solicita confirmação antes de sair de um desafio', async () => {
     await render('/desafios?id=' + group.id)
+    await click('Detalhes')
     await click('Sair do desafio')
     expect(sent('/api/challenges/leave')).toEqual([])
     const dialog = mocks.confirm.mock.calls[0][0]
@@ -379,6 +430,7 @@ describe('desafios em grupo', () => {
     const request = mocks.api.getMockImplementation()
     mocks.api.mockImplementation((url, opts) => url === '/api/challenges/invite' ? Promise.resolve({ invite }) : request(url, opts))
     await render('/desafios?id=' + group.id)
+    await click('Detalhes')
     await click('Gerar novo convite')
     await act(async () => mocks.confirm.mock.calls[0][0].onConfirm())
     expect(sent('/api/challenges/invite')).toEqual([{ id: group.id }])

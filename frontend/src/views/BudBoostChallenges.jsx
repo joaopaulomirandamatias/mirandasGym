@@ -8,6 +8,7 @@ import { copyText } from '../lib/clipboard.js'
 import { todayISO } from '../lib/format.js'
 import { confirmSheet } from '../sheets.jsx'
 import { useStore } from '../store/useStore.js'
+import { ChallengeCalendar, ChallengeGroupStats, ChallengeHero, ChallengeRanking } from './ChallengeOverview.jsx'
 
 const BASE = '/api/challenges'
 const PAGE = '/desafios'
@@ -16,6 +17,13 @@ const STATUS = { pending: 'Aguardando validação', approved: 'Aprovado', reject
 const pending = { loading: true }
 const DAY_MS = 86400000
 const goalNumber = new Intl.NumberFormat('pt-BR')
+const feedDate = new Intl.DateTimeFormat('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })
+const challengeSections = [
+  { id: 'feed', label: 'Atividade', icon: 'chartLine' },
+  { id: 'ranking', label: 'Ranking', icon: 'trophy' },
+  { id: 'progress', label: 'Meu progresso', icon: 'calendar' },
+  { id: 'rules', label: 'Detalhes', icon: 'flag' },
+]
 const dateLabel = date => date.split('-').reverse().join('/')
 const daysInPeriod = ({ startDate, endDate }) => (Date.parse(endDate) - Date.parse(startDate)) / DAY_MS + 1
 const validDaysLabel = days => days === 1 ? '1 dia válido' : `${goalNumber.format(days)} dias válidos`
@@ -324,9 +332,12 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes }
   const name = own ? 'Você' : person(entry.user)
   const canReview = challenge.isOrganizer && (entry.status === 'pending' || !!challenge.teamCount)
   const canReject = canReview && entry.status !== 'rejected'
-  return <article className="card">
-    <h3>{name}</h3>
-    <p className="intg-lead">{dateLabel(entry.day)} · {STATUS[entry.status]}</p>
+  const initials = name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toLocaleUpperCase('pt-BR')
+  return <article className="card challenge-feed-entry">
+    <div className="challenge-entry-top">
+      <span className="challenge-entry-avatar" aria-hidden="true">{initials}</span>
+      <div><h4>{name}</h4><p className="intg-lead">{STATUS[entry.status]}</p></div>
+    </div>
     {(own || challenge.isOrganizer) && <p className="muted">
       {entry.shareWithGroup && entry.status === 'approved' ? 'Foto compartilhada no grupo' : 'Foto restrita ao participante e à organização'}
     </p>}
@@ -503,14 +514,30 @@ function ChallengeTeams({ challenge, ranking, unassigned, userId, limits, manage
   </section>
 }
 
-function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify, managerOpen, toggleManager }) {
+function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify, managerOpen, toggleManager, section, setSection, refresh }) {
   const { challenge, ranking, collectiveProgress, individualProgress } = current
   const [feed, setFeed] = useState({ checkins: current.checkins, next: current.nextOffset })
   const [photo, setPhoto] = useState(null)
+  const [formOpen, setFormOpen] = useState(Boolean(workout))
+  const form = useRef(null)
   const action = useAction()
   const ownTodayStatus = current.ownTodayStatus ??
     feed.checkins.find(entry => entry.user.id === userId && entry.day === challenge.today)?.status
   const canCheckin = challenge.phase === 'open' && (!ownTodayStatus || ownTodayStatus === 'rejected')
+  const showForm = canCheckin && formOpen && section === 'feed'
+  useEffect(() => { if (showForm) form.current?.focus() }, [showForm, limits])
+  const feedByDay = useMemo(() => {
+    const groups = new Map()
+    for (const entry of feed.checkins) {
+      if (!groups.has(entry.day)) groups.set(entry.day, [])
+      groups.get(entry.day).push(entry)
+    }
+    return [...groups]
+  }, [feed.checkins])
+  const openCheckin = () => {
+    setSection('feed')
+    setFormOpen(!showForm)
+  }
   const append = page => setFeed(previous => {
     const merged = new Map(previous.checkins.map(entry => [entry.id, entry]))
     for (const entry of page.checkins) merged.set(entry.id, entry)
@@ -524,42 +551,59 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       () => close(challenge.isOrganizer ? 'Desafio excluído.' : 'Você saiu do desafio.')),
   })
   return <>
-    <section className="card" aria-label="Sobre o desafio">
-      <p className="muted">{PHASE[challenge.phase]} · {members(challenge.memberCount)}</p>
-      <ChallengeRules challenge={challenge} />
-    </section>
-    {challenge.collectiveGoalDays && collectiveProgress && <GoalProgressCard title="Meta coletiva" goal={challenge.collectiveGoalDays}
-      progress={collectiveProgress} hint="Cada participante pode somar um dia válido por dia do desafio." achieved="A turma atingiu a meta." />}
-    {challenge.collectiveGoalDays && <IndividualGoal challenge={challenge} progress={individualProgress} done={done} />}
-    {challenge.isOrganizer && challenge.phase !== 'ended' && <InviteTools challenge={challenge} invite={invite} save={saveInvite} notify={notify} busy={action.busy} />}
-    {current.teamRanking && <ChallengeTeams challenge={challenge} ranking={current.teamRanking} unassigned={current.unassignedMembers}
-      userId={userId} limits={limits} managerOpen={managerOpen} toggleManager={toggleManager} done={done} />}
-    {canCheckin && limits && <CheckinForm challenge={challenge} userId={userId} initialWorkout={workout} limits={limits} done={done} />}
-    {challenge.phase === 'open' && ownTodayStatus === 'pending' && <p className="intg-intro">Seu check-in de hoje aguarda revisão.</p>}
-    {challenge.phase === 'open' && ownTodayStatus === 'approved' && <p className="intg-intro">Seu check-in de hoje foi aprovado.</p>}
-    <section aria-labelledby="challenge-ranking-title">
-      <h2 className="sec" id="challenge-ranking-title">{current.teamRanking ? 'Ranking individual' : 'Ranking'}</h2>
-      <p className="intg-intro">Cada dia com check-in aprovado vale um ponto. Participantes empatados dividem a posição.</p>
-      <Section>
-        {ranking.map(entry => <Row key={entry.user.id} title={`${entry.rank}º · ${entry.user.id === userId ? 'Você' : person(entry.user)}`} value={points(entry.points)} />)}
-      </Section>
-    </section>
-    <section aria-labelledby="challenge-feed-title" style={{ marginBottom: 22 }}>
-      <h2 className="sec" id="challenge-feed-title">Check-ins</h2>
-      {!feed.checkins.length && <p className="intg-intro">Nenhum check-in para mostrar.</p>}
-      {feed.checkins.map(entry => <CheckinEntry key={entry.id} entry={entry} challenge={challenge}
-        own={entry.user.id === userId} showing={photo === entry.id} toggle={() => setPhoto(old => old === entry.id ? null : entry.id)}
-        done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} />)}
-      {feed.next !== null && <MoreCheckins key={feed.next} id={challenge.id} offset={feed.next} append={append} />}
-    </section>
-    <Problem>{action.error}</Problem>
-    <Button type="button" variant="danger" disabled={action.busy} onClick={leave}>{actionLabel}</Button>
+    <ChallengeHero challenge={challenge} personal={ranking.find(entry => entry.user.id === userId)}
+      canCheckin={canCheckin && !!limits} status={ownTodayStatus} formOpen={showForm}
+      openCheckin={openCheckin} refresh={refresh} />
+    <nav className="challenge-navigation" aria-label="Seções do desafio">
+      {challengeSections.map(item => <button type="button" key={item.id} aria-pressed={section === item.id}
+        onClick={() => { setSection(item.id); setPhoto(null) }}>
+        <Icon name={item.icon} /><span>{item.label}</span>
+      </button>)}
+    </nav>
+    {section === 'feed' && <>
+      <div id="challenge-checkin-form" ref={form} tabIndex={-1} className="challenge-checkin-form" hidden={!showForm || !limits}>
+        {showForm && limits && <CheckinForm challenge={challenge} userId={userId} initialWorkout={workout} limits={limits} done={done} />}
+      </div>
+      <section aria-labelledby="challenge-feed-title">
+        <h2 className="sec" id="challenge-feed-title">Check-ins</h2>
+        {!feed.checkins.length && <div className="card challenge-card challenge-empty">
+          <Icon name="camera" size={25} />
+          <p>Nenhum check-in para mostrar.</p>
+        </div>}
+        {feedByDay.map(([day, entries]) => <div key={day}>
+          <h3 className="challenge-feed-day"><time dateTime={day}>{feedDate.format(Date.parse(day))}</time></h3>
+          {entries.map(entry => <CheckinEntry key={entry.id} entry={entry} challenge={challenge}
+            own={entry.user.id === userId} showing={photo === entry.id} toggle={() => setPhoto(old => old === entry.id ? null : entry.id)}
+            done={done} maxBytes={limits?.photoBytes ?? 1024 * 1024} />)}
+        </div>)}
+        {feed.next != null && <MoreCheckins key={feed.next} id={challenge.id} offset={feed.next} append={append} />}
+      </section>
+    </>}
+    {section === 'ranking' && <>
+      <ChallengeRanking ranking={ranking} userId={userId} withTeams={!!current.teamRanking} />
+      {current.teamRanking && <ChallengeTeams challenge={challenge} ranking={current.teamRanking} unassigned={current.unassignedMembers}
+        userId={userId} limits={limits} managerOpen={managerOpen} toggleManager={toggleManager} done={done} />}
+    </>}
+    {section === 'progress' && <>
+      <ChallengeCalendar challenge={challenge} approvedDays={current.ownApprovedDays} approvedActivity={current.ownApprovedActivity} />
+      {challenge.collectiveGoalDays && <IndividualGoal challenge={challenge} progress={individualProgress} done={done} />}
+    </>}
+    {section === 'rules' && <>
+      <ChallengeGroupStats stats={current.groupStats} />
+      {challenge.collectiveGoalDays && collectiveProgress && <GoalProgressCard title="Meta coletiva" goal={challenge.collectiveGoalDays}
+        progress={collectiveProgress} hint="Cada participante pode somar um dia válido por dia do desafio." achieved="A turma atingiu a meta." />}
+      <section className="card challenge-card" aria-label="Sobre o desafio"><ChallengeRules challenge={challenge} /></section>
+      {challenge.isOrganizer && challenge.phase !== 'ended' && <InviteTools challenge={challenge} invite={invite} save={saveInvite} notify={notify} busy={action.busy} />}
+      <Problem>{action.error}</Problem>
+      <Button type="button" variant="danger" disabled={action.busy} onClick={leave}>{actionLabel}</Button>
+    </>}
   </>
 }
 
 function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close, notify, refreshIndex }) {
   const [revision, setRevision] = useState(0)
   const [managerOpen, setManagerOpen] = useState(false)
+  const [section, setSection] = useState('feed')
   const detail = useRequest(path('/detail', { id }), revision)
   const refresh = () => setRevision(n => n + 1)
   const done = text => {
@@ -572,14 +616,10 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
     <Problem>{index.error && detail.data && 'Não foi possível carregar os limites de envio da foto.'}</Problem>
     {detail.error && <Button type="button" onClick={refresh}>Tentar novamente</Button>}
     {index.error && detail.data && <Button type="button" onClick={refreshIndex}>Recarregar limites</Button>}
-    {detail.data && <>
-      <header className="hdr"><div><h1>{detail.data.challenge.title}</h1></div>
-        <Button type="button" variant="ghost" onClick={refresh}>Atualizar</Button>
-      </header>
-      <ChallengePanel key={revision} current={detail.data} userId={userId} workout={workout} limits={index.data?.limits}
+    {detail.data && <ChallengePanel key={revision} current={detail.data} userId={userId} workout={workout} limits={index.data?.limits}
         invite={invite} saveInvite={saveInvite} done={done} close={close} notify={notify}
-        managerOpen={managerOpen} toggleManager={() => setManagerOpen(open => !open)} />
-    </>}
+        section={section} setSection={setSection} refresh={refresh}
+        managerOpen={managerOpen} toggleManager={() => setManagerOpen(open => !open)} />}
   </>
 }
 

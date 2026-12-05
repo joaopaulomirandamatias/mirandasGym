@@ -17,13 +17,16 @@ import { fileURLToPath } from 'node:url'
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const out = path.resolve(process.argv[2] || 'frontend/dist')
 const dest = path.join(out, 'exercise-media')
-if (process.env.VITE_BUDBOOST_CATALOGUE_MEDIA === '0') {
-  const index = fs.readFileSync(path.join(out, 'index.html'), 'utf8');
-  if (!/<meta\s+name="budboost-catalogue-media"\s+content="none"/.test(index) || fs.existsSync(dest)) {
-    throw new Error('Build without catalogue media has an incorrect mode or stale exercise-media files');
+const mediaFlag = process.env.VITE_BUDBOOST_CATALOGUE_MEDIA
+if (mediaFlag === '0' || mediaFlag === 'wger') {
+  const expectedMode = mediaFlag === '0' ? 'none' : 'wger'
+  const index = fs.readFileSync(path.join(out, 'index.html'), 'utf8')
+  const mode = /<meta\s+name="budboost-catalogue-media"\s+content="([^"]+)"/.exec(index)?.[1]
+  if (mode !== expectedMode || fs.existsSync(dest)) {
+    throw new Error('Unexpected catalogue mode or stale exercise-media files')
   }
-  console.log('No catalogue media staged.');
-  process.exit(0);
+  console.log(`Legacy media omitted (catalogue mode ${mode}).`)
+  process.exit(0)
 }
 const media = path.join(ROOT, 'catalogue/media')
 const appDir = process.env.APP_MEDIA_DIR

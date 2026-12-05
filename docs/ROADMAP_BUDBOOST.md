@@ -32,6 +32,15 @@ O piloto inclui convite com leitura do regulamento, check-in com foto, revisão 
 
 A referência funcional para desafios, atividade comprovada e regras de pontuação é o [GymRats](https://www.gymrats.app/).
 
+#### Progresso e convivência no grupo
+
+- **D7 · Atividade e conquistas.** Dividir o painel em Atividade, Ranking, Meu progresso e Detalhes. O mapa de treino usa tons de coral para mostrar a duração de cada treino vinculado a um check-in aprovado. O calendário pessoal inclui todo o período, mesmo quando o feed está paginado. Os selos marcam 7, 15 e 30 dias aprovados acumulados e 10 horas de treino. O tempo vem do início e do fim do treino no histórico sincronizado, incluindo pausas, fica visível apenas para a própria pessoa e fica fora da classificação. Esforço percebido fica para uma próxima etapa, como medida distinta de duração.
+- **D8 · Curtidas e comentários.** Participantes podem curtir e comentar os check-ins aprovados que o autor compartilhou com o grupo. Incluir incentivos rápidos como “Boa!” e “Bora juntos”. O autor pode retirar sua publicação, cada pessoa pode apagar o próprio comentário, e a organização pode ocultar conteúdo denunciado. Se uma foto voltar a ser privada, a conversa e as reações deixam de aparecer no grupo.
+- **D9 · Seguir colegas.** Permitir seguir e deixar de seguir participantes dentro do próprio desafio. Um filtro no feed reúne a atividade que essas pessoas compartilharem. Bloquear alguém ou sair do grupo encerra o acompanhamento e o acesso aos registros daquele desafio. O calendário e a duração do treino de cada pessoa continuam privados.
+- **D10 · Avisos para incentivar a turma.** Centralizar na caixa de entrada os check-ins aprovados e compartilhados, as metas atingidas e os selos publicados pelos colegas seguidos. Oferecer push opcional por grupo, com escolhas de aviso imediato ou resumo diário. Reaproveitar o horário silencioso, a pausa e o destino preferido. Agrupar reações, excluir a própria atividade e evitar chamar atenção para quem faltou. O aviso leva à atividade dentro do app, com acesso conferido ao abrir.
+
+**Aceite da evolução social.** Duas pessoas do grupo conseguem reagir, comentar, seguir e ajustar os avisos. Uma pessoa de fora não vê a publicação, as interações ou o aviso. Retirar uma foto, bloquear um colega ou sair do desafio interrompe o acesso e os novos avisos. Reenvios do mesmo evento não geram notificações duplicadas.
+
 ### 2. Chat com o Buddy
 
 - O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. O GPT-6 Luna foi validado com perguntas fictícias. A franquia Personal do Sandbox aceita cotas por aluno e redistribuição do saldo disponível. Grupos de amigos do piloto têm saldo próprio e são ativados pela administração. Cada pessoa pode escolher o saldo disponível no chat. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
@@ -86,6 +95,8 @@ O [roteiro de repasse do Personal](BUDBOOST_SPLIT.md) descreve a associação da
 - Para liberar créditos de lojas, valide a transação na API da loja e associe-a à conta BudBoost antes de registrar o crédito. No iPhone, exercite as transações assinadas do StoreKit e as notificações V2. No Android, confira o token da compra no Google Play Developer API e reconheça o pagamento confirmado após liberar os créditos. Os testes das lojas incluem compras pendentes, renovação, restauração e estorno. [App Store Server API](https://developer.apple.com/documentation/appstoreserverapi) · [Verificação de compras no Google Play](https://developer.android.com/google/play/billing/security)
 
 Os arquivos de imagem e animação do catálogo original têm condições próprias. Uma versão comercial que mantenha essas mídias depende da licença da Gym Visual. A opção de compilação `VITE_BUDBOOST_CATALOGUE_MEDIA=0` omite os arquivos do catálogo no pacote de distribuição. As instruções de exercício e as mídias do próprio usuário seguem disponíveis nessa opção. [Aviso do catálogo original](https://github.com/DuarteSantos8/openGym/blob/main/NOTICE.md) · [Condições da Gym Visual](https://gymvisual.com/content/3-terms-and-conditions-of-use)
+
+Para o piloto sem custo de licenciamento, usar uma seleção do wger com autoria e licença verificadas por vídeo. A pesquisa de animações 3D, incluindo a referência do Doutor Treino, está em [Mídias dos exercícios](BUDBOOST_MIDIAS.md).
 
 ### 6. Página pública do BudBoost
 

@@ -36,6 +36,7 @@
 import { stripBidi } from './bidi.js'
 import { MOBILE, nativePlatform } from './mobile.js'
 import { EXIDX, imgSrc, figureOf } from './exercises.js'
+import { CATALOGUE_MEDIA_ENABLED } from './catalogue-media.js'
 import { t } from './i18n.js'
 import { exerciseNameText, fmtNum } from './format.js'
 import { setLabel, supersetUnits, fmtSec, fmtMetres } from './history.js'
@@ -237,7 +238,7 @@ function setExtras (S, A, entryIdx, setIdx, needs, withAdj) {
   // The first open set of a superset unit none of whose sets is ticked yet: a new exercise starts.
   const unit0 = supersetUnits(A.entries).find(u => u.includes(entryIdx)) || [entryIdx]
   if (!unit0.some(i => (A.entries[i]?.sets || []).some(x => x?.done))) out.fr = true
-  if (G.show.picture) {
+  if (G.show.picture && CATALOGUE_MEDIA_ENABLED) {
     const ex = EXIDX[e.id]
     const p = ex && ex.img ? stillPath(imgSrc(ex, figureOf(S))) : null
     if (p) out.img = p

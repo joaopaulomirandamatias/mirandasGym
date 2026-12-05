@@ -325,6 +325,7 @@ paths:
                     properties:
                       personalSandbox: { type: boolean, const: true }
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
+                      personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
                   coach:
                     description: >-
                       Present for a signed-in caller and absent otherwise; `null` when this
@@ -6807,7 +6808,7 @@ paths:
     get:
       tags: [shared]
       operationId: getGroupChallenge
-      summary: Read challenge details, check-ins and ranking
+      summary: Read challenge details, check-ins, ranking and personal activity
       parameters:
         - name: id
           in: query
@@ -6819,11 +6820,12 @@ paths:
           schema: { type: integer, minimum: 0 }
       responses:
         '200':
-          description: Challenge, paginated check-ins, next offset, ranking, the caller’s current-day check-in status and optional goal progress.
+          description: Challenge with paginated check-ins, ranking, group aggregates and the signed-in member’s approved activity.
           content:
             application/json:
               schema:
                 type: object
+                required: [ownApprovedDays, ownApprovedActivity, groupStats]
                 properties:
                   challenge:
                     type: object
@@ -6831,6 +6833,30 @@ paths:
                       collectiveGoalDays: { type: integer, minimum: 1 }
                       individualGoalDays: { type: integer, minimum: 1 }
                       teamCount: { type: integer, minimum: 2, maximum: 10 }
+                  ownApprovedDays:
+                    type: array
+                    description: All the signed-in member’s approved local dates in increasing order, regardless of feed pagination.
+                    maxItems: 90
+                    uniqueItems: true
+                    items: { type: string, format: date }
+                  ownApprovedActivity:
+                    type: array
+                    description: Personal activity in the same order as ownApprovedDays, calculated from the signed-in member’s linked synced workouts. Duration measures elapsed time, including pauses. Missing or corrected links may leave the duration unavailable.
+                    maxItems: 90
+                    items:
+                      type: object
+                      required: [day, durationSeconds]
+                      properties:
+                        day: { type: string, format: date }
+                        durationSeconds: { type: [number, 'null'], exclusiveMinimum: 0 }
+                  groupStats:
+                    type: object
+                    description: Approved member-days, distinct local dates and current members with an approval. Private check-ins contribute to aggregate counts only.
+                    required: [approvedCheckins, activeDays, activeMembers]
+                    properties:
+                      approvedCheckins: { type: integer, minimum: 0, maximum: 9000 }
+                      activeDays: { type: integer, minimum: 0, maximum: 90 }
+                      activeMembers: { type: integer, minimum: 0, maximum: 100 }
                   collectiveProgress:
                     type: object
                     required: [completedDays, reached]
@@ -7451,6 +7477,96 @@ paths:
         '409': { description: The subscription changed since the account status was loaded (`billing-subscription-changed`). }
         '503': { description: Provider cancellation is unconfirmed (`billing-provider-unavailable`). }
 
+  /api/billing/personal-split:
+    get:
+      tags: [trainers]
+      operationId: sandboxPersonalSplitBilling
+      summary: Read the signed-in account's Personal coaching offers and orders
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: The account's offers and orders in the Asaas Sandbox.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
+        '404': { description: Sandbox disabled or account outside the pilot. }
+
+  /api/billing/personal-split/checkout:
+    post:
+      tags: [trainers]
+      operationId: sandboxCreatePersonalSplitCheckout
+      summary: Start or resume a hosted monthly checkout for Personal coaching
+      description: The server selects the price, learner, recipient and split rule from the offer and verifies the active private trainer relationship. The hosted checkout return only opens the billing screen.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [offerId]
+              properties:
+                offerId: { type: string }
+      responses:
+        '200':
+          description: The current checkout can be resumed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
+        '201':
+          description: The server created a checkout and returns the billing snapshot.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
+        '400': { description: Invalid offer selection. }
+        '404': { description: Sandbox disabled or the account cannot purchase that offer. }
+        '409': { description: A checkout or subscription is already reserved or the offer no longer qualifies. }
+        '429': { description: Checkout request budget reached. }
+        '503': { description: Provider temporarily unavailable. }
+
+  /api/billing/personal-split/cancel:
+    post:
+      tags: [trainers]
+      operationId: sandboxCancelPersonalSplitBilling
+      summary: Cancel the learner's checkout or stop future renewal of their coaching subscription
+      description: The learner can request cancellation after ending the trainer relationship. Previously recorded payments and refunds remain in the trainer's statement.
+      security: [{ cookieAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderId]
+              properties:
+                orderId: { type: string }
+      responses:
+        '200':
+          description: The account's billing state, including a cancellation awaiting confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
+        '400': { description: Invalid order selection. }
+        '404': { description: Sandbox disabled or the account does not own that order. }
+        '503': { description: Provider cancellation is unconfirmed and the request remains recorded. }
+
+  /api/billing/personal-split/statement:
+    get:
+      tags: [trainers]
+      operationId: sandboxPersonalSplitStatement
+      summary: Read the trainer's reconciled Sandbox coaching charges
+      description: Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.
+      security: [{ cookieAuth: [] }]
+      responses:
+        '200':
+          description: The trainer's billing entries ordered by due date.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSplitStatement' }
+        '404': { description: Sandbox disabled or the account does not provide coaching through the pilot. }
+
   /api/billing/asaas/webhook:
     post:
       tags: [trainers]
@@ -7766,6 +7882,68 @@ components:
         provider: { type: string }
         text: { type: string }
 
+    PersonalSplitBilling:
+      type: object
+      required: [mode, offers, orders, canViewStatement]
+      properties:
+        mode: { type: string, const: sandbox }
+        canViewStatement: { type: boolean }
+        offers:
+          type: array
+          items:
+            type: object
+            required: [id, label, amountCents, trainerName, canStartCheckout]
+            properties:
+              id: { type: string }
+              label: { type: string }
+              amountCents: { type: integer }
+              trainerName: { type: string }
+              canStartCheckout: { type: boolean }
+        orders:
+          type: array
+          items:
+            type: object
+            required: [id, offerId, label, amountCents, trainerName, status, canCancel]
+            properties:
+              id: { type: string }
+              offerId: { type: string }
+              label: { type: string }
+              amountCents: { type: integer }
+              trainerName: { type: string }
+              status: { type: string, enum: [creating, ready, pending, active, overdue, review, expired, cancelling, cancelled, suspended] }
+              canCancel: { type: boolean }
+              checkoutUrl: { type: string, format: uri, description: Hosted Sandbox link while the order can be paid. }
+    PersonalSplitStatement:
+      type: object
+      required: [mode, entries]
+      properties:
+        mode: { type: string, const: sandbox }
+        entries:
+          type: array
+          items:
+            type: object
+            required: [orderId, label, learnerName, paymentId, dueDate, status, splitStatus, grossCents, feesCents, netCents, expectedTrainerCents, expectedIssuerCents, reportedSplitCents, customerRefundedCents, trainerRefundedCents, trainerNetCents, issuerNetCents, issues]
+            properties:
+              orderId: { type: string }
+              label: { type: string }
+              learnerName: { type: string }
+              paymentId: { type: string }
+              dueDate: { type: string, format: date }
+              status: { type: string, description: Current provider charge status. }
+              splitStatus: { type: [string, 'null'], description: Current provider split status. }
+              grossCents: { type: integer }
+              feesCents: { type: [integer, 'null'] }
+              netCents: { type: [integer, 'null'] }
+              expectedTrainerCents: { type: [integer, 'null'] }
+              expectedIssuerCents: { type: [integer, 'null'] }
+              reportedSplitCents: { type: [integer, 'null'] }
+              customerRefundedCents: { type: integer }
+              trainerRefundedCents: { type: integer }
+              trainerNetCents: { type: [integer, 'null'] }
+              issuerNetCents: { type: [integer, 'null'] }
+              issues:
+                type: array
+                items: { type: string }
     BuddySubscriptionBilling:
       type: object
       required: [mode, plans, subscriptions]

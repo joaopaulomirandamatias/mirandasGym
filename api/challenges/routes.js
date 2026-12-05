@@ -102,6 +102,20 @@ function checkWorkout(workoutId, state, today, timeZone) {
   throw new ChallengeError(422, 'challenge-workout', 'Escolhe um treino registrado na tua conta no dia do desafio.');
 }
 
+// Match workoutDuration in frontend/src/lib/history.js for numeric and older string timestamps.
+function workoutTimestamp(value) {
+  if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return null;
+  const time = Number(value);
+  return Number.isFinite(time) && Math.abs(time) < 8.64e15 ? time : null;
+}
+
+function durationOnDay(workout, day, timeZone) {
+  const start = workoutTimestamp(workout?.start);
+  const end = workoutTimestamp(workout?.end);
+  if (start === null || end === null || end <= start || dayAt(end, timeZone) !== day) return null;
+  return (end - start) / 1000;
+}
+
 export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf, on = () => true, now = Date.now }) {
   const store = createChallengeStore(dataDir);
   const budgets = createBudgets({ now, budgets: {
@@ -206,9 +220,37 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (checkin.status !== 'approved') continue;
       if (!days.has(checkin.userId)) days.set(checkin.userId, new Map());
       const own = days.get(checkin.userId);
-      if (!own.has(checkin.day)) own.set(checkin.day, checkin.teamId);
+      if (!own.has(checkin.day)) own.set(checkin.day, checkin);
     }
     return days;
+  }
+  function ownActivityFor(days, userId, timeZone) {
+    const approvedDays = [...(days?.keys() ?? [])].sort();
+    const linkedIds = new Set(approvedDays.map(day => days.get(day).workoutId).filter(Boolean));
+    const linkedWorkouts = new Map();
+    if (linkedIds.size) {
+      const workouts = readState?.(userId)?.workouts;
+      for (const workout of Array.isArray(workouts) ? workouts : []) {
+        if (linkedIds.delete(workout?.id)) linkedWorkouts.set(workout.id, workout);
+        if (!linkedIds.size) break;
+      }
+    }
+    // Resolve against the current synced history so corrections and deletions take effect.
+    // The check-in itself still counts if its workout has since been moved or removed.
+    return approvedDays.map(day => ({ day, durationSeconds: durationOnDay(linkedWorkouts.get(days.get(day).workoutId), day, timeZone) }));
+  }
+  function groupStatsFor(members, days) {
+    const activeDays = new Set();
+    let approvedCheckins = 0;
+    let activeMembers = 0;
+    for (const { userId } of members) {
+      const approved = days.get(userId);
+      if (!approved?.size) continue;
+      approvedCheckins += approved.size;
+      activeMembers++;
+      for (const day of approved.keys()) activeDays.add(day);
+    }
+    return { approvedCheckins, activeDays: activeDays.size, activeMembers };
   }
   function ranking(members, days) {
     const board = members
@@ -223,7 +265,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     for (const member of members) {
       const roster = rows.get(member.teamId)?.members ?? unassignedMembers;
       roster.push(person(member.userId));
-      for (const teamId of days.get(member.userId)?.values() ?? []) {
+      for (const { teamId } of days.get(member.userId)?.values() ?? []) {
         const row = rows.get(teamId);
         if (row) row.points++;
       }
@@ -255,15 +297,13 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   function goalProgress(goalDays, validDays) {
     return { completedDays: Math.min(goalDays, validDays), reached: validDays >= goalDays };
   }
-  function goalProgressFor(challenge, board, userId) {
+  function goalProgressFor(challenge, groupDays, ownDays) {
     const { collectiveGoalDays, individualGoalDays } = challenge;
     const progress = {};
     if (collectiveGoalDays !== undefined) {
-      const validDays = board.reduce((days, row) => days + row.points, 0);
-      progress.collectiveProgress = goalProgress(collectiveGoalDays, validDays);
+      progress.collectiveProgress = goalProgress(collectiveGoalDays, groupDays);
     }
     if (individualGoalDays !== undefined) {
-      const ownDays = board.find(row => row.user.id === userId)?.points ?? 0;
       progress.individualProgress = goalProgress(individualGoalDays, ownDays);
     }
     return progress;
@@ -288,9 +328,13 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
       const members = group.members.filter(member => alive(member.userId));
       const days = approvedDays(group);
+      const ownApprovedActivity = ownActivityFor(days.get(user.id), user.id, challenge.timeZone);
+      const ownApprovedDays = ownApprovedActivity.map(({ day }) => day);
+      const groupStats = groupStatsFor(members, days);
       const board = ranking(members, days);
-      return json(res, 200, { challenge, ranking: board, checkins, ownTodayStatus,
-        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null, ...goalProgressFor(challenge, board, user.id),
+      return json(res, 200, { challenge, ranking: board, checkins, ownTodayStatus, ownApprovedDays, ownApprovedActivity, groupStats,
+        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null,
+        ...goalProgressFor(challenge, groupStats.approvedCheckins, ownApprovedDays.length),
         ...teamBoards(group.teams, members, days) });
     }),
     'POST /api/challenges': guard('write', ({ user, res, body }) => {

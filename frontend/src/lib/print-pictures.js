@@ -18,6 +18,7 @@
 // deadline: whatever is not decoded by then is left out and that exercise prints as text.
 import { EXIDX, imgSrc, figureOf, isCustomEx } from './exercises.js'
 import { mediaOf } from './media-refs.js'
+import { CATALOGUE_MEDIA_ENABLED } from './catalogue-media.js'
 
 /** The largest catalogue picture a printout may carry, in px on either side. */
 export const PRINT_PICTURE_MAX_PX = 180
@@ -65,7 +66,7 @@ export function printPictureSource(S, id, index = EXIDX) {
     if (m.poster) return { kind: 'custom', file: m.poster }
     return m.kind === 'image' && m.size <= CUSTOM_MAX_BYTES ? { kind: 'custom', file: m } : null
   }
-  if (!ex.img && !ex.fv && !ex.mv) return null
+  if (!CATALOGUE_MEDIA_ENABLED || (!ex.img && !ex.fv && !ex.mv)) return null
   // The still, never gifSrc or an animation pack: see the licence note at the top.
   const url = imgSrc(ex, figureOf(S))
   return url ? { kind: 'catalogue', url } : null

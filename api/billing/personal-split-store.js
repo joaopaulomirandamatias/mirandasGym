@@ -34,6 +34,15 @@ export function createPersonalSplitStore(file) {
     return charge?.reference === reference ? structuredClone(charge) : null;
   }
 
+  const chargesOf = reference => personalSplitId(reference)
+    ? structuredClone(Object.values(read().charges).filter(charge => charge.reference === reference))
+    : [];
+  const referenceOf = paymentId => personalSplitId(paymentId) ? own(read().charges, paymentId)?.reference ?? null : null;
+  const hasEvent = (eventId, paymentId, reference) => {
+    const event = typeof eventId === 'string' && EVENT_ID.test(eventId) ? own(read().events, eventId) : null;
+    return !!event && event.paymentId === paymentId && event.reference === reference;
+  };
+
   async function reconcile({ eventId, paymentId, contract, loadPayment }) {
     if (typeof eventId !== 'string' || !EVENT_ID.test(eventId) || !personalSplitId(paymentId) ||
         !personalSplitId(contract?.reference) || !personalSplitId(contract.subscriptionId) || typeof loadPayment !== 'function') {
@@ -88,5 +97,5 @@ export function createPersonalSplitStore(file) {
     finally { if (inFlight.get(paymentId) === processing) inFlight.delete(paymentId); }
   }
 
-  return { getCharge, reconcile };
+  return { getCharge, chargesOf, referenceOf, hasEvent, reconcile };
 }

@@ -78,7 +78,8 @@ async function fixture(t) {
     const data = res.headers.get('content-type') === 'image/png' ? Buffer.from(await res.arrayBuffer()) : await res.json();
     return { status: res.status, data, headers: res.headers };
   }
-  return { dir, call, restart, setTime: iso => { at = Date.parse(iso); }, setEnabled: v => { enabled = v; }, eraseUser: uid => {
+  return { dir, call, restart, setTime: iso => { at = Date.parse(iso); }, setWorkouts: (uid, value) => { workouts.set(uid, { workouts: value }); },
+    setEnabled: v => { enabled = v; }, eraseUser: uid => {
     users.delete(uid); app.removeUser(uid);
   } };
 }
@@ -152,6 +153,144 @@ test('check-ins use the group day, record one approved point per day, and displa
   assert.deepEqual((await ranking('bob')).map(row => [row.user.id, row.points, row.rank]), [['alice', 2, 1], ['bob', 1, 2], ['organizer', 0, 3]]);
   setTime('2026-08-02T03:00:00Z');
   assert.equal((await submit('bob')).data.code, 'challenge-ended');
+});
+
+test('personal calendar and aggregate stats use all approved member-days, independently of the private feed', async t => {
+  const { call, restart, setTime, eraseUser } = await fixture(t);
+  const { id, code } = await create(call, { ...challenge, endDate: '2026-09-04' });
+  for (const actor of ['alice', 'bob']) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
+  const detail = (actor, offset = 0) => call(`/detail?id=${id}&offset=${offset}`, { actor });
+  const review = (checkinId, status = 'approved') => call('/review', {
+    body: { id, checkinId, status, ...(status === 'rejected' ? { reason: 'Envie outra foto.' } : {}) }
+  });
+  const submit = async actor => {
+    const response = await call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false } });
+    assert.equal(response.status, 201);
+    return response.data.checkin;
+  };
+
+  const empty = (await detail('alice')).data;
+  assert.deepEqual(empty.ownApprovedDays, []);
+  assert.deepEqual(empty.groupStats, { approvedCheckins: 0, activeDays: 0, activeMembers: 0 });
+  const firstDay = Date.parse('2026-07-31T00:00:00Z');
+  const moveToDay = offset => {
+    const utc = firstDay + offset * 86_400_000;
+    // Submit at 23:00 in São Paulo on the calendar day, already tomorrow in UTC.
+    setTime(new Date(utc + 26 * 3_600_000).toISOString());
+    return new Date(utc).toISOString().slice(0, 10);
+  };
+  const days = [], aliceCheckins = [];
+  for (let i = 0; i < 32; i++) {
+    const local = moveToDay(i);
+    days.push(local);
+    const entry = await submit('alice');
+    assert.equal(entry.day, local);
+    aliceCheckins.push(entry.id);
+    assert.equal((await review(entry.id)).status, 200);
+    if (i === 0) assert.equal((await review((await submit('bob')).id)).status, 200);
+  }
+  const later = moveToDay(32);
+  assert.equal((await review((await submit('alice')).id, 'rejected')).status, 200);
+  const bob = await submit('bob');
+  assert.equal((await review(bob.id)).status, 200);
+  moveToDay(33);
+  await submit('alice');
+  restart();
+
+  const first = (await detail('alice')).data;
+  assert.equal(first.checkins.length, 30);
+  assert.equal(first.nextOffset, 30);
+  assert.equal(first.checkins.some(entry => entry.id === aliceCheckins[0]), false);
+  assert.equal(first.ownTodayStatus, 'pending');
+  const complete = { approvedCheckins: 34, activeDays: 33, activeMembers: 2 };
+  for (const page of [first, (await detail('alice', first.nextOffset)).data, (await detail('alice', 300)).data]) {
+    assert.deepEqual(page.ownApprovedDays, days);
+    assert.deepEqual(page.ownApprovedActivity, days.map(day => ({ day, durationSeconds: null })));
+    assert.deepEqual(page.groupStats, complete);
+    assert.equal(page.ranking.find(row => row.user.id === 'alice').points, days.length);
+  }
+  const asBob = (await call(`/detail?id=${id}&userId=alice`, { actor: 'bob' })).data;
+  assert.deepEqual(asBob.ownApprovedDays, [days[0], later]);
+  assert.deepEqual(asBob.groupStats, complete);
+  assert.equal(asBob.checkins.every(entry => entry.user.id === 'bob'), true);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${aliceCheckins[0]}`, { actor: 'bob' })).status, 404);
+  assert.equal((await call(`/photo?id=${id}&checkinId=${bob.id}`, { actor: 'alice' })).status, 404);
+  assert.deepEqual((await detail('organizer')).data.ownApprovedDays, []);
+  assert.equal((await detail(null)).status, 401);
+  const visitor = await detail('visitor');
+  assert.equal(visitor.status, 404);
+  assert.equal('groupStats' in visitor.data, false);
+
+  assert.equal((await review(aliceCheckins[0], 'rejected')).status, 200);
+  const reversed = (await detail('alice')).data;
+  assert.deepEqual(reversed.ownApprovedDays, days.slice(1));
+  assert.deepEqual(reversed.groupStats, { ...complete, approvedCheckins: 33 });
+  assert.equal((await call('/withdraw', { actor: 'alice', body: { id, checkinId: aliceCheckins.at(-1) } })).status, 200);
+  const withdrawn = (await detail('alice')).data;
+  assert.deepEqual(withdrawn.ownApprovedDays, days.slice(1, -1));
+  assert.deepEqual(withdrawn.groupStats, { approvedCheckins: 32, activeDays: 32, activeMembers: 2 });
+  assert.equal((await call('/leave', { actor: 'bob', body: { id } })).status, 200);
+  assert.equal((await detail('bob')).status, 404);
+  assert.deepEqual((await detail('alice')).data.groupStats, { approvedCheckins: 30, activeDays: 30, activeMembers: 1 });
+  eraseUser('alice');
+  assert.deepEqual((await detail('organizer')).data.groupStats, empty.groupStats);
+});
+
+test('only the viewer gets elapsed time for an approved day linked to its own synced workout', async t => {
+  const { call, setTime, setWorkouts, restart } = await fixture(t);
+  const { id, code } = await create(call);
+  for (const actor of ['alice', 'bob']) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
+  const detail = (actor, offset = 0) => call(`/detail?id=${id}&offset=${offset}`, { actor }).then(res => res.data);
+  const submit = actor => call('/checkin', { actor, body: { id, photo: file, shareWithGroup: true,
+    workoutId: 'synced-workout', durationSeconds: 36_001 } });
+  const review = (checkinId, status = 'approved') => call('/review', {
+    body: { id, checkinId, status, ...(status === 'rejected' ? { reason: 'Envie outra foto.' } : {}) }
+  });
+  const end = Date.parse('2026-08-01T02:30:00.500Z');
+  const workout = { id: 'synced-workout', d: '2026-08-01', start: end - 1_800_500, end };
+
+  assert.equal((await submit('alice')).data.code, 'challenge-workout');
+  setWorkouts('alice', [workout]);
+  assert.equal((await submit('bob')).data.code, 'challenge-workout');
+  const response = await submit('alice');
+  assert.equal(response.status, 201);
+  const first = response.data.checkin;
+  assert.equal(first.day, '2026-07-31');
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, []);
+  assert.equal((await review(first.id)).status, 200);
+  restart();
+  assert.deepEqual((await detail('alice', 30)).ownApprovedActivity, [{ day: first.day, durationSeconds: 1800.5 }]);
+  for (const actor of ['bob', 'organizer']) {
+    const other = await detail(actor);
+    assert.deepEqual(other.ownApprovedActivity, []);
+    assert.equal(other.checkins[0].id, first.id);
+    assert.equal('workoutId' in other.checkins[0], false);
+    assert.equal('durationSeconds' in other.checkins[0], false);
+    assert.equal(other.ranking.find(row => row.user.id === 'alice').points, 1);
+  }
+
+  setTime('2026-08-01T04:00:00Z');
+  const movedEnd = Date.parse('2026-08-01T03:50:00Z');
+  const moved = { ...workout, start: String(movedEnd - 600_000), end: String(movedEnd) };
+  setWorkouts('alice', [moved]);
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, [{ day: first.day, durationSeconds: null }]);
+  const next = await submit('alice');
+  assert.equal(next.status, 201);
+  assert.equal((await review(next.data.checkin.id)).status, 200);
+  const qualified = [{ day: first.day, durationSeconds: null }, { day: '2026-08-01', durationSeconds: 600 }];
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, qualified);
+
+  for (const start of [null, '', true, moved.end, String(movedEnd + 1), '-9000000000000000']) {
+    setWorkouts('alice', [{ ...moved, start }]);
+    assert.deepEqual((await detail('alice')).ownApprovedActivity, [qualified[0], { ...qualified[1], durationSeconds: null }]);
+  }
+  setWorkouts('alice', []);
+  const deleted = await detail('alice');
+  assert.deepEqual(deleted.ownApprovedDays, ['2026-07-31', '2026-08-01']);
+  assert.deepEqual(deleted.ownApprovedActivity.map(row => row.durationSeconds), [null, null]);
+  assert.deepEqual(deleted.groupStats, { approvedCheckins: 2, activeDays: 2, activeMembers: 1 });
+  assert.equal((await review(next.data.checkin.id, 'rejected')).status, 200);
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, [qualified[0]]);
 });
 
 test('a collective goal is optional and bounded by the inclusive duration and the participant limit', async t => {

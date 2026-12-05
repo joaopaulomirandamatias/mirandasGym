@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
+import { personalSplitConfig } from '../billing/personal-split-config.js';
+import { createPersonalSplitRoutes } from '../billing/personal-split-routes.js';
+
+const BASE = '/api/billing/personal-split';
+const learner = 'learner-fixture';
+const trainer = 'trainer-fixture';
+const other = 'unrelated-fixture';
+const issuer = '00000000-0000-4000-8000-000000000001';
+const recipient = '00000000-0000-4000-8000-000000000002';
+const splitId = '00000000-0000-4000-8000-000000000003';
+const checkoutId = 'check_fixture';
+const subscriptionId = 'sub_fixture';
+const customerId = 'cus_fixture';
+const orderOffer = { id: 'mensal', label: 'Acompanhamento mensal', trainerId: trainer, learnerId: learner,
+  walletId: recipient, customerId, percentualValue: 50, amountCents: 10000 };
+const env = { ASAAS_PERSONAL_SPLIT_SANDBOX: '1', ASAAS_SANDBOX_API_KEY: 'sandbox-fixture-key',
+  ASAAS_SANDBOX_WEBHOOK_TOKEN: 'sandbox-fixture-token-for-unit-tests',
+  ASAAS_PERSONAL_SPLIT_SANDBOX_ISSUER_WALLET_ID: issuer,
+  ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify([orderOffer]) };
+
+function fixture(t) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-split-routes-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const cfg = personalSplitConfig(env, 'https://budboost.example');
+  const requests = [];
+  const payments = new Map();
+  let now = Date.parse('2027-01-20T12:00:00Z');
+  let activeLink = 'grant_fixture';
+  let splitTemplate = [{ walletId: recipient, percentualValue: 50 }];
+  let customer = customerId;
+  let credit = null;
+  let subscriptionStatus = 'ACTIVE';
+  let eventNo = 0;
+  let orderId;
+  let cancelFails = false;
+  const provider = createAsaasSandbox({ ...cfg, now: () => now, fetchImpl: async (url, { method, body }) => {
+    const target = new URL(url);
+    assert.equal(target.origin, 'https://api-sandbox.asaas.com');
+    const pathname = target.pathname.replace(/^\/v3/, '');
+    requests.push({ method, pathname, body: body && JSON.parse(body), query: target.searchParams });
+    if (pathname === '/wallets/' && method === 'GET') return Response.json({ data: [{ id: issuer }], hasMore: false });
+    if (pathname === '/checkouts' && method === 'POST') {
+      orderId = JSON.parse(body).externalReference;
+      if (credit) await credit();
+      return Response.json({ id: checkoutId });
+    }
+    if (pathname === '/payments' && method === 'GET') return Response.json({
+      data: [...payments.values()].filter(item => item.checkoutSession === target.searchParams.get('checkoutSession')), hasMore: false,
+    });
+    if (pathname.startsWith('/payments/') && method === 'GET') {
+      const value = payments.get(pathname.split('/').at(-1));
+      return value ? Response.json(value) : new Response('', { status: 404 });
+    }
+    if (pathname === '/subscriptions/' + subscriptionId && method === 'GET') {
+      return Response.json({ id: subscriptionId, status: subscriptionStatus, customer, externalReference: orderId,
+        cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: 100, split: splitTemplate });
+    }
+    if (pathname === '/subscriptions/' + subscriptionId && method === 'DELETE') return cancelFails
+      ? new Response('', { status: 503 }) : Response.json({ id: subscriptionId, deleted: true });
+    if (pathname === '/checkouts/' + checkoutId + '/cancel' && method === 'POST') {
+      return Response.json({ id: checkoutId, status: 'CANCELED' });
+    }
+    assert.fail('Unexpected Sandbox request in fixture');
+  } });
+  const app = createPersonalSplitRoutes({ cfg, provider, ordersFile: path.join(directory, 'orders'), ledgerFile: path.join(directory, 'ledger'),
+    readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
+    json: (_res, status, body) => ({ status, body }), now: () => now,
+    userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
+    linkFor: (uid, grantee) => uid === learner && grantee === trainer ? activeLink : null,
+  });
+  t.after(() => app.stop());
+  const call = (uid, method = 'GET', suffix = '', body) => app.routes[`${method} ${BASE}${suffix}`]({ uid, body }, {});
+  const create = () => call(learner, 'POST', '/checkout', { offerId: orderOffer.id });
+  const pay = (id = 'pay_first', extra = {}) => {
+    const value = { id, subscription: subscriptionId, customer: customerId, externalReference: orderId,
+      billingType: 'CREDIT_CARD', dueDate: '2027-01-20', value: 100, netValue: 96, status: 'RECEIVED',
+      checkoutSession: id === 'pay_first' ? checkoutId : null, refunds: null,
+      split: [{ id: splitId, walletId: recipient, percentualValue: 50, fixedValue: null, totalValue: 48, status: 'DONE' }], ...extra };
+    payments.set(id, value);
+    return value;
+  };
+  const send = (type, body, at = '2027-01-20 09:00:00', id = 'evt_fixture_' + ++eventNo, additionalInfo) =>
+    app.handleWebhook(normalizeAsaasWebhook({ id, event: type, dateCreated: at, ...body, additionalInfo }));
+  const confirmCheckout = () => send('CHECKOUT_PAID', { checkout: {
+    id: checkoutId, externalReference: orderId, status: 'PAID', chargeTypes: ['RECURRENT'],
+  } });
+  return { call, create, pay, send, confirmCheckout, requests, get orderId() { return orderId; },
+    revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
+    setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
+    setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
+    setSubscriptionStatus(value) { subscriptionStatus = value; }, failCancel(value) { cancelFails = value; } };
+}
+
+test('split pilot is off by default and accepts only a private HTTPS catalog with designated payer and separate wallet', () => {
+  assert.equal(personalSplitConfig({}, 'https://budboost.example'), null);
+  assert.throws(() => personalSplitConfig(env, 'http://budboost.example'));
+  for (const offers of [
+    [{ ...orderOffer, walletId: issuer }], [{ ...orderOffer, customerId: 'unknown' }],
+    [orderOffer, { ...orderOffer, id: 'other', learnerId: other }],
+  ]) assert.throws(() => personalSplitConfig({ ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) }, 'https://budboost.example'));
+});
+
+test('checkout is reserved once and uses only the server offer, learner customer and trainer wallet', async t => {
+  const f = fixture(t);
+  assert.equal((await f.call(other)).status, 404);
+  assert.equal((await f.call(trainer, 'POST', '/checkout', { offerId: orderOffer.id })).status, 404);
+  assert.equal((await f.call(learner, 'POST', '/checkout', { offerId: orderOffer.id, amountCents: 1 })).status, 400);
+  const first = await f.create();
+  assert.equal(first.status, 201);
+  assert.equal(first.body.orders[0].status, 'ready');
+  assert.match(first.body.orders[0].checkoutUrl, /^https:\/\/sandbox\.asaas\.com\//);
+  assert.equal(first.body.orders[0].canCancel, true);
+  assert.equal(first.body.offers[0].canStartCheckout, false);
+  assert.equal((await f.create()).status, 200);
+  const requests = f.requests.filter(item => item.pathname === '/checkouts');
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0].body, {
+    billingTypes: ['CREDIT_CARD'], chargeTypes: ['RECURRENT'], minutesToExpire: 20, externalReference: f.orderId,
+    callback: { successUrl: 'https://budboost.example/#/personal-split',
+      expiredUrl: 'https://budboost.example/#/personal-split', cancelUrl: 'https://budboost.example/#/personal-split' },
+    items: [{ name: orderOffer.label, description: orderOffer.label, quantity: 1, value: 100 }],
+    subscription: { cycle: 'MONTHLY', nextDueDate: '2027-01-20' },
+    splits: [{ walletId: recipient, percentualValue: 50 }], customer: customerId,
+  });
+  assert.doesNotMatch(JSON.stringify(first.body), /walletId|cus_fixture|\b50\b/);
+});
+
+test('only a verified first payment and matching recurring template are reconciled, with scoped statement and no duplicate', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.pay('pay_first', { customer: 'cus_wrong' });
+  await f.confirmCheckout();
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries.length, 0);
+  const payment = f.pay();
+  f.setCustomer('cus_wrong');
+  await f.confirmCheckout();
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries.length, 0);
+  f.setCustomer(customerId);
+  await f.confirmCheckout();
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+  assert.equal((await f.call(learner, 'GET', '/statement')).status, 404);
+  const readBefore = f.requests.length;
+  await f.send('PAYMENT_RECEIVED', { payment }, '2027-01-20 09:10:00', 'evt_duplicate');
+  await f.send('PAYMENT_RECEIVED', { payment }, '2027-01-20 09:10:00', 'evt_duplicate');
+  assert.equal(f.requests.length, readBefore + 1);
+  const statement = await f.call(trainer, 'GET', '/statement');
+  assert.equal(statement.body.entries.length, 1);
+  const [row] = statement.body.entries;
+  assert.deepEqual([row.grossCents, row.feesCents, row.trainerNetCents, row.issuerNetCents], [10000, 400, 4800, 4800]);
+  assert.equal(row.learnerName, 'Aluna de teste');
+  assert.doesNotMatch(JSON.stringify(statement.body), /wallet|cus_fixture|sub_fixture/);
+});
+
+test('recovers a created checkout after the response is lost and confirms a previously bound pending payment', async t => {
+  const f = fixture(t);
+  f.setCheckoutWait(async () => { throw Error('simulated lost response'); });
+  assert.equal((await f.create()).status, 503);
+  await f.send('CHECKOUT_CREATED', { checkout: {
+    id: checkoutId, externalReference: f.orderId, status: 'ACTIVE', chargeTypes: ['RECURRENT'],
+  } });
+  assert.equal((await f.create()).body.orders[0].status, 'ready');
+  assert.equal(f.requests.filter(item => item.pathname === '/checkouts').length, 1);
+  const pending = f.pay('pay_first', { status: 'PENDING', split: [] });
+  await f.send('PAYMENT_CREATED', { payment: pending });
+  assert.equal((await f.call(learner)).body.orders[0].status, 'pending');
+  f.pay();
+  await f.confirmCheckout();
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries.length, 1);
+});
+
+test('renewals, overdue notices, settlement, late estorno and retry reconcile a single entry per provider charge', async t => {
+  const f = fixture(t);
+  await f.create();
+  const first = f.pay();
+  await f.confirmCheckout();
+  f.setTime('2027-02-20T12:00:00Z');
+  const overdue = f.pay('pay_february', { dueDate: '2027-02-20', status: 'OVERDUE',
+    split: [{ ...first.split[0], status: 'PENDING', totalValue: null }] });
+  await f.send('PAYMENT_OVERDUE', { payment: overdue }, '2027-02-20 09:00:00');
+  assert.equal((await f.call(learner)).body.orders[0].status, 'overdue');
+  const renewed = f.pay('pay_february', { dueDate: '2027-02-20' });
+  await f.send('PAYMENT_SPLIT_DONE', { payment: renewed }, '2027-02-20 09:05:00', 'evt_feb_split', { splitId });
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+
+  const refunded = { ...renewed, status: 'REFUNDED', split: [{ ...renewed.split[0], status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] };
+  const notifyRefund = () => f.send('PAYMENT_REFUNDED', { payment: refunded }, '2027-02-21 09:00:00', 'evt_refund');
+  await assert.rejects(notifyRefund, /verification pending/);
+  let [pending] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.equal(pending.trainerNetCents, null);
+  assert.ok(pending.issues.includes('verification-pending'));
+  f.pay('pay_february', refunded);
+  await notifyRefund();
+  await f.send('PAYMENT_RECEIVED', { payment: renewed }, '2027-02-20 09:07:00');
+  const entries = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.equal(entries.length, 2);
+  const [feb, jan] = entries;
+  assert.deepEqual([feb.status, feb.trainerNetCents, feb.issuerNetCents, feb.customerRefundedCents], ['REFUNDED', 0, -400, 10000]);
+  assert.equal(jan.trainerNetCents, 4800);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'suspended');
+});
+
+test('cancellation is private, retryable across provider failure and independent of a revoked link', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.pay();
+  await f.confirmCheckout();
+  f.revokeLink();
+  const body = { orderId: f.orderId };
+  assert.equal((await f.call(trainer, 'POST', '/cancel', body)).status, 404);
+  f.failCancel(true);
+  assert.equal((await f.call(learner, 'POST', '/cancel', body)).status, 503);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelling');
+  f.failCancel(false);
+  assert.equal((await f.call(learner, 'POST', '/cancel', body)).body.orders[0].status, 'cancelled');
+  assert.equal((await f.call(learner, 'POST', '/cancel', body)).body.orders[0].status, 'cancelled');
+  assert.equal(f.requests.filter(item => item.method === 'DELETE').length, 2);
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
+});
+
+test('a stale receipt does not clear a verified refund hold, and a verified newer denial restores it', async t => {
+  const f = fixture(t);
+  await f.create();
+  const received = f.pay();
+  await f.confirmCheckout();
+  const refundInProgress = f.pay('pay_first', { status: 'REFUND_IN_PROGRESS',
+    refunds: [{ status: 'PENDING', value: 100, refundedSplits: [{ id: splitId, value: 48, done: false }] }] });
+  await f.send('PAYMENT_REFUND_IN_PROGRESS', { payment: refundInProgress }, '2027-01-20 10:00:00');
+  assert.equal((await f.call(learner)).body.orders[0].status, 'suspended');
+  const lookup = f.pay('pay_first', received);
+  await f.send('PAYMENT_RECEIVED', { payment: lookup }, '2027-01-20 09:30:00');
+  assert.equal((await f.call(learner)).body.orders[0].status, 'suspended');
+  await f.send('PAYMENT_REFUND_DENIED', { payment: lookup }, '2027-01-20 11:00:00');
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+});
+
+test('settlement notice waits until the payment lookup exposes the split', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const notice = () => f.send('PAYMENT_SPLIT_DONE', { payment: paid }, '2027-01-20 11:00:00', 'evt_waiting_split', { splitId });
+  f.pay('pay_first', { split: [] });
+  await assert.rejects(notice, /verification pending/);
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, null);
+  f.pay('pay_first', paid);
+  await notice();
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
+});
+
+test('losing the original relationship during provider creation hides the checkout and triggers cancellation', async t => {
+  const f = fixture(t);
+  f.setCheckoutWait(async () => f.replaceLink());
+  const result = await f.create();
+  assert.equal(result.body.orders[0].status, 'cancelled');
+  assert.equal(result.body.orders[0].checkoutUrl, undefined);
+  assert.ok(f.requests.some(item => item.method === 'POST' && item.pathname === '/checkouts/' + checkoutId + '/cancel'));
+});
+
+test('a verified subscription with a missing recurring split is cancelled and retains the reviewed receipt', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.pay();
+  f.setTemplate([]);
+  await f.confirmCheckout();
+  assert.ok(f.requests.some(item => item.method === 'DELETE' && item.pathname === '/subscriptions/' + subscriptionId));
+  assert.equal((await f.call(learner)).body.orders[0].status, 'cancelled');
+  const [entry] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.ok(entry.issues.includes('subscription-split-mismatch'));
+});

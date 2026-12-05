@@ -12,7 +12,7 @@ import { useAnimSources } from './Animations.jsx'
 import { OwnMediaFlip } from './OwnExerciseMedia.jsx'
 import { exMediaOf } from '../lib/ex-media.js'
 import { reducedMotion } from '../lib/seasonal.js'
-import { CATALOGUE_MEDIA_ENABLED } from '../lib/catalogue-media.js'
+import { WGER_MEDIA_LICENSE, wgerCreditOf } from '../lib/catalogue-media.js'
 
 // Your own photo or video on this built-in exercise (lib/ex-media.js), or null. The raw entry is
 // selected, then read, so the store hands back the same value until it changes.
@@ -32,7 +32,7 @@ export default function Media(p) {
   const own = useOwnMedia(p.ex)
   const links = youtubeLinks(p.notes).filter(url => !custom || youtubeId(url) !== youtubeId(p.ex?.url))
   // Yours or the animation, whichever the exercise shows first, with a switch on the picture.
-  const hasBuiltin = CATALOGUE_MEDIA_ENABLED && p.ex?.gif
+  const hasBuiltin = !custom && Boolean(gifSrc(p.ex))
   const flip = own && hasBuiltin ? <OwnMediaFlip exId={p.ex.id} showing={own.show} /> : null
   return <>
     {custom ? <CustomMedia {...p} />
@@ -71,10 +71,10 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
   const [tried, setTried] = useState({ key: sourcesKey, i: 0 })
   const at = tried.key === sourcesKey ? tried.i : 0
   const gif = anim.sources[Math.min(at, Math.max(0, anim.sources.length - 1))] || gifSrc(ex, body)
-  const clip = ex.gif && isVideoSrc(gif) ? gif : null
+  const clip = isVideoSrc(gif) ? gif : null
   const clipSrc = useClipInMemory(clip)
   const mini = minimizable && gifSize === 'mini'
-  const hidden = !ex.gif || (minimizable && gifSize === 'off')
+  const hidden = !gif || (minimizable && gifSize === 'off')
   const hasClip = !hidden && failed == null && !anim.still && Boolean(clip && clipSrc)
   const videoRef = useRef(null)
   useEffect(() => {
@@ -96,6 +96,7 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
     return () => io.unobserve(el)
   }, [hasClip, clipSrc])
   if (hidden) return null
+  const credit = wgerCreditOf(ex.id)
   const toggleSize = e => { e.stopPropagation(); update(s => { s.gifSize = mini ? 'full' : 'mini' }) }
   const showGif = playing && failed == null && !anim.still
   const showingAnim = failed == null && !anim.still && (hasClip || playing)
@@ -108,7 +109,7 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
     if (anim.still) return
     setPlaying(p => !p)
   }
-  return (
+  return (<>
     <div className={'exmedia' + (compact ? ' compact' : '') + (mini ? ' mini' : '') + (failed === 'all' ? ' broken' : '')} id={id} onClick={onTap}>
       {failed === 'all'
         ? <div className="exmedia-x"><Icon name="dumbbell" /></div>
@@ -136,7 +137,11 @@ function BuiltinMedia({ ex, id, compact, minimizable, sayAs }) {
         </span>
       )}
     </div>
-  )
+    {credit && failed !== 'all' && <p className="exercise-media-credit dim small">
+      <a href={credit.url} target="_blank" rel="noopener" title={credit.title}>Goulart via wger</a> ·{' '}
+      <a href={WGER_MEDIA_LICENSE} target="_blank" rel="noopener">CC BY-SA 4.0</a> · Vídeo adaptado e capa extraída
+    </p>}
+  </>)
 }
 
 // In the phone app the clips come out of the app package through Capacitor's local server, which
@@ -226,12 +231,12 @@ export function autoplayClip(el) {
 // that re-renders does not ask again; a new exercise in the same slot tries its own.
 export function Thumb(p) {
   const own = useOwnMedia(p.ex)
-  if (own && (own.show === 'own' || !CATALOGUE_MEDIA_ENABLED)) return <CustomThumb ex={{ custom: true, media: own.m }} />
+  if (own && (own.show === 'own' || !imgSrc(p.ex))) return <CustomThumb ex={{ custom: true, media: own.m }} />
   return isCustomEx(p.ex) ? <CustomThumb {...p} /> : <BuiltinThumb {...p} />
 }
 function BuiltinThumb({ ex }) {
   const body = useStore(s => figureOf(s.S))
-  const src = ex.img ? imgSrc(ex, body) : null
+  const src = imgSrc(ex, body)
   const [broken, setBroken] = useState(null)
   if (!src || broken === src) return <div className="thumb thumb-x"><Icon name="dumbbell" /></div>
   return <img className="thumb" loading="lazy" decoding="async" draggable={false} src={src} alt="" onError={() => setBroken(src)} />

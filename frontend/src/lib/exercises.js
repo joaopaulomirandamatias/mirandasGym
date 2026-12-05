@@ -3,7 +3,7 @@ import MUSCLE_MAP from './exercise-muscle-map.json' with { type: 'json' }
 import V13_IDS from './catalogue-v13-ids.json' with { type: 'json' }
 import { t, getVersion, exerciseNameSearchText, bindOwnExercise } from './i18n-core.js'
 import { exerciseAliases, aliasSnapshot } from './exercise-aliases.js'
-import { CATALOGUE_MEDIA_ENABLED } from './catalogue-media.js'
+import { CATALOGUE_MEDIA_ENABLED, WGER_MEDIA_DIR, wgerCreditOf } from './catalogue-media.js'
 
 export { EXDB }
 
@@ -224,11 +224,20 @@ export const figureOf = S => (S?.exFigure === 'female' || S?.exFigure === 'male'
   ? S.exFigure
   : (S?.body === 'female' ? 'female' : 'male')
 const drawing = (ex, figure) => (figure === 'female' ? ex.fv : figure === 'male' ? ex.mv : null) || null
-export const imgSrc = (ex, figure) => CATALOGUE_MEDIA_ENABLED
-  ? IMG_BASE + (drawing(ex, figure) ? drawing(ex, figure) + '.webp' : ex.img) : null
+export function imgSrc(ex, figure) {
+  if (wgerCreditOf(ex?.id)) return `${WGER_MEDIA_DIR}/${ex.id}.webp`
+  if (!CATALOGUE_MEDIA_ENABLED || !ex) return null
+  const twin = drawing(ex, figure)
+  return twin ? IMG_BASE + twin + '.webp' : ex.img ? IMG_BASE + ex.img : null
+}
 const clipFile = f => (CLIP_EXT !== '.mp4' && f.endsWith('.mp4') ? f.slice(0, -4) + CLIP_EXT : f)
-export const gifSrc = (ex, figure) => CATALOGUE_MEDIA_ENABLED
-  ? GIF_BASE + clipFile(drawing(ex, figure) ? drawing(ex, figure) + '.mp4' : ex.gif) : null
+export function gifSrc(ex, figure) {
+  if (wgerCreditOf(ex?.id)) return `${WGER_MEDIA_DIR}/${ex.id}.mp4`
+  if (!CATALOGUE_MEDIA_ENABLED || !ex) return null
+  const twin = drawing(ex, figure)
+  const file = twin ? twin + '.mp4' : ex.gif
+  return file ? GIF_BASE + clipFile(file) : null
+}
 // The catalogue's animations are short MP4 loops; a fork's or an older build's may still be GIFs.
 export const isVideoSrc = src => /\.(mp4|webm)(\?|$)/i.test(src || '')
 

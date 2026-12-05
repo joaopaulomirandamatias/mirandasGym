@@ -23,6 +23,8 @@ import { buddyTopupConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
+import { personalSplitConfig } from './billing/personal-split-config.js';
+import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
@@ -1677,6 +1679,7 @@ function removeAccount(u) {
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
+  try { personalSplit.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Personal split data'); }
   try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
@@ -2637,10 +2640,28 @@ catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
 let subscriptionConfig;
 try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy subscription sandbox configuration is invalid'); }
+let splitConfig;
+try { splitConfig = personalSplitConfig(process.env, ORIGIN); }
+catch { console.warn('Personal split sandbox configuration is invalid'); }
+const personalSplit = createPersonalSplitRoutes({
+  cfg: splitConfig, ordersFile: path.join(DATA, 'billing', 'personal-split-orders-sandbox.json'),
+  ledgerFile: path.join(DATA, 'billing', 'personal-split-ledger-sandbox.json'),
+  json, readBody, userById,
+  readSession: req => cookieToken(req) ? readSession(req) : null,
+  linkFor(learnerId, trainerId) {
+    const learner = userById(learnerId);
+    const trainer = userById(trainerId);
+    if (!TRAINERS || !learner || learner.disabled || !trainer || trainer.disabled) return null;
+    return org.get().grants.find(grant => grant.memberId === learnerId && !grant.gymId &&
+      org.activeTrainerGrant(trainerId, grant))?.id || null;
+  },
+  onError: message => console.error(message)
+});
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
-  webhookCfg: billingConfig || topupsConfig || subscriptionConfig,
-  handleTopup: async event => await buddyTopups.handleWebhook(event) || await buddySubscriptions.handleWebhook(event),
+  webhookCfg: billingConfig || topupsConfig || subscriptionConfig || splitConfig,
+  handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
+    await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {
     const user = userById(uid);
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
@@ -2689,6 +2710,7 @@ const routes = {
     const uid = readSession(req)?.id;
     const personalSandbox = personalBilling.available(uid);
     const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
+    const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
     // The Coach block names the provider this instance is wired to — the same fact
     // /api/coach/disclosure refuses to hand out without a session, and for the same reason: on an
     // invite-only instance, which model this box talks to is nobody's business who has not been
@@ -2729,8 +2751,9 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalSandbox || buddySubscriptionsSandbox ? { billing: {
-        ...(personalSandbox ? { personalSandbox: true } : {}), ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {})
+      ...(personalSandbox || buddySubscriptionsSandbox || personalSplitSandbox ? { billing: {
+        ...(personalSandbox ? { personalSandbox: true } : {}), ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
+        ...(personalSplitSandbox ? { personalSplitSandbox: true } : {})
       } } : {}),
       // The community library: only to a session and only with LIBRARY=on.
       ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
@@ -3760,6 +3783,7 @@ const routes = {
   ...personalBilling.routes,
   ...buddyTopups.routes,
   ...buddySubscriptions.routes,
+  ...personalSplit.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty

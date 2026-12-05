@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,7 +17,9 @@ const apiOrigin = process.env.API_ORIGIN || 'http://localhost:8080'
 // Exercise media: served straight from catalogue/media in dev (see catalogueMedia below), or
 // proxied to a server of your choice with MEDIA_TARGET.
 const media = process.env.MEDIA_TARGET
-const catalogueMediaEnabled = process.env.VITE_BUDBOOST_CATALOGUE_MEDIA !== '0'
+const mediaFlag = process.env.VITE_BUDBOOST_CATALOGUE_MEDIA
+const wgerMediaEnabled = mediaFlag === 'wger'
+const catalogueMediaEnabled = mediaFlag !== '0' && !wgerMediaEnabled
 const catalogueMedia = {
   name: 'opengym-catalogue-media',
   configureServer(server) {
@@ -39,7 +41,14 @@ const catalogueMedia = {
 const catalogueMediaMode = {
   name: 'budboost-catalogue-media-mode',
   transformIndexHtml() {
-    if (!catalogueMediaEnabled) return [{ tag: 'meta', attrs: { name: 'budboost-catalogue-media', content: 'none' }, injectTo: 'head' }]
+    if (!catalogueMediaEnabled) return [{
+      tag: 'meta',
+      attrs: { name: 'budboost-catalogue-media', content: wgerMediaEnabled ? 'wger' : 'none' },
+      injectTo: 'head',
+    }]
+  },
+  writeBundle(options) {
+    if (!wgerMediaEnabled && options.dir) rmSync(join(options.dir, 'budboost-wger'), { recursive: true, force: true })
   },
 }
 

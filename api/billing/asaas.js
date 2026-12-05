@@ -25,6 +25,13 @@ const EVENT_RESOURCE = new Map(Object.entries({
   PAYMENT_CHARGEBACK_REQUESTED: 'payment',
   PAYMENT_CHARGEBACK_DISPUTE: 'payment',
   PAYMENT_AWAITING_CHARGEBACK_REVERSAL: 'payment',
+  PAYMENT_UPDATED: 'payment',
+  PAYMENT_SPLIT_DONE: 'payment',
+  PAYMENT_SPLIT_CANCELLED: 'payment',
+  PAYMENT_SPLIT_DIVERGENCE_BLOCK: 'payment',
+  PAYMENT_SPLIT_DIVERGENCE_BLOCK_FINISHED: 'payment',
+  SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK: 'subscription',
+  SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK_FINISHED: 'subscription',
   SUBSCRIPTION_CREATED: 'subscription',
   SUBSCRIPTION_UPDATED: 'subscription',
   SUBSCRIPTION_INACTIVATED: 'subscription',
@@ -119,7 +126,8 @@ export function normalizeAsaasWebhook(body) {
   if (resource && typeof body.id === 'string' && EVENT_ID.test(body.id) && object(body[resource])) {
     const item = normalizeResource[resource](body[resource]);
     const at = eventTimeOf(body.dateCreated);
-    if (item.id) return { id: body.id, type: body.event, ...(at ? { at } : {}), [resource]: item };
+    const splitId = idOf(body.additionalInfo?.splitId);
+    if (item.id) return { id: body.id, type: body.event, ...(at ? { at } : {}), ...(splitId ? { splitId } : {}), [resource]: item };
   }
   throw new AsaasError('Invalid Asaas event.', 'asaas-invalid-event', 400);
 }
@@ -132,7 +140,8 @@ function callbackUrl(value) {
 
 const dateBrazil = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
 
-function checkoutUrl(id, link) {
+export function asaasSandboxCheckoutUrl(id, link) {
+  if (!idOf(id)) throw badRequest('Invalid Asaas checkout ID.');
   const url = typeof link === 'string' && URL.parse(link);
   if (url && url.origin === CHECKOUT_ORIGIN && !url.username && !url.password && !url.hash) {
     if (url.pathname === `${CHECKOUT_PATH}/${id}` && !url.search) return url.href;
@@ -180,7 +189,7 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     return data;
   }
 
-  async function createCheckout({ kind, reference, amountCents, name, description, callback, minutesToExpire = 30, nextDueDate } = {}) {
+  async function createCheckout({ kind, reference, amountCents, name, description, callback, minutesToExpire = 30, nextDueDate, split, customerId } = {}) {
     const recurring = kind === 'subscription';
     if (!recurring && kind !== 'topup') throw badRequest('Invalid checkout kind.');
     if (!referenceOf(reference)) throw badRequest('Invalid checkout reference.');
@@ -203,10 +212,22 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
       if (!dueDate) throw badRequest('Invalid first subscription due date.');
       body.subscription = { cycle: 'MONTHLY', nextDueDate: dueDate };
     }
+    if (split != null) {
+      const { walletId, fixedValue, percentualValue } = split;
+      const fixed = fixedValue != null;
+      if (!recurring || !idOf(walletId) || (fixed && percentualValue != null) ||
+          (fixed ? !(centsOf(fixedValue) > 0) : !Number.isFinite(percentualValue) || percentualValue <= 0 || percentualValue > 100 ||
+           !/^\d{1,3}(?:\.\d{1,4})?$/.test(String(percentualValue)))) throw badRequest('Invalid recurring checkout split.');
+      body.splits = [{ walletId, ...(fixed ? { fixedValue } : { percentualValue }) }];
+    }
+    if (customerId != null) {
+      if (!idOf(customerId) || !customerId.startsWith('cus_')) throw badRequest('Invalid checkout customer.');
+      body.customer = customerId;
+    }
     const data = await request('/checkouts', { body });
     const id = idOf(data.id);
     if (!id) throw badResponse();
-    return { id, url: checkoutUrl(id, data.link) };
+    return { id, url: asaasSandboxCheckoutUrl(id, data.link) };
   }
 
   async function lookup(collection, id, project) {
@@ -232,11 +253,23 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     if (result && (result.id !== id || result.deleted !== true)) throw badResponse();
   }
 
+  async function cancelCheckout(id) {
+    if (!idOf(id)) throw badRequest('Invalid Asaas checkout ID.');
+    return request(`/checkouts/${id}/cancel`, { method: 'POST', allowMissing: true });
+  }
+
+  async function walletIds() {
+    const result = await request('/wallets/');
+    if (!Array.isArray(result.data) || result.hasMore === true || result.data.some(item => !idOf(item?.id))) throw badResponse();
+    return result.data.map(item => item.id.toLowerCase());
+  }
+
   return {
-    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription,
+    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription, cancelCheckout, walletIds,
     lookupPayment: id => lookup('payments', id, normalizePayment),
     // The Personal reconciler validates monetary details and keeps its own whitelisted projection.
     lookupPersonalSplitPayment: id => lookup('payments', id, payment => payment),
+    lookupPersonalSplitSubscription: id => lookup('subscriptions', id, subscription => subscription),
     lookupSubscription: id => lookup('subscriptions', id, normalizeSubscription),
   };
 }

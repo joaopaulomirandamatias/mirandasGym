@@ -76,6 +76,12 @@ function matchesRule(split, rule) {
   return percentageUnits(split.percentualValue) === percentageUnits(rule.percentualValue) && isEmptyAmount(split.fixedValue);
 }
 
+export function matchesPersonalSplitRule(data, rule) {
+  return Array.isArray(data) && data.length === 1 && object(data[0]) &&
+    wallet(data[0].walletId) === rule.walletId && data[0].disabled !== true && !data[0].disabledReason &&
+    matchesRule(data[0], rule);
+}
+
 function readRefunds(raw, splitId, settled, issues) {
   if (raw == null) return { refunds: [], customerCents: 0, trainerCents: 0, splitPending: false };
   if (!Array.isArray(raw)) throw new TypeError('Invalid Asaas refund list.');
@@ -129,6 +135,7 @@ export function projectPersonalSplit(contract, payment) {
   if (!grossCents || !dueDate) throw new TypeError('Invalid Asaas payment amount or due date.');
   const netCents = cents(payment.netValue);
   const issues = new Set();
+  if (contract.amountCents != null && grossCents !== contract.amountCents) issues.add('unexpected-payment-amount');
   const status = payment.deleted === true ? 'DELETED' : PAYMENT_STATES.has(payment.status) ? payment.status : 'UNKNOWN';
   if (status === 'UNKNOWN') issues.add('unrecognized-payment-status');
   if (payment.netValue != null && (netCents === null || netCents > grossCents)) issues.add('invalid-payment-net');

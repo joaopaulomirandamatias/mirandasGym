@@ -283,6 +283,8 @@ self.addEventListener('fetch', e => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== location.origin) return
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith(API)) return    // never cache auth/data
+  // The browser handles Range requests for the wger pilot's MP4s through its HTTP cache.
+  if (url.pathname.includes('/budboost-wger/')) return
 
   if (isMediaPath(url.pathname)) {
     e.respondWith(CATALOGUE_MEDIA_ENABLED ? media(e) : new Response(null, { status: 404 }))

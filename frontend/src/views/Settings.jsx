@@ -25,6 +25,7 @@ import NewExDefaultsSheet, { newExLine } from '../components/NewExDefaultsSheet.
 import WarmupRampSheet, { rampLine } from '../components/WarmupRampSheet.jsx'
 import { languageOptions } from '../components/LanguageChip.jsx'
 import { figureOf } from '../lib/exercises.js'
+import { CATALOGUE_MEDIA_ENABLED, WGER_MEDIA_ENABLED, WGER_MEDIA_LICENSE } from '../lib/catalogue-media.js'
 import { unlock, chime, playOnSilentSupported, vibrateSupported, appleTouchDevice } from '../lib/sound.js'
 import { REST_SOUND_IDS, restSoundOf } from '../lib/rest-sounds.js'
 import { setSlot, slotChoice, slotSound, toneFor, kindChoice, setKindSound, soundsOf, REST_KINDS } from '../lib/user-sounds.js'
@@ -1413,8 +1414,14 @@ export default function Settings({ page = null, find = null, via = null, entryKe
         <a href="https://github.com/DuarteSantos8/openGym" target="_blank" rel="noopener"><span>{t('Source code')}</span></a><br />
         {/* Attribution the media licence asks for word for word (agreement §8c), so it is not translated.
             The spans keep each link's words above its neighbours' 44 px tap targets (index.css). */}
-        Exercise media © Aliaksandr Makatserchyk, <a href="https://gymvisual.com/" target="_blank" rel="noopener"><span>Gym visual</span></a>, gymvisual.com.
-        Media licensed for use in openGym only; see <a href="https://github.com/DuarteSantos8/openGym/blob/main/NOTICE.md" target="_blank" rel="noopener"><span>NOTICE.md</span></a>
+        {CATALOGUE_MEDIA_ENABLED && <>
+          Exercise media © Aliaksandr Makatserchyk, <a href="https://gymvisual.com/" target="_blank" rel="noopener"><span>Gym visual</span></a>, gymvisual.com.
+          Media licensed for use in openGym only; see <a href="https://github.com/DuarteSantos8/openGym/blob/main/NOTICE.md" target="_blank" rel="noopener"><span>NOTICE.md</span></a>
+        </>}
+        {WGER_MEDIA_ENABLED && <>
+          Demonstrações de Goulart via wger. Os vídeos adaptados e as capas têm licença{' '}
+          <a href={WGER_MEDIA_LICENSE} target="_blank" rel="noopener"><span>CC BY-SA 4.0</span></a>.
+        </>}
       </div>
     </>,
 

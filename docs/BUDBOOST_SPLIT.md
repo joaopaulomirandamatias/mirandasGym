@@ -1,12 +1,12 @@
 # Repasse de mensalidades do Personal
 
-O aluno paga a mensalidade do acompanhamento pelo checkout hospedado. O Asaas distribui o repasse ao personal e mantém na conta emissora a parte líquida que sobrar. Esse fluxo comercial é independente da assinatura de vagas que o personal paga ao BudBoost. O núcleo está testado com respostas fictícias da API. A etapa seguinte liga o fluxo web a contas de teste no Sandbox.
+O aluno paga a mensalidade do acompanhamento pelo checkout hospedado. O Asaas distribui o repasse ao personal e mantém na conta emissora a parte líquida que sobrar. Esse fluxo comercial é independente da assinatura de vagas que o personal paga ao BudBoost. O checkout web, a conciliação e o extrato foram testados com a API em um servidor local e respostas fictícias do Asaas. O piloto vem desligado por padrão.
 
 ## Assinatura e carteira de destino
 
 No Sandbox, o desenho usa cartão recorrente e uma carteira recebedora por contrato. O servidor associa o contrato às contas BudBoost do aluno e do personal, valida o vínculo entre eles e registra a carteira conferida, a conta emissora, a regra de repasse e a referência interna. Cada contrato recebe a regra comercial que lhe foi atribuída. Taxa percentual e valor fixo são alternativas possíveis no piloto, com valores definidos caso a caso. A conta emissora usada no teste é a do BudBoost no Sandbox. A escolha da conta emissora e as condições comerciais para lançamento seguem como decisões de produto. [Checkout recorrente](https://docs.asaas.com/docs/checkout-com-assinatura-recorrente) · [Regras da divisão](https://docs.asaas.com/docs/split-de-pagamentos)
 
-`GET /v3/wallets/` retorna a carteira da **conta autenticada**. A conferência no Sandbox usa o identificador obtido na conta do personal ou registrado na criação da subconta. O servidor guarda o identificador conferido no contrato, sem coletar credencial do personal pelo app. O destino deve diferir da carteira emissora. A mudança de carteira exige conferência e vale para contratos ou cobranças futuras conforme o fluxo comercial aprovado. [Consultar a própria carteira](https://docs.asaas.com/reference/recuperar-walletid)
+`GET /v3/wallets/` retorna a carteira da **conta autenticada**, que o servidor confere antes de criar o checkout. A conferência da carteira recebedora no Sandbox usa o identificador obtido na conta do personal ou registrado na criação da subconta. O servidor guarda o identificador conferido no contrato, sem coletar credencial do personal pelo app. O destino deve diferir da carteira emissora. Cada oferta também indica o ID do cliente de teste do aluno no Asaas. O servidor vincula esse cliente ao checkout e verifica o ID na assinatura e na cobrança. A mudança de carteira exige nova conferência e vale para contratos futuros. [Consultar a própria carteira](https://docs.asaas.com/reference/recuperar-walletid) · [Cliente no checkout](https://docs.asaas.com/reference/create-new-checkout)
 
 `POST /v3/checkouts` combina `billingTypes: ["CREDIT_CARD"]`, `chargeTypes: ["RECURRENT"]`, `subscription`, `externalReference` e `splits`. O exemplo oficial do webhook de checkout mostra `RECURRENT` junto de `checkout.split`. A API de assinaturas também chama o modelo do repasse de `split`, no singular, e aplica esse modelo às novas cobranças. No piloto, a primeira cobrança e a seguinte precisam mostrar o mesmo recebedor e a mesma regra. Esse teste confirma como a configuração do checkout chega às renovações. [Checkout com split](https://docs.asaas.com/docs/checkout-com-split-de-pagamento) · [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Split em assinaturas](https://docs.asaas.com/docs/split-em-assinaturas)
 
@@ -45,7 +45,25 @@ O webhook autentica o token e usa o evento para localizar o recurso, sem gravar 
 
 A conciliação soma os itens em `refunds` com estado `DONE`. Para atribuir parte do estorno ao personal, a reversão deve referenciar seu split em `refundedSplits` e ter `done: true`. A distribuição do estorno é lida da resposta e pode variar por cobrança. Quando um split já liquidado aparece com estorno sem detalhes, o registro fica para conferência. O cancelamento da recorrência e os lançamentos dos ciclos anteriores permanecem associados ao mesmo contrato. [Estornos e repasses](https://docs.asaas.com/docs/estornos) · [Tarifas em estornos](https://docs.asaas.com/reference/refund-payment)
 
-## Limite da etapa atual
+## Operação do piloto
+
+O piloto usa a sessão do navegador. A criação do checkout exige uma oferta cadastrada e um vínculo privado ativo com o personal. O aluno pode cancelar um checkout ou impedir novas cobranças da própria assinatura mesmo após sair do vínculo. O personal continua podendo consultar os lançamentos dos seus contratos. O vínculo de treino e as permissões sobre os dados do aluno seguem o fluxo de consentimento do BudBoost.
+
+| Variável | Configuração |
+| --- | --- |
+| `ASAAS_PERSONAL_SPLIT_SANDBOX` | Use `1` apenas no piloto Sandbox. |
+| `ASAAS_SANDBOX_API_KEY` | Chave da conta emissora Sandbox, armazenada no ambiente privado. |
+| `ASAAS_SANDBOX_WEBHOOK_TOKEN` | Token de autenticação do webhook Sandbox da conta emissora. |
+| `ASAAS_PERSONAL_SPLIT_SANDBOX_ISSUER_WALLET_ID` | Carteira da conta emissora Sandbox. |
+| `ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS` | Array JSON privado das ofertas. |
+
+Uma oferta inclui `id`, `label`, `learnerId` e `trainerId` no BudBoost, `customerId` da conta de teste do aluno no Asaas, `amountCents`, `walletId` do personal e uma regra `percentualValue` ou `fixedCents`. A conta emissora e o personal precisam ter carteiras Sandbox distintas. A reserva do checkout evita novas tentativas simultâneas para o mesmo par de aluno e personal.
+
+Configure o webhook da conta emissora em `/api/billing/asaas/webhook` para eventos de checkout, assinatura, cobrança, liquidação de split e estorno. A confirmação consulta o checkout associado por suas cobranças, a assinatura e a cobrança detalhada. Se a primeira cobrança tiver criado uma recorrência sem o split contratado, o servidor registra a divergência e tenta interromper os ciclos futuros. A API preserva a conciliação do primeiro pagamento. Cancelamentos automáticos pendentes são retomados periodicamente. Confirme o encerramento das recorrências antes de desligar um piloto em andamento. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Eventos de cobrança](https://docs.asaas.com/docs/webhook-para-cobrancas) · [Encerramento de assinatura](https://docs.asaas.com/reference/remover-assinatura)
+
+As operações no navegador estão documentadas em [OpenAPI](../api/openapi.yaml) e no [guia de API](../website/api.html). A rota de retorno do checkout é `/#/personal-split`.
+
+## Conciliação manual
 
 `personalSplitRule(termos)` valida uma carteira e gera um item para o array do Asaas. `createPersonalSplitStore(arquivo).reconcile({ eventId, paymentId, contract, loadPayment })` recebe um contrato já autorizado e uma função que consulta a cobrança autenticada. As consultas e gravações da mesma cobrança são serializadas na instância do servidor. A projeção por cobrança e o registro do ID de evento são gravados juntos no volume. `getCharge(paymentId, reference)` é uma leitura interna por contrato. A integração deve limitar a leitura ao personal autorizado e devolver apenas os campos de conciliação necessários. Os IDs de carteira são internos.
 
@@ -70,6 +88,8 @@ BUDBOOST_PERSONAL_SPLIT_DIR=/tmp/budboost-personal-sandbox \
 
 Cada execução atualiza a mesma cobrança no diário e registra um identificador da consulta manual. O comando mantém um bloqueio enquanto consulta e grava. Se o processo for interrompido à força, confira o PID registrado em `personal-split-sandbox.json.lock` antes de remover o arquivo e tentar novamente. Guarde o contrato e o diário em um diretório privado.
 
-A ligação HTTP pode ser testada com um cliente Asaas injetado no processo local. Ela precisa montar o checkout a partir de preço e regra armazenados no servidor, validar o webhook e a associação da assinatura, manter a trilha de cancelamento e chamar o reconciliador. Use persistência separada das vagas e dos créditos. Enquanto houver um único processo escritor, reutilize o volume da API. Para várias réplicas, migre a gravação do evento e da cobrança para a mesma transação com chaves únicas.
+O diário manual usa um arquivo separado. O checkout web e a conciliação automática usam os arquivos `personal-split-orders-sandbox.json` e `personal-split-ledger-sandbox.json` no volume da API, separados das vagas e dos créditos. A API pressupõe um processo escritor. Para várias réplicas, migre o registro de evento e cobrança para uma transação com chaves únicas.
+
+## Aceite com as contas do Asaas
 
 O próximo teste com contas de Sandbox deve confirmar a carteira recebedora, o checkout, a primeira cobrança e a renovação, incluindo o modelo `split` da assinatura. Se o checkout configurar apenas a primeira cobrança, teste a configuração do modelo da assinatura via API e verifique as cobranças geradas depois da alteração antes de aprovar o fluxo. Exercite checkout expirado, cobrança em atraso e posteriormente paga, cancelamento da assinatura, estorno parcial e integral, reenvio e eventos fora de ordem. Compare os valores e as taxas com o extrato, incluindo quando o estorno muda a informação de `netValue`. O código atual calcula os saldos usando `netValue` como valor líquido da cobrança antes do estorno. A disponibilidade do fluxo comercial depende dessa conferência e da decisão sobre valores e responsabilidades. [Atualização do split da assinatura](https://docs.asaas.com/docs/split-em-assinaturas) · [Extrato da conta](https://docs.asaas.com/reference/recuperar-extrato)

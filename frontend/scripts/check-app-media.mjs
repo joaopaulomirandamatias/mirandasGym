@@ -17,6 +17,7 @@
 import { existsSync, readdirSync, readFileSync, openSync, readSync, closeSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import wgerMedia from '../src/lib/wger-media.json' with { type: 'json' }
 
 const DEFAULT_CLIP_BASE = 'exercise-media/clip/'
 const DEFAULT_STILL_BASE = 'exercise-media/still/'
@@ -87,9 +88,27 @@ const sample = names => names.slice(0, 5).join(', ') + (names.length > 5 ? ` and
 /** Problems with one built copy (dist/, ios/App/App/public, ...); [] when it is whole. */
 export function checkAppMedia(dir, exdb) {
   const index = join(dir, 'index.html')
-  if (existsSync(index) && /<meta\s+name="budboost-catalogue-media"\s+content="none"/.test(readFileSync(index, 'utf8'))) {
-    return ['exercise-media', 'img', 'gif'].filter(folder => existsSync(join(dir, folder)))
-      .map(folder => `${dir}/${folder}: catalogue files in a build without catalogue media`)
+  const html = existsSync(index) ? readFileSync(index, 'utf8') : ''
+  const mode = /<meta\s+name="budboost-catalogue-media"\s+content="(wger|none)"/.exec(html)?.[1]
+  if (mode) {
+    const leftovers = ['exercise-media', 'img', 'gif']
+    if (mode === 'none') leftovers.push('budboost-wger')
+    const problems = leftovers.filter(folder => existsSync(join(dir, folder)))
+      .map(folder => `${dir}/${folder}: unexpected catalogue files in ${mode} mode`)
+    if (mode !== 'wger') return problems
+    const expected = ['NOTICE.md']
+    const ids = new Set(exdb.map(ex => ex.id))
+    for (const [id, credit] of Object.entries(wgerMedia)) {
+      if (!ids.has(id)) problems.push(`wger video assigned to unknown exercise ${id}`)
+      if (!credit.title || !credit.url?.startsWith('https://wger.de/media/exercise-video/')) {
+        problems.push(`wger video ${id} is missing attribution`)
+      }
+      expected.push(id + '.mp4', id + '.webp')
+    }
+    for (const filename of expected) {
+      if (!existsSync(join(dir, 'budboost-wger', filename))) problems.push(`${dir}/budboost-wger/${filename}: missing`)
+    }
+    return problems
   }
   const js = exercisesChunk(dir)
   if (!js) return [`${dir}: no bundle chunk names ${DEFAULT_CLIP_BASE}, cannot tell what the app asks for`]
