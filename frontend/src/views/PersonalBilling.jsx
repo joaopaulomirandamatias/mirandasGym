@@ -23,6 +23,7 @@ function sandboxLink(value) {
 export default function PersonalBilling() {
   const nav = useNavigate()
   const [status, setStatus] = useState(null)
+  const [pool, setPool] = useState(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const request = useRef(null)
@@ -37,7 +38,17 @@ export default function PersonalBilling() {
       const result = await api(endpoint, planId
         ? { method: 'POST', body: JSON.stringify({ planId }), signal: controller.signal }
         : { signal: controller.signal })
-      if (!controller.signal.aborted) setStatus(result)
+      if (controller.signal.aborted) return
+      setStatus(result)
+      setPool(null)
+      if (result.plan?.buddyCredits) {
+        try {
+          const balance = await api('/api/buddy/personal-credits', { signal: controller.signal })
+          if (!controller.signal.aborted) setPool(balance.credits)
+        } catch {
+          if (!controller.signal.aborted) setPool({ unavailable: true })
+        }
+      }
     } catch (err) {
       if (!controller.signal.aborted) setError(errors[err.data?.code] || 'Não foi possível consultar a cobrança de teste.')
     } finally {
@@ -63,8 +74,12 @@ export default function PersonalBilling() {
       <h1>Assinatura de teste</h1>
     </div>
     <section className="card">
-      <p>Use dados de teste no Sandbox do Asaas. O BudBoost confirma a cobrança antes de liberar as vagas.</p>
+      <p>Use dados de teste no Sandbox do Asaas. O BudBoost confirma a cobrança antes de liberar o pacote.</p>
       {active && <p>{status.plan.limit} vagas válidas até {date.format(status.plan.expiresAt)}.</p>}
+      {pool?.unavailable && <p role="status">O saldo do Buddy está temporariamente indisponível.</p>}
+      {pool && !pool.unavailable && <p>
+        Buddy · {pool.available} de {pool.limit} créditos do ciclo disponíveis. O saldo é compartilhado com seus alunos vinculados.
+      </p>}
       {link && <p><a className="btn primary" href={link}>Abrir checkout no Asaas Sandbox</a></p>}
       {status?.checkout?.status === 'creating' && <p role="status">Aguardando a criação da cobrança de teste.</p>}
       {['reconciling', 'review'].includes(status?.checkout?.status) &&
@@ -77,7 +92,7 @@ export default function PersonalBilling() {
     {status?.canStartCheckout && !link && status.checkout?.status !== 'creating' && <section className="card">
       <h2>Pacotes disponíveis</h2>
       {status.plans.map(plan => <div key={plan.id} className="row">
-        <p>{plan.label} · {plan.seats} vagas · {reais.format(plan.amountCents / 100)} por mês</p>
+        <p>{plan.label} · {plan.seats} vagas · {plan.buddyCredits ? `${plan.buddyCredits} créditos do Buddy · ` : ''}{reais.format(plan.amountCents / 100)} por mês</p>
         <Button variant="primary" disabled={busy} onClick={() => load(plan.id)}>Criar checkout de teste</Button>
       </div>)}
     </section>}

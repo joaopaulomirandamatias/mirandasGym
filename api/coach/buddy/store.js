@@ -5,7 +5,7 @@ import { atomicWrite, syncDir } from '../../durable.js';
 import { deriveKey, open, seal } from '../../integrations/crypto.js';
 
 export const REQUEST_AGE_MS = 24 * 60 * 60 * 1000;
-const RESERVATION_MS = 30 * 1000;
+export const RESERVATION_MS = 30 * 1000;
 
 export class BuddyStorageError extends Error {
   constructor(cause) {
@@ -32,18 +32,21 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     }
   }
 
-  function read(uid) {
-    let state;
+  function readPersisted(uid) {
     try {
       const plain = open(key, fs.readFileSync(fileOf(uid), 'utf8'), aadOf(uid));
       if (plain == null) throw new Error('could not open Buddy record');
-      state = JSON.parse(plain);
+      const state = JSON.parse(plain);
       if (state?.v !== 1) throw new Error('unsupported Buddy record');
+      return state;
     } catch (cause) {
       if (cause.code === 'ENOENT') return empty();
       throw new BuddyStorageError(cause);
     }
+  }
 
+  function read(uid) {
+    const state = readPersisted(uid);
     const time = now();
     let changed = false;
     // A process that stops after reserving a credit leaves no reply to charge for. Keep the
@@ -76,5 +79,5 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     }
   }
 
-  return { read, write, removeUser };
+  return { read, readPersisted, write, removeUser };
 }

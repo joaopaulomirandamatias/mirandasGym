@@ -20,13 +20,14 @@ const PAYMENT_EVENTS = new Set([
 ]);
 
 export function createPersonalBilling({ cfg, file, canTrain, readSession, readBody, json, now = Date.now, provider }) {
-  if (!cfg) return { routes: {}, available: () => false, seatPlan: () => null, removeUser() {} };
+  if (!cfg) return { routes: {}, available: () => false, testAccount: () => false, seatPlan: () => null, removeUser() {} };
   const asaas = provider || createAsaasSandbox(cfg);
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: HOURS_2 } }, now });
   let processingEvent = false;
 
-  const available = uid => cfg.accounts.has(uid) && canTrain(uid);
+  const testAccount = uid => cfg.accounts.has(uid);
+  const available = uid => testAccount(uid) && canTrain(uid);
   const seatPlan = uid => available(uid) ? seatCycle(store.read().orders, uid, now()) : null;
   const ordersOf = uid => store.read().orders.filter(order => order.userId === uid);
   const failure = (res, status, code) => json(res, status, { error: code, code });
@@ -236,5 +237,5 @@ export function createPersonalBilling({ cfg, file, canTrain, readSession, readBo
     if (!ordersOf(uid).length) return;
     store.write(state => { state.orders = state.orders.filter(order => order.userId !== uid); });
   }
-  return { routes, available, seatPlan, removeUser };
+  return { routes, available, testAccount, seatPlan, removeUser };
 }

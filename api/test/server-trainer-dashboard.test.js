@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
 import * as M from './media-samples.mjs';
+import { addDays, summarize } from '../trainers/projections.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -85,6 +86,47 @@ async function connected(h, scopes) {
   assert.equal((await call('u_marco', 'POST', '/api/trainer/requests/answer', { id: conn.id, accept: true })).status, 200);
   return { gym, conn, consent: preview.consent };
 }
+
+test('weekly frequency is unknown without a baseline and stays clear for drops below two days', () => {
+  const opts = { today: '2026-12-20' };
+  const levels = { metrics: 'view' };
+  const states = [[], [{ d: '2026-12-12' }, { d: '2026-12-12' }], [{ d: '2026-12-19' }]];
+  for (const workouts of states) assert.deepEqual(summarize({ workouts }, levels, opts).weeklyReview, { status: 'unknown' });
+  const workouts = ['2026-12-12', '2026-12-11', '2026-12-19'].map(d => ({ d }));
+  assert.deepEqual(summarize({ workouts }, levels, opts).weeklyReview, { status: 'steady', recentDays: 1, previousDays: 2 });
+  assert.equal(summarize({ workouts }, { metrics: 'off', workouts: 'view' }, opts).weeklyReview, undefined);
+});
+
+test('weekly frequency compares completed days and respects current stats, workout and plan consent', async t => {
+  const workouts = [0, -1, 7, 7, 8, 10, 14, 15].map((offset, i) => ({ id: `w${i}`, d: addDays(today, -offset), name: 'Unshared workout' }));
+  const h = await start(t, {}, { workouts });
+  const { call } = h;
+  const { conn, consent } = await connected(h, { metrics: 'view' });
+  const listPath = `/api/trainer/members?today=${today}`;
+  const detailPath = `/api/trainer/member?id=u_lea&today=${today}&include=workouts,plans,metrics`;
+  const weekly = { status: 'low', recentDays: 1, previousDays: 3 };
+
+  assert.deepEqual((await call('u_marco', 'GET', listPath)).body.members[0].summary.weeklyReview, weekly);
+  const detail = await call('u_marco', 'GET', detailPath);
+  assert.equal(detail.status, 200);
+  assert.deepEqual(detail.body.metrics.weeklyReview, weekly);
+  assert.equal(detail.body.workouts, undefined);
+  assert.equal(detail.body.plans, undefined);
+  assert.equal(JSON.stringify(detail.body).includes('Unshared workout'), false);
+  assert.equal((await call('u_tim', 'GET', detailPath)).status, 404);
+
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes: { workouts: 'view' }, consent })).status, 200);
+  const row = (await call('u_marco', 'GET', listPath)).body.members[0];
+  assert.equal(row.levels.metrics, 'off');
+  assert.equal(row.summary.weeklyReview, undefined);
+  const restricted = await call('u_marco', 'GET', detailPath);
+  assert.equal(restricted.status, 200);
+  assert.ok(restricted.body.workouts.list.length > 0);
+  assert.equal(restricted.body.metrics, undefined);
+  const assign = await call('u_marco', 'POST', '/api/trainer/assign', { memberIds: ['u_lea'], routineId: 'm1' });
+  assert.equal(assign.body.results[0].outcome, 'skipped');
+  assert.equal(h.state('u_lea').routines.length, 1);
+});
 
 test('connect, share, read, assign, suggest, comment, undo, lead, disconnect: 403', async t => {
   const h = await start(t);

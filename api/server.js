@@ -16,6 +16,7 @@ import * as coachConfig from './coach/config.js';
 import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
 import { createBuddyRoutes } from './coach/buddy/routes.js';
+import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
@@ -2614,10 +2615,6 @@ function oauthRoutes() {
   };
 }
 
-const buddyApi = createBuddyRoutes({
-  dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
-  enabled: BUDDY_ENABLED, audit
-});
 const groupChallenges = createChallengeRoutes({
   dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress,
   on: () => GROUP_CHALLENGES
@@ -2631,6 +2628,10 @@ const personalBilling = createPersonalBilling({
     const user = userById(uid);
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
   }
+});
+const buddyApi = createBuddyRoutes({
+  dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
+  enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org)
 });
 
 const routes = {

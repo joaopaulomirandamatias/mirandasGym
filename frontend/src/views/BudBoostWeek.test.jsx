@@ -1,6 +1,18 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest'
-import { weekOverview } from './BudBoostWeek.jsx'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLang } from '../lib/i18n.js'
+import { useStore } from '../store/useStore.js'
+import BudBoostWeek, { weekOverview } from './BudBoostWeek.jsx'
+
+const actions = vi.hoisted(() => ({ preview: vi.fn(), start: vi.fn() }))
+vi.mock('../components/StartSheets.jsx', () => ({ previewSheet: actions.preview, startOrPreview: actions.start }))
+vi.mock('../store/useStore.js', async () => {
+  const { create } = await import('zustand')
+  return { useStore: create(() => ({ S: {} })) }
+})
 
 const routines = [
   { id: 'A', name: 'A', ex: [{ id: '0025', sets: 3 }] },
@@ -27,5 +39,134 @@ describe('BudBoost weekly overview', () => {
   it('skips an empty routine and shows the next day after today is completed', () => {
     const result = weekOverview(plan({ workouts: [{ id: 'done', routineIds: ['A', 'B'], d: today }] }), today)
     expect(result.next).toMatchObject({ iso: '2026-12-06', routines: [routines[1]] })
+  })
+
+  it('offers the next single session on a day with separately scheduled routines', () => {
+    const apart = { weekApart: { 5: true } }
+    expect(weekOverview(plan(apart), today).next.routines).toEqual([routines[0]])
+    const workouts = [{ id: 'done', routineId: 'A', d: today }]
+    expect(weekOverview(plan({ ...apart, workouts }), today).next.routines).toEqual([routines[1]])
+  })
+
+  it('respects an excused day and the future start of a coach plan using the supplied day', () => {
+    const source = plan({
+      week: { 5: 'B', 6: 'B' }, dayNotes: { [today]: { tag: 'travel' }, '2026-12-05': { tag: 'rest' } },
+      queue: { ids: ['A'], startsOn: '2026-12-08', since: 1 },
+    })
+    const result = weekOverview(source, today)
+    expect(result.restToday).toBe(true)
+    expect(result.next).toEqual({ iso: '2026-12-08', routines: [routines[0]] })
+  })
+})
+
+describe('next step on the weekly screen', () => {
+  let host, root
+
+  beforeEach(async () => {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+    vi.setSystemTime(new Date(2026, 11, 4, 10, 0))
+    actions.preview.mockClear()
+    actions.start.mockClear()
+    await setLang('pt-BR')
+    host = document.createElement('div')
+    document.body.append(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+    vi.useRealTimers()
+  })
+
+  function render(S) {
+    useStore.setState({ S })
+    return act(async () => root.render(<MemoryRouter initialEntries={['/central']}>
+      <Routes>
+        <Route path="/central" element={<BudBoostWeek />} />
+        <Route path="/workout" element={<h1>Treino aberto</h1>} />
+        <Route path="/plan" element={<h1>Plano aberto</h1>} />
+        <Route path="/adapt-workout" element={<h1>Adaptação aberta</h1>} />
+      </Routes>
+    </MemoryRouter>))
+  }
+  const byButton = text => [...host.querySelectorAll('button')].find(element => element.textContent.trim() === text)
+  const click = text => act(async () => byButton(text).click())
+
+  it('shows actual sessions and the real goal separately, then starts only the pending routine', async () => {
+    const workouts = [
+      { id: 'w1', routineIds: ['A'], d: today },
+      { id: 'w2', routineIds: [], d: today },
+    ]
+    await render(plan({ workouts, week: { 5: ['A', 'B'] } }))
+    expect(host.textContent).toContain('2 treinos registrados')
+    const progress = host.querySelector('[aria-label="Meta da semana"]')
+    expect(progress.max).toBe(1)
+    expect(progress.value).toBe(1)
+    expect(document.getElementById(progress.getAttribute('aria-describedby')).textContent).toContain('sessão em aberto')
+    await click('Iniciar treino de hoje')
+    expect(actions.start).toHaveBeenCalledExactlyOnceWith(['B'])
+    expect(actions.preview).not.toHaveBeenCalled()
+  })
+
+  it('resumes an active workout ahead of any other recommendation', async () => {
+    await render(plan({ active: { name: 'Treino de pernas' } }))
+    expect(host.textContent).toContain('Treino de pernas')
+    await click('Retomar treino')
+    expect(host.textContent).toContain('Treino aberto')
+    expect(actions.start).not.toHaveBeenCalled()
+  })
+
+  it('keeps an explicit rest day and opens the future plan in preview', async () => {
+    await render(plan({ dayPlan: { [today]: 'rest' } }))
+    expect(host.textContent).toContain('O descanso de hoje está mantido.')
+    expect(byButton('Iniciar treino de hoje')).toBeUndefined()
+    await click('Ver treino sugerido')
+    expect(actions.preview).toHaveBeenCalledExactlyOnceWith(['B'])
+    expect(actions.start).not.toHaveBeenCalled()
+  })
+
+  it('previews a ready routine without a date and offers the plan when only drafts exist', async () => {
+    await render(plan({ week: {}, routines: [routines[0]] }))
+    expect(host.textContent).toContain('Sem meta semanal definida.')
+    await click('Ver treino sugerido')
+    expect(actions.preview).toHaveBeenCalledExactlyOnceWith(['A'])
+
+    await act(async () => useStore.setState({ S: plan({ week: {}, routines: [routines[2]] }) }))
+    expect(host.textContent).toContain('Monte sua primeira rotina')
+    await click('Abrir meu plano')
+    expect(host.textContent).toContain('Plano aberto')
+    expect(actions.start).not.toHaveBeenCalled()
+  })
+
+  it('does not suggest an unscheduled workout when a coach plan is waiting to start', async () => {
+    await render(plan({ week: {}, queue: { ids: ['A'], since: 1, startsOn: '2026-12-15' } }))
+    expect(byButton('Ver treino sugerido')).toBeUndefined()
+    await click('Abrir meu plano')
+    expect(host.textContent).toContain('Plano aberto')
+    expect(actions.start).not.toHaveBeenCalled()
+  })
+
+  it('refreshes local status at midnight and at the end of a reminder pause without editing the profile', async () => {
+    vi.setSystemTime(new Date(2026, 11, 6, 23, 50))
+    const S = plan({
+      week: { 0: 'B', 1: 'A' }, workouts: [{ id: 'done', routineIds: ['B'], d: '2026-12-06' }],
+      reminder: { on: true, time: '09:15' },
+      reminderPolicy: { pauseUntil: new Date(2026, 11, 7, 0, 5).getTime() },
+    })
+    await render(S)
+    expect(host.textContent).toContain('1 treino registrado')
+    expect(host.querySelector('[role="status"]').textContent).toContain('Pausados até')
+
+    await act(async () => vi.advanceTimersByTime(10 * 60_000))
+    expect(host.textContent).toContain('0 treinos registrados')
+    expect(host.querySelector('[role="status"]').textContent).toContain('Pausados até')
+    await click('Iniciar treino de hoje')
+    expect(actions.start).toHaveBeenCalledExactlyOnceWith(['A'])
+
+    await act(async () => vi.advanceTimersByTime(5 * 60_000))
+    expect(host.querySelector('[role="status"]').textContent).toBe('09:15')
+    expect(useStore.getState().S).toBe(S)
   })
 })

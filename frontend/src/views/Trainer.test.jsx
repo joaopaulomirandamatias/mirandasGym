@@ -102,6 +102,20 @@ describe('the trainer list', () => {
     await click(byText(host, 'PRs'))
     expect([...host.querySelectorAll('.tr-row-t')].map(n => n.textContent)).toEqual(['Lea Sommer'])
   })
+  it('filters low frequency without treating unavailable stats or paused links as a low result', async () => {
+    const [lea, tim, jo] = mocks.answers['/api/trainer/members'].members
+    const low = { status: 'low', recentDays: 1, previousDays: 3 }
+    lea.summary.weeklyReview = low
+    tim.summary.weeklyReview = low
+    tim.levels.metrics = 'off'
+    jo.summary.weeklyReview = low
+    const host = render(<TrainerPage />)
+    await settle()
+    expect([...host.querySelectorAll('.tr-row .tr-pill.warn')].filter(node => node.textContent === 'Low frequency')).toHaveLength(1)
+    expect(host.textContent).toContain('Unknown frequency')
+    await click(byText(host, 'Low frequency'))
+    expect([...host.querySelectorAll('.tr-row-t')].map(n => n.textContent)).toEqual(['Lea Sommer'])
+  })
   it('shows seat use and refreshes after a concurrent acceptance fills the plan', async () => {
     const overview = mocks.answers['/api/trainer']
     overview.seats = { limit: 5, used: 3, held: 1, occupied: 4, available: 1, expiresAt: Date.now() + 86400000, status: 'active' }
@@ -171,6 +185,36 @@ describe('one member', () => {
     await click(byText(host, 'Plan'))
     expect(host.textContent).toContain('from Marco')
     expect(host.textContent).toContain('Assign a routine')
+  })
+  it('compares workout days and opens the latest workout or the training plan for review', async () => {
+    mocks.params = { id: 'u_lea' }
+    mocks.answers['/api/trainer/member'].metrics.weeklyReview = { status: 'low', recentDays: 1, previousDays: 3 }
+    const host = render(<TrainerPage />)
+    await settle()
+    expect(host.textContent).toContain('Weekly review')
+    expect(host.textContent).toContain('Low frequency')
+    expect(host.textContent).toContain('Workout days in the last 7 completed days1')
+    expect(host.textContent).toContain('Workout days in the previous 7 days3')
+    await click(byText(host, 'Review latest workout'))
+    expect(host.querySelector('.tr-wo-h')?.getAttribute('aria-expanded')).toBe('true')
+    await click(byText(host, 'Overview'))
+    await click(byText(host, 'Review training plan'))
+    expect(host.textContent).toContain('Strong 5x5')
+  })
+  it('hides frequency and both review actions without consent for their categories', async () => {
+    mocks.params = { id: 'u_lea' }
+    const detail = mocks.answers['/api/trainer/member']
+    detail.metrics.weeklyReview = { status: 'low', recentDays: 1, previousDays: 3 }
+    detail.shared = []
+    detail.levels = lv({ metrics: 'off', workouts: 'off', plans: 'off' })
+    const host = render(<TrainerPage />)
+    await settle()
+    const panel = host.querySelector('.tr-detail')
+    expect(panel.textContent).toContain('Unknown frequency')
+    expect(panel.textContent).not.toContain('Low frequency')
+    expect(panel.textContent).not.toContain('Last workout')
+    expect(byText(panel, 'Review latest workout')).toBeUndefined()
+    expect(byText(panel, 'Review training plan')).toBeUndefined()
   })
   it('corrects a workout, logs one and a check-in, each as the member allows', async () => {
     mocks.params = { id: 'u_lea' }

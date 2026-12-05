@@ -29,6 +29,19 @@ function isoDate(value) {
   return date.getTime();
 }
 
+const inclusiveDays = ({ startDate, endDate }) => (isoDate(endDate) - isoDate(startDate)) / DAY + 1;
+
+function validateIndividualGoal(value, collectiveGoalDays, duration, allowClear = false) {
+  if (!Number.isSafeInteger(collectiveGoalDays) || collectiveGoalDays < 1) {
+    throw new ChallengeError(400, 'challenge-individual-goal', 'Defina uma meta coletiva antes de propor uma meta individual.');
+  }
+  if (allowClear && value === null) return;
+  const limit = Math.min(collectiveGoalDays, duration);
+  if (!Number.isSafeInteger(value) || value < 1 || value > limit) {
+    throw new ChallengeError(400, 'challenge-individual-goal', `Informe um número inteiro entre 1 e ${limit} dias válidos para a meta individual.`);
+  }
+}
+
 function normalizeZone(value) {
   if (typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/.test(value)) {
     try { return new Intl.DateTimeFormat('en-CA', { timeZone: value }).resolvedOptions().timeZone; }
@@ -106,12 +119,13 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     if (group.organizerId !== uid) throw forbidden();
   }
   function summary(group, uid) {
-    const { id, title, rules, startDate, endDate, timeZone, organizerId, members, collectiveGoalDays } = group;
+    const { id, title, rules, startDate, endDate, timeZone, organizerId, members, collectiveGoalDays, individualGoalDays } = group;
     const today = dayAt(now(), timeZone);
     return {
       id, title, rules, startDate, endDate, timeZone, organizer: person(organizerId), isOrganizer: organizerId === uid,
       memberCount: members.filter(member => alive(member.userId)).length, today, phase: phase(group, today),
-      ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays })
+      ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays }),
+      ...(individualGoalDays === undefined ? {} : { individualGoalDays })
     };
   }
   function makeInvite(endDate) {
@@ -165,10 +179,21 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       return { user, points, rank: place };
     });
   }
-  function collectProgress(goalDays, board) {
-    if (goalDays === undefined) return {};
-    const validDays = board.reduce((days, row) => days + row.points, 0);
-    return { collectiveProgress: { completedDays: Math.min(goalDays, validDays), reached: validDays >= goalDays } };
+  function goalProgress(goalDays, validDays) {
+    return { completedDays: Math.min(goalDays, validDays), reached: validDays >= goalDays };
+  }
+  function goalProgressFor(challenge, board, userId) {
+    const { collectiveGoalDays, individualGoalDays } = challenge;
+    const progress = {};
+    if (collectiveGoalDays !== undefined) {
+      const validDays = board.reduce((days, row) => days + row.points, 0);
+      progress.collectiveProgress = goalProgress(collectiveGoalDays, validDays);
+    }
+    if (individualGoalDays !== undefined) {
+      const ownDays = board.find(row => row.user.id === userId)?.points ?? 0;
+      progress.individualProgress = goalProgress(individualGoalDays, ownDays);
+    }
+    return progress;
   }
   function openCheckin(group, id) {
     const checkin = group.checkins.find(pic => pic.id === id);
@@ -190,7 +215,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
       const board = ranking(group);
       return json(res, 200, { challenge, ranking: board, checkins, ownTodayStatus,
-        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null, ...collectProgress(challenge.collectiveGoalDays, board) });
+        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null, ...goalProgressFor(challenge, board, user.id) });
     }),
     'POST /api/challenges': guard('write', ({ user, res, body }) => {
       const all = store.read();
@@ -200,8 +225,8 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       const title = text(body.title, 80);
       const rules = text(body.rules, 2000);
       const timeZone = normalizeZone(body.timeZone);
-      const { startDate, endDate, collectiveGoalDays } = body;
-      const duration = (isoDate(endDate) - isoDate(startDate)) / DAY + 1;
+      const { startDate, endDate, collectiveGoalDays, individualGoalDays } = body;
+      const duration = inclusiveDays(body);
       if (duration < 1 || duration > LIMITS.maxDays || endDate < dayAt(now(), timeZone)) {
         throw new ChallengeError(400, 'challenge-date', `Escolhe um período de até ${LIMITS.maxDays} dias que ainda não tenha terminado.`);
       }
@@ -209,12 +234,30 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (collectiveGoalDays !== undefined && (!Number.isSafeInteger(collectiveGoalDays) || collectiveGoalDays < 1 || collectiveGoalDays > maxCollectiveDays)) {
         throw new ChallengeError(400, 'challenge-collective-goal', `Define uma meta coletiva inteira entre 1 e ${maxCollectiveDays} dias válidos.`);
       }
+      if (individualGoalDays !== undefined) validateIndividualGoal(individualGoalDays, collectiveGoalDays, duration);
       const invite = makeInvite(endDate);
       const group = { id: token(), title, rules, timeZone, startDate, endDate, organizerId: user.id,
         members: [{ userId: user.id, joinedAt: now() }], checkins: [], invite: invite.record,
-        ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays }) };
+        ...(collectiveGoalDays === undefined ? {} : { collectiveGoalDays }),
+        ...(individualGoalDays === undefined ? {} : { individualGoalDays }) };
       store.save(group);
       return json(res, 201, { challenge: summary(group, user.id), invite: { code: invite.code, expiresAt: invite.expiresAt } });
+    }, { body: true }),
+    'PATCH /api/challenges/individual-goal': guard('write', ({ user, res, body }) => {
+      if (!body || !Object.hasOwn(body, 'id') || typeof body.id !== 'string' ||
+        !Object.hasOwn(body, 'individualGoalDays') || Object.keys(body).length !== 2) {
+        throw new ChallengeError(400, 'challenge-individual-goal', 'Informa o desafio e o novo alvo individual, ou remove o alvo existente.');
+      }
+      const group = groupOf(body.id, user.id);
+      requireOrganizer(group, user.id);
+      if (phase(group, dayAt(now(), group.timeZone)) === 'ended') throw ended();
+      const { individualGoalDays } = body;
+      validateIndividualGoal(individualGoalDays, group.collectiveGoalDays, inclusiveDays(group), true);
+      const next = { ...group };
+      if (individualGoalDays === null) delete next.individualGoalDays;
+      else next.individualGoalDays = individualGoalDays;
+      if (next.individualGoalDays !== group.individualGoalDays) store.save(next);
+      return json(res, 200, { challenge: summary(next, user.id) });
     }, { body: true }),
     'POST /api/challenges/invite': guard('write', ({ user, res, body }) => {
       const group = groupOf(body.id, user.id);

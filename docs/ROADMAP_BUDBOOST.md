@@ -20,7 +20,7 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 
 ### 1. Desafios em grupo
 
-O piloto inclui convite com leitura do regulamento, check-in com foto, revisão e classificação. O atalho fica no treino registrado. O fluxo de convite, foto privada e aprovação já foi validado com duas contas no Railway. O novo objetivo coletivo soma os dias aprovados dos participantes até a meta da turma, com o mesmo fuso e a mesma regra de pontuação do ranking.
+O piloto inclui convite com leitura do regulamento, check-in com foto, revisão e classificação. O atalho fica no treino registrado. O fluxo de convite, foto privada e aprovação já foi validado com duas contas no Railway. A meta coletiva soma os dias aprovados da turma. O organizador pode propor também uma meta individual, e cada pessoa vê seu próprio progresso com a mesma regra de fuso e pontuação do ranking.
 
 - Criar um desafio privado, com convite por link, período, fuso horário e regulamento visível antes da adesão.
 - Fazer check-in com uma foto da atividade. Os participantes veem os próprios envios e o conteúdo compartilhado com o grupo. Quem organiza pode validar ou rejeitar um envio com justificativa.
@@ -34,7 +34,7 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 ### 2. Chat com o Buddy
 
-- O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. Os testes usam respostas simuladas. A escolha do modelo e os limites estão na [arquitetura do Buddy](BUDDY_ARQUITETURA.md).
+- O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. Os testes usam respostas simuladas. A assinatura Personal no Sandbox pode financiar uma franquia de créditos compartilhados com alunos de teste vinculados. Divisão da franquia por aluno e oferta para grupos de amigos seguem no roadmap. [Arquitetura do Buddy](BUDDY_ARQUITETURA.md)
 - Transformar o mascote em um parceiro de conversa sobre academia, treino, recuperação e nutrição voltada à atividade física. Começar em português do Brasil, com sugestões como adaptar um treino ao tempo disponível ou entender como progredir nas cargas.
 - Reaproveitar a estrutura de chat e ligar o histórico de treinos, as metas e o contexto da conversa somente quando a pessoa permitir. Mostrar quando uma sugestão considera esses dados e permitir excluir o histórico de chat.
 - Definir o que cada plano inclui. Mostrar saldo e custo antes de enviar quando houver cobrança. O servidor verifica o acesso, reserva o crédito e registra um débito único por resposta concluída. Falhas e reenvios da mesma mensagem não cobram em duplicidade.
@@ -44,7 +44,7 @@ A referência funcional para desafios, atividade comprovada e regras de pontuaç
 
 ### 3. Central de metas e lembretes
 
-- Reunir plano semanal, progresso da meta e lembretes em um lugar. Oferecer mensagens amigáveis do Buddy quando a pessoa ativar os incentivos.
+- O resumo semanal do Buddy separa o total de treinos registrados do progresso da meta e sugere o próximo passo sem gastar créditos. A pessoa pode abrir a sessão pendente, retomar um treino ou revisar o plano. Os incentivos permanecem vinculados à preferência de lembretes.
 - Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. Os aplicativos atualizam os agendamentos locais ao receber o perfil sincronizado. A versão nativa com esses controles fica para a próxima build.
 - Ajustar a frequência por tipo de aviso e evitar lembretes duplicados quando um treino já foi registrado ou mais de um dispositivo está conectado.
 - Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.
@@ -58,7 +58,7 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 **Modelo inicial de revenda.** O personal contrata um pacote de vagas por aluno ativo e define o preço do acompanhamento que vende. Na primeira fase, ele cobra o aluno pelo próprio canal, e o BudBoost cobra a mensalidade do personal. A margem do personal depende da diferença entre o preço de venda e os custos de vaga, cobrança e atendimento. Preços e faixas de vagas ficam para validar no piloto.
 
 - **Ativação e controle de vagas.** O personal envia um convite. O aluno cria sua conta, aceita o vínculo e escolhe o que compartilha. Contabilizar a vaga após aceite, mostrar ocupação e vencimento, e liberar vagas encerradas no próximo ciclo definido pelo plano.
-- **Prescrição e acompanhamento.** Usar os fluxos existentes de criar rotinas, duplicar treinos para alunos, programar dias, conferir adesão e comentar sessões. Aumentar a produtividade com modelos reutilizáveis, revisão semanal e alerta de baixa frequência.
+- **Prescrição e acompanhamento.** Criar rotinas, duplicar treinos para alunos, programar dias e comentar sessões. A revisão semanal compara dois períodos de sete dias concluídos e permite filtrar baixa frequência quando o aluno compartilha estatísticas. Modelos reutilizáveis ficam para a próxima fase.
 - **Limites de acesso.** Separar a vaga comercial do consentimento de dados. Cada personal vê somente o que o aluno autorizou. Ao sair da relação, o aluno mantém sua conta e o histórico. O personal perde acesso aos dados revogados.
 - **Oferta comercial.** Usar o Asaas no piloto de mensalidades do personal pelo site. Manter a cobrança do aluno pelo personal no primeiro ciclo. A próxima fase pode permitir que o personal defina a mensalidade do aluno no BudBoost e receba sua parte pelo split do Asaas.
 

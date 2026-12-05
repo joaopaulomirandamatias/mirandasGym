@@ -169,28 +169,93 @@ test('a collective goal is optional and bounded by the inclusive duration and th
   const oldDetail = (await call(`/detail?id=${older.id}`)).data;
   assert.equal('collectiveGoalDays' in oldDetail.challenge, false);
   assert.equal('collectiveProgress' in oldDetail, false);
+  assert.equal('individualGoalDays' in oldDetail.challenge, false);
+  assert.equal('individualProgress' in oldDetail, false);
   const newDetail = (await call(`/detail?id=${maxed.id}`)).data;
   assert.equal(newDetail.challenge.collectiveGoalDays, maximum);
+  assert.equal('individualProgress' in newDetail, false);
   assert.deepEqual(newDetail.collectiveProgress, { completedDays: 0, reached: false });
+});
+
+test('a per-member goal requires a collective goal and fits both the inclusive period and the collective target', async t => {
+  const { call } = await fixture(t);
+  const invalid = [
+    { individualGoalDays: 1 },
+    ...[null, '1', 1.5, 0, -1, 3].map(individualGoalDays => ({ collectiveGoalDays: 10, individualGoalDays })),
+    { collectiveGoalDays: 1, individualGoalDays: 2 },
+    { startDate: '2026-08-01', collectiveGoalDays: 10, individualGoalDays: 2 },
+  ];
+  for (const proposed of invalid) {
+    const result = await call('', { body: { ...challenge, ...proposed } });
+    assert.equal(result.status, 400);
+    assert.equal(result.data.code, 'challenge-individual-goal');
+  }
+  const result = await call('', { body: { ...challenge, collectiveGoalDays: 2, individualGoalDays: 2,
+    individualProgress: { completedDays: 2, reached: true } } });
+  assert.equal(result.status, 201);
+  assert.equal(result.data.challenge.individualGoalDays, 2);
+  assert.deepEqual((await call(`/detail?id=${result.data.challenge.id}`)).data.individualProgress, { completedDays: 0, reached: false });
+});
+
+test('only the organizer can edit or clear a collective challenge’s individual goal before the local end', async t => {
+  const { call, restart, setTime } = await fixture(t);
+  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 2 });
+  const solo = await create(call);
+  await call('/join', { actor: 'alice', body: { code } });
+  const edit = (individualGoalDays, actor = 'organizer', fields = {}) => call('/individual-goal', {
+    method: 'PATCH', actor, body: { id, individualGoalDays, ...fields }
+  });
+  assert.equal((await edit(1, null)).status, 401);
+  assert.equal((await edit(1, 'visitor')).status, 404);
+  assert.equal((await edit(1, 'alice')).status, 403);
+  assert.equal((await edit(1, 'organizer', { id: solo.id })).data.code, 'challenge-individual-goal');
+  assert.equal((await edit(undefined)).status, 400);
+  assert.equal((await edit(3)).status, 400);
+  assert.equal((await edit(1, 'organizer', { collectiveGoalDays: 100, completedDays: 70 })).status, 400);
+
+  const added = await edit(1);
+  assert.equal(added.status, 200);
+  assert.equal(added.data.challenge.individualGoalDays, 1);
+  assert.equal(added.data.challenge.collectiveGoalDays, 2);
+  assert.deepEqual((await call(`/detail?id=${id}`, { actor: 'alice' })).data.individualProgress, { completedDays: 0, reached: false });
+  restart();
+  const cleared = await edit(null);
+  assert.equal(cleared.status, 200);
+  assert.equal('individualGoalDays' in cleared.data.challenge, false);
+  assert.equal('individualProgress' in (await call(`/detail?id=${id}`)).data, false);
+
+  setTime('2026-08-02T02:59:59Z');
+  assert.equal((await edit(2)).data.challenge.individualGoalDays, 2);
+  setTime('2026-08-02T03:00:00Z');
+  const after = await edit(1);
+  assert.equal(after.status, 409);
+  assert.equal(after.data.code, 'challenge-ended');
+  assert.equal((await call(`/detail?id=${id}`)).data.challenge.individualGoalDays, 2);
 });
 
 test('collective progress counts approved local member-days up to the target and keeps the feed private', async t => {
   const { call, restart, setTime, eraseUser } = await fixture(t);
-  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 2 });
+  const { id, code } = await create(call, { ...challenge, collectiveGoalDays: 2, individualGoalDays: 2 });
   for (const actor of ['alice', 'bob']) await call('/join', { actor, body: { code } });
   const detail = actor => call(`/detail?id=${id}`, { actor }).then(res => res.data);
-  const submit = actor => call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false } });
+  const submit = actor => call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false, userId: 'organizer',
+    day: '2026-08-02', status: 'approved', completedDays: 45 } });
   const review = (checkinId, status = 'approved') => call('/review', {
     body: { id, checkinId, status, ...(status === 'rejected' ? { reason: 'Sem registro da atividade.' } : {}) }
   });
 
   const a = (await submit('alice')).data.checkin;
+  assert.equal(a.user.id, 'alice');
+  assert.equal(a.day, '2026-07-31');
+  assert.equal(a.status, 'pending');
   const rejected = (await submit('bob')).data.checkin;
   assert.equal((await submit('alice')).status, 409);
   assert.equal((await review(rejected.id, 'rejected')).status, 200);
   assert.deepEqual((await detail('alice')).collectiveProgress, { completedDays: 0, reached: false });
+  assert.deepEqual((await detail('alice')).individualProgress, { completedDays: 0, reached: false });
   await review(a.id);
   assert.deepEqual((await detail('bob')).collectiveProgress, { completedDays: 1, reached: false });
+  assert.deepEqual((await detail('bob')).individualProgress, { completedDays: 0, reached: false });
   assert.equal((await call(`/photo?id=${id}&checkinId=${a.id}`, { actor: 'bob' })).status, 404);
 
   const b = (await submit('bob')).data.checkin;
@@ -202,17 +267,32 @@ test('collective progress counts approved local member-days up to the target and
   assert.equal((await call(`/detail?id=${id}`, { actor: 'visitor' })).status, 404);
   const preview = (await call('/preview', { actor: 'visitor', body: { code } })).data;
   assert.equal(preview.challenge.collectiveGoalDays, 2);
+  assert.equal(preview.challenge.individualGoalDays, 2);
   assert.equal('collectiveProgress' in preview, false);
+  assert.equal('individualProgress' in preview, false);
 
   setTime('2026-08-01T03:00:00Z');
   const later = (await submit('alice')).data.checkin;
   await review(later.id);
   restart();
   assert.deepEqual((await detail('alice')).collectiveProgress, { completedDays: 2, reached: true });
-  assert.deepEqual((await detail('bob')).ranking.map(row => row.points), [2, 1, 0]);
+  assert.deepEqual((await detail('alice')).individualProgress, { completedDays: 2, reached: true });
+  const asBob = await detail('bob');
+  assert.deepEqual(asBob.individualProgress, { completedDays: 1, reached: false });
+  assert.deepEqual(asBob.ranking.map(row => row.points), [2, 1, 0]);
+  const edited = await call('/individual-goal', { method: 'PATCH', body: { id, individualGoalDays: 1 } });
+  assert.equal(edited.status, 200);
+  const afterEdit = await detail('alice');
+  assert.deepEqual(afterEdit.individualProgress, { completedDays: 1, reached: true });
+  assert.deepEqual(afterEdit.ranking, asBob.ranking);
+  assert.deepEqual(afterEdit.collectiveProgress, asBob.collectiveProgress);
   await call('/withdraw', { actor: 'alice', body: { id, checkinId: later.id } });
   await call('/leave', { actor: 'bob', body: { id } });
+  assert.equal((await call(`/detail?id=${id}`, { actor: 'bob' })).status, 404);
   assert.deepEqual((await detail('alice')).collectiveProgress, { completedDays: 1, reached: false });
+  await call('/withdraw', { actor: 'alice', body: { id, checkinId: a.id } });
+  assert.deepEqual((await detail('alice')).individualProgress, { completedDays: 0, reached: false });
+  assert.deepEqual((await detail('alice')).collectiveProgress, { completedDays: 0, reached: false });
   eraseUser('alice');
   assert.deepEqual((await detail('organizer')).collectiveProgress, { completedDays: 0, reached: false });
 });

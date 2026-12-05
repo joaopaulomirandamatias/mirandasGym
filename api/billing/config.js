@@ -17,10 +17,12 @@ export function personalBillingConfig(env, origin) {
   const catalog = plans.map(plan => {
     if (!plan || typeof plan.id !== 'string' || !PLAN.test(plan.id) || typeof plan.label !== 'string' ||
         !plan.label.trim() || plan.label.length > 64 || !Number.isSafeInteger(plan.seats) || plan.seats < 1 || plan.seats > 1000 ||
-        !Number.isSafeInteger(plan.amountCents) || plan.amountCents < 500 || plan.amountCents > 1_000_000) {
+        !Number.isSafeInteger(plan.amountCents) || plan.amountCents < 500 || plan.amountCents > 1_000_000 ||
+        (plan.buddyCredits !== undefined && (!Number.isSafeInteger(plan.buddyCredits) || plan.buddyCredits < 1 || plan.buddyCredits > 100_000))) {
       throw new Error('invalid personal billing plan');
     }
-    return { id: plan.id, label: plan.label.trim(), seats: plan.seats, amountCents: plan.amountCents };
+    const { id, label, seats, amountCents, buddyCredits } = plan;
+    return { id, label: label.trim(), seats, amountCents, ...(buddyCredits === undefined ? {} : { buddyCredits }) };
   });
   if (new Set(catalog.map(plan => plan.id)).size !== catalog.length) throw new Error('duplicate sandbox billing plan');
   return { apiKey, webhookToken, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/trainer/billing', site).href };

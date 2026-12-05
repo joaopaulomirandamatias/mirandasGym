@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import path from 'node:path';
 import { createWindow } from '../../rate-limit.js';
 import { answerBuddy, MAX_QUESTION_CHARS } from './index.js';
 import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js';
+import { createSponsorStore } from './sponsor-store.js';
 
 const MINUTE = 60 * 1000;
 const MAX_CLOCK_AHEAD_MS = 5 * MINUTE;
@@ -29,6 +31,7 @@ const ERRORS = {
   'consent-changed': [409, 'Leia o aviso atualizado antes de aceitar.'],
   'consent-required': [403, 'Autorize o envio ao provedor antes de conversar com o Buddy.'],
   'plan-required': [403, 'Seu plano atual precisa incluir acesso ao Buddy.'],
+  'funding-changed': [409, 'A origem dos créditos mudou. Atualize a conversa antes de enviar.'],
   'insufficient-credits': [402, 'Seus créditos do Buddy acabaram.'],
   'request-conflict': [409, 'Este identificador já foi usado para outra pergunta.'],
   pending: [409, 'O Buddy ainda está respondendo a uma mensagem.'],
@@ -49,7 +52,7 @@ const ERRORS = {
 const isPending = request => request.status === 'pending';
 const hasAccess = (state, time) => state.plan === 'buddy' && (state.expiresAt === null || state.expiresAt > time);
 const hasConsent = state => state.consent?.version === DISCLOSURE.version;
-const available = state => state.credits - PRICE * state.requests.filter(isPending).length;
+const available = state => state.credits - PRICE * state.requests.filter(request => isPending(request) && !request.sponsor).length;
 const fingerprint = question => createHash('sha256').update(question).digest('hex');
 const findRequest = (state, id) => state.requests.find(request => request.id === id);
 const finish = (request, status, time) => Object.assign(request, { status, settledAt: time });
@@ -66,9 +69,13 @@ const contextOf = history => history.slice(-3).flatMap(({ question, answer }) =>
  */
 export function createBuddyRoutes({
   dir, secret, json, readBody, readSession, requireAdmin, userById, audit, enabled = false,
+  memberCycle = () => null, ownerCycle = () => null,
   answer = answerBuddy, now = Date.now
 }) {
   const store = createBuddyStore({ dir, secret, now });
+  const sponsors = createSponsorStore({
+    dir: path.join(dir, 'personal'), secret, now, readReceipt: uid => store.readPersisted(uid).sponsorReceipt
+  });
   const inFlight = new Map();
   const requestBudget = createWindow({ max: 120, now });
   const chatBudget = createWindow({ max: 12, now });
@@ -97,10 +104,29 @@ export function createBuddyRoutes({
     };
   }
 
-  function account(state) {
+  function funding(uid, state, time = now()) {
+    // Individual plans keep precedence so that an existing account never switches its billing
+    // source as a side effect of accepting a trainer link.
+    if (hasAccess(state, time)) return { source: 'individual', cycle: null, credits: available(state) };
+    const cycle = memberCycle(uid);
+    return cycle ? { source: 'trainer', cycle, credits: sponsors.balance(cycle).available }
+      : { source: null, cycle: null, credits: available(state) };
+  }
+
+  function settleReceipt(uid, state) {
+    const receipt = state.sponsorReceipt;
+    if (receipt) sponsors.settle(receipt, uid, receipt.requestId, true);
+  }
+
+  const fundingKey = (uid, cycle) => createHmac('sha256', secret)
+    .update(JSON.stringify(['buddy-funding', uid, cycle.ownerId, cycle.startsAt])).digest('base64url');
+
+  function account(uid, state) {
+    const { source, cycle, credits } = funding(uid, state);
     return {
-      enabled, plan: state.plan, access: hasAccess(state, now()), expiresAt: state.expiresAt,
-      consent: hasConsent(state), credits: available(state), spentCredits: state.spentCredits, price: PRICE,
+      enabled, plan: state.plan, access: source !== null, expiresAt: cycle?.expiresAt ?? state.expiresAt,
+      consent: hasConsent(state), credits, spentCredits: state.spentCredits, price: PRICE,
+      ...(cycle ? { funding: 'trainer', fundingKey: fundingKey(uid, cycle) } : {}),
       history: state.history, limits, disclosure: DISCLOSURE
     };
   }
@@ -119,7 +145,12 @@ export function createBuddyRoutes({
   }
 
   const routes = {
-    'GET /api/buddy': handle((req, res, uid) => json(res, 200, account(store.read(uid)))),
+    'GET /api/buddy': handle((req, res, uid) => json(res, 200, account(uid, store.read(uid)))),
+
+    'GET /api/buddy/personal-credits': handle((req, res, uid) => {
+      const cycle = ownerCycle(uid);
+      return json(res, 200, { credits: cycle ? sponsors.balance(cycle) : null });
+    }),
 
     'POST /api/buddy/consent': handle(async (req, res, uid) => {
       const { accepted, version } = await readBody(req);
@@ -131,7 +162,7 @@ export function createBuddyRoutes({
       if (!accepted) cancelPending(uid, state);
       state.consent = accepted ? { version, acceptedAt: now() } : null;
       store.write(uid, state);
-      return json(res, 200, account(state));
+      return json(res, 200, account(uid, state));
     }),
 
     'DELETE /api/buddy/history': handle((req, res, uid) => {
@@ -139,7 +170,7 @@ export function createBuddyRoutes({
       cancelPending(uid, state);
       state.history = [];
       store.write(uid, state);
-      return json(res, 200, account(state));
+      return json(res, 200, account(uid, state));
     }),
 
     'POST /api/buddy/chat': handle(async (req, res, uid) => {
@@ -156,6 +187,7 @@ export function createBuddyRoutes({
       if (time >= validUntil || issuedAt > time + MAX_CLOCK_AHEAD_MS) return fail(res, 'stale-request');
 
       const state = store.read(uid);
+      settleReceipt(uid, state);
       const hash = fingerprint(question);
       const old = findRequest(state, requestId);
       if (old) {
@@ -163,19 +195,28 @@ export function createBuddyRoutes({
         if (old.status !== 'done') return fail(res, old.status);
         const message = state.history.find(item => item.requestId === requestId);
         if (!message) return fail(res, 'history-cleared');
-        return json(res, 200, { message, credits: available(state), replayed: true });
+        return json(res, 200, { message, credits: funding(uid, state).credits, replayed: true });
       }
 
-      if (!hasAccess(state, time)) return fail(res, 'plan-required');
+      const { source, cycle, credits } = funding(uid, state, time);
+      if (!source) return fail(res, 'plan-required');
+      if (body.funding !== undefined && body.funding !== source) return fail(res, 'funding-changed');
+      if (cycle && body.fundingKey !== fundingKey(uid, cycle)) return fail(res, 'funding-changed');
       if (!hasConsent(state)) return fail(res, 'consent-required');
       if (inFlight.has(uid) || state.requests.some(isPending)) return fail(res, 'pending');
-      if (available(state) < PRICE) return fail(res, 'insufficient-credits', { credits: available(state), price: PRICE });
+      if (credits < PRICE) return fail(res, 'insufficient-credits', { credits, price: PRICE });
       const daily = state.requests.filter(request => request.createdAt + REQUEST_AGE_MS > time);
       if (daily.length >= MAX_DAILY_REQUESTS) return throttled(res, Math.ceil((daily[0].createdAt + REQUEST_AGE_MS - time) / 1000));
       if (inFlight.size >= MAX_ACTIVE_REQUESTS) return fail(res, 'busy');
 
-      state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending' });
-      store.write(uid, state);
+      const sponsor = cycle ? { ownerId: cycle.ownerId, startsAt: cycle.startsAt } : null;
+      if (cycle && !sponsors.reserve(cycle, uid, requestId)) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
+      state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending', ...(sponsor ? { sponsor } : {}) });
+      try { store.write(uid, state); }
+      catch (error) {
+        if (sponsor) sponsors.settle(sponsor, uid, requestId, false);
+        throw error;
+      }
       const controller = new AbortController();
       inFlight.set(uid, controller);
       let timer;
@@ -196,28 +237,42 @@ export function createBuddyRoutes({
 
       const current = store.read(uid);
       const request = findRequest(current, requestId);
-      if (!request || !isPending(request)) return fail(res, request?.status === 'interrupted' ? 'interrupted' : 'cancelled');
+      // No new source is substituted after a renewal, disconnect or refund while waiting.
+      const latestCycle = sponsor && memberCycle(uid);
+      const validFunding = sponsor ? latestCycle?.ownerId === sponsor.ownerId && latestCycle.startsAt === sponsor.startsAt
+        : hasAccess(current, now());
+      const release = () => { if (sponsor) sponsors.settle(sponsor, uid, requestId, false); };
+      if (!request || !isPending(request)) {
+        release();
+        return fail(res, request?.status === 'interrupted' ? 'interrupted' : 'cancelled');
+      }
       const validSession = authorized(req, uid);
-      if (!validSession || !hasAccess(current, now()) || !hasConsent(current)) {
+      if (!validSession || !validFunding || !hasConsent(current)) {
         finish(request, 'cancelled', now());
         store.write(uid, current);
+        release();
         return fail(res, validSession ? 'cancelled' : 'not-signed-in');
       }
       if (!result?.ok) {
         const code = result?.code === 'timeout' ? 'timeout' : result?.code === 'cancelled' ? 'cancelled' : 'provider-error';
         finish(request, code, now());
         store.write(uid, current);
-        return fail(res, code, { credits: available(current) });
+        release();
+        return fail(res, code, { credits: funding(uid, current).credits });
       }
 
       const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time };
       finish(request, 'done', now());
-      current.credits -= PRICE;
-      current.spentCredits += PRICE;
-      advanceAccessVersion(current);
+      if (sponsor) current.sponsorReceipt = { ...sponsor, requestId };
+      else {
+        current.credits -= PRICE;
+        current.spentCredits += PRICE;
+        advanceAccessVersion(current);
+      }
       current.history = [...current.history, message].slice(-MAX_HISTORY_EXCHANGES);
       store.write(uid, current);
-      return json(res, 200, { message, credits: available(current), replayed: false });
+      if (sponsor) settleReceipt(uid, current);
+      return json(res, 200, { message, credits: funding(uid, current).credits, replayed: false });
     }, { chat: true }),
 
     'GET /api/admin/buddy/access': handle((req, res) => {
@@ -262,7 +317,16 @@ export function createBuddyRoutes({
     routes,
     removeUser(uid) {
       inFlight.get(uid)?.abort();
-      store.removeUser(uid);
+      // Preserve a completed billing debit even when the student deletes their chat and account.
+      try { settleReceipt(uid, store.readPersisted(uid)); }
+      catch (error) {
+        if (!(error instanceof BuddyStorageError)) throw error;
+        console.error('Buddy receipt unavailable during account removal');
+      }
+      finally {
+        store.removeUser(uid);
+        sponsors.removeOwner(uid);
+      }
     }
   };
 }

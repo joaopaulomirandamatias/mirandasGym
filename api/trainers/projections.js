@@ -74,6 +74,18 @@ function weekCount(S, today) {
   return { done, planned };
 }
 
+/** Compare completed days in two seven-day periods. Multiple workouts count as one active day. */
+function weeklyReview(workouts, today) {
+  const dates = new Set(workouts.map(w => w.d));
+  let recentDays = 0, previousDays = 0;
+  for (let i = 1; i <= 7; i++) {
+    if (dates.has(addDays(today, -i))) recentDays++;
+    if (dates.has(addDays(today, -i - 7))) previousDays++;
+  }
+  if (previousDays < 2) return { status: 'unknown' };
+  return { status: previousDays - recentDays >= 2 ? 'low' : 'steady', recentDays, previousDays };
+}
+
 function weightTrend(S, today, days = 14) {
   const bw = records(S?.bodyweight).filter(e => isISO(e.d) && num(e.w) > 0).sort((a, b) => (a.d < b.d ? -1 : 1));
   if (!bw.length) return null;
@@ -94,6 +106,7 @@ export function summarize(S, levels, { today, inactiveDays = 7, pending = 0 } = 
     out.lastWorkout = last ? last.d : null;
     out.streak = streakWeeks(S, today);
     out.week = weekCount(S, today);
+    out.weeklyReview = weeklyReview(ws, today);
     const since4 = addDays(today, -27);
     out.perWeek = Math.round(ws.filter(w => w.d >= since4 && w.d <= today).length / 4 * 10) / 10;
     const missed = missedDays(S, today);

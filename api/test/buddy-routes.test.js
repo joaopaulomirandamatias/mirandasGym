@@ -205,6 +205,110 @@ test('consent revocation cancels in-flight replies even if the provider ignores 
   assert.equal((await s.chat()).body.code, 'consent-required');
 });
 
+test('the last sponsored credit can be reserved by only one student and never grants access to their chat', async t => {
+  let provide;
+  let signalStarted;
+  const started = new Promise(resolve => { signalStarted = resolve; });
+  const cycle = { ownerId: 'admin', startsAt: 1, expiresAt: 9e12, buddyCredits: 1 };
+  const s = setup(t, {
+    answer: () => { signalStarted(); return new Promise(resolve => { provide = resolve; }); },
+    routes: {
+      memberCycle: uid => ['ana', 'caio'].includes(uid) ? cycle : null,
+      ownerCycle: uid => uid === cycle.ownerId ? cycle : null
+    }
+  });
+  await s.consent();
+  await s.consent({}, 'caio');
+  const ana = await s.status();
+  const caio = await s.status('caio');
+  assert.equal(ana.funding, 'trainer');
+  assert.notEqual(ana.fundingKey, caio.fundingKey);
+  assert.equal((await s.chat({ funding: 'individual' })).body.code, 'funding-changed');
+  assert.equal((await s.chat({ fundingKey: ana.fundingKey }, 'caio')).body.code, 'funding-changed');
+  const requestId = s.id();
+  const pending = s.chat({ requestId, funding: 'trainer', fundingKey: ana.fundingKey });
+  await started;
+  assert.equal((await s.chat({ fundingKey: caio.fundingKey }, 'caio')).body.code, 'insufficient-credits');
+  assert.deepEqual((await s.call('GET /api/buddy/personal-credits', 'caio')).body, { credits: null });
+  assert.deepEqual((await s.call('GET /api/buddy/personal-credits', 'admin')).body.credits,
+    { available: 0, limit: 1, used: 0, expiresAt: cycle.expiresAt });
+  provide(answer);
+  assert.equal((await pending).status, 200);
+  assert.equal((await s.chat({ requestId })).body.replayed, true);
+  assert.equal(s.calls.length, 1);
+  assert.deepEqual((await s.status('admin')).history, []);
+  assert.deepEqual((await s.status('caio')).history, []);
+  assert.equal((await s.call('GET /api/buddy/personal-credits', 'admin')).body.credits.used, 1);
+});
+
+test('a revoked sponsor or a failed reply releases its hold and renewal never borrows from the old cycle', async t => {
+  let cycle = { ownerId: 'admin', startsAt: 1, expiresAt: 9e12, buddyCredits: 2 };
+  let connected = true;
+  let rise;
+  const s = setup(t, {
+    answer: () => new Promise(resolve => { rise = resolve; }),
+    routes: { memberCycle: () => connected ? cycle : null, ownerCycle: () => cycle }
+  });
+  await s.consent();
+  const { fundingKey } = await s.status();
+  const balance = async () => (await s.call('GET /api/buddy/personal-credits', 'admin')).body.credits;
+  const blocked = s.chat({ funding: 'trainer', fundingKey });
+  await Promise.resolve();
+  assert.equal((await balance()).available, 1);
+  connected = false;
+  rise(answer);
+  assert.equal((await blocked).body.code, 'cancelled');
+  assert.deepEqual((await s.status()).history, []);
+  assert.equal((await balance()).available, 2);
+
+  connected = true;
+  const failed = s.chat({ fundingKey });
+  await Promise.resolve();
+  rise({ code: 'timeout' });
+  assert.equal((await failed).status, 504);
+  assert.equal((await balance()).used, 0);
+  const ok = s.chat({ fundingKey });
+  await Promise.resolve();
+  rise(answer);
+  assert.equal((await ok).status, 200);
+  assert.equal((await balance()).used, 1);
+  const first = cycle;
+  cycle = { ...cycle, startsAt: 2 };
+  assert.equal((await balance()).available, 2);
+  assert.equal((await s.chat({ fundingKey })).body.code, 'funding-changed');
+  cycle = first; // The same paid cycle can be reinstated after reconciliation.
+  assert.equal((await balance()).available, 1);
+});
+
+test('a committed sponsored reply is charged once after a ledger write fails and the API restarts', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 5, expiresAt: 9e12, buddyCredits: 1 };
+  const routes = { memberCycle: () => cycle, ownerCycle: () => cycle };
+  let provide;
+  const s = setup(t, { routes, answer: () => new Promise(resolve => { provide = resolve; }) });
+  await s.consent();
+  const { fundingKey } = await s.status();
+  const requestId = s.id();
+  const pending = s.chat({ requestId, fundingKey });
+  await Promise.resolve();
+  const originalRename = fs.renameSync;
+  const failure = t.mock.method(fs, 'renameSync', (source, dest) => {
+    if (dest.includes(path.sep + 'personal' + path.sep)) throw Object.assign(new Error('simulated interruption'), { code: 'EIO' });
+    return originalRename(source, dest);
+  });
+  provide(answer);
+  assert.equal((await pending).status, 503);
+  failure.mock.restore();
+  s.advance(31_000);
+  const restart = s.on(s.make(routes));
+  const balance = await restart('GET /api/buddy/personal-credits', 'admin');
+  assert.equal(balance.body.credits.used, 1);
+  assert.equal(balance.body.credits.available, 0);
+  const replay = await restart('POST /api/buddy/chat', 'ana', { requestId, question });
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.credits, 0);
+  assert.equal(s.calls.length, 1);
+});
+
 test('an interrupted reservation is released after its lease without a duplicate call', async t => {
   let provide;
   let signalStarted;

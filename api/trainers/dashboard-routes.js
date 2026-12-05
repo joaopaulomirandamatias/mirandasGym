@@ -149,17 +149,23 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     'GET /api/trainer/member': guard('trainer.detail', async (req, res, user) => {
       const q = query(req);
       const member = userById(idOf(q.get('id')));
-      const acc = member ? access(user, member.id) : null;
+      let acc = member ? access(user, member.id) : null;
       if (!member || member.disabled) return json(res, 404, { error: 'no such member', code: 'not-found' });
       if (!acc.any) return refuse(res, user, member.id);
       const today = todayOf(req);
       const before = isISO(q.get('before')) ? q.get('before') : null;
-      const S = state.read(member.id);
       let nut = null;
       if (acc.levels.nutrition !== 'off' && nutrition) {
         const status = nutrition.status(member.id);
-        nut = { status, ...(status === 'ok' ? { summary: await nutrition.getSummary(member.id) } : {}) };
+        if (status === 'ok') {
+          const summary = await nutrition.getSummary(member.id);
+          if (!sessionCurrent(req, res, user)) return;
+          acc = access(user, member.id);
+          if (!acc.any) return refuse(res, user, member.id);
+          if (acc.levels.nutrition !== 'off') nut = { status, summary };
+        } else nut = { status };
       }
+      const S = state.read(member.id);
       const proj = project(S, acc.levels, { today, before, limit: Number(q.get('limit')) || 20, nutrition: nut });
       // What this person did here: their comments, suggestions and changes, as long as they still see the member.
       const inbox = log.inbox(member.id);

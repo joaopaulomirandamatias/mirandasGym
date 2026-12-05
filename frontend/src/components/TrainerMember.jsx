@@ -12,6 +12,7 @@ import { Segmented, Button } from './ui.jsx'
 import Icon from './Icon.jsx'
 import TrainerPhotos from './TrainerPhotos.jsx'
 import { isoRun } from '../lib/bidi.js'
+import { reviewText } from './trainer-review-text.js'
 
 const TAB_CATS = { overview: ['metrics', 'bodyweight'], workouts: ['workouts'], plan: ['plans'], body: ['bodyweight', 'measurements'], notes: ['notes'] }
 
@@ -43,8 +44,35 @@ function Tile({ label, value, sub }) {
   return <div className="tr-tile"><div className="tr-tile-l">{label}</div><div className="tr-tile-v">{value}</div>{sub && <div className="tr-tile-s">{sub}</div>}</div>
 }
 
-function Overview({ d }) {
-  const m = d.metrics, bw = d.bodyweight
+function WeeklyReview({ review, canSeeMetrics, reviewWorkout, reviewPlan }) {
+  const known = canSeeMetrics && (review?.status === 'low' || review?.status === 'steady')
+  return <section className="tr-card">
+    <h3 className="tr-card-t">{reviewText('Weekly review')}</h3>
+    {known ? <>
+      {review.status === 'low' && <span className="tr-pill warn">{reviewText('Low frequency')}</span>}
+      <div className="tr-line">
+        <span className="tr-line-t">{reviewText('Workout days in the last 7 completed days')}</span>
+        <span className="tr-line-v">{review.recentDays}</span>
+      </div>
+      <div className="tr-line">
+        <span className="tr-line-t">{reviewText('Workout days in the previous 7 days')}</span>
+        <span className="tr-line-v">{review.previousDays}</span>
+      </div>
+      <p className="tr-tile-s">{reviewText('The alert appears when there are at least two fewer workout days.')}</p>
+    </> : <>
+      <div className="tr-line-t">{reviewText('Unknown frequency')}</div>
+      <p className="tr-tile-s">{canSeeMetrics ? reviewText('There is not enough workout history for a comparison.') : reviewText('Workout stats require the student’s consent.')}</p>
+    </>}
+    {(reviewWorkout || reviewPlan) && <div className="tr-wo-a">
+      {reviewWorkout && <Button size="xs" variant="tinted" onClick={reviewWorkout}>{reviewText('Review latest workout')}</Button>}
+      {reviewPlan && <Button size="xs" variant="plain" onClick={reviewPlan}>{reviewText('Review training plan')}</Button>}
+    </div>}
+  </section>
+}
+
+function Overview({ d, shared }) {
+  const m = shared.has('metrics') ? d.metrics : null
+  const bw = shared.has('bodyweight') ? d.bodyweight : null
   const today = d.today || todayISO()
   return <>
     {m && <div className="tr-tiles">
@@ -96,8 +124,8 @@ function bestSet(e) {
   return best
 }
 
-function WorkoutCard({ w, d, comments, onComment, onEdit }) {
-  const [open, setOpen] = useState(false)
+function WorkoutCard({ w, d, comments, onComment, onEdit, startOpen }) {
+  const [open, setOpen] = useState(startOpen)
   const mine = comments.filter(c => c.workoutId === String(w.id))
   return <div className="tr-card tr-wo">
     <button className="tr-wo-h" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -125,13 +153,13 @@ function WorkoutCard({ w, d, comments, onComment, onEdit }) {
   </div>
 }
 
-function Workouts({ d, onComment, onEdit, onLog, onMore, more, levels }) {
+function Workouts({ d, onComment, onEdit, onLog, onMore, more, levels, reviewLatest }) {
   const list = d.workouts?.list || []
   const log = onLog && <Button variant="tinted" icon="plus" onClick={onLog}>{levels?.workouts === 'apply' ? t('Log a workout') : t('Suggest a workout')}</Button>
   if (!list.length) return <><p className="tr-empty">{t('No workouts yet. Everyone starts somewhere.')}</p>{log}</>
   return <>
     {log}
-    {list.map(w => <WorkoutCard key={w.id} w={w} d={d} comments={d.comments || []} onComment={onComment} onEdit={onEdit} />)}
+    {list.map((w, i) => <WorkoutCard key={w.id} w={w} d={d} comments={d.comments || []} onComment={onComment} onEdit={onEdit} startOpen={reviewLatest && i === 0} />)}
     {d.workouts.next && onMore && <Button onClick={onMore} disabled={more}>{t('Show older')}</Button>}
   </>
 }
@@ -228,6 +256,12 @@ export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onA
     !preview && { value: 'activity', label: t('You') },
   ].filter(Boolean), [shared, preview])
   const [tab, setTab] = useState('overview')
+  const [reviewLatest, setReviewLatest] = useState(false)
+  const selectTab = next => { setReviewLatest(false); setTab(next) }
+  const reviewWorkout = shared.has('workouts') && d.workouts?.list?.length > 0
+    ? () => { setReviewLatest(true); setTab('workouts') }
+    : null
+  const reviewPlan = shared.has('plans') && d.plans ? () => selectTab('plan') : null
   useEffect(() => { if (!tabs.some(x => x.value === tab)) setTab('overview') }, [tabs])
   const notShared = CATEGORY_IDS.filter(c => !shared.has(c))
   const levels = d.levels || {}
@@ -241,11 +275,14 @@ export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onA
         <div className="sub">{preview ? t('This is exactly what they see.') : gym ? t('At {0}', gym.name) : t('Private client')}</div>
       </div>
     </div>
-    {tabs.length > 1 && <Segmented className="tr-tabs" options={tabs} value={tab} onChange={setTab} />}
+    {tabs.length > 1 && <Segmented className="tr-tabs" options={tabs} value={tab} onChange={selectTab} />}
     <div className="tr-pane" key={tab}>
-      {tab === 'overview' && <Overview d={d} />}
-      {tab === 'workouts' && <Workouts d={d} onComment={onComment} onEdit={onEdit} onLog={onLog} onMore={onMore} more={more} levels={levels} />}
-      {tab === 'plan' && d.plans && <Plan d={d} onAssign={onAssign} onRemove={onRemoveRoutine} levels={levels} />}
+      {tab === 'overview' && <>
+        <WeeklyReview review={d.metrics?.weeklyReview} canSeeMetrics={shared.has('metrics')} reviewWorkout={reviewWorkout} reviewPlan={reviewPlan} />
+        <Overview d={d} shared={shared} />
+      </>}
+      {tab === 'workouts' && shared.has('workouts') && <Workouts d={d} onComment={onComment} onEdit={onEdit} onLog={onLog} onMore={onMore} more={more} levels={levels} reviewLatest={reviewLatest} />}
+      {tab === 'plan' && shared.has('plans') && d.plans && <Plan d={d} onAssign={onAssign} onRemove={onRemoveRoutine} levels={levels} />}
       {tab === 'body' && <Body d={d} onWeigh={onWeigh} onMeasure={onMeasure} levels={levels} />}
       {tab === 'notes' && <Notes d={d} />}
       {tab === 'activity' && <Activity d={d} />}

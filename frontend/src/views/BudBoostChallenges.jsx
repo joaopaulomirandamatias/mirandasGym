@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { Button, Row, Section, TextArea, TextField } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
@@ -17,6 +17,8 @@ const pending = { loading: true }
 const DAY_MS = 86400000
 const goalNumber = new Intl.NumberFormat('pt-BR')
 const dateLabel = date => date.split('-').reverse().join('/')
+const daysInPeriod = ({ startDate, endDate }) => (Date.parse(endDate) - Date.parse(startDate)) / DAY_MS + 1
+const validDaysLabel = days => days === 1 ? '1 dia válido' : `${goalNumber.format(days)} dias válidos`
 const person = user => user?.name || 'Participante'
 const members = n => n === 1 ? '1 participante' : `${n} participantes`
 const points = n => n === 1 ? '1 ponto' : `${n} pontos`
@@ -95,8 +97,11 @@ function InvitePreview({ code, open }) {
       <h3>{data.challenge.title}</h3>
       <ChallengeRules challenge={data.challenge} />
       {data.challenge.collectiveGoalDays !== undefined && <p className="intg-lead">
-        Meta coletiva de {goalNumber.format(data.challenge.collectiveGoalDays)} {data.challenge.collectiveGoalDays === 1 ? 'dia válido' : 'dias válidos'}.
+        Meta coletiva de {validDaysLabel(data.challenge.collectiveGoalDays)}.{' '}
         Cada participante pode somar um dia válido por dia do desafio.
+      </p>}
+      {data.challenge.individualGoalDays !== undefined && <p className="intg-lead">
+        Meta individual de {validDaysLabel(data.challenge.individualGoalDays)} por participante.
       </p>}
       <Problem>{join.error}</Problem>
       <Button type="button" variant="primary" disabled={join.busy} onClick={() => join.run(() => post('/join', { code }), open)}>
@@ -112,20 +117,26 @@ function CreateChallenge({ create, limits }) {
     const today = todayISO()
     return { startDate: today, endDate: today }
   })
+  const [collectiveInput, setCollectiveInput] = useState('')
   const changeDate = event => {
     const { name, value } = event.currentTarget
     setDates(previous => ({ ...previous, [name]: value }))
   }
-  const duration = (Date.parse(dates.endDate) - Date.parse(dates.startDate)) / DAY_MS + 1
+  const duration = daysInPeriod(dates)
   const maxCollectiveDays = duration >= 1 && duration <= limits.maxDays ? duration * limits.maxMembers : undefined
+  const collectiveDays = Number(collectiveInput)
+  const maxIndividualDays = Number.isSafeInteger(collectiveDays) && collectiveDays >= 1 && collectiveDays <= maxCollectiveDays
+    ? Math.min(duration, collectiveDays) : null
   const submit = event => {
     event.preventDefault()
     const body = Object.fromEntries(new FormData(event.currentTarget))
     body.title = body.title.trim()
     body.rules = body.rules.trim()
     body.timeZone = body.timeZone.trim()
-    if (body.collectiveGoalDays) body.collectiveGoalDays = Number(body.collectiveGoalDays)
-    else delete body.collectiveGoalDays
+    for (const field of ['collectiveGoalDays', 'individualGoalDays']) {
+      if (body[field]) body[field] = Number(body[field])
+      else delete body[field]
+    }
     action.run(() => post('', body), create)
   }
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Sao_Paulo'
@@ -138,12 +149,19 @@ function CreateChallenge({ create, limits }) {
     <Field label="Fuso horário"><TextField name="timeZone" defaultValue={zone} maxLength={80} required autoCapitalize="none" spellCheck={false} /></Field>
     <p className="intg-lead">O desafio pode durar até {limits.maxDays} dias. O fuso define quando começa um novo dia para todos os participantes.</p>
     <Field label="Meta coletiva em dias válidos (opcional)">
-      <TextField name="collectiveGoalDays" type="number" min={1} max={maxCollectiveDays} step={1} inputMode="numeric" aria-describedby="collective-goal-help" />
+      <TextField name="collectiveGoalDays" type="number" min={1} max={maxCollectiveDays} step={1} inputMode="numeric"
+        value={collectiveInput} onChange={event => setCollectiveInput(event.currentTarget.value)} aria-describedby="collective-goal-help" />
     </Field>
     <p className="intg-lead" id="collective-goal-help">
       Cada participante soma um dia válido quando seu check-in é aprovado.
       {maxCollectiveDays > 0 && ` Neste período, a meta pode ser de até ${goalNumber.format(maxCollectiveDays)} dias válidos somados pela turma.`}
     </p>
+    {maxIndividualDays !== null && <>
+      <Field label="Meta individual em dias válidos (opcional)">
+        <TextField name="individualGoalDays" type="number" min={1} max={maxIndividualDays} step={1} inputMode="numeric" aria-describedby="individual-goal-help" />
+      </Field>
+      <p className="intg-lead" id="individual-goal-help">Proponha até {validDaysLabel(maxIndividualDays)} por participante.</p>
+    </>}
     <Problem>{action.error}</Problem>
     <Button type="submit" variant="primary" disabled={action.busy}>{action.busy ? 'Criando…' : 'Criar desafio'}</Button>
   </form>
@@ -328,18 +346,51 @@ function MoreCheckins({ id, offset, append }) {
   </>
 }
 
-function CollectiveGoal({ goal, progress }) {
-  const { completedDays, reached } = progress
-  return <section className="card" aria-labelledby="challenge-collective-title">
-    <h2 id="challenge-collective-title">Meta coletiva</h2>
-    <p>{goalNumber.format(completedDays)} de {goalNumber.format(goal)} {goal === 1 ? 'dia válido' : 'dias válidos'}</p>
-    <progress aria-labelledby="challenge-collective-title" value={completedDays} max={goal} style={{ width: '100%', accentColor: 'var(--acc)' }} />
-    <p className="small muted">{reached ? 'A turma atingiu a meta.' : 'Cada participante pode somar um dia válido por dia do desafio.'}</p>
+function GoalProgressCard({ title, goal, progress, hint, achieved, children }) {
+  const titleId = useId()
+  return <section className="card" aria-labelledby={titleId}>
+    <h2 id={titleId}>{title}</h2>
+    {progress && <>
+      <p>{goalNumber.format(progress.completedDays)} de {validDaysLabel(goal)}</p>
+      <progress aria-labelledby={titleId} value={progress.completedDays} max={goal} style={{ width: '100%', accentColor: 'var(--acc)' }} />
+      <p className="small muted">{progress.reached ? achieved : hint}</p>
+    </>}
+    {children}
   </section>
 }
 
+function IndividualGoal({ challenge, progress, done }) {
+  const [editing, setEditing] = useState(false)
+  const action = useAction()
+  const canEdit = challenge.isOrganizer && challenge.phase !== 'ended'
+  if (!progress && !canEdit) return null
+  const limit = Math.min(daysInPeriod(challenge), challenge.collectiveGoalDays)
+  const save = individualGoalDays => action.run(() => api(path('/individual-goal'), {
+    method: 'PATCH', body: JSON.stringify({ id: challenge.id, individualGoalDays }),
+  }), () => done(individualGoalDays === null ? 'Meta individual removida.' : 'Meta individual salva.'))
+  const submit = event => {
+    event.preventDefault()
+    save(Number(new FormData(event.currentTarget).get('individualGoalDays')))
+  }
+  return <GoalProgressCard title={progress ? 'Sua meta no desafio' : 'Meta individual'} goal={challenge.individualGoalDays} progress={progress}
+    hint="Cada dia com check-in aprovado conta para sua meta." achieved="Você atingiu sua meta no desafio.">
+    {canEdit && (editing ? <form onSubmit={submit}>
+      <Field label="Dias válidos por participante">
+        <TextField name="individualGoalDays" type="number" min={1} max={limit} step={1} inputMode="numeric" required defaultValue={challenge.individualGoalDays} />
+      </Field>
+      <p className="intg-lead">Você pode propor até {validDaysLabel(limit)} por participante.</p>
+      <Problem>{action.error}</Problem>
+      <div className="row" style={{ flexWrap: 'wrap' }}>
+        <Button type="submit" variant="primary" disabled={action.busy}>Salvar meta individual</Button>
+        {challenge.individualGoalDays && <Button type="button" variant="ghost" disabled={action.busy} onClick={() => save(null)}>Remover meta individual</Button>}
+        <Button type="button" variant="ghost" disabled={action.busy} onClick={() => setEditing(false)}>Cancelar</Button>
+      </div>
+    </form> : <Button type="button" variant="ghost" onClick={() => setEditing(true)}>{challenge.individualGoalDays ? 'Editar meta individual' : 'Definir meta individual'}</Button>)}
+  </GoalProgressCard>
+}
+
 function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify }) {
-  const { challenge, ranking, collectiveProgress } = current
+  const { challenge, ranking, collectiveProgress, individualProgress } = current
   const [feed, setFeed] = useState({ checkins: current.checkins, next: current.nextOffset })
   const [photo, setPhoto] = useState(null)
   const action = useAction()
@@ -363,7 +414,9 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       <p className="muted">{PHASE[challenge.phase]} · {members(challenge.memberCount)}</p>
       <ChallengeRules challenge={challenge} />
     </section>
-    {challenge.collectiveGoalDays && collectiveProgress && <CollectiveGoal goal={challenge.collectiveGoalDays} progress={collectiveProgress} />}
+    {challenge.collectiveGoalDays && collectiveProgress && <GoalProgressCard title="Meta coletiva" goal={challenge.collectiveGoalDays}
+      progress={collectiveProgress} hint="Cada participante pode somar um dia válido por dia do desafio." achieved="A turma atingiu a meta." />}
+    {challenge.collectiveGoalDays && <IndividualGoal challenge={challenge} progress={individualProgress} done={done} />}
     {challenge.isOrganizer && challenge.phase !== 'ended' && <InviteTools challenge={challenge} invite={invite} save={saveInvite} notify={notify} busy={action.busy} />}
     {canCheckin && limits && <CheckinForm challenge={challenge} userId={userId} initialWorkout={workout} limits={limits} done={done} />}
     {challenge.phase === 'open' && ownTodayStatus === 'pending' && <p className="intg-intro">Seu check-in de hoje aguarda revisão.</p>}

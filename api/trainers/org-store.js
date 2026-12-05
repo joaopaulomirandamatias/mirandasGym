@@ -194,6 +194,10 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
       });
     },
     trainerSeats: uid => seatUsage(uid)?.summary || null,
+    privateTrainersOf: memberId => org.grants
+      .filter(g => g.memberId === memberId && g.status === 'active' && privateTrainerGrant(g) && isFreeTrainer(g.granteeId))
+      .sort((a, b) => b.created - a.created || a.id.localeCompare(b.id))
+      .map(g => g.granteeId),
     setTrainerSeats(uid, { limit, expiresAt }) {
       if (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000) throw new OrgError(400, 'trainer-seats-limit', 'seat limit must be an integer from 0 to 1000');
       if (expiresAt !== undefined && expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt < 1 || expiresAt > 8640000000000000)) {

@@ -1,82 +1,191 @@
+import { useEffect, useId, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
-import { fmtDate, fmtNum, todayISO, weekKey, weekStartOf } from '../lib/format.js'
-import { effectiveRoutines, nextTrainingDay } from '../lib/history.js'
+import { fmtChatTimestamp, fmtDate, fmtDateRange, fmtNum, isoOf, todayISO, weekKey, weekStartOf } from '../lib/format.js'
+import { daySessions } from '../lib/day-sessions.js'
+import { excusedOn } from '../lib/day-notes.js'
+import { reminderOf } from '../lib/checkin-reminder.js'
 import { workoutsLeft } from '../lib/week-left.js'
-import { getLang, t } from '../lib/i18n.js'
+import { getLang, t, useLang } from '../lib/i18n.js'
 import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
+import Buddy from '../components/Buddy.jsx'
 import CardHead from '../components/CardHead.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 
+const readyRoutine = routine => !!routine?.ex?.length
+const through = (iso, days) => {
+  const day = new Date(iso + 'T12:00:00')
+  day.setDate(day.getDate() + days)
+  return isoOf(day)
+}
+
+function firstReadySession(S, iso, today, pending = () => true) {
+  return daySessions(S, iso, today).map(ids => ids.map(id => S.routines.find(routine => routine?.id === id))
+    .filter(routine => readyRoutine(routine) && pending(routine.id))).find(routines => routines.length > 0)
+}
+
+function upcomingSession(S, today) {
+  for (let offset = 1; offset <= 7; offset++) {
+    const iso = through(today, offset)
+    if (excusedOn(S, iso)) continue
+    const routines = firstReadySession(S, iso, today)
+    if (routines) return { iso, routines }
+  }
+  return null
+}
+
 export function weekOverview(S, today = todayISO()) {
-  const weekStart = weekStartOf(S)
+  const state = { ...S, routines: S.routines || [], workouts: (S.workouts || []).filter(Boolean), week: S.week || {}, dayPlan: S.dayPlan || {} }
+  const weekStart = weekStartOf(state)
   const week = weekKey(today, weekStart)
-  const logged = S.workouts.filter(workout => workout.d && weekKey(workout.d, weekStart) === week)
+  const logged = state.workouts.filter(workout => workout.d && weekKey(workout.d, weekStart) === week)
   const doneToday = new Set(logged.filter(workout => workout.d === today)
     .flatMap(workout => workout.routineIds?.length ? workout.routineIds : [workout.routineId]))
-  const remainingQueue = queueOf(S)?.ids || []
-  const plannedToday = effectiveRoutines(S, today).filter(routine => routine.ex?.length &&
-    (!doneToday.has(routine.id) || remainingQueue.includes(routine.id)))
+  const queue = queueOf(state)
+  const queueIds = new Set(queue?.ids || [])
+  const restToday = state.dayPlan[today] === 'rest' || excusedOn(state, today)
+  const plannedToday = restToday ? null : firstReadySession(state, today, today, id => !doneToday.has(id) || queueIds.has(id))
+  const progress = workoutsLeft(state, today)
+  const next = plannedToday ? { iso: today, routines: plannedToday } : upcomingSession(state, today)
+  const hasPlan = !!progress || !!queue || Object.entries(state.dayPlan).some(([iso, id]) => iso >= today && id && id !== 'rest')
   return {
-    sessions: logged.length,
-    progress: workoutsLeft(S, today),
-    next: plannedToday.length ? { iso: today, routines: plannedToday } : nextTrainingDay(S, today),
+    sessions: logged.length, firstDay: week, lastDay: through(week, 6), progress, next, restToday, hasPlan,
   }
 }
 
 export const weekTitle = () => getLang().startsWith('pt') ? 'Minha semana com Buddy' : 'My week with Buddy'
 
+// An open summary rolls over at local midnight and when a reminder pause ends. Returning from
+// a suspended tab also refreshes the clock immediately.
+function useSummaryClock(pauseUntil) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    let timer
+    function refresh() {
+      const instant = Date.now()
+      setNow(instant)
+      const midnight = new Date(instant)
+      midnight.setHours(24, 0, 0, 0)
+      const changeAt = pauseUntil > instant ? Math.min(pauseUntil, midnight.getTime()) : midnight.getTime()
+      clearTimeout(timer)
+      timer = setTimeout(refresh, changeAt - instant)
+    }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [pauseUntil])
+  return now
+}
+
+function progressText(progress, pt) {
+  if (!progress) return pt ? 'Sem meta semanal definida.' : 'No weekly goal set.'
+  if (!progress.left) return pt ? 'Meta da semana concluída.' : 'Weekly goal complete.'
+  if (progress.done >= progress.of) {
+    return pt ? 'Você chegou ao número previsto, e o plano ainda tem uma sessão em aberto.'
+      : 'You reached the planned count, and the plan still has a workout open.'
+  }
+  const count = fmtNum(progress.left)
+  return pt ? (progress.left === 1 ? 'Falta 1 treino para a meta da semana.' : `Faltam ${count} treinos para a meta da semana.`)
+    : (progress.left === 1 ? '1 workout left this week.' : `${count} workouts left this week.`)
+}
+
+function reminderText(S, now, pauseUntil, pt) {
+  if (pauseUntil > now) return pt ? `Pausados até ${fmtChatTimestamp(pauseUntil, now)}` : `Paused until ${fmtChatTimestamp(pauseUntil, now)}`
+  if (S.reminder?.on) return S.reminder.time || '08:00'
+  const checkin = reminderOf(S)
+  if (checkin.on && Object.keys(checkin.items).length) return pt ? 'Lembretes de check-in ativos' : 'Check-in reminders on'
+  return t('Off')
+}
+
+function chooseNextStep(active, { next, restToday, hasPlan }, ready, today, pt) {
+  if (active) return {
+    action: 'resume', routines: [], title: active.name || (pt ? 'Treino em andamento' : 'Workout in progress'),
+    detail: pt ? 'Continue de onde parou.' : 'Pick up where you left off.',
+    label: pt ? 'Retomar treino' : 'Resume workout',
+  }
+  const routine = !next && !restToday && !hasPlan ? ready[0] : null
+  if (next || routine) {
+    const routines = next?.routines || [routine]
+    const todayWorkout = next?.iso === today
+    const schedule = next ? fmtDate(next.iso, true) : (pt ? 'Sua rotina ainda está sem data.' : 'Your routine is ready to schedule.')
+    return {
+      action: todayWorkout ? 'start' : 'preview', routines, title: routines.map(item => item.name).join(' + '),
+      detail: todayWorkout ? (pt ? 'No plano de hoje.' : 'On today’s plan.') : schedule,
+      label: todayWorkout ? (pt ? 'Iniciar treino de hoje' : 'Start today’s workout')
+        : (pt ? 'Ver treino sugerido' : 'Preview suggested workout'),
+    }
+  }
+  return {
+    action: 'plan', routines: [], label: pt ? 'Abrir meu plano' : 'Open my plan',
+    title: ready.length ? (pt ? 'Revise os dias de treino' : 'Review your training days')
+      : (pt ? 'Monte sua primeira rotina' : 'Create your first routine'),
+    detail: pt ? 'Escolha uma rotina e encaixe no plano da semana.' : 'Choose a routine and add it to your weekly plan.',
+  }
+}
+
 export default function BudBoostWeek() {
   const S = useStore(state => state.S)
   const nav = useNavigate()
-  const today = todayISO()
-  const { sessions, progress, next } = weekOverview(S, today)
+  useLang()
   const pt = getLang().startsWith('pt')
-  const complete = !!progress && progress.left === 0
-  const active = !!S.active
-  const todayWorkout = next?.iso === today
-  const nextName = next?.routines.filter(routine => routine.ex?.length).map(routine => routine.name).join(' + ')
-  const nextLabel = active ? t('Resume') : todayWorkout ? t('Start workout') : next ? t('Preview') : t('Plan & schedule')
+  const goalTextId = useId()
+  const pauseUntil = S.reminderPolicy?.pauseUntil
+  const validPause = Number.isSafeInteger(pauseUntil) && pauseUntil <= 8.64e15 ? pauseUntil : 0
+  const now = useSummaryClock(validPause)
+  const today = isoOf(new Date(now))
+  const summary = weekOverview(S, today)
+  const { sessions, firstDay, lastDay, progress, restToday } = summary
+  const ready = (S.routines || []).filter(readyRoutine)
+  const step = chooseNextStep(S.active, summary, ready, today, pt)
   const openNext = () => {
-    if (active) nav('/workout')
-    else if (todayWorkout) startOrPreview(next.routines.map(routine => routine.id))
-    else if (next) previewSheet(next.routines.filter(routine => routine.ex?.length).map(routine => routine.id))
-    else nav('/plan')
+    const ids = step.routines.map(routine => routine.id)
+    if (step.action === 'resume') return nav('/workout')
+    if (step.action === 'start') return startOrPreview(ids)
+    if (step.action === 'preview') return previewSheet(ids)
+    return nav('/plan')
   }
+  const sessionCount = fmtNum(sessions)
+  const sessionsLabel = pt ? (sessions === 1 ? '1 treino registrado' : `${sessionCount} treinos registrados`)
+    : (sessions === 1 ? '1 workout logged' : `${sessionCount} workouts logged`)
+  const goalTitle = pt ? 'Meta da semana' : 'Weekly goal'
 
   return <>
     <div className="hdr">
       <button type="button" className="iconbtn" data-back="/home" aria-label={t('Home')} onClick={() => nav('/home')}><Icon name="chevronLeft" /></button>
       <h1>{weekTitle()}</h1>
     </div>
-    <section className="card">
-      <CardHead icon="chart" tint="var(--acc)" title={pt ? 'Treinos nesta semana' : 'Workouts this week'}
-        sub={progress ? `${fmtNum(progress.done)} / ${fmtNum(progress.of)}` : fmtNum(sessions)} />
+    <section className="card" aria-label={pt ? 'Resumo semanal' : 'Weekly recap'}>
+      <CardHead icon="chart" tint="var(--acc)" title={sessionsLabel} sub={fmtDateRange(firstDay, lastDay, false, new Date(now))} />
       {progress && <>
-        <progress style={{ width: '100%', accentColor: 'var(--acc)' }} aria-label={t('Goal')}
+        <div className="row between" style={{ flexWrap: 'wrap', rowGap: 4 }}>
+          <span>{goalTitle}</span><strong>{fmtNum(Math.min(progress.done, progress.of))} / {fmtNum(progress.of)}</strong>
+        </div>
+        <progress style={{ width: '100%', accentColor: 'var(--acc)' }} aria-label={goalTitle} aria-describedby={goalTextId}
           value={Math.min(progress.done, progress.of)} max={progress.of} />
-        <p className="small muted">{complete
-          ? (pt ? 'Meta da semana concluída.' : 'Weekly goal complete.')
-          : (pt ? `${progress.left} para concluir o plano da semana.` : `${progress.left} to complete this week’s plan.`)}</p>
       </>}
+      <p id={goalTextId} className="small muted">{progressText(progress, pt)}</p>
       <Button icon="target" onClick={() => nav('/settings/plan')}>{t('Plan & schedule')}</Button>
     </section>
-    <section className="card">
-      <CardHead icon="calendar" title={pt ? 'Próximo treino' : 'Next workout'}
-        sub={active ? t('In progress') : next ? `${fmtDate(next.iso)} · ${nextName}`
-          : (pt ? 'Adicione um treino ao seu plano para organizar a semana.' : 'Add a workout to your plan to organize the week.')} />
-      <Button variant="primary" icon={active || todayWorkout ? 'play' : 'calendar'} onClick={openNext}>{nextLabel}</Button>
-      {!active && S.routines.some(routine => routine.ex?.length) && <Button icon="clock" onClick={() => {
-        const id = next?.routines.find(routine => routine.ex?.length)?.id
+    <section className="card" aria-label={pt ? 'Próximo passo do Buddy' : 'Your next step with Buddy'}>
+      <Buddy compact />
+      <CardHead eyebrow={pt ? 'Próximo passo' : 'Next step'} title={step.title} sub={step.detail}
+        titleProps={{ role: 'heading', 'aria-level': 2 }} />
+      {restToday && !S.active && <p className="small muted">{pt ? 'O descanso de hoje está mantido.' : 'Today remains a rest day.'}</p>}
+      <Button variant="primary" icon={step.action === 'start' || step.action === 'resume' ? 'play' : 'calendar'} onClick={openNext}>{step.label}</Button>
+      {!S.active && !restToday && ready.length > 0 && <Button icon="clock" onClick={() => {
+        const id = step.routines[0]?.id
         nav('/adapt-workout' + (id ? '?routineId=' + encodeURIComponent(id) : ''))
       }}>{pt ? 'Adaptar treino ao meu dia' : 'Fit a workout into my day'}</Button>}
     </section>
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
-        sub={S.reminder?.on ? S.reminder.time : t('Off')} />
-      <Button icon="bell" onClick={() => nav('/settings/reminders')}>{t('Reminders')}</Button>
+        sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />
+      <Button icon="bell" onClick={() => nav('/settings/reminders')}>{pt ? 'Gerenciar lembretes' : 'Manage reminders'}</Button>
     </section>
   </>
 }

@@ -6030,11 +6030,38 @@ paths:
       summary: Read Buddy access, consent, credits and recent messages
       responses:
         '200':
-          description: Account status, disclosure and up to 50 exchanges. Available even when generation is disabled.
+          description: Account status, disclosure and up to 50 exchanges. A paid trainer pool returns funding trainer, the pool balance and an opaque fundingKey to include when sending a message. Available even when generation is disabled.
           content:
             application/json:
               schema: { type: object }
         '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/buddy/personal-credits:
+    get:
+      tags: [coach]
+      operationId: getPersonalBuddyCredits
+      summary: Read the signed-in personal trainer's aggregate Buddy credits
+      responses:
+        '200':
+          description: The signed-in owner's current paid cycle or null. Contains no student data or chat history.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credits:
+                    type: [object, "null"]
+                    properties:
+                      available: { type: integer }
+                      used: { type: integer }
+                      limit: { type: integer }
+                      expiresAt: { type: integer, description: UTC milliseconds. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '503':
+          description: Credit storage is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/buddy/consent:
     post:
@@ -6097,6 +6124,8 @@ paths:
               properties:
                 requestId: { type: string, description: Unix milliseconds followed by a hyphen and a UUID v4. Reuse for an ambiguous result. }
                 question: { type: string, minLength: 1, maxLength: 1400 }
+                funding: { type: string, enum: [individual, trainer], description: Optional expected source from the last account response. }
+                fundingKey: { type: string, description: Opaque reference from the last account response. Required when spending trainer credits. }
       responses:
         '200':
           description: Reply with curated references, remaining credits and replay status.
@@ -6115,7 +6144,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: Request in flight or conflicting id.
+          description: Request in flight, conflicting id or funding source changed.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6233,6 +6262,8 @@ paths:
             schema:
               type: object
               required: [title, rules, startDate, endDate, timeZone]
+              dependentRequired:
+                individualGoalDays: [collectiveGoalDays]
               properties:
                 title: { type: string }
                 rules: { type: string }
@@ -6240,6 +6271,7 @@ paths:
                 endDate: { type: string, format: date }
                 timeZone: { type: string, description: IANA time zone. }
                 collectiveGoalDays: { type: integer, minimum: 1, description: Optional cap of inclusive challenge days multiplied by the server's member limit. }
+                individualGoalDays: { type: integer, minimum: 1, description: Optional per-member target capped by the shorter of the inclusive period and collective goal. }
       responses:
         '201':
           description: Created challenge and expiring invite.
@@ -6247,7 +6279,7 @@ paths:
             application/json:
               schema: { type: object }
         '400':
-          description: Invalid challenge details or a collective goal outside the allowed range.
+          description: Invalid challenge details or goal outside the allowed range.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6305,13 +6337,82 @@ paths:
           schema: { type: integer, minimum: 0 }
       responses:
         '200':
-          description: Challenge, paginated check-ins, next offset, ranking, caller’s current-day check-in status and optional collectiveProgress with completedDays and reached.
+          description: Challenge, paginated check-ins, next offset, ranking, the caller’s current-day check-in status and optional goal progress.
           content:
             application/json:
-              schema: { type: object }
+              schema:
+                type: object
+                properties:
+                  challenge:
+                    type: object
+                    properties:
+                      collectiveGoalDays: { type: integer, minimum: 1 }
+                      individualGoalDays: { type: integer, minimum: 1 }
+                  collectiveProgress:
+                    type: object
+                    required: [completedDays, reached]
+                    properties:
+                      completedDays: { type: integer, minimum: 0 }
+                      reached: { type: boolean }
+                  individualProgress:
+                    type: object
+                    description: The signed-in member’s distinct approved local days capped at the target. Present only when a target is configured.
+                    required: [completedDays, reached]
+                    properties:
+                      completedDays: { type: integer, minimum: 0 }
+                      reached: { type: boolean }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404':
           description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/individual-goal:
+    patch:
+      tags: [shared]
+      operationId: changeGroupChallengeIndividualGoal
+      summary: Set or remove a per-member target on a challenge with a collective goal
+      description: The organizer may change the target until the challenge ends. The ranking and previously approved check-ins keep counting by local day.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, individualGoalDays]
+              properties:
+                id: { type: string }
+                individualGoalDays:
+                  type: ['integer', 'null']
+                  minimum: 1
+                  description: Null removes the target. An integer must fit both the inclusive challenge period and the collective goal.
+      responses:
+        '200':
+          description: Updated challenge summary.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: Invalid target or challenge without a collective goal (`challenge-individual-goal`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Challenge ended (`challenge-ended`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -6369,7 +6470,7 @@ paths:
                 code: { type: string }
       responses:
         '200':
-          description: Challenge summary for a valid invitation.
+          description: Challenge summary for a valid invitation, with any configured goal targets.
           content:
             application/json:
               schema: { type: object }

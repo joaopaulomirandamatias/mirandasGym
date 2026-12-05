@@ -7,13 +7,14 @@ import { personalBillingConfig } from '../billing/config.js';
 import { createPersonalBilling } from '../billing/routes.js';
 import { billingCycle } from '../billing/store.js';
 import { createOrgStore } from '../trainers/org-store.js';
+import { personalBuddyAccess } from '../coach/buddy/personal-access.js';
 
 const card = 'CREDIT_CARD';
 const uid = 'u_personal';
 const plans = [{ id: 'starter', label: 'Sandbox 2 vagas', seats: 2, amountCents: 990 }];
 const when = input => Date.parse(input);
 
-function fixture(t) {
+function fixture(t, catalog = plans, accounts = [uid]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-billing-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   let time = when('2026-01-31T13:00:00Z');
@@ -38,7 +39,7 @@ function fixture(t) {
   org.setFreeTrainer('u_other', true);
   const boot = () => {
     current = createPersonalBilling({
-      cfg: { accounts: new Set([uid]), catalog: plans, returnUrl: 'https://budboost.test/#/trainer/billing' },
+      cfg: { accounts: new Set(accounts), catalog, returnUrl: 'https://budboost.test/#/trainer/billing' },
       file, canTrain: org.isFreeTrainer, now: () => time, provider: mock,
       readSession: req => req.user && { id: req.user }, readBody: async req => req.body,
       json: (res, status, body, headers) => Object.assign(res, { status, body, headers })
@@ -68,6 +69,7 @@ function fixture(t) {
   }
   const pay = (type, id, paymentId, fields = {}) => event(type, id, 'payment', { id: paymentId, subscription: 'sub_test', ...fields });
   return { start, status, pay, event, payment, subscription, org, mock, boot, file, createCalls,
+    seatPlan: id => current.seatPlan(id), testAccount: id => current.testAccount(id),
     checkout: () => ({ id: checkout.id, externalReference: checkout.reference }), setTime: input => { time = when(input); } };
 }
 
@@ -84,9 +86,51 @@ test('sandbox requires an explicit allowlist, a bounded catalog and secure retur
   assert.throws(() => personalBillingConfig(env, 'http://budboost.test'));
   assert.throws(() => personalBillingConfig({ ...env, ASAAS_PERSONAL_SANDBOX_ACCOUNTS: '' }, 'https://budboost.test'));
   assert.throws(() => personalBillingConfig({ ...env, ASAAS_PERSONAL_SANDBOX_PLANS: '[{}]' }, 'https://budboost.test'));
+  const creditPlan = buddyCredits => JSON.stringify([{ ...plans[0], buddyCredits }]);
+  const cfgWithCredits = value => personalBillingConfig({ ...env, ASAAS_PERSONAL_SANDBOX_PLANS: creditPlan(value) }, 'https://budboost.test');
+  assert.equal(cfgWithCredits(20).catalog[0].buddyCredits, 20);
+  assert.throws(() => cfgWithCredits(0));
+  assert.throws(() => cfgWithCredits(100001));
+  assert.throws(() => cfgWithCredits('20'));
   assert.equal(billingCycle('2026-02-31'), null);
   assert.equal(billingCycle('2026-01-31').expiresAt, when('2026-02-28T03:00:00Z'));
   assert.equal(billingCycle('2026-02-28', 31).expiresAt, when('2026-03-31T03:00:00Z'));
+});
+
+test('only a confirmed paid Personal cycle and an active private link provide Buddy credits', async t => {
+  const f = fixture(t, [{ ...plans[0], buddyCredits: 20 }], [uid, 'student']);
+  const access = personalBuddyAccess(f, f.org);
+  await f.start();
+  assert.equal(access.ownerCycle(uid), null);
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'confirmed', 'checkout', checkout);
+  assert.equal(access.ownerCycle(uid).buddyCredits, 20);
+  assert.equal(access.ownerCycle('u_other'), null);
+  const { row } = f.org.createCode({ ownerId: uid });
+  const { grant } = f.org.connect({ memberId: 'student', code: row, scopes: { plans: 'view' } });
+  assert.equal(access.memberCycle('student'), null);
+  f.org.answer(uid, grant.id, true);
+  const cycle = access.memberCycle('student');
+  assert.equal(cycle.ownerId, uid);
+  assert.equal(cycle.buddyCredits, 20);
+  const otherCode = f.org.createCode({ ownerId: uid }).row;
+  const outsider = f.org.connect({ memberId: 'outsider', code: otherCode, scopes: { plans: 'view' } }).grant;
+  f.org.answer(uid, outsider.id, true);
+  assert.equal(access.memberCycle('outsider'), null, 'outside the sandbox allowlist even with an active seat');
+  assert.equal((await f.status('student')).status, 404, 'a student allowed to spend credits cannot start a checkout');
+  f.payment('initial', { checkoutId: checkout.id, status: 'REFUNDED' });
+  await f.pay('PAYMENT_REFUNDED', 'refund', 'initial');
+  assert.equal(access.memberCycle('student'), null);
+  assert.equal(access.ownerCycle(uid), null);
+  assert.equal(f.org.grant(grant.id).status, 'active');
+  f.payment('initial', { checkoutId: checkout.id, status: 'RECEIVED' });
+  await f.pay('PAYMENT_RECEIVED', 'reconciled', 'initial');
+  assert.deepEqual(access.memberCycle('student'), cycle);
+  f.org.endGrant(grant.id, 'member');
+  assert.equal(access.memberCycle('student'), null);
+  assert.deepEqual(access.ownerCycle(uid), cycle);
 });
 
 test('a browser cannot activate seats or create duplicate simultaneous checkouts', async t => {

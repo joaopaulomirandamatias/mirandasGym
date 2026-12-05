@@ -59,7 +59,9 @@ export function seatCycle(orders, userId, at) {
     for (const payment of order.payments) {
       if (payment.paid && payment.startsAt <= at && payment.expiresAt > at &&
           (!current || payment.startsAt > current.startsAt)) {
-        current = { limit: order.plan.seats, startsAt: payment.startsAt, expiresAt: payment.expiresAt };
+        const { buddyCredits } = order.plan;
+        current = { limit: order.plan.seats, startsAt: payment.startsAt, expiresAt: payment.expiresAt,
+          ...(buddyCredits ? { buddyCredits } : {}) };
       }
     }
   }

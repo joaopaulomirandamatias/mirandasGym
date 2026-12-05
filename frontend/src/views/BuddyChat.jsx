@@ -9,7 +9,7 @@ import '../coach.css'
 
 const ENDPOINT = '/api/buddy'
 const SETTLED_ERRORS = new Set([
-  'cancelled', 'consent-required', 'history-cleared', 'insufficient-credits', 'interrupted',
+  'cancelled', 'consent-required', 'funding-changed', 'history-cleared', 'insufficient-credits', 'interrupted',
   'invalid-request', 'plan-required', 'provider-error', 'request-conflict', 'stale-request', 'timeout'
 ])
 const ERROR_TEXT = {
@@ -18,6 +18,7 @@ const ERROR_TEXT = {
   cancelled: 'A mensagem foi cancelada. Nenhum crédito foi usado.',
   'consent-changed': 'O aviso de privacidade foi atualizado. Leia a nova versão para continuar.',
   'consent-required': 'Autorize o envio de mensagens para continuar.',
+  'funding-changed': 'A origem dos créditos mudou. Atualize a conversa antes de enviar.',
   'history-cleared': 'Esta resposta já foi removida do histórico.',
   'insufficient-credits': 'Seus créditos do Buddy acabaram.',
   interrupted: 'O envio foi interrompido. Nenhum crédito foi usado.',
@@ -182,7 +183,10 @@ export default function BuddyChat() {
     event.preventDefault()
     if (!canCompose || !draft.trim()) return
     void run('chat', async current => {
-      const request = retry || { requestId: newRequestId(), question: draft.trim() }
+      const request = retry || {
+        requestId: newRequestId(), question: draft.trim(), funding: account.funding || 'individual',
+        ...(account.fundingKey ? { fundingKey: account.fundingKey } : {}),
+      }
       setRetry(request)
       try {
         const result = await post('/chat', request)
@@ -238,7 +242,7 @@ export default function BuddyChat() {
       </div>
       {offline ? <p className="small muted">O chat do Buddy está temporariamente indisponível.</p> :
         !account.access ? <p className="small muted">Seu plano atual não inclui acesso ao chat.</p> :
-          <p className="small muted">Plano Buddy ativo. Cada resposta usa {creditsText(account.price)}.</p>}
+          <p className="small muted">{account.funding === 'trainer' ? 'Saldo compartilhado do plano Personal.' : 'Plano Buddy ativo.'} Cada resposta usa {creditsText(account.price)}.</p>}
       {account.enabled && account.access && !canStart && <p className="small muted">Seus créditos acabaram.</p>}
     </section>}
     {canGrant && <section className="card" aria-labelledby={`${id}-privacy`}>

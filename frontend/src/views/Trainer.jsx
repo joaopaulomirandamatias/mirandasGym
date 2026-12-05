@@ -23,6 +23,7 @@ import { seatT } from '../lib/trainer-seat-i18n.js'
 import { Section, Row, Button, SearchField, Segmented, Check, TextField, openSelectSheet } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import TrainerMember, { Avatar, FlagPill } from '../components/TrainerMember.jsx'
+import { reviewText } from '../components/trainer-review-text.js'
 import { InviteSheet, GymCodeSheet, AssignSheet, CommentSheet, WeighSheet, WorkoutEditSheet, WorkoutAddSheet, MeasureSheet } from '../components/TrainerSheets.jsx'
 
 // Held for this visit of the dashboard only (never stored): going from the list to a member and
@@ -62,6 +63,8 @@ function metaLine(s, today) {
   return parts.join(' · ')
 }
 
+const reviewStatus = m => m.levels?.metrics === 'view' ? m.summary?.weeklyReview?.status || 'unknown' : 'unknown'
+
 function MemberRow({ m, today, selecting, picked, onPick, onOpen, current, showGym }) {
   const hold = useRef(null)
   const start = () => { clearTimeout(hold.current); hold.current = setTimeout(() => { hold.current = 'fired'; onPick(m, true) }, 450) }
@@ -71,6 +74,7 @@ function MemberRow({ m, today, selecting, picked, onPick, onOpen, current, showG
     if (selecting) onPick(m); else onOpen(m)
   }
   const flags = m.summary?.flags || []
+  const review = reviewStatus(m)
   return <div className={'tr-row' + (current ? ' cur' : '') + (m.paused ? ' paused' : '')}>
     {selecting && <Check checked={picked} onChange={() => onPick(m)} label={t('Select {0}', m.member.name)} />}
     <button className="tr-row-b" onClick={click} onPointerDown={start} onPointerUp={end} onPointerLeave={end} onContextMenu={e => { e.preventDefault(); onPick(m, true) }}
@@ -79,7 +83,12 @@ function MemberRow({ m, today, selecting, picked, onPick, onOpen, current, showG
       <span className="tr-row-m">
         <span className="tr-row-t">{m.member.name}</span>
         <span className="tr-row-s">{m.paused ? t('Paused for now. Nothing is shared while it is.') : metaLine(m.summary, today)}{showGym ? ' · ' + (m.gym ? m.gym.name : t('Private client')) : ''}</span>
-        {!m.paused && flags.length > 0 && <span className="tr-flags">{flags.slice(0, 2).map(f => <FlagPill key={f.kind} f={f} exNames={m.exNames} />)}{flags.length > 2 && <span className="tr-pill more">+{flags.length - 2}</span>}</span>}
+        {!m.paused && (flags.length > 0 || review === 'low') && <span className="tr-flags">
+          {review === 'low' && <span className="tr-pill warn">{reviewText('Low frequency')}</span>}
+          {flags.slice(0, 2).map(f => <FlagPill key={f.kind} f={f} exNames={m.exNames} />)}
+          {flags.length > 2 && <span className="tr-pill more">+{flags.length - 2}</span>}
+        </span>}
+        {!m.paused && review === 'unknown' && <span className="tr-row-s">{reviewText('Unknown frequency')}</span>}
       </span>
       {!m.paused && <WeekDots week={m.summary?.week} />}
       {!selecting && <Icon name="chevronRight" className="tr-row-c" />}
@@ -132,7 +141,11 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
   const [filter, setFilter] = useState('all')
   const [selecting, setSelecting] = useState(false)
   const today = list?.today || todayISO()
-  const shown = useMemo(() => sortMembers(list?.members || [], sort, query, filter), [list, sort, query, filter])
+  const shown = useMemo(() => {
+    const members = list?.members || []
+    if (filter === 'low-frequency') return sortMembers(members.filter(m => !m.paused && reviewStatus(m) === 'low'), sort, query, 'all')
+    return sortMembers(members, sort, query, filter)
+  }, [list, sort, query, filter])
   const pick = (m, enter) => {
     if (enter && !selecting) setSelecting(true)
     setSelected(s => (s.includes(m.member.id) ? s.filter(x => x !== m.member.id) : [...s, m.member.id]))
@@ -158,7 +171,7 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
       <SearchField value={query} onChange={setQuery} onClear={() => setQuery('')} placeholder={t('Search members')} aria-label={t('Search members')} />
       <div className="tr-controls">
         <div className="tr-chips" role="group" aria-label={t('Filter')}>
-          {[{ value: 'all', label: t('All') }, { value: 'attention', label: t('Needs you') }, { value: 'pr', label: t('PRs') }, { value: 'inactive', label: t('Quiet') }].map(o =>
+          {[{ value: 'all', label: t('All') }, { value: 'attention', label: t('Needs you') }, { value: 'low-frequency', label: reviewText('Low frequency') }, { value: 'pr', label: t('PRs') }, { value: 'inactive', label: t('Quiet') }].map(o =>
             <button key={o.value} className={'chip nocap' + (filter === o.value ? ' on' : '')} aria-pressed={filter === o.value} onClick={() => setFilter(o.value)}>{o.label}</button>)}
         </div>
         <button className="iconbtn tr-sort" aria-label={t('Sort: {0}', SORTS().find(o => o.value === sort)?.label)} aria-haspopup="dialog"
@@ -330,11 +343,11 @@ function Dashboard({ cacheKey, config }) {
   const left = view === 'mine'
     ? <MemberList list={list} overview={overview} reload={load} selected={selected} setSelected={setSelected} openMember={open} currentId={id} loading={loading} />
     : <GymView gymId={view} openMember={open} />
-  if (id && !wide) return <div className="tr-dash"><Detail id={id} onBack={back} reloadList={load} /></div>
+  if (id && !wide) return <div className="tr-dash"><Detail key={id} id={id} onBack={back} reloadList={load} /></div>
   return <div className={'tr-dash' + (wide ? ' wide' : '')}>
     <div className="tr-col-l">{switcher}{left}</div>
     {wide && <div className="tr-col-r">
-      {id ? <Detail id={id} reloadList={load} /> : <div className="tr-placeholder"><Icon name="personCircle" /><p>{t('Pick someone on the left. You see what they chose to share, and nothing else.')}</p></div>}
+      {id ? <Detail key={id} id={id} reloadList={load} /> : <div className="tr-placeholder"><Icon name="personCircle" /><p>{t('Pick someone on the left. You see what they chose to share, and nothing else.')}</p></div>}
     </div>}
   </div>
 }
