@@ -40,6 +40,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - name: Identify changes limited to the StoreKit test target
+        if: ${{ github.event_name == 'push' }}
+        id: scope
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A missing base falls back to the full smoke check. Changes to the app
+          # itself or to the workflow alone also keep the full check.
+          if ! git merge-base --is-ancestor "$BEFORE" HEAD; then exit 0; fi
+          changed=$(git diff --name-only "$BEFORE" HEAD)
+          if ! grep -Eq '^frontend/ios/(ci/add-storekit-tests\.rb$|App/StoreKitQATests/)' <<< "$changed"; then exit 0; fi
+          if ! grep -Eqv '^(frontend/ios/ci/add-storekit-tests\.rb|\.github/workflows/budboost-ios-simulator\.yml)$|^frontend/ios/App/StoreKitQATests/' <<< "$changed"; then
+            echo 'storekit_only=true' >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26
@@ -54,6 +69,7 @@ jobs:
         id: install
         run: npm ci
       - name: Package the BudBoost sign-in build
+        if: ${{ steps.scope.outputs.storekit_only != 'true' }}
         env:
           VITE_BUDBOOST_ACCOUNT: '1'
           VITE_BUDBOOST_CATALOGUE_MEDIA: wger
@@ -64,6 +80,7 @@ jobs:
             sleep 15
           done
       - name: Build the full x86_64 app for Simulator
+        if: ${{ steps.scope.outputs.storekit_only != 'true' }}
         run: |
           xcodebuild build -workspace ios/App/App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/build \
@@ -71,6 +88,7 @@ jobs:
           app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
       - name: Open BudBoost and verify the Portuguese sign-in screen
+        if: ${{ steps.scope.outputs.storekit_only != 'true' }}
         timeout-minutes: 18
         run: bash scripts/ios-simulator-smoke.sh
       - name: Package the local test app

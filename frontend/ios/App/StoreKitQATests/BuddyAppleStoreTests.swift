@@ -34,7 +34,7 @@ final class BuddyAppleStoreTests: XCTestCase {
             answer = .failure(BridgeError(code: error?.code ?? "missing-error-code"))
             callback.fulfill()
         })
-        invoke(call)
+        invoke(try XCTUnwrap(call, "Could not create the StoreKit bridge call"))
         await fulfillment(of: [callback], timeout: 20)
         return try XCTUnwrap(answer, "StoreKit bridge did not answer").get()
     }
