@@ -289,6 +289,14 @@ it('offers a group owner a checkout even without an available balance for their 
   expect(button('Gerenciar cotas de créditos')).toBeTruthy()
 })
 
+it('lets the buyer return to a payment under review after losing all eligible destinations', async () => {
+  mocks.api.mockResolvedValueOnce(account({ enabled: false, access: false, credits: 0, fundingOptions: [], topupReviewPending: true }))
+  await mount()
+  expect(button('Escolher saldo para recarregar')).toBeUndefined()
+  await click('Consultar recargas em análise')
+  expect(mocks.nav).toHaveBeenCalledExactlyOnceWith('/buddy/credits')
+})
+
 it('keeps the old individual checkout and explains a stored balance when individual access lapses', async () => {
   mocks.api.mockResolvedValueOnce(account({ topups: { available: 10, canBuy: true } }))
     .mockResolvedValueOnce(account({ access: false, credits: 0, topups: { available: 10, canBuy: false }, fundingOptions: [] }))

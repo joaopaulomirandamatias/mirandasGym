@@ -512,6 +512,15 @@ test('an unavailable group entitlement does not block an independent balance', a
   assert.equal((await s.status('caio')).code, 'storage-error');
 });
 
+test('a buyer can find a payment under review without an active Buddy plan or checkout destination', async t => {
+  const s = setup(t, { routes: { enabled: false, topupSourcesOffered: () => [], topupReviewPending: (req, uid) => uid === 'ana' } });
+  const buyer = await s.status();
+  assert.equal(buyer.access, false);
+  assert.equal(buyer.topupSources, undefined);
+  assert.equal(buyer.topupReviewPending, true);
+  assert.equal((await s.status('caio')).topupReviewPending, undefined);
+});
+
 test('a revoked sponsor or a failed reply releases its hold and renewal never borrows from the old cycle', async t => {
   let cycle = { ownerId: 'admin', startsAt: 1, expiresAt: 9e12, buddyCredits: 2 };
   let connected = true;

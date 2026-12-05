@@ -11980,6 +11980,26 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc"></span>
   </div>
   <div class="prow">
+    <span class="p-name">targetReview</span>
+    <span class="p-type">object</span>
+    <span class="p-desc">Confirmed shared payments awaiting review because the original balance is unavailable. Counts remain visible when the buyer starts another checkout.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">targetReview.total<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">targetReview.group<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">targetReview.trainer<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
     <span class="p-name">checkout<em class="p-req" title="required">required</em></span>
     <span class="p-type">object | null</span>
     <span class="p-desc">Most recent relevant order for this buyer.</span>
@@ -12601,6 +12621,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">topupSources</span>
     <span class="p-type">(&quot;individual&quot; | &quot;group&quot; | &quot;trainer&quot;)[]</span>
     <span class="p-desc">Balances this account can top up on the web in the Sandbox.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">topupReviewPending</span>
+    <span class="p-type">always true</span>
+    <span class="p-desc">The signed-in web buyer has at least one confirmed shared payment awaiting review.</span>
   </div>
   <div class="prow">
     <span class="p-name">personalization</span>

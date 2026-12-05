@@ -43,6 +43,25 @@
         "config": "ios.yml"
       }
     },
+    "android-emulator": {
+      "distribution": "internal",
+      "node": "22.23.4",
+      "env": {
+        "VITE_BUDBOOST_ACCOUNT": "1",
+        "VITE_BUDBOOST_CATALOGUE_MEDIA": "wger"
+      },
+      "android": {
+        "image": "latest",
+        "buildType": "apk",
+        "withoutCredentials": true,
+        "gradleCommand": ":app:assembleFdroidDebug",
+        "applicationArchivePath": "android/app/build/outputs/apk/fdroid/debug/BudBoost-Android-emulador.apk",
+        "config": "android-emulator.yml",
+        "env": {
+          "ORG_GRADLE_PROJECT_budboostApplicationId": "com.mirandastech.budboost"
+        }
+      }
+    },
     "ios-testflight": {
       "extends": "preview",
       "distribution": "store"

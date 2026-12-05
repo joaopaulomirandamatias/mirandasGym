@@ -2732,6 +2732,7 @@ const buddyApi = createBuddyRoutes({
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
   topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.sources(uid).includes('individual'),
   topupSourcesOffered: (req, uid) => cookieToken(req) ? buddyTopups.sources(uid) : [],
+  topupReviewPending: (req, uid) => !!cookieToken(req) && buddyTopups.hasTargetReview(uid),
   sharedTopupConsumer: uid => topupsConfig?.accounts.has(uid) === true,
   sharedTopupGroupLocked: (uid, scopeId) => buddyTopups.groupLocked(uid, scopeId),
   paidIndividualCycle: uid => buddySubscriptions.cycle(uid, 'individual'),

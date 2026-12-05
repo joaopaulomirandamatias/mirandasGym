@@ -100,6 +100,7 @@ function setup(t, packs = [fixture]) {
 
 test('top-up sandbox config is explicitly enabled with its own HTTPS checkout catalog and allowlist', () => {
   assert.equal(buddyTopupConfig({ ASAAS_PERSONAL_SANDBOX: '1' }, origin), null);
+  assert.equal(createBuddyTopups({ cfg: null }).hasTargetReview('ana'), false);
   assert.equal(buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX: '0' }, origin), null);
   assert.throws(() => buddyTopupConfig(env, 'http://budboost.example'));
   assert.throws(() => buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: '' }, origin));
@@ -238,22 +239,74 @@ test('losing the target during checkout hides the URL and a later verified payme
   s.lookup.set(id, s.payment());
   await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_missed_target_paid', 1);
   s.reopen();
-  assert.equal(await s.status(), 'review');
-  assert.equal((await s.call()).body.canStartCheckout, true);
+  const reviewing = (await s.call()).body;
+  assert.equal(reviewing.checkout, null);
+  assert.equal(reviewing.canStartCheckout, true);
+  assert.deepEqual(reviewing.targetReview, { total: 1, group: 1, trainer: 0 });
+  assert.equal((await s.call('GET', 'caio')).body.targetReview, undefined);
+  assert.equal(s.api.hasTargetReview('ana'), true);
+  assert.equal(s.api.hasTargetReview('caio'), false);
+  assert.equal(s.api.hasTargetReview('someone-outside-pilot'), false);
   assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), false);
   assert.equal(s.api.groupLocked('ana', replacement.scopeId), false);
   assert.equal(s.sharedGrants.size, 0);
   await s.paymentEvent('PAYMENT_RECEIVED', 'evt_later_receipt', 2);
-  assert.equal(await s.status(), 'review');
+  assert.deepEqual((await s.call()).body.targetReview, reviewing.targetReview);
   assert.equal(s.sharedGrants.size, 0);
 
+  const nextId = 'sandbox-checkout-replacement';
+  s.checkoutHook = () => Response.json({ id: nextId });
+  const next = await s.begin(purchase(replacement));
+  assert.equal(next.status, 201);
+  assert.match(next.body.checkout.url, new RegExp(nextId));
+  assert.deepEqual(next.body.targetReview, reviewing.targetReview);
+  s.reopen();
+  assert.deepEqual((await s.call()).body.targetReview, reviewing.targetReview);
+
+  s.lookupUnavailable = true;
+  await assert.rejects(s.paymentEvent('PAYMENT_REFUNDED', 'evt_missed_target_refund', 3));
+  assert.deepEqual((await s.call()).body.targetReview, reviewing.targetReview);
+  s.lookupUnavailable = false;
   s.lookup.set(id, s.payment({ status: 'REFUNDED', refunds: [{ status: 'DONE', value: 7.65 }] }));
   await s.paymentEvent('PAYMENT_REFUNDED', 'evt_missed_target_refund', 3);
-  assert.equal(await s.status(), 'refunded');
+  const afterRefund = (await s.call()).body;
+  assert.equal(afterRefund.targetReview, undefined);
+  assert.equal(s.api.hasTargetReview('ana'), false);
+  assert.equal(afterRefund.checkout.status, 'ready');
+  assert.equal(afterRefund.checkout.url, next.body.checkout.url);
   const [reversed] = s.sharedGrants.values();
   assert.equal(reversed.active, false);
   assert.equal(reversed.target.scopeId, groupTarget.scopeId);
   assert.equal(s.grants.size, 0);
+});
+
+test('shows one bounded summary for multiple verified orders and clears only the resolved source', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [groupTarget, trainerTarget]);
+  assert.equal((await s.begin(purchase())).status, 201);
+  s.targets.set('ana', [trainerTarget]);
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_group_review', 1);
+
+  const second = { id: 'pay_shared_review_trainer', checkoutSession: 'sandbox-checkout-review-trainer' };
+  s.checkoutHook = () => Response.json({ id: second.checkoutSession });
+  assert.equal((await s.begin(purchase(trainerTarget))).status, 201);
+  s.targets.delete('ana');
+  s.lookup.set(second.id, s.payment(second));
+  await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_trainer_review', 2, second);
+  const reviewed = (await s.call()).body;
+  assert.deepEqual(reviewed.targetReview, { total: 2, group: 1, trainer: 1 });
+  assert.equal(reviewed.checkout, null);
+  assert.equal(reviewed.canStartCheckout, false);
+  assert.deepEqual(s.api.sources('ana'), []);
+  assert.equal(s.api.hasTargetReview('ana'), true);
+
+  s.targets.set('ana', [trainerTarget]);
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_trainer_resolution', 3, second);
+  assert.deepEqual((await s.call()).body.targetReview, { total: 1, group: 1, trainer: 0 });
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.sharedGrants.size, 1);
+  assert.deepEqual([...s.sharedGrants.values()][0].target, { source: 'trainer', scopeId: trainerTarget.scopeId });
 });
 
 test('only the approved web account starts an avulso checkout and input cannot set its value', async t => {

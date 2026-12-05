@@ -48,6 +48,16 @@ Os perfis do Expo recusam certificados de assinatura desativados para novas dist
 
 O perfil `preview` pode incorporar uma prova de rotação já aprovada. O ambiente de compilação recebe o arquivo em `BUDBOOST_ANDROID_APK_LINEAGE_FILE` e o Expo injeta a credencial da chave sucessora. O processo automático exige API mínima 28, a primeira versão do Android que verifica a linhagem. O projeto ainda declara API mínima 24. Aparelhos nas APIs 24 a 27 exigem o certificado anterior para atualizar a instalação existente, e esse certificado está bloqueado. [Variáveis de arquivo no Expo](https://docs.expo.dev/eas/environment-variables/) · [Rotação de chaves no Android](https://source.android.com/docs/security/features/apksigning/v3)
 
+## APK interno para o emulador Android
+
+No diretório `frontend`, o perfil a seguir gera `BudBoost-Android-emulador.apk` com a variante de depuração `fdroidDebug` e o servidor do BudBoost preconfigurado. A verificação do APK exige o identificador `com.mirandastech.budboost.test`, a opção de depuração e uma assinatura válida. O aparelho pode instalar o APK ao lado da versão pública. O Gradle usa sua assinatura de depuração, sem solicitar a chave da Play Store. [APKs de teste no Expo](https://docs.expo.dev/build-reference/apk/)
+
+```sh
+eas build --platform android --profile android-emulator
+```
+
+O APK serve para testar a conta BudBoost, a sincronização e os recursos do app no Android. Os diálogos de compra e a verificação pelo Google Play são exercitados com o AAB assinado na faixa interna.
+
 ## Piloto iOS
 
 A recarga de créditos já tem integração StoreKit 2 e verificação do Sandbox no servidor. O roteiro do iPhone detalha a vinculação da compra, estornos, recuperação e o que verificar em TestFlight. [Piloto StoreKit](BUDBOOST_STOREKIT.md)

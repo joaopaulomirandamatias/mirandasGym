@@ -18,6 +18,7 @@ const UNRESOLVED = new Set(['creating', 'ready', 'pending', 'review']);
 const SHARED_SOURCES = new Set(['group', 'trainer']);
 const VERIFY_AGAIN = Symbol('verify again');
 const tagged = item => item?.reference?.startsWith(PREFIX);
+const needsTargetReview = order => order.targetUnavailable && SHARED_SOURCES.has(order.target?.source);
 const awaitsReview = order => !order.targetUnavailable && !!order.checkoutId && (order.status === 'pending' || order.status === 'review');
 const validTargetKey = key => typeof key === 'string' && key.length > 0 && key.length <= 128;
 const sameTarget = (order, target) => order.target
@@ -40,7 +41,7 @@ const retry = () => new Error('Buddy top-up confirmation pending');
 
 /** The shared Asaas handler authenticates and normalizes events before dispatching here. */
 export function createBuddyTopups({ cfg, file, readSession, readBody, json, wallet, now = Date.now, provider }) {
-  if (!cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false,
+  if (!cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false, hasTargetReview: () => false,
     async handleWebhook() { return false; }, removeUser() {} };
   const asaas = provider || createAsaasSandbox(cfg);
   const store = createBillingStore(file);
@@ -74,6 +75,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
   }
 
   const sources = uid => targetsOf(uid).map(target => target.source);
+  const hasTargetReview = uid => available(uid) && ordersOf(uid).some(needsTargetReview);
   const groupLocked = (uid, scopeId) => ordersOf(uid).some(order => order.target?.source === 'group' &&
     order.target.scopeId === scopeId && (open(order) || order.status === 'suspended'));
   const findTarget = (targets, source, targetKey) => targets.find(target => target.source === source && target.targetKey === targetKey);
@@ -81,7 +83,15 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
   function snapshot(uid, targets) {
     const orders = ordersOf(uid);
     if (!targets.length && !orders.some(order => order.target)) return null;
-    const order = orders.findLast(awaitsReview) || orders.findLast(open) || orders.at(-1);
+    const latest = orders.at(-1);
+    const order = orders.findLast(awaitsReview) || orders.findLast(open) || (latest?.targetUnavailable ? null : latest);
+    const targetReview = { total: 0, group: 0, trainer: 0 };
+    for (const order of orders) {
+      if (needsTargetReview(order)) {
+        targetReview.total++;
+        targetReview[order.target.source]++;
+      }
+    }
     const destinations = targets.map(({ source, targetKey }) => ({
       source, ...(targetKey ? { targetKey } : {}), packs: packsBySource[source].map(publicPack)
     }));
@@ -89,8 +99,9 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       mode: 'sandbox', packs: destinations.find(target => target.source === 'individual')?.packs ?? [],
       canStartCheckout: !!targets.length && !orders.some(open),
       ...(destinations.some(target => target.source !== 'individual') ? { destinations } : {}),
+      ...(targetReview.total ? { targetReview } : {}),
       checkout: order ? {
-        packId: order.pack.id, status: !order.targetUnavailable && UNRESOLVED.has(order.status) && !open(order) ? 'reconciling' : order.status,
+        packId: order.pack.id, status: UNRESOLVED.has(order.status) && !open(order) ? 'reconciling' : order.status,
         ...(order.target ? { source: order.target.source } : {}),
         ...(resumable(order) && targets.some(target => sameTarget(order, target)) ? { url: order.checkoutUrl } : {}),
       } : null,
@@ -189,7 +200,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
         order.targetUnavailable = true;
         order.status = 'review';
       } else {
-        delete order.targetUnavailable;
+        if (status === 'paid' || status === 'refunded') delete order.targetUnavailable;
         order.status = status;
       }
       delete order.reversalPending;
@@ -359,7 +370,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     },
   };
 
-  return { routes, available, sources, groupLocked, handleWebhook, removeUser(uid) {
+  return { routes, available, sources, groupLocked, hasTargetReview, handleWebhook, removeUser(uid) {
     if (ordersOf(uid).length) store.write(state => { state.orders = state.orders.filter(order => order.userId !== uid); });
   } };
 }

@@ -1,0 +1,28 @@
+build:
+  name: BudBoost Android Emulator
+  steps:
+    - eas/checkout
+    - run:
+        name: Install the JDK 21 toolchain required by Capacitor
+        command: bash scripts/install-eas-android-jdk.sh
+    - run:
+        name: Package the Capacitor web bundle
+        command: |
+          npm ci --ignore-scripts
+          npm run build:mobile
+    - eas/run_gradle
+    - run:
+        name: Verify the isolated debug APK
+        command: |
+          set -eu
+          export LC_ALL=C
+          set -- android/app/build/outputs/apk/fdroid/debug/*.apk
+          test "$#" -eq 1 && test -f "$1" || exit 1
+          tools_dir="${ANDROID_HOME}/build-tools/35.0.0"
+          metadata=$("$tools_dir/aapt" dump badging "$1")
+          package=$(printf '%s\n' "$metadata" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          test "$package" = 'com.mirandastech.budboost.test'
+          printf '%s\n' "$metadata" | grep -Fx 'application-debuggable' >/dev/null
+          "$tools_dir/apksigner" verify "$1"
+          mv "$1" "$(dirname "$1")/BudBoost-Android-emulador.apk"
+    - eas/find_and_upload_build_artifacts

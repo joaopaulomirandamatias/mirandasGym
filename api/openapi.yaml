@@ -8854,6 +8854,14 @@ components:
               targetKey: { type: string, description: Opaque token for a shared balance. }
               packs: { type: array, items: { $ref: '#/components/schemas/BuddyTopupPack' } }
         canStartCheckout: { type: boolean }
+        targetReview:
+          type: object
+          description: Confirmed shared payments awaiting review because the original balance is unavailable. Counts remain visible when the buyer starts another checkout.
+          required: [total, group, trainer]
+          properties:
+            total: { type: integer, minimum: 1 }
+            group: { type: integer, minimum: 0 }
+            trainer: { type: integer, minimum: 0 }
         checkout:
           type: [object, 'null']
           description: Most recent relevant order for this buyer.
@@ -9060,6 +9068,10 @@ components:
           type: array
           description: Balances this account can top up on the web in the Sandbox.
           items: { type: string, enum: [individual, group, trainer] }
+        topupReviewPending:
+          type: boolean
+          const: true
+          description: The signed-in web buyer has at least one confirmed shared payment awaiting review.
         personalization:
           type: object
           required: [enabled, disclosure]

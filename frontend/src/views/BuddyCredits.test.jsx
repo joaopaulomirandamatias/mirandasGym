@@ -142,6 +142,29 @@ it('keeps an order in review tied to its original source without linking to paym
   expect(checkout()).toBeUndefined()
 })
 
+it('shows confirmed payments in BudBoost review separately from another checkout until they are resolved', async () => {
+  const targetReview = { total: 2, group: 1, trainer: 1 }
+  const ready = sandbox({ canStartCheckout: false, checkout: { packId: 'trial', status: 'ready', url: sandboxUrl } })
+  api.mockResolvedValueOnce(sandbox({ targetReview }))
+    .mockResolvedValueOnce({ ...ready, targetReview })
+    .mockResolvedValueOnce(ready)
+  await render()
+  const review = () => host.querySelector('[aria-labelledby="buddy-topup-review"]')
+  expect(review().textContent).toContain('2 pagamentos de teste confirmados pelo Asaas.')
+  expect(review().textContent).toContain('O BudBoost está conferindo o destino original. Os créditos ainda não foram liberados.')
+  expect(review().textContent).toContain('Grupo de amigos · 1')
+  expect(review().textContent).toContain('Plano Personal · 1')
+  expect(review().querySelector('a')).toBeNull()
+  expect(checkout()).toBeUndefined()
+
+  await click('Criar checkout de teste')
+  expect(review().textContent).toContain('2 pagamentos de teste confirmados pelo Asaas.')
+  expect(checkout().href).toBe(sandboxUrl)
+  await click('Atualizar situação')
+  expect(review()).toBeNull()
+  expect(checkout().href).toBe(sandboxUrl)
+})
+
 it('blocks a response linked to the wrong source before the checkout URL can be opened', async () => {
   api.mockResolvedValueOnce(sandbox({ destinations: [group] })).mockResolvedValueOnce(sandbox({ canStartCheckout: false,
     checkout: { packId: 'group-pack', status: 'ready', url: sandboxUrl } }))

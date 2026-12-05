@@ -100,6 +100,7 @@ export default function BuddyCredits() {
   const readyLink = code === 'ready' && !loading && !error && checkoutDestination && asaasSandboxLink(checkout.url)
   const otherCheckout = readyLink && intent && checkoutSource !== intent
   const link = !otherCheckout && readyLink
+  const targetReview = data?.targetReview
   const returnSource = checkoutLabel ? checkoutSource : destination?.source
   const start = packId => load(destination.source === 'individual' ? { packId }
     : { packId, source: destination.source, targetKey: destination.targetKey })
@@ -125,6 +126,18 @@ export default function BuddyCredits() {
       {error && <p role="alert">{error}</p>}
       <Button type="button" disabled={loading} onClick={() => load()}>{loading ? 'Consultando…' : 'Atualizar situação'}</Button>
     </section>
+    {targetReview?.total > 0 && <section className="card" aria-labelledby="buddy-topup-review">
+      <h2 id="buddy-topup-review">Recargas em conferência</h2>
+      <div role="status">
+        <p>{targetReview.total === 1 ? '1 pagamento de teste confirmado pelo Asaas.'
+          : `${number.format(targetReview.total)} pagamentos de teste confirmados pelo Asaas.`}{' '}
+          O BudBoost está conferindo o destino original. Os créditos ainda não foram liberados.</p>
+        <ul>
+          {['group', 'trainer'].filter(source => targetReview[source] > 0).map(source =>
+            <li key={source}>{fundingLabels[source]} · {number.format(targetReview[source])}</li>)}
+        </ul>
+      </div>
+    </section>}
     {data?.canStartCheckout && !link && <section className="card">
       <h2>Pacotes de teste</h2>
       {destinations.length > 0 && <label className="intg-field">

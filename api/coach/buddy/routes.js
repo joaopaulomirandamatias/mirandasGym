@@ -114,7 +114,7 @@ const contextOf = history => history.slice(-3).filter(item => item.usedTrainingP
 export function createBuddyRoutes({
   dir, secret, json, readBody, readSession, requireAdmin, userById, audit, enabled = false,
   memberCycle = () => null, ownerCycle = () => null, personalMembers = () => [], topupsOffered = () => false,
-  topupSourcesOffered, sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
+  topupSourcesOffered, topupReviewPending = () => false, sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
   readTrainingState, paidIndividualCycle = () => null, paidGroupCycle = () => null, paidGroupLocked = () => false,
   answer = answerBuddy, now = Date.now
 }) {
@@ -247,23 +247,23 @@ export function createBuddyRoutes({
     ...(choice.extra?.hasLots && choice.extra.eligible(uid) ? { monthlyCredits: choice.monthlyCredits, extraCredits: choice.extraCredits } : {}) });
 
   function purchaseOptions(req, uid) {
-    if (!enabled) return [];
+    const result = { sources: [], reviewPending: false };
     try {
-      if (topupSourcesOffered) {
-        const offered = topupSourcesOffered(req, uid);
-        return FUNDING_ORDER.filter(source => offered.includes(source));
+      result.reviewPending = topupReviewPending(req, uid);
+      if (enabled) {
+        const offered = topupSourcesOffered ? topupSourcesOffered(req, uid) : topupsOffered(req, uid) ? ['individual'] : [];
+        result.sources = FUNDING_ORDER.filter(source => offered.includes(source));
       }
-      return topupsOffered(req, uid) ? ['individual'] : [];
     } catch {
       // Checkout rechecks eligibility in billing. Its availability cannot hide an existing balance.
       console.error('Buddy top-up offers unavailable');
-      return [];
     }
+    return result;
   }
 
   function account(req, uid, state) {
     const { source, cycle, credits, balance, options, unavailable, expiresAt } = funding(uid, state);
-    const topupSources = purchaseOptions(req, uid);
+    const { sources: topupSources, reviewPending } = purchaseOptions(req, uid);
     const canBuy = source === 'individual' && topupSources.includes('individual');
     return {
       enabled, plan: source === 'individual' ? 'buddy' : state.plan, access: source !== null,
@@ -274,6 +274,7 @@ export function createBuddyRoutes({
       ...(!unavailable.has('group') && friends.active(friends.groupOf(uid)) ? { friendGroupOwner: true } : {}),
       ...(canBuy || state.topups?.length > 0 ? { topups: { available: (balance || personalBalance(state)).extra, canBuy } } : {}),
       ...(topupSourcesOffered && topupSources.length ? { topupSources } : {}),
+      ...(reviewPending ? { topupReviewPending: true } : {}),
       ...(supportsProgress ? { personalization: { enabled: hasProgressConsent(state), disclosure: PROGRESS_DISCLOSURE } } : {}),
       history: state.history, limits, disclosure: DISCLOSURE
     };

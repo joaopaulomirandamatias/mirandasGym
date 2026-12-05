@@ -117,7 +117,7 @@ A6 usa o mesmo checkout e webhook do A2. A checagem de A6 verifica se o catálog
 3. Distribua cotas e conclua respostas do Buddy com duas contas autorizadas. Confira que cada conta consome primeiro a franquia disponível e que o avulso cobre o restante dentro das cotas. Retire um vínculo e verifique que a conta perdeu o acesso àquele saldo.
 4. Renove o plano e confira se o avulso disponível segue no saldo original. Depois, estorne uma recarga e confira que a API deixa de liberar os créditos restantes desse lote. Os consumos já concluídos, a franquia e as outras recargas continuam registrados.
 
-Se o destino deixou de existir antes da confirmação, confira a cobrança em análise no Asaas. A conciliação identifica o pedido original para conferência e estorno. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Eventos de cobrança e estorno](https://docs.asaas.com/docs/webhook-para-cobrancas)
+Se o destino deixou de existir antes da confirmação, **Recargas de teste** mostra o pagamento confirmado em análise, separado de qualquer checkout novo. Confira a cobrança no Asaas para conciliar o pedido original. Após a resolução ou o estorno, ela sai da lista de pagamentos em análise. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Eventos de cobrança e estorno](https://docs.asaas.com/docs/webhook-para-cobrancas)
 
 ### Assinatura de vagas do Personal
 
