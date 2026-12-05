@@ -8,6 +8,7 @@
  *   gyms[]         { id, name, contact, created, disabled }
  *   staff[]        { gymId, userId, role: 'lead'|'trainer', since, until, source? }
  *   trainers[]     { userId, since, until, source? }          free trainers, allowed by an admin
+ *   trainerSeats[] { userId, limit, expiresAt, heldMemberIds }  optional private trainer pilot
  *   memberships[]  { gymId, userId, since, until }
  *   grants[]       { id, memberId, kind: 'trainer'|'lead', granteeId, gymId, scopes, status,
  *                    pairId?, consentId, created, updated, endedAt?, endedBy? }
@@ -28,7 +29,7 @@ import { consentRecord } from '../consent.js';
 
 const DAY = 86400000;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 symbols, no 0/O/1/I
-const empty = () => ({ v: 1, gyms: [], staff: [], trainers: [], memberships: [], grants: [], consents: [], codes: [] });
+const empty = () => ({ v: 1, gyms: [], staff: [], trainers: [], trainerSeats: [], memberships: [], grants: [], consents: [], codes: [] });
 const id = prefix => prefix + crypto.randomBytes(9).toString('base64url');
 const LISTS = Object.keys(empty()).filter(k => k !== 'v');
 
@@ -89,9 +90,43 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
   const isFreeTrainer = uid => org.trainers.some(t => t.userId === uid && live(t));
   const membership = (gid, uid) => org.memberships.find(m => m.gymId === gid && m.userId === uid && live(m)) || null;
   const grant = gid => org.grants.find(g => g.id === gid) || null;
+  const seatPlan = uid => org.trainerSeats.find(p => p.userId === uid) || null;
+  const privateTrainerGrant = g => g.kind === 'trainer' && !g.gymId;
+
+  function seatUsage(uid, at = now()) {
+    const plan = seatPlan(uid);
+    if (!plan) return null;
+    const active = new Set(org.grants.filter(g => privateTrainerGrant(g) && g.granteeId === uid && g.status === 'active').map(g => g.memberId));
+    const expired = plan.expiresAt !== null && plan.expiresAt <= at;
+    const held = new Set(!expired && plan.expiresAt !== null ? plan.heldMemberIds : []);
+    for (const memberId of active) held.delete(memberId);
+    const occupied = active.size + held.size;
+    return { held, summary: {
+      limit: plan.limit, used: active.size, held: held.size, occupied,
+      available: expired ? 0 : Math.max(0, plan.limit - occupied),
+      expiresAt: plan.expiresAt, status: expired ? 'expired' : 'active'
+    } };
+  }
+
+  // Check within the same mutate() that activates the grant. A pending invite never holds a seat.
+  function requirePrivateSeat(trainerId, memberId) {
+    if (!isFreeTrainer(trainerId)) throw new OrgError(409, 'not-free', 'they cannot train people privately on this server');
+    const usage = seatUsage(trainerId);
+    if (!usage) return; // Trainers created before the pilot keep their existing arrangement.
+    if (usage.summary.status === 'expired') throw new OrgError(409, 'trainer-seats-expired', 'the trainer seat plan has expired');
+    if (usage.summary.used >= usage.summary.limit || (!usage.summary.available && !usage.held.has(memberId))) {
+      throw new OrgError(409, 'trainer-seats-full', 'the trainer seat plan has no available seats');
+    }
+  }
 
   function endGrant(o, g, by) {
     if (g.status === 'ended') return;
+    // Revocation ends consent immediately. A dated pilot retains this student's commercial slot
+    // until renewal, and the same student may resume it during that cycle without using another.
+    if (g.status === 'active' && privateTrainerGrant(g)) {
+      const plan = seatPlan(g.granteeId);
+      if (plan?.expiresAt > now() && !plan.heldMemberIds.includes(g.memberId)) plan.heldMemberIds.push(g.memberId);
+    }
     g.status = 'ended'; g.endedAt = now(); g.endedBy = by; g.updated = now();
     for (const c of o.consents) if (c.subjectId === g.id && !c.revokedAt) c.revokedAt = now();
   }
@@ -150,6 +185,26 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
         if (on && !cur) o.trainers.push({ userId: uid, since: now(), until: null, ...(source ? { source } : {}) });
         if (!on && cur) cur.until = now();
         return on;
+      });
+    },
+    trainerSeats: uid => seatUsage(uid)?.summary || null,
+    setTrainerSeats(uid, { limit, expiresAt }) {
+      if (!Number.isSafeInteger(limit) || limit < 0 || limit > 1000) throw new OrgError(400, 'trainer-seats-limit', 'seat limit must be an integer from 0 to 1000');
+      if (expiresAt !== undefined && expiresAt !== null && (!Number.isSafeInteger(expiresAt) || expiresAt < 1 || expiresAt > 8640000000000000)) {
+        throw new OrgError(400, 'trainer-seats-expiry', 'seat expiry must be a valid Unix timestamp in milliseconds or null');
+      }
+      return mutate(o => {
+        if (!isFreeTrainer(uid)) throw new OrgError(409, 'not-free', 'enable private training for this user first');
+        let plan = seatPlan(uid);
+        if (!plan) {
+          plan = { userId: uid, limit, expiresAt: null, heldMemberIds: [] };
+          o.trainerSeats.push(plan);
+        }
+        const at = now();
+        if (plan.expiresAt === null || plan.expiresAt <= at || expiresAt === null) plan.heldMemberIds = [];
+        if (expiresAt !== undefined) plan.expiresAt = expiresAt;
+        plan.limit = limit;
+        return seatUsage(uid, at).summary;
       });
     },
     rolesOf,
@@ -237,6 +292,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
         if (!g || g.memberId !== memberId || g.kind !== 'trainer' || !g.gymId) throw new OrgError(404, 'no-grant', 'no such connection');
         const dupe = o.grants.find(x => x.memberId === memberId && x.kind === 'trainer' && x.granteeId === g.granteeId && !x.gymId && x.status !== 'ended');
         if (dupe) throw new OrgError(409, 'already-connected', 'you are already connected to this trainer', { grantId: dupe.id });
+        requirePrivateSeat(g.granteeId, memberId);
         const p = { id: id('gr_'), memberId, kind: 'trainer', granteeId: g.granteeId, gymId: null, scopes: cleanScopes(g.scopes),
           status: 'active', from: g.id, created: now(), updated: now() };
         p.consentId = addConsent(o, consentRecord({ kind: 'trainer', memberId, subjectId: p.id, scopes: p.scopes, lang, now: now() })).id;
@@ -294,6 +350,7 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
         if (!g || g.kind !== 'trainer' || g.granteeId !== trainerId || g.status !== 'pending') throw new OrgError(404, 'no-request', 'no such request');
         const pair = g.pairId ? grant(g.pairId) : null;
         if (yes) {
+          if (privateTrainerGrant(g)) requirePrivateSeat(trainerId, g.memberId);
           g.status = 'active'; g.updated = now();
           if (pair && pair.status === 'pending') { pair.status = 'active'; pair.updated = now(); }
         } else {
@@ -367,6 +424,8 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row' } = {}) 
         o.memberships = o.memberships.filter(m => m.userId !== uid);
         o.staff = o.staff.filter(s => s.userId !== uid);
         o.trainers = o.trainers.filter(t => t.userId !== uid);
+        o.trainerSeats = o.trainerSeats.filter(p => p.userId !== uid);
+        for (const plan of o.trainerSeats) plan.heldMemberIds = plan.heldMemberIds.filter(memberId => memberId !== uid);
         o.codes = o.codes.filter(c => c.ownerId !== uid);
         touched.delete(uid);
         return [...touched];

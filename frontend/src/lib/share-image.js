@@ -2,6 +2,7 @@
 // apps, the browser's share sheet where it can share files, or a download. Nothing is uploaded.
 import { MOBILE, shareExportBlob, saveImageToPhotos } from './mobile.js'
 import { t } from './i18n-core.js'
+import { ACCENTS } from './format.js'
 
 /** A canvas of the given size, its context, and a measure(text, weight, size) on it. null without canvas support. */
 export function makeCanvas(width, height, family) {
@@ -20,7 +21,7 @@ export const toPng = canvas => new Promise(resolve => {
 
 /** The accent the app is showing right now, read off the root element. */
 export function currentAccent() {
-  try { return getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() || '#a3e635' } catch (e) { return '#a3e635' }
+  try { return getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() || ACCENTS.brand } catch (e) { return ACCENTS.brand }
 }
 export const isRtl = () => typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
 

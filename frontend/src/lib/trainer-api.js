@@ -5,6 +5,7 @@ import { api, apiBlob } from './api.js'
 import { t } from './i18n.js'
 import { todayISO, exerciseNameText, DAYN } from './format.js'
 import { exOr } from './exercises.js'
+import { seatT } from './trainer-seat-i18n.js'
 
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) })
 const q = o => Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')
@@ -137,6 +138,8 @@ export function trainerError(e) {
   if (code === 'changed-since') return t('You changed it since. Undo anyway?')
   if (code === 'expired' || code === 'not-open') return t('That one is not open any more.')
   if (code === 'no-user') return t('No account with that id.')
+  if (code === 'trainer-seats-full') return seatT('The personal training plan has no available seats.')
+  if (code === 'trainer-seats-expired') return seatT('The personal training plan has expired.')
   if (code === 'not-free') return t('They can’t train people privately on this server, so there’s nothing to keep.')
   return e?.message || t('Something went wrong.')
 }

@@ -1,0 +1,158 @@
+// @vitest-environment happy-dom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import BuddyChat from './BuddyChat.jsx'
+
+const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn() }))
+vi.mock('../lib/api.js', () => ({ api: mocks.api, IS_APPLE: false, IS_ANDROID: false, BIO: '' }))
+vi.mock('../sheets.jsx', () => ({ confirmSheet: mocks.confirm }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.nav }))
+
+const account = (overrides = {}) => ({
+  enabled: true, access: true, plan: 'buddy', credits: 2, price: 1, consent: true, history: [],
+  disclosure: { version: 7, text: 'A pergunta é enviada à OpenAI.' },
+  limits: { questionChars: 1400, history: 50 },
+  ...overrides
+})
+const answer = (request, overrides = {}) => ({
+  requestId: request.requestId, question: request.question, answer: 'Comece devagar.',
+  sources: [], createdAt: Date.now(), ...overrides
+})
+const sendCalls = () => mocks.api.mock.calls.filter(([endpoint]) => endpoint === '/api/buddy/chat')
+  .map(([, options]) => JSON.parse(options.body))
+const apiError = (code, status, extra) => Object.assign(new Error(code), { status, data: { code, ...extra } })
+
+let host, root
+beforeEach(() => {
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true
+  mocks.api.mockReset()
+  mocks.confirm.mockReset()
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+})
+
+const mount = () => act(async () => { root.render(<BuddyChat />) })
+const button = text => [...host.querySelectorAll('button')].find(node => node.textContent.trim() === text)
+async function click(text) {
+  const target = button(text)
+  expect(target).toBeTruthy()
+  await act(async () => target.click())
+}
+async function type(text) {
+  const field = host.querySelector('textarea')
+  const { set } = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')
+  await act(async () => {
+    set.call(field, text)
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('presents the current disclosure and asks for explicit consent before showing the composer', async () => {
+  const disclosure = { version: 8, text: 'Aviso atualizado da OpenAI.' }
+  mocks.api.mockResolvedValueOnce(account({ consent: false }))
+    .mockRejectedValueOnce(apiError('consent-changed', 409, { disclosure }))
+    .mockResolvedValueOnce(account({ disclosure }))
+  await mount()
+  expect(host.textContent).toContain('A pergunta é enviada à OpenAI.')
+  expect(host.querySelector('textarea')).toBeNull()
+  expect(mocks.api.mock.calls).toHaveLength(1)
+  await click('Aceito e quero conversar')
+  expect(mocks.api.mock.calls[1]).toEqual(['/api/buddy/consent', { method: 'POST', body: '{"accepted":true,"version":7}' }])
+  expect(host.textContent).toContain(disclosure.text)
+  expect(host.querySelector('textarea')).toBeNull()
+  await click('Aceito e quero conversar')
+  expect(mocks.api.mock.calls[2][1].body).toBe('{"accepted":true,"version":8}')
+  expect(host.querySelector('textarea')).toBeTruthy()
+  expect(host.textContent).toContain('2 créditos')
+})
+
+it('reuses the ID after an unknown timeout and starts a new ID after a definitive failure', async () => {
+  mocks.api.mockResolvedValueOnce(account())
+    .mockRejectedValueOnce(Object.assign(new Error('transport timeout'), { code: 'timeout' }))
+    .mockRejectedValueOnce(apiError('timeout', 504, { credits: 2 }))
+    .mockImplementationOnce(async (_, options) => ({
+      credits: 1,
+      message: answer(JSON.parse(options.body), { sources: [
+        { title: 'Guia', url: 'https://www.who.int/guide' },
+        { title: 'Insegura', url: 'http://www.who.int/guide' },
+        { title: 'Código', url: 'javascript:alert(1)' },
+        { title: 'Com senha', url: 'https://user:pass@example.com/' }
+      ] })
+    }))
+  await mount()
+  await type('Como começar?')
+  await click('Enviar mensagem')
+  expect(host.querySelector('[role=alert]').textContent).toContain('confirmar o envio')
+  expect(host.querySelector('textarea').readOnly).toBe(true)
+  await click('Tentar a mesma mensagem')
+  expect(host.querySelector('[role=alert]').textContent).toContain('Nenhum crédito foi usado')
+  expect(host.querySelector('textarea').readOnly).toBe(false)
+  await click('Enviar mensagem')
+
+  const [first, retry, next] = sendCalls()
+  expect(first.requestId).toMatch(/^\d{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  expect(retry).toEqual(first)
+  expect(next.requestId).not.toBe(first.requestId)
+  expect(host.textContent).toContain('1 crédito')
+  expect(host.textContent).toContain('Comece devagar.')
+  const links = [...host.querySelectorAll('a')]
+  expect(links.map(link => link.getAttribute('href'))).toEqual(['https://www.who.int/guide'])
+  expect(links[0].rel).toContain('noreferrer')
+  expect(host.querySelector('textarea').value).toBe('')
+})
+
+it('recovers a response saved on the server after a lost connection without sending again', async () => {
+  mocks.api.mockResolvedValueOnce(account()).mockRejectedValueOnce(new TypeError('offline'))
+  await mount()
+  await type('Como começar?')
+  await click('Enviar mensagem')
+  const [request] = sendCalls()
+  mocks.api.mockResolvedValueOnce(account({ credits: 1, history: [answer(request)] }))
+  await click('Atualizar conversa')
+  expect(sendCalls()).toHaveLength(1)
+  expect(host.textContent).toContain('Resposta recuperada no histórico.')
+  expect(host.querySelector('textarea').value).toBe('')
+  expect(button('Tentar a mesma mensagem')).toBeUndefined()
+})
+
+it('allows revocation during an in-flight response and confirms history deletion separately', async () => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  const history = [answer({ requestId: 'previous', question: 'Pergunta de outro dia' })]
+  mocks.api.mockResolvedValueOnce(account({ history })).mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(account({ history, consent: false })).mockResolvedValueOnce(account({ consent: false }))
+  await mount()
+  await type('E hoje?')
+  await click('Enviar mensagem')
+  expect(host.querySelector('[role=status]').textContent).toContain('preparando')
+  await click('Revogar permissão')
+  expect(mocks.api.mock.calls[2]).toEqual(['/api/buddy/consent', { method: 'POST', body: '{"accepted":false}' }])
+  await act(async () => finish({ message: answer(sendCalls()[0]), credits: 1 }))
+  expect(host.querySelector('textarea')).toBeNull()
+  expect(host.textContent).not.toContain('E hoje?')
+  expect(host.textContent).toContain('Pergunta de outro dia')
+  await click('Apagar histórico')
+  expect(mocks.api.mock.calls).toHaveLength(3)
+  expect(mocks.confirm).toHaveBeenCalledOnce()
+  await act(async () => { mocks.confirm.mock.calls[0][0].onConfirm() })
+  expect(mocks.api.mock.calls[3]).toEqual(['/api/buddy/history', { method: 'DELETE' }])
+  expect(host.querySelector('[role=log]')).toBeNull()
+  expect(host.textContent).toContain('Histórico apagado.')
+})
+
+it('keeps access and credit restrictions visible and hides the composer', async () => {
+  mocks.api.mockResolvedValueOnce(account({ access: false, plan: 'none' })).mockResolvedValueOnce(account({ credits: 0 }))
+  await mount()
+  expect(host.textContent).toContain('Seu plano atual não inclui acesso ao chat.')
+  expect(host.querySelector('textarea')).toBeNull()
+  await click('Atualizar conversa')
+  expect(host.textContent).toContain('Seus créditos acabaram.')
+  expect(host.querySelector('textarea')).toBeNull()
+  expect(sendCalls()).toEqual([])
+})

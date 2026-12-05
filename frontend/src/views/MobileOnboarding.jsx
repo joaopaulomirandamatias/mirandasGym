@@ -2,6 +2,7 @@
 // everything on this device, or connect to a self-hosted openGym server instead. See
 // lib/remote.js for the pairing flow this hands off to.
 import { useState, useRef, useEffect } from 'react'
+import { appName } from '../../capacitor.config.json'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { openLostAccess } from '../components/LostAccess.jsx'
@@ -183,7 +184,6 @@ export default function MobileOnboarding() {
   const head = <>
     {/* #1037: the language before anything else, in the corner where it stays out of the way. */}
     <LanguageChip />
-    {/* The official lockup (assets/logo), not an icon from the app's set. */}
     <h1 style={{ margin: '0 0 10px', display: 'flex', justifyContent: 'center' }}><BrandLogo size={36} /></h1>
   </>
   const wrap = { display: 'flex', flexDirection: 'column', justifyContent: 'center', minHeight: '78vh', textAlign: 'center' }
@@ -191,18 +191,18 @@ export default function MobileOnboarding() {
     <div className="narrow" style={wrap}>
       {head}
       {offline ? <>
-        <div className="muted" style={{ marginBottom: 34 }}>{t('openGym Offline has no internet permission. Your training stays on this phone, full stop.')}</div>
+        <div className="muted" style={{ marginBottom: 34 }}>{t('openGym Offline has no internet permission. Your training stays on this phone, full stop.').replace('openGym', appName)}</div>
         <Button variant="primary" icon="lock" onClick={() => chooseLocalMode()}>{t('Let’s go')}</Button>
         <div className="dim small" style={{ marginTop: 26, lineHeight: 1.5 }}>
           {t('Back it up now and then in Settings, Data & backup. A file on your phone is the only copy there is.')}
         </div>
       </> : <>
-      <div className="muted" style={{ marginBottom: 34 }}>{t('How do you want to use openGym?')}</div>
+      <div className="muted" style={{ marginBottom: 34 }}>{t('How do you want to use openGym?').replace('openGym', appName)}</div>
       <Button variant="primary" icon="lock" onClick={() => chooseLocalMode()}>{t('Use on this device')}</Button>
       <div style={{ height: 10 }} />
       <Button icon="cloud" onClick={() => useUI.getState().openSheet(close => <ConnectSheet close={close} />)}>{t('Connect to my server')}</Button>
       <div className="dim small" style={{ marginTop: 26, lineHeight: 1.5 }}>
-        {t('Local keeps everything on this phone. Connecting syncs to your own openGym server instead. You can switch later in Settings.')}
+        {t('Local keeps everything on this phone. Connecting syncs to your own openGym server instead. You can switch later in Settings.').replace('openGym', appName)}
       </div>
       <div style={{ height: 18 }} />
       <Button icon="gear" onClick={() => openCfAccess()}>{t('Connection settings')}</Button>

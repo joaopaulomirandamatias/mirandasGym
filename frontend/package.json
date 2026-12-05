@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
-    "build:mobile": "VITE_MOBILE=1 vite build && node scripts/check-season-clock.mjs dist && node ../scripts/catalogue/stage-media.mjs dist && cap sync && node scripts/check-mobile-bundle.mjs",
+    "build": "VITE_BUDBOOST_BRAND=1 vite build",
+    "build:mobile": "VITE_BUDBOOST_BRAND=1 VITE_MOBILE=1 vite build && node scripts/check-season-clock.mjs dist && node ../scripts/catalogue/stage-media.mjs dist && cap sync && node scripts/check-mobile-bundle.mjs",
     "preview": "vite preview",
     "test": "vitest run && npm run check:native-localizations",
     "test:watch": "vitest",
@@ -30,7 +30,7 @@
     "lean-qr": "^2.7.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "react-router-dom": "^7.18.4",
+    "react-router-dom": "^7.18.7",
     "zustand": "^5.0.15"
   },
   "devDependencies": {

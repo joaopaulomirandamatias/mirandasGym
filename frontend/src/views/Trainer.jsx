@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t } from '../lib/i18n.js'
+import { dateLocale, t } from '../lib/i18n.js'
 import { fmtDaysAgo, todayISO } from '../lib/format.js'
 import { categoryLabel } from '../lib/sharing-api.js'
 import {
@@ -18,6 +18,7 @@ import {
   sortMembers, trainerError, trainerRoles, showsDashboard,
 } from '../lib/trainer-api.js'
 import { confirmSheet } from '../sheets.jsx'
+import { seatT } from '../lib/trainer-seat-i18n.js'
 import { Section, Row, Button, SearchField, Segmented, Check, TextField, openSelectSheet } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import TrainerMember, { Avatar, FlagPill } from '../components/TrainerMember.jsx'
@@ -89,7 +90,16 @@ function Requests({ overview, reload }) {
   const toast = useUI(s => s.toast)
   const reqs = overview?.requests || []
   if (!reqs.length) return null
-  const answer = (r, yes) => answerRequest(r.id, yes).then(() => { toast(yes ? t('{0} is connected', r.member.name) : t('Turned down. They will not be told why.')); reload() }).catch(e => toast(trainerError(e)))
+  const answer = async (r, yes) => {
+    try {
+      await answerRequest(r.id, yes)
+      toast(yes ? t('{0} is connected', r.member.name) : t('Turned down. They will not be told why.'))
+      reload()
+    } catch (e) {
+      toast(trainerError(e))
+      if (e?.data?.code === 'trainer-seats-full' || e?.data?.code === 'trainer-seats-expired') reload()
+    }
+  }
   return <Section title={t('Want to connect')} footer={t('Confirming lets you see what they ticked. Nothing else.')}>
     {reqs.map(r => <div key={r.id} className="lrow tr-req">
       <Avatar id={r.member.id} name={r.member.name} size={34} />
@@ -98,6 +108,17 @@ function Requests({ overview, reload }) {
       <Button size="xs" variant="tinted" onClick={() => answer(r, true)}>{t('Confirm')}</Button>
       <Button size="xs" variant="plain" className="dim" onClick={() => answer(r, false)}>{t('Not now')}</Button>
     </div>)}
+  </Section>
+}
+
+function SeatPlan({ seats }) {
+  const expired = seats.status === 'expired'
+  const until = seats.expiresAt == null ? null : new Date(seats.expiresAt).toLocaleString(dateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
+  return <Section title={seatT('Personal training seats')}>
+    <Row title={seatT('Occupied seats')} value={t('{0} of {1}', seats.occupied, seats.limit)}
+      subtitle={seats.held > 0 ? seatT('{0} in use · {1} held until renewal', seats.used, seats.held) : undefined} />
+    <Row title={seatT('Available seats')} value={seats.available}
+      subtitle={expired ? seatT('Plan expired on {0}', until) : until ? seatT('Plan expires on {0}', until) : seatT('No expiration')} />
   </Section>
 }
 
@@ -127,6 +148,7 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
         <button className="iconbtn" onClick={invite} aria-label={t('Connect a member')}><Icon name="qr" /></button>
       </div>
     </div>
+    {overview?.canInviteFree && overview.seats && <SeatPlan seats={overview.seats} />}
     <Requests overview={overview} reload={reload} />
     {n > 0 && <>
       <SearchField value={query} onChange={setQuery} onClear={() => setQuery('')} placeholder={t('Search members')} aria-label={t('Search members')} />
@@ -258,12 +280,15 @@ function Detail({ id, entry, onBack, reloadList }) {
 
 export default function TrainerPage() {
   const config = useStore(s => s.config)
+  const uid = useStore(s => s.user?.id)
+  const server = useStore(s => s.sync?.server)
+  const cacheKey = JSON.stringify([server, uid])
   if (!config) return <p className="muted small tr-pad">{t('Loading…')}</p>
   if (!showsDashboard(config)) return <Navigate to="/home" replace />
-  return <Dashboard config={config} />
+  return <Dashboard key={cacheKey} cacheKey={cacheKey} config={config} />
 }
 
-function Dashboard({ config }) {
+function Dashboard({ cacheKey, config }) {
   const roles = trainerRoles(config)
   const toast = useUI(s => s.toast)
   const nav = useNavigate()
@@ -271,14 +296,15 @@ function Dashboard({ config }) {
   const { id } = useParams()
   const wide = useWide()
   const gymParam = new URLSearchParams(loc.search).get('gym')
-  const [list, setList] = useState(() => (listCache && Date.now() - listCache.at < CACHE_MS ? listCache.list : null))
-  const [overview, setOverview] = useState(() => listCache?.overview || null)
+  const cached = listCache?.key === cacheKey && Date.now() - listCache.at < CACHE_MS ? listCache : null
+  const [list, setList] = useState(cached?.list || null)
+  const [overview, setOverview] = useState(cached?.overview || null)
   const [loading, setLoading] = useState(false)
   const [selected, setSelected] = useState([])
   const load = () => {
     setLoading(true)
     Promise.all([roles.trainer ? getMembers() : Promise.resolve({ members: [], leads: [] }), roles.trainer ? getOverview().catch(() => null) : Promise.resolve(null)])
-      .then(([l, o]) => { setList(l); setOverview(o); listCache = { at: Date.now(), list: l, overview: o } })
+      .then(([l, o]) => { setList(l); setOverview(o); listCache = { key: cacheKey, at: Date.now(), list: l, overview: o } })
       .catch(e => toast(trainerError(e)))
       .finally(() => setLoading(false))
   }

@@ -14,6 +14,7 @@ import { syncMedia } from '../lib/media-sync.js'
 import { DEMO } from '../lib/demo.js'
 import { askAddDeviceData, menuSheet, confirmSheet } from '../sheets.jsx'
 import { ConnectSheet, CfAccessSheet } from '../views/MobileOnboarding.jsx'
+import { BUDBOOST_SERVER } from '../lib/budboost.js'
 import { passwordOn, openPasswordSignIn } from './PasswordAuth.jsx'
 import { Section, Row, Button } from './ui.jsx'
 
@@ -90,6 +91,7 @@ export function connectionView(sync, { mobile = MOBILE, online = isOnline(), off
         : { tone: 'bad', icon: 'warning', action: 'retry', line: t('Server error (HTTP {0})', err.status), banner: t('Your server answered with an error (HTTP {0}). Your changes are kept here.', err.status) }
     case 'auth':
       if (!mobile) return { tone: 'bad', icon: 'lock', action: 'signin', line: t('The server refuses this browser'), banner: t('Your server no longer accepts this browser. Your changes are kept here.') }
+      if (BUDBOOST_SERVER) return { tone: 'bad', icon: 'lock', action: 'signin', label: t('Sign in'), line: t('The server refuses this phone'), banner: t('Your server no longer accepts this phone. Your changes are kept here.') }
       // A phone an earlier version unpaired kept no address and no token: nothing refuses it,
       // there is simply nothing to ask.
       return err.code === 'not-paired'
@@ -122,6 +124,7 @@ export async function syncNowWithToast() {
 // A phone whose server refuses it, or that an earlier version unpaired: the connect sheet, with
 // the address it had where it still has one. The same account merges what the phone kept.
 export function pairAgain() {
+  if (BUDBOOST_SERVER) return openPasswordSignIn()
   const server = useStore.getState().sync?.server || ''
   ui().openSheet(close => <ConnectSheet close={close} initialUrl={server} again />)
 }
@@ -134,6 +137,7 @@ export function connectServer() {
 // first, with the passkey one tap away on it: which of the two this account has is not
 // something this browser can know.
 export function signInAgain() {
+  if (BUDBOOST_SERVER) return openPasswordSignIn()
   if (pwOn()) { openPasswordSignIn(webauthnOK() ? passkeySignIn : undefined); return }
   return passkeySignIn()
 }

@@ -17,7 +17,7 @@ tests.build_configurations.each do |c|
   s = c.build_settings
   s['TEST_TARGET_NAME'] = 'OpenGymWatch'
   s['PRODUCT_NAME'] = '$(TARGET_NAME)'
-  s['PRODUCT_BUNDLE_IDENTIFIER'] = 'ch.opengym.app.watchkitapp.uitests'
+  s['PRODUCT_BUNDLE_IDENTIFIER'] = 'com.mirandastech.budboost.watchkitapp.uitests'
   s['SWIFT_VERSION'] = '5.0'
   s['GENERATE_INFOPLIST_FILE'] = 'YES'
   s['SDKROOT'] = 'watchos'

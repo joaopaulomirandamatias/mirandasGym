@@ -1,0 +1,20 @@
+build:
+  name: BudBoost iPhone
+  steps:
+    - eas/checkout
+    - run:
+        name: Package the Capacitor web bundle and install pods
+        command: |
+          npm ci --ignore-scripts
+          npm run build:mobile
+    - eas/configure_ios_credentials
+    - eas/generate_gymfile_from_template:
+        inputs:
+          credentials: ${ eas.job.secrets.buildCredentials }
+    - run:
+        name: Select the Capacitor workspace
+        command: |
+          test -f ios/App/App.xcworkspace/contents.xcworkspacedata
+          printf '\nworkspace("App/App.xcworkspace")\n' >> ios/Gymfile
+    - eas/run_fastlane
+    - eas/find_and_upload_build_artifacts

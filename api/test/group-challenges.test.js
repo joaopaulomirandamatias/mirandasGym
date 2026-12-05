@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { once } from 'node:events';
+import { crc32, deflateSync } from 'node:zlib';
+import { test } from 'node:test';
+import { createChallengeRoutes } from '../challenges/routes.js';
+import { cleanPhoto } from '../challenges/photo.js';
+
+function pngChunk(type, data = Buffer.alloc(0)) {
+  const header = Buffer.alloc(4);
+  const crc = Buffer.alloc(4);
+  const contents = Buffer.concat([Buffer.from(type), data]);
+  header.writeUInt32BE(data.length);
+  crc.writeUInt32BE(crc32(contents));
+  return Buffer.concat([header, contents, crc]);
+}
+
+function image({ extra = [], trailer = null, width = 1, pixels = [0, 84, 32, 10, 255] } = {}) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = 6;
+  let data = deflateSync(Buffer.from(pixels));
+  if (trailer) data = Buffer.concat([data, Buffer.from(trailer)]);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), pngChunk('IHDR', header),
+    ...extra, pngChunk('IDAT', data), pngChunk('IEND')
+  ]);
+}
+
+async function fixture(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'group-challenges-'));
+  const users = new Map(['organizer', 'alice', 'bob', 'visitor'].map(id => [id, { id, name: id }]));
+  const sessions = new Set(users.keys());
+  const workouts = new Map([['alice', { workouts: [{ id: 'alice-workout', d: '2026-07-31' }] }]]);
+  let at = Date.parse('2026-08-01T02:40:00Z'), enabled = true, app;
+  const json = (res, status, data, extra) => {
+    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...extra });
+    res.end(JSON.stringify(data));
+  };
+  const options = {
+    dataDir: dir, json, now: () => at, on: () => enabled, userById: id => users.get(id), readState: id => workouts.get(id),
+    readSession: req => sessions.has(req.headers.authorization) && users.get(req.headers.authorization),
+    readBody: async req => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      // Let one request test revocation just as its body arrives, before the mutation.
+      if (req.headers['x-test-revoke']) sessions.delete(req.headers.authorization);
+      return JSON.parse(body);
+    }
+  };
+  const restart = () => { app?.stop(); app = createChallengeRoutes(options); };
+  restart();
+  const server = http.createServer(async (req, res) => {
+    try {
+      const handle = app.routes[`${req.method} ${new URL(req.url, 'http://localhost').pathname}`];
+      if (!handle) return json(res, 404, { code: 'no-route' });
+      await handle(req, res);
+    } catch (error) { json(res, 500, { error: error.message }); }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(async () => {
+    app.stop();
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(route = '', { actor = 'organizer', body, method, headers } = {}) {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/challenges${route}`, {
+      method: method || (body == null ? 'GET' : 'POST'),
+      headers: { ...(actor ? { Authorization: actor } : {}), ...(body == null ? {} : { 'Content-Type': 'application/json' }), ...headers },
+      ...(body == null ? {} : { body: JSON.stringify(body) })
+    });
+    const data = res.headers.get('content-type') === 'image/png' ? Buffer.from(await res.arrayBuffer()) : await res.json();
+    return { status: res.status, data, headers: res.headers };
+  }
+  return { dir, call, restart, setTime: iso => { at = Date.parse(iso); }, setEnabled: v => { enabled = v; }, eraseUser: uid => {
+    users.delete(uid); app.removeUser(uid);
+  } };
+}
+
+const challenge = { title: 'Dois dias de treino', rules: 'Envie uma foto após cada treino.', startDate: '2026-07-31', endDate: '2026-08-01', timeZone: 'America/Sao_Paulo' };
+const file = image().toString('base64');
+
+async function create(call, definition = challenge) {
+  const response = await call('', { body: definition });
+  assert.equal(response.status, 201, JSON.stringify(response.data));
+  const { challenge: { id }, invite: { code } } = response.data;
+  return { id, code };
+}
+
+test('a private invite previews rules, requires authentication, rotates and expires', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call('', { actor: null })).status, 401);
+  f.setEnabled(false);
+  assert.equal((await f.call()).data.code, 'challenges-off');
+  f.setEnabled(true);
+  assert.equal((await f.call('', { body: { ...challenge, startDate: '2026-02-30' } })).status, 400);
+  assert.equal((await f.call('', { body: { ...challenge, timeZone: 'Mars/Olympus' } })).status, 400);
+  const { id, code } = await create(f.call);
+  assert.deepEqual((await f.call('', { actor: 'visitor' })).data.challenges, []);
+  assert.equal((await f.call(`/detail?id=${id}`, { actor: 'visitor' })).status, 404);
+  const preview = await f.call('/preview', { actor: 'visitor', body: { code } });
+  assert.equal(preview.data.challenge.rules, challenge.rules);
+  assert.equal('members' in preview.data.challenge, false);
+  assert.equal('invite' in preview.data.challenge, false);
+  assert.equal((await f.call('/join', { actor: null, body: { code } })).status, 401);
+  assert.equal((await f.call('/join', { actor: 'alice', body: { code } })).data.challenge.memberCount, 2);
+  assert.equal((await f.call('/join', { actor: 'alice', body: { code } })).data.challenge.memberCount, 2);
+  assert.equal((await f.call('/invite', { actor: 'alice', body: { id } })).status, 403);
+  const rotated = (await f.call('/invite', { body: { id } })).data.invite.code;
+  assert.notEqual(rotated, code);
+  assert.equal((await f.call('/join', { actor: 'bob', body: { code } })).status, 404);
+  const state = fs.readFileSync(path.join(f.dir, 'challenges/state.json'), 'utf8');
+  assert.equal(state.includes(rotated), false);
+  assert.match(state, /"hash":"[a-f0-9]{64}"/);
+  f.setTime('2026-08-02T03:00:00Z');
+  assert.equal((await f.call('/join', { actor: 'bob', body: { code: rotated } })).status, 404);
+});
+
+test('check-ins use the group day, record one approved point per day, and display shared ranks', async t => {
+  const { call, setTime } = await fixture(t);
+  const { id, code } = await create(call);
+  await call('/join', { actor: 'alice', body: { code } });
+  await call('/join', { actor: 'bob', body: { code } });
+  const submit = (actor, more = {}) => call('/checkin', { actor, body: { id, photo: file, shareWithGroup: false, ...more } });
+  assert.equal((await submit('visitor')).status, 404);
+  assert.equal((await submit('bob', { workoutId: 'alice-workout' })).data.code, 'challenge-workout');
+  const two = await Promise.all([submit('alice', { workoutId: 'alice-workout' }), submit('alice')]);
+  assert.deepEqual(two.map(res => res.status).sort(), [201, 409]);
+  const a = two.find(res => res.status === 201).data.checkin;
+  assert.equal(a.day, '2026-07-31');
+  const b = (await submit('bob')).data.checkin;
+  const emptyPage = (await call(`/detail?id=${id}&offset=30`, { actor: 'alice' })).data;
+  assert.deepEqual(emptyPage.checkins, []);
+  assert.equal(emptyPage.ownTodayStatus, 'pending');
+  assert.equal((await call(`/detail?id=${id}`)).data.ownTodayStatus, null);
+  const ranking = actor => call(`/detail?id=${id}`, { actor }).then(res => res.data.ranking);
+  assert.ok((await ranking('alice')).every(row => row.points === 0 && row.rank === 1));
+  const review = checkinId => call('/review', { body: { id, checkinId, status: 'approved' } });
+  assert.equal((await review(a.id)).status, 200);
+  assert.equal((await review(b.id)).status, 200);
+  assert.deepEqual((await ranking('alice')).map(row => [row.points, row.rank]), [[1, 1], [1, 1], [0, 3]]);
+  setTime('2026-08-01T03:00:00Z');
+  const next = (await submit('alice')).data.checkin;
+  assert.equal(next.day, '2026-08-01');
+  await review(next.id);
+  assert.deepEqual((await ranking('bob')).map(row => [row.user.id, row.points, row.rank]), [['alice', 2, 1], ['bob', 1, 2], ['organizer', 0, 3]]);
+  setTime('2026-08-02T03:00:00Z');
+  assert.equal((await submit('bob')).data.code, 'challenge-ended');
+});
+
+test('photo authorization follows explicit audience, approval, leave, withdrawal and account deletion', async t => {
+  const { call, dir, restart, eraseUser } = await fixture(t);
+  const { id, code } = await create(call);
+  await call('/join', { actor: 'alice', body: { code } });
+  await call('/join', { actor: 'bob', body: { code } });
+  const dirty = image({ extra: [pngChunk('eXIf', Buffer.from('location data')), pngChunk('iTXt', Buffer.from('XMP data'))] });
+  const submit = (actor, shareWithGroup) => call('/checkin', { actor, body: { id, photo: dirty.toString('base64'), shareWithGroup } });
+  assert.equal((await submit('alice')).data.code, 'challenge-photo-audience');
+  const a = (await submit('alice', true)).data.checkin;
+  const b = (await submit('bob', false)).data.checkin;
+  const photo = (actor, pic = a) => call(`/photo?id=${id}&checkinId=${pic.id}`, { actor });
+  const getCheckins = actor => call(`/detail?id=${id}`, { actor }).then(res => res.data.checkins);
+  const review = (checkinId, status, reason, actor = 'organizer') => call('/review', { actor, body: { id, checkinId, status, reason } });
+  assert.equal((await photo(null)).status, 401);
+  assert.equal((await photo('visitor')).status, 404);
+  assert.equal((await photo('bob')).status, 404);
+  assert.deepEqual((await getCheckins('bob')).map(row => row.id), [b.id]);
+  assert.deepEqual((await photo('alice')).data, image());
+  assert.deepEqual((await photo('organizer')).data, image());
+  assert.equal((await photo('organizer')).headers.get('cache-control'), 'private, no-store');
+  assert.equal((await photo('organizer')).headers.get('x-content-type-options'), 'nosniff');
+  assert.equal((await review(a.id, 'approved', null, 'bob')).status, 403);
+  await review(a.id, 'approved');
+  await review(b.id, 'approved');
+  assert.equal((await photo('bob')).status, 200);
+  assert.equal((await photo('alice', b)).status, 404);
+  assert.equal((await photo('visitor')).status, 404);
+  restart();
+  assert.equal((await photo('bob')).status, 200);
+  assert.equal((await review(a.id, 'rejected')).status, 400);
+  await review(a.id, 'rejected', 'A foto precisa mostrar a atividade.');
+  assert.equal((await photo('bob')).status, 404);
+  assert.equal((await getCheckins('alice')).find(row => row.id === a.id).reason, 'A foto precisa mostrar a atividade.');
+  const replacement = (await submit('alice', true)).data.checkin;
+  assert.notEqual(replacement.id, a.id);
+  assert.equal(fs.existsSync(path.join(dir, `challenges/photos/${a.id}.png`)), false);
+  assert.equal((await call('/withdraw', { actor: 'bob', body: { id, checkinId: replacement.id } })).status, 404);
+  assert.equal((await call('/withdraw', { actor: 'alice', body: { id, checkinId: replacement.id } })).status, 200);
+  assert.equal((await photo('organizer', replacement)).status, 404);
+  await call('/leave', { actor: 'bob', body: { id } });
+  assert.equal((await photo('bob', b)).status, 404);
+  assert.equal((await photo('organizer', b)).status, 404);
+  const final = (await submit('alice', false)).data.checkin;
+  eraseUser('alice');
+  assert.equal((await photo('organizer', final)).status, 404);
+  assert.equal(fs.readdirSync(path.join(dir, 'challenges/photos')).length, 0);
+  eraseUser('organizer');
+  assert.equal((await call('/preview', { actor: 'visitor', body: { code } })).status, 404);
+});
+
+test('revoked sessions cannot use an upload already in flight', async t => {
+  const { call } = await fixture(t);
+  const { id, code } = await create(call);
+  await call('/join', { actor: 'alice', body: { code } });
+  const response = await call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: false }, headers: { 'X-Test-Revoke': '1' } });
+  assert.equal(response.status, 401);
+  assert.equal((await call(`/detail?id=${id}`)).data.checkins.length, 0);
+});
+
+test('a missing state file fails closed without deleting photos needed for recovery', async t => {
+  const { call, restart, dir } = await fixture(t);
+  const { id } = await create(call);
+  const upload = await call('/checkin', { body: { id, photo: file, shareWithGroup: false } });
+  const state = path.join(dir, 'challenges/state.json');
+  const storedPhoto = path.join(dir, `challenges/photos/${upload.data.checkin.id}.png`);
+  const photo = `/photo?id=${id}&checkinId=${upload.data.checkin.id}`;
+  fs.renameSync(state, `${state}.backup`);
+  restart();
+  assert.equal((await call(photo)).status, 503);
+  assert.equal(fs.existsSync(storedPhoto), true);
+  fs.renameSync(`${state}.backup`, state);
+  restart();
+  assert.equal((await call(photo)).status, 200);
+});
+
+test('PNG rebuilding drops metadata and deflate trailers while bounding dimensions and decompression', () => {
+  const raw = image({ extra: [pngChunk('eXIf', Buffer.from('GPS')), pngChunk('pHYs', Buffer.alloc(9))], trailer: 'camera-XMP' });
+  assert.deepEqual(cleanPhoto(raw.toString('base64')), image());
+  assert.throws(() => cleanPhoto(image({ width: 1025 }).toString('base64')), error => error.code === 'photo-size');
+  assert.throws(() => cleanPhoto(image({ pixels: new Array(4096).fill(0) }).toString('base64')), error => error.code === 'photo-format');
+  assert.throws(() => cleanPhoto(image({ extra: [pngChunk('acTL', Buffer.alloc(8))] }).toString('base64')), error => error.code === 'photo-format');
+  assert.throws(() => cleanPhoto(Buffer.concat([image(), Buffer.from('<html>')]).toString('base64')), error => error.code === 'photo-format');
+});

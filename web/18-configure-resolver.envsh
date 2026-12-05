@@ -1,0 +1,10 @@
+#!/bin/sh
+
+if [ "$RESOLVER" = auto ]; then
+    if [ -z "${NGINX_LOCAL_RESOLVERS:-}" ]; then
+        echo "RESOLVER=auto requires a nameserver in /etc/resolv.conf and NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1" >&2
+        exit 1
+    fi
+
+    export RESOLVER="$NGINX_LOCAL_RESOLVERS"
+fi

@@ -769,7 +769,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  url: { type: string, example: /api/oidc/start?mode=link&ticket=… }
+                  url: { type: string, example: '/api/oidc/start?mode=link&ticket=…' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: The proof was missing or wrong. }
         '409': { description: The profile is linked already (`already-linked`). }
@@ -6019,6 +6019,605 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '429':
           description: Over the account budget (`rate-limited`) or too many wrong codes (`code-paused`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/buddy:
+    get:
+      tags: [coach]
+      operationId: getBuddy
+      summary: Read Buddy access, consent, credits and recent messages
+      responses:
+        '200':
+          description: Account status, disclosure and up to 50 exchanges. Available even when generation is disabled.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/buddy/consent:
+    post:
+      tags: [coach]
+      operationId: setBuddyConsent
+      summary: Accept the current Buddy disclosure or revoke consent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [accepted]
+              properties:
+                accepted: { type: boolean }
+                version: { type: integer, description: Required when accepting. }
+      responses:
+        '200':
+          description: Updated account status. Revocation cancels pending generation.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: The disclosure version changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Buddy is off or storage is unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/buddy/history:
+    delete:
+      tags: [coach]
+      operationId: clearBuddyHistory
+      summary: Clear the signed-in account’s Buddy history
+      responses:
+        '200':
+          description: Updated account status and empty history. Pending messages are cancelled.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/buddy/chat:
+    post:
+      tags: [coach]
+      operationId: sendBuddyMessage
+      summary: Send a message using one credit on successful completion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requestId, question]
+              properties:
+                requestId: { type: string, description: Unix milliseconds followed by a hyphen and a UUID v4. Reuse for an ambiguous result. }
+                question: { type: string, minLength: 1, maxLength: 1400 }
+      responses:
+        '200':
+          description: Reply with curated references, remaining credits and replay status.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '402':
+          description: Insufficient credits.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: Active plan and consent required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: Request in flight or conflicting id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '502':
+          description: Provider failed. Reservation released.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Buddy is off, busy or unavailable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '504':
+          description: Provider timed out. Reservation released.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/buddy/access:
+    get:
+      tags: [admin]
+      operationId: getBuddyAccess
+      summary: Read the Buddy plan and credit balance for an account
+      parameters:
+        - name: userId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Plan, stored balance, expiry, spent credits and access version.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Admin access required. }
+        '404': { description: Account not found. }
+    post:
+      tags: [admin]
+      operationId: setBuddyAccess
+      summary: Set a BudBoost account’s Buddy plan and credit balance
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [userId, plan, credits]
+              properties:
+                userId: { type: string }
+                plan: { type: string, enum: [none, buddy] }
+                credits: { type: integer, minimum: 0, maximum: 100000 }
+                expiresAt: { type: [integer, "null"], description: Expiry in Unix milliseconds. }
+                expectedSpentCredits: { type: integer, description: Optional optimistic check for a concurrent debit. }
+                expectedAccessVersion: { type: integer, description: Reject if the plan or balance changed since this version. }
+      responses:
+        '200':
+          description: Updated access and balance. No history is returned.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Admin access required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Unknown account.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: The plan or balance changed, or a message is in flight. A stale version returns the current administrative access record.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges:
+    get:
+      tags: [shared]
+      operationId: listGroupChallenges
+      summary: List the signed-in member’s private group challenges
+      responses:
+        '200':
+          description: Challenges and server limits.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    post:
+      tags: [shared]
+      operationId: createGroupChallenge
+      summary: Create a private challenge and its first invitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, rules, startDate, endDate, timeZone]
+              properties:
+                title: { type: string }
+                rules: { type: string }
+                startDate: { type: string, format: date }
+                endDate: { type: string, format: date }
+                timeZone: { type: string, description: IANA time zone. }
+      responses:
+        '201':
+          description: Created challenge and expiring invite.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+    delete:
+      tags: [shared]
+      operationId: deleteGroupChallenge
+      summary: Remove a challenge the signed-in organizer owns
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Challenge and associated check-ins removed.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/detail:
+    get:
+      tags: [shared]
+      operationId: getGroupChallenge
+      summary: Read challenge details, check-ins and ranking
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: Challenge, paginated check-ins, next offset, ranking and the caller’s check-in status for the current day.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/invite:
+    post:
+      tags: [shared]
+      operationId: rotateGroupChallengeInvite
+      summary: Replace the current invitation to a challenge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: New invite code and expiry. The previous code is invalid.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/preview:
+    post:
+      tags: [shared]
+      operationId: previewGroupChallenge
+      summary: Read the challenge rules before joining
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200':
+          description: Challenge summary for a valid invitation.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/join:
+    post:
+      tags: [shared]
+      operationId: joinGroupChallenge
+      summary: Join a private challenge from a valid invitation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+      responses:
+        '200':
+          description: Joined challenge summary.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/checkin:
+    post:
+      tags: [shared]
+      operationId: createGroupCheckin
+      summary: Submit a private or group-visible photo for review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, photo, shareWithGroup]
+              properties:
+                id: { type: string }
+                photo: { type: string, contentEncoding: base64, contentMediaType: image/png }
+                shareWithGroup: { type: boolean }
+                workoutId: { type: string, description: Optional workout registered that day. }
+      responses:
+        '201':
+          description: Pending check-in. The organizer can read it to review it.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: The date is closed or there is a check-in already.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '422':
+          description: Linked workout is unavailable on that day.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/photo:
+    get:
+      tags: [shared]
+      operationId: getGroupCheckinPhoto
+      summary: Read a check-in photo with current access permissions
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema: { type: string }
+        - name: checkinId
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: PNG image with metadata removed. Private and never cached.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/review:
+    post:
+      tags: [shared]
+      operationId: reviewGroupCheckin
+      summary: Approve or reject a photo as challenge organizer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, checkinId, status]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+                status: { type: string, enum: [approved, rejected] }
+                reason: { type: string, description: Required for rejection. }
+      responses:
+        '200':
+          description: Updated check-in and verdict.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/withdraw:
+    post:
+      tags: [shared]
+      operationId: withdrawGroupCheckin
+      summary: Withdraw the caller’s photo and remove its point
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, checkinId]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+      responses:
+        '200':
+          description: Check-in removed.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/challenges/leave:
+    post:
+      tags: [shared]
+      operationId: leaveGroupChallenge
+      summary: Leave a challenge and remove the caller’s photos
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: { type: string }
+      responses:
+        '200':
+          description: Membership and check-ins removed.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Feature disabled or challenge unavailable to the caller.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429':
+          description: Request limit reached.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
+  /api/admin/user/trainer/seats:
+    post:
+      tags: [admin]
+      operationId: setPrivateTrainerSeats
+      summary: Set active seat allowance for a personal trainer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, limit]
+              properties:
+                id: { type: string }
+                limit: { type: integer, minimum: 0, maximum: 1000 }
+                expiresAt: { type: [integer, "null"], description: Expiry in Unix milliseconds. }
+      responses:
+        '200':
+          description: Updated seat limit, occupancy and expiry.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Admin access required.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Unknown account or trainer feature disabled.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

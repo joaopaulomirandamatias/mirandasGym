@@ -9,11 +9,16 @@ import Admin from './Admin.jsx'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ answers: {}, sheets: [], navs: [] }))
+const mocks = vi.hoisted(() => ({ answers: {}, sheets: [], navs: [], posts: [] }))
 vi.mock('../lib/api.js', () => ({
-  api: path => {
-    const key = path.split('?')[0]
-    return key in mocks.answers ? Promise.resolve(mocks.answers[key]) : Promise.reject(new Error('not found'))
+  api: (path, options) => {
+    const post = options?.method === 'POST'
+    const key = (post ? 'POST ' : '') + path.split('?')[0]
+    const body = post ? JSON.parse(options.body) : null
+    if (post) mocks.posts.push([path, body])
+    const answer = mocks.answers[key]
+    if (typeof answer === 'function') return Promise.resolve(answer(body))
+    return key in mocks.answers ? Promise.resolve(answer) : Promise.reject(new Error('not found'))
   }
 }))
 vi.mock('../store/useStore.js', () => {
@@ -49,6 +54,7 @@ beforeEach(() => {
   document.body.innerHTML = ''
   mocks.sheets.length = 0
   mocks.navs.length = 0
+  mocks.posts.length = 0
   mocks.answers = {
     '/api/admin/users': { users: [{ id: 'u1', name: 'Mallory', workouts: 2, lastSync: null, disabled: false }], invite_only: false },
     '/api/admin/invites': { invites: [] },
@@ -81,6 +87,56 @@ describe('Admin user drill-down', () => {
     expect(rows.length).toBe(1)
     expect(rows[0].textContent).toContain('Push day')
     expect(rows[0].textContent).toContain('1 sets')
+  })
+})
+
+describe('Admin personal training seats', () => {
+  const editPlan = async seats => {
+    mocks.answers['/api/admin/users'].trainers = true
+    mocks.answers['/api/admin/gyms'] = { gyms: [], freeTrainers: [{ id: 'u1', name: 'Mallory', seats }] }
+    const page = render(<Admin />)
+    await settle()
+    act(() => page.querySelector('[aria-label="Configure seats for Mallory"]').click())
+    const close = vi.fn()
+    const sheet = render(mocks.sheets[0](close))
+    return { page, sheet, close }
+  }
+  const fillInput = (sheet, type, value) => act(() => {
+    const input = sheet.querySelector(`input[type="${type}"]`)
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const submit = sheet => act(() => { sheet.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) })
+
+  it('configures a plan for an enabled personal trainer and refreshes its balance', async () => {
+    const { page, sheet, close } = await editPlan(null)
+    expect(page.textContent).toContain('Seat limit not configured')
+    expect(sheet.querySelector('button[type="submit"]').disabled).toBe(true)
+    const expiration = '2027-11-15T18:30'
+    fillInput(sheet, 'number', '4')
+    fillInput(sheet, 'datetime-local', expiration)
+    mocks.answers['POST /api/admin/user/trainer/seats'] = ({ limit, expiresAt }) => {
+      const seats = { occupied: 0, available: limit, limit, expiresAt, status: 'active' }
+      const gyms = mocks.answers['/api/admin/gyms']
+      mocks.answers['/api/admin/gyms'] = { ...gyms, freeTrainers: [{ ...gyms.freeTrainers[0], seats }] }
+      return { ok: true, seats }
+    }
+    submit(sheet)
+    await settle()
+    expect(mocks.posts).toContainEqual(['/api/admin/user/trainer/seats', { id: 'u1', limit: 4, expiresAt: new Date(expiration).getTime() }])
+    expect(close).toHaveBeenCalledOnce()
+    expect(page.textContent).toContain('0 of 4 occupied · 4 available')
+  })
+
+  it('can explicitly remove an existing expiration and set the limit to zero', async () => {
+    const { sheet } = await editPlan({ occupied: 2, available: 2, limit: 4, expiresAt: new Date('2027-11-15T18:30').getTime(), status: 'active' })
+    expect(sheet.querySelector('input[type="datetime-local"]').value).toBe('2027-11-15T18:30')
+    fillInput(sheet, 'number', '0')
+    fillInput(sheet, 'datetime-local', '')
+    mocks.answers['POST /api/admin/user/trainer/seats'] = { ok: true }
+    submit(sheet)
+    await settle()
+    expect(mocks.posts).toContainEqual(['/api/admin/user/trainer/seats', { id: 'u1', limit: 0, expiresAt: null }])
   })
 })
 

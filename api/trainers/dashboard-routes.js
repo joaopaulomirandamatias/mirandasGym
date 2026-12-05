@@ -31,7 +31,7 @@ const isISO = d => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) && !Nu
 const UNDO_DAYS = 30;
 
 export function dashboardRoutes({ json, readBody, userById, audit, org, perms, log, budgets, notify, nutrition, state, origin, helpers, media = null }) {
-  const { guard, nameOf, person, gymCard, pausedWhy, consentBody, text, idOf } = helpers;
+  const { guard, nameOf, person, gymCard, pausedWhy, consentBody, text, idOf, sessionCurrent } = helpers;
   const nowMs = () => Date.now();
 
   // The day the dashboard is looking at: the client's own date (its time zone), if it is within a
@@ -64,10 +64,14 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
 
   /** Applies ops to a member's profile (the sync path) and keeps the Undo material. */
   function applyFor(member, ops, by, { accepted = false, grantId = null } = {}) {
+    // A first shared routine can initialize a new student's profile. Editing an existing
+    // workout or changing a schedule by itself still requires a synced document.
+    const allowEmpty = ops.some(o => o.op === 'routine.put')
+      && ops.every(o => ['routine.put', 'custom.put', 'week.add'].includes(o.op));
     const recs = state.write(member.id, (S, t) => {
       const r = applyOps(S, ops, { by, t });
       return { recs: r, fp: fingerprintOf(S, r.flatMap(x => x.touched)) };
-    });
+    }, { allowEmpty });
     const cats = [...new Set(recs.recs.map(r => r.cat))];
     const undo = log.addUndo(member.id, {
       by, grantId, accepted, cats, summary: recs.recs.map(r => r.summary),
@@ -196,6 +200,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
 
     'POST /api/trainer/ops': guard('trainer.ops', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const member = userById(idOf(body.memberId));
       if (!member || member.disabled) return json(res, 404, { error: 'no such member', code: 'not-found' });
       let ops;
@@ -222,6 +227,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     // "Change directly", as a suggestion where "Suggest", skipped where plans are not shared.
     'POST /api/trainer/assign': guard('trainer.list', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const ids = (Array.isArray(body.memberIds) ? body.memberIds : []).map(idOf).filter(Boolean);
       if (!ids.length || ids.length > 50) return json(res, 400, { error: 'one to 50 members', code: 'members' });
       const own = state.read(user.id) || {};
@@ -389,6 +395,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
 
     'POST /api/sharing/inbox/answer': guard('sharing.write', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const item = log.inbox(user.id).find(i => i.id === String(body.id || ''));
       if (!item) return json(res, 404, { error: 'nothing like that in your inbox', code: 'no-item' });
       const yes = body.accept === true;
@@ -403,6 +410,11 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
           log.append(user.id, { ev: 'suggest.decline', actor: { kind: 'self', id: user.id, name: user.name }, peer: item.from });
           return json(res, 200, { ok: true, status: 'declined' });
         }
+        const trainer = userById(item.from?.id);
+        if (!item.cats?.length || !item.cats.every(cat => perms.can(trainer, 'suggest', { memberId: user.id }, cat).ok)) {
+          done('expired');
+          return json(res, 410, { error: 'sharing changed, so the suggestion expired', code: 'expired' });
+        }
         try {
           const { undo } = applyFor(user, item.ops, item.from, { accepted: true, grantId: item.grantId });
           done('accepted');
@@ -410,6 +422,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         } catch (e) { if (opFail(res, e)) return; throw e; }
       }
       if (item.kind === 'offer') {
+        if (item.expires && item.expires <= nowMs()) { done('expired'); return json(res, 410, { error: 'that offer expired', code: 'expired' }); }
         const g = org.grant(item.grantId);
         if (!yes) {
           if (g && g.status !== 'ended') { org.endGrant(g.id, 'member'); helpers.lapseSuggestions(user.id, [g.id]); }

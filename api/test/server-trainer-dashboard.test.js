@@ -371,6 +371,10 @@ test('workout.edit: a correction applied with "Change directly", suggested other
   assert.equal(h.state('u_lea').workouts.find(x => x.id === 'w1').name, 'Push A');
   await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes: { metrics: 'view', workouts: 'view' }, consent });
   assert.equal((await call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops: [fix] })).status, 403);
+  const stale = await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id: s.suggestionId, accept: true });
+  assert.equal(stale.status, 410);
+  assert.equal(stale.body.code, 'expired');
+  assert.equal(h.state('u_lea').workouts.find(x => x.id === 'w1').name, 'Push A');
 });
 
 test('an offer to stay privately lapses once the trainer may no longer train freely', async t => {

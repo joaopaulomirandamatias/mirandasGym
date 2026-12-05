@@ -1,0 +1,281 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { createBudgets } from '../budgets.js';
+import { ChallengeError, LIMITS, MAX_JSON_UPLOAD } from './limits.js';
+import { cleanPhoto } from './photo.js';
+import { createChallengeStore, withoutMember } from './store.js';
+
+const DAY = 86_400_000;
+const HOUR = 3_600_000;
+const FEED_PAGE = 30;
+const token = () => randomBytes(16).toString('base64url');
+const digest = code => createHash('sha256').update(code).digest('hex');
+const notFound = () => new ChallengeError(404, 'challenge-not-found', 'Desafio ou check-in não encontrado.');
+const forbidden = () => new ChallengeError(403, 'organizer-required', 'Só quem organiza o desafio pode executar esta ação.');
+const ended = () => new ChallengeError(409, 'challenge-ended', 'Este desafio já terminou.');
+const joined = (group, uid) => group.members.some(member => member.userId === uid);
+
+function text(value, max, required = true) {
+  const clean = typeof value === 'string' ? value.normalize('NFC').replace(/[\u0000-\u0008\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu, '').trim() : '';
+  if ((required && !clean) || clean.length > max) {
+    throw new ChallengeError(400, 'challenge-text', `Preenche o texto com até ${max} caracteres.`);
+  }
+  return clean;
+}
+
+function isoDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new ChallengeError(400, 'challenge-date', 'Usa as datas no formato AAAA-MM-DD.');
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) throw new ChallengeError(400, 'challenge-date', 'Escolhe datas válidas para o desafio.');
+  return date.getTime();
+}
+
+function normalizeZone(value) {
+  if (typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_+/-]{0,63}$/.test(value)) {
+    try { return new Intl.DateTimeFormat('en-CA', { timeZone: value }).resolvedOptions().timeZone; }
+    catch { /* an invalid time zone */ }
+  }
+  throw new ChallengeError(400, 'challenge-time-zone', 'Escolhe um fuso horário válido para o desafio.');
+}
+
+function dayAt(instant, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(instant);
+  const part = key => parts.find(p => p.type === key).value;
+  return `${part('year')}-${part('month')}-${part('day')}`;
+}
+
+const phase = (group, today) => today < group.startDate ? 'upcoming' : today > group.endDate ? 'ended' : 'open';
+
+function checkWorkout(workoutId, state, today, timeZone) {
+  const id = typeof workoutId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(workoutId) ? workoutId : null;
+  const workout = id && Array.isArray(state?.workouts) && state.workouts.find(item => item?.id === id);
+  const time = workout?.end ?? workout?.start;
+  if (workout && (Number.isFinite(time) && Math.abs(time) < 8.64e15 ? dayAt(time, timeZone) === today : workout.d === today)) return id;
+  throw new ChallengeError(422, 'challenge-workout', 'Escolhe um treino registrado na tua conta no dia do desafio.');
+}
+
+export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf, on = () => true, now = Date.now }) {
+  const store = createChallengeStore(dataDir);
+  const budgets = createBudgets({ now, budgets: {
+    read: { max: 300, windowMs: HOUR },
+    photo: { max: 600, windowMs: HOUR },
+    write: { max: 60, windowMs: HOUR },
+    invite: { max: 30, windowMs: HOUR },
+    address: { max: 240, windowMs: HOUR },
+    upload: { max: 30, windowMs: HOUR }
+  } });
+  let uploads = 0;
+
+  function guard(budget, handle, { body: hasBody = false } = {}) {
+    return async (req, res) => {
+      if (!on()) return json(res, 404, { code: 'challenges-off', error: 'Os desafios em grupo estão desativados.' });
+      const initialUser = readSession(req);
+      if (!initialUser) return json(res, 401, { code: 'not-signed-in', error: 'Entra na tua conta para acessar os desafios.' });
+      const wait = budgets.take(budget, initialUser.id) || (budget === 'invite' && addressOf ? budgets.take('address', addressOf(req)) : 0);
+      if (wait) return json(res, 429, { code: 'rate-limited', error: 'Espera um pouco antes de tentar novamente.' }, { 'Retry-After': String(wait) });
+      const isUpload = budget === 'upload';
+      if (isUpload && Number(req.headers['content-length']) > MAX_JSON_UPLOAD) {
+        return json(res, 413, { code: 'photo-size', error: 'Reduz a foto antes de enviar.' });
+      }
+      if (isUpload && uploads >= 4) {
+        return json(res, 429, { code: 'uploads-busy', error: 'Há envios em andamento. Tenta de novo em alguns segundos.' }, { 'Retry-After': '5' });
+      }
+      if (isUpload) uploads++;
+      try {
+        const body = hasBody ? await readBody(req) : null;
+        const user = hasBody ? readSession(req) : initialUser;
+        // The user may have signed out or lost access while the request body was still arriving.
+        if (!user || user.id !== initialUser.id) return json(res, 401, { code: 'not-signed-in', error: 'Entra na tua conta para acessar os desafios.' });
+        return await handle({ user, res, body, query: new URL(req.url, 'http://localhost').searchParams });
+      } catch (error) {
+        if (!(error instanceof ChallengeError)) throw error;
+        return json(res, error.status, { code: error.code, error: error.message });
+      } finally {
+        if (isUpload) uploads--;
+      }
+    };
+  }
+
+  const person = id => ({ id, name: userById(id)?.name || '' });
+  const alive = id => !!userById(id);
+  function groupOf(id, uid) {
+    const group = store.read().find(g => g.id === id);
+    if (!group || !joined(group, uid) || !alive(group.organizerId)) throw notFound();
+    return group;
+  }
+  function requireOrganizer(group, uid) {
+    if (group.organizerId !== uid) throw forbidden();
+  }
+  function summary(group, uid) {
+    const { id, title, rules, startDate, endDate, timeZone, organizerId, members } = group;
+    const today = dayAt(now(), timeZone);
+    return {
+      id, title, rules, startDate, endDate, timeZone, organizer: person(organizerId), isOrganizer: organizerId === uid,
+      memberCount: members.filter(member => alive(member.userId)).length, today, phase: phase(group, today)
+    };
+  }
+  function makeInvite(endDate) {
+    const code = token();
+    // The rolling invite lasts up to a week. The local date is checked again when it is used.
+    const expiresAt = Math.min(now() + 7 * DAY, isoDate(endDate) + 2 * DAY);
+    return { code, expiresAt, record: { hash: digest(code), expiresAt } };
+  }
+  function fromInvite(code) {
+    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(code)) throw new ChallengeError(404, 'invite-invalid', 'Este convite está inválido ou expirou.');
+    const hash = digest(code);
+    const group = store.read().find(g => g.invite?.hash === hash);
+    const organizer = group && userById(group.organizerId);
+    if (!group || group.invite.expiresAt <= now() || !organizer || organizer.disabled || phase(group, dayAt(now(), group.timeZone)) === 'ended') {
+      throw new ChallengeError(404, 'invite-invalid', 'Este convite está inválido ou expirou.');
+    }
+    return group;
+  }
+  function maybeJoin(group, uid) {
+    if (joined(group, uid)) return group;
+    if (group.members.length >= LIMITS.maxMembers) throw new ChallengeError(409, 'challenge-full', 'O desafio atingiu o limite de participantes.');
+    if (store.read().filter(g => joined(g, uid)).length >= 30) throw new ChallengeError(409, 'membership-limit', 'Sai de um desafio antes de entrar em outro.');
+    const next = { ...group, members: [...group.members, { userId: uid, joinedAt: now() }] };
+    store.save(next);
+    return next;
+  }
+  const isPrivateReader = (group, checkin, uid) => checkin.userId === uid || group.organizerId === uid;
+  const canReadPhoto = (group, checkin, uid) => alive(checkin.userId) &&
+    (isPrivateReader(group, checkin, uid) || (checkin.shareWithGroup && checkin.status === 'approved'));
+  function viewCheckin(group, checkin, uid) {
+    const { id, userId, day, createdAt, status, shareWithGroup, reason, workoutId } = checkin;
+    return {
+      id, user: person(userId), day, createdAt, status, shareWithGroup,
+      ...(isPrivateReader(group, checkin, uid) && reason ? { reason } : {}),
+      ...(userId === uid && workoutId ? { workoutId } : {})
+    };
+  }
+  function ranking(group) {
+    const days = new Map();
+    for (const checkin of group.checkins) {
+      if (checkin.status !== 'approved') continue;
+      if (!days.has(checkin.userId)) days.set(checkin.userId, new Set());
+      days.get(checkin.userId).add(checkin.day);
+    }
+    const board = group.members.filter(member => alive(member.userId))
+      .map(({ userId, joinedAt }) => ({ user: person(userId), joinedAt, points: days.get(userId)?.size || 0 }))
+      .sort((a, b) => b.points - a.points || a.joinedAt - b.joinedAt || a.user.id.localeCompare(b.user.id));
+    let place = 0;
+    return board.map(({ user, points }, index) => {
+      if (index === 0 || points !== board[index - 1].points) place = index + 1;
+      return { user, points, rank: place };
+    });
+  }
+  function openCheckin(group, id) {
+    const checkin = group.checkins.find(pic => pic.id === id);
+    if (!checkin || !alive(checkin.userId)) throw notFound();
+    return checkin;
+  }
+
+  const routes = {
+    'GET /api/challenges': guard('read', ({ user, res }) => json(res, 200, {
+      challenges: store.read().filter(g => joined(g, user.id) && alive(g.organizerId)).map(g => summary(g, user.id)), limits: LIMITS
+    })),
+    'GET /api/challenges/detail': guard('read', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      const offset = Number(query.get('offset') || 0);
+      if (!Number.isSafeInteger(offset) || offset < 0) throw new ChallengeError(400, 'challenge-offset', 'Página de check-ins inválida.');
+      const challenge = summary(group, user.id);
+      const feed = group.checkins.filter(checkin => canReadPhoto(group, checkin, user.id)).reverse();
+      const checkins = feed.slice(offset, offset + FEED_PAGE).map(checkin => viewCheckin(group, checkin, user.id));
+      const ownTodayStatus = group.checkins.find(pic => pic.userId === user.id && pic.day === challenge.today)?.status ?? null;
+      return json(res, 200, { challenge, ranking: ranking(group), checkins, ownTodayStatus,
+        nextOffset: offset + FEED_PAGE < feed.length ? offset + FEED_PAGE : null });
+    }),
+    'POST /api/challenges': guard('write', ({ user, res, body }) => {
+      const all = store.read();
+      if (all.length >= 200 || all.filter(g => g.organizerId === user.id).length >= 12 || all.filter(g => joined(g, user.id)).length >= 30) {
+        throw new ChallengeError(409, 'challenge-limit', 'O limite de desafios foi atingido.');
+      }
+      const title = text(body.title, 80);
+      const rules = text(body.rules, 2000);
+      const timeZone = normalizeZone(body.timeZone);
+      const { startDate, endDate } = body;
+      const duration = (isoDate(endDate) - isoDate(startDate)) / DAY + 1;
+      if (duration < 1 || duration > LIMITS.maxDays || endDate < dayAt(now(), timeZone)) {
+        throw new ChallengeError(400, 'challenge-date', `Escolhe um período de até ${LIMITS.maxDays} dias que ainda não tenha terminado.`);
+      }
+      const invite = makeInvite(endDate);
+      const group = { id: token(), title, rules, timeZone, startDate, endDate, organizerId: user.id,
+        members: [{ userId: user.id, joinedAt: now() }], checkins: [], invite: invite.record };
+      store.save(group);
+      return json(res, 201, { challenge: summary(group, user.id), invite: { code: invite.code, expiresAt: invite.expiresAt } });
+    }, { body: true }),
+    'POST /api/challenges/invite': guard('write', ({ user, res, body }) => {
+      const group = groupOf(body.id, user.id);
+      requireOrganizer(group, user.id);
+      if (phase(group, dayAt(now(), group.timeZone)) === 'ended') throw ended();
+      const invite = makeInvite(group.endDate);
+      store.save({ ...group, invite: invite.record });
+      return json(res, 200, { invite: { code: invite.code, expiresAt: invite.expiresAt } });
+    }, { body: true }),
+    'POST /api/challenges/preview': guard('invite', ({ user, res, body }) => json(res, 200, {
+      challenge: summary(fromInvite(body.code), user.id)
+    }), { body: true }),
+    'POST /api/challenges/join': guard('invite', ({ user, res, body }) => json(res, 200, {
+      challenge: summary(maybeJoin(fromInvite(body.code), user.id), user.id)
+    }), { body: true }),
+    'POST /api/challenges/checkin': guard('upload', ({ user, res, body }) => {
+      const group = groupOf(body.id, user.id);
+      const createdAt = now();
+      const day = dayAt(createdAt, group.timeZone);
+      if (day > group.endDate) throw ended();
+      if (day < group.startDate) throw new ChallengeError(409, 'challenge-upcoming', 'Este desafio ainda não começou.');
+      if (typeof body.shareWithGroup !== 'boolean') throw new ChallengeError(400, 'challenge-photo-audience', 'Escolhe quem pode ver a foto.');
+      const existing = group.checkins.find(pic => pic.userId === user.id && pic.day === day);
+      if (existing && existing.status !== 'rejected') throw new ChallengeError(409, 'already-checked-in', 'Já há um check-in deste dia.');
+      const workoutId = body.workoutId == null ? null : checkWorkout(body.workoutId, readState?.(user.id), day, group.timeZone);
+      const data = cleanPhoto(body.photo);
+      const checkin = { id: token(), userId: user.id, day, createdAt, status: 'pending', shareWithGroup: body.shareWithGroup,
+        bytes: data.length, ...(workoutId ? { workoutId } : {}) };
+      store.savePhoto({ ...group, checkins: [...group.checkins.filter(pic => pic !== existing), checkin] }, checkin, data);
+      return json(res, 201, { checkin: viewCheckin(group, checkin, user.id) });
+    }, { body: true }),
+    'GET /api/challenges/photo': guard('photo', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      const checkin = openCheckin(group, query.get('checkinId'));
+      if (!canReadPhoto(group, checkin, user.id)) throw notFound();
+      const bytes = store.readPhoto(checkin.id);
+      if (!bytes) throw notFound();
+      res.writeHead(200, {
+        'Content-Type': 'image/png', 'Content-Length': bytes.length, 'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+        'Content-Disposition': 'inline; filename="check-in.png"'
+      });
+      res.end(bytes);
+    }),
+    'POST /api/challenges/review': guard('write', ({ user, res, body }) => {
+      const group = groupOf(body.id, user.id);
+      requireOrganizer(group, user.id);
+      const checkin = openCheckin(group, body.checkinId);
+      if (!['approved', 'rejected'].includes(body.status)) throw new ChallengeError(400, 'challenge-review-status', 'Escolhe aprovar ou rejeitar o check-in.');
+      const next = { ...checkin, status: body.status, reason: body.status === 'rejected' ? text(body.reason, 240) : null };
+      store.save({ ...group, checkins: group.checkins.map(pic => pic.id === next.id ? next : pic) });
+      return json(res, 200, { checkin: viewCheckin(group, next, user.id) });
+    }, { body: true }),
+    'POST /api/challenges/withdraw': guard('write', ({ user, res, body }) => {
+      const group = groupOf(body.id, user.id);
+      const checkin = openCheckin(group, body.checkinId);
+      if (checkin.userId !== user.id) throw notFound();
+      store.save({ ...group, checkins: group.checkins.filter(pic => pic.id !== checkin.id) });
+      return json(res, 200, { ok: true });
+    }, { body: true }),
+    'POST /api/challenges/leave': guard('write', ({ user, res, body }) => {
+      const group = groupOf(body.id, user.id);
+      if (group.organizerId === user.id) throw new ChallengeError(409, 'organizer-cannot-leave', 'Para sair, exclui o desafio que organizas.');
+      store.save(withoutMember(group, user.id));
+      return json(res, 200, { ok: true });
+    }, { body: true }),
+    'DELETE /api/challenges': guard('write', ({ user, res, query }) => {
+      const group = groupOf(query.get('id'), user.id);
+      requireOrganizer(group, user.id);
+      store.remove(group.id);
+      return json(res, 200, { ok: true });
+    })
+  };
+
+  return { routes, removeUser: store.removeUser, stop: budgets.stop };
+}

@@ -8,17 +8,21 @@ let TrainerPage   // imported fresh per test: the page keeps the last list for 1
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ answers: {}, calls: [], posts: [], sheets: [], toasts: [], navs: [], params: {}, search: '', config: null }))
+const mocks = vi.hoisted(() => ({ answers: {}, calls: [], posts: [], sheets: [], toasts: [], navs: [], params: {}, search: '', config: null, uid: 'u_marco' }))
 vi.mock('../lib/api.js', () => ({
   api: (path, opts) => {
     const key = path.split('?')[0]
     mocks.calls.push(path)
-    if (opts?.method === 'POST') { mocks.posts.push([key, JSON.parse(opts.body)]); return Promise.resolve(mocks.answers['POST ' + key] || { ok: true }) }
+    if (opts?.method === 'POST') {
+      mocks.posts.push([key, JSON.parse(opts.body)])
+      const response = mocks.answers['POST ' + key]
+      return typeof response === 'function' ? response() : Promise.resolve(response || { ok: true })
+    }
     return key in mocks.answers ? Promise.resolve(typeof mocks.answers[key] === 'function' ? mocks.answers[key](path) : mocks.answers[key]) : Promise.reject(Object.assign(new Error('nope'), { data: { code: 'not-found' } }))
   }
 }))
 vi.mock('../store/useStore.js', () => {
-  const snap = () => ({ user: { id: 'u_marco', name: 'Marco' }, config: mocks.config, S: { lang: 'en', routines: [{ id: 'm1', name: 'Strong 5x5', ex: [{ id: '0025' }] }] } })
+  const snap = () => ({ user: { id: mocks.uid, name: 'Marco' }, config: mocks.config, S: { lang: 'en', routines: [{ id: 'm1', name: 'Strong 5x5', ex: [{ id: '0025' }] }] } })
   const useStore = selector => selector ? selector(snap()) : snap()
   useStore.getState = snap
   return { useStore }
@@ -56,6 +60,7 @@ beforeEach(async () => {
   document.body.innerHTML = ''
   for (const k of ['calls', 'posts', 'sheets', 'toasts', 'navs']) mocks[k].length = 0
   mocks.params = {}; mocks.search = ''
+  mocks.uid = 'u_marco'
   mocks.config = { trainers: { on: true, roles: { trainer: true, lead: false } } }
   mocks.answers = {
     '/api/trainer/members': { today, leads: [], requests: 0, members: [
@@ -96,6 +101,34 @@ describe('the trainer list', () => {
     await settle()
     await click(byText(host, 'PRs'))
     expect([...host.querySelectorAll('.tr-row-t')].map(n => n.textContent)).toEqual(['Lea Sommer'])
+  })
+  it('shows seat use and refreshes after a concurrent acceptance fills the plan', async () => {
+    const overview = mocks.answers['/api/trainer']
+    overview.seats = { limit: 5, used: 3, held: 1, occupied: 4, available: 1, expiresAt: Date.now() + 86400000, status: 'active' }
+    mocks.answers['POST /api/trainer/requests/answer'] = () => {
+      mocks.answers['/api/trainer'] = { ...overview, seats: { ...overview.seats, used: 4, occupied: 5, available: 0 } }
+      return Promise.reject(Object.assign(new Error('seat unavailable'), { data: { code: 'trainer-seats-full' } }))
+    }
+    const host = render(<TrainerPage />)
+    await settle()
+    expect(host.textContent).toContain('Occupied seats3 in use · 1 held until renewal4 of 5')
+    expect(host.textContent).toContain('Plan expires on')
+    await act(async () => { byText(host, 'Confirm').click() })
+    expect(mocks.toasts).toContain('The personal training plan has no available seats.')
+    expect(host.textContent).toContain('5 of 5')
+    expect(byText(host, 'Confirm')).toBeTruthy()
+  })
+  it('does not show another trainer’s cached seat plan', async () => {
+    mocks.answers['/api/trainer'].seats = { limit: 2, used: 2, held: 0, occupied: 2, available: 0, expiresAt: Date.now() - 86400000, status: 'expired' }
+    const first = render(<TrainerPage />)
+    await settle()
+    expect(first.textContent).toContain('Plan expired on')
+    mocks.uid = 'u_ruth'
+    mocks.answers['/api/trainer'] = { gyms: [], canInviteFree: true, seats: null, requests: [], members: [] }
+    const second = render(<TrainerPage />)
+    expect(second.textContent).not.toContain('Personal training seats')
+    await settle()
+    expect(second.textContent).not.toContain('Personal training seats')
   })
   it('opens a member, and assigns to several at once', async () => {
     const host = render(<TrainerPage />)

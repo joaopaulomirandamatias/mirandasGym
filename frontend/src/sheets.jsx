@@ -3694,6 +3694,7 @@ function WorkoutDetail({ w, close, again }) {
   const noteRef = useRef(null)
   const onNoteFocus = useSheetKeyboard(noteRef)
   const st = useStore(s => s.S)
+  const challengesEnabled = useStore(s => !!s.config?.challenges?.enabled)
   const update = useStore(s => s.update)
   // The session note is editable here rather than only at the finish sheet: what you want to
   // record about a session is often clearer once you have looked at what you actually did.
@@ -3920,6 +3921,10 @@ function WorkoutDetail({ w, close, again }) {
       repeatWorkout(w, close)
     }}>{t('Repeat today')}</Button>
     <div style={{ height: 10 }} />
+    {challengesEnabled && w.id && <><Button icon="trophy" onClick={() => {
+      flushNote()
+      closeThenNav(close, '/desafios?treino=' + encodeURIComponent(w.id))
+    }}>Fazer check-in em um desafio</Button><div style={{ height: 10 }} /></>}
     {/* Everything else a past workout can do, once in a while each, behind one row (v1.4.4): it
         used to be eight more buttons down the sheet. */}
     <div className="list menu-list">

@@ -15,6 +15,7 @@ import { adminT } from '../lib/admin-i18n.js'
 import AdminCoach from './AdminCoach.jsx'
 import AdminCommunity from './AdminCommunity.jsx'
 import AdminOidc from '../components/AdminOidc.jsx'
+import BuddyAccessSheet from '../components/BuddyAccessSheet.jsx'
 import '../admin.css'
 
 // Admin-only operator dashboard (owner passkey + admin flag; guarded again server-side).
@@ -65,6 +66,7 @@ function RecoveryCodeSheet({ name, code, expires, close }) {
 
 function UserDetail({ id, viewerOwner, onChanged, close }) {
   const me = useStore(s => s.user)
+  const buddyEnabled = useStore(s => !!s.config?.buddy?.enabled)
   useLang()
   const [d, setD] = useState(null)
   const toast = useUI(s => s.toast)
@@ -158,6 +160,8 @@ function UserDetail({ id, viewerOwner, onChanged, close }) {
       {typeof d.bytes === 'number' && <div className="tile"><div className="l">{adminT("On disk")}</div><div className="v" style={{ fontSize: 'var(--fs-subhead)' }}>{fmtBytes(d.bytes)}</div></div>}
     </div>
     {d.roles && <TrainerRoles id={u.id} name={u.name} roles={d.roles} grants={d.grants} onChanged={onChanged} close={close} />}
+    {buddyEnabled && !u.disabled && <Button style={{ margin: '12px 0 4px' }} icon="chat"
+      onClick={() => openSheet(done => <BuddyAccessSheet user={u} close={done} />)}>{adminT('Buddy access and credits')}</Button>}
     {viewerOwner && !u.owner && !u.disabled && <>
       <button className="btn" style={{ margin: '12px 0 4px' }}
         onClick={() => u.admin
@@ -240,6 +244,56 @@ function TrainerRoles({ id, name, roles, grants, onChanged, close }) {
   </>
 }
 
+function TrainerSeatsSheet({ trainer, close, done }) {
+  useLang()
+  const toast = useUI(s => s.toast)
+  const seats = trainer.seats
+  const expires = seats?.expiresAt == null ? null : new Date(seats.expiresAt)
+  const originalExpiry = expires ? new Date(expires.getTime() - expires.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : ''
+  const [limitText, setLimitText] = useState(seats?.limit == null ? '' : String(seats.limit))
+  const [expiryText, setExpiryText] = useState(originalExpiry)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState(null)
+  const limit = Number(limitText)
+  const expiresAt = expiryText ? new Date(expiryText).getTime() : null
+  const valid = limitText !== '' && Number.isInteger(limit) && limit >= 0 && limit <= 1000 && (expiresAt === null || Number.isFinite(expiresAt))
+
+  const save = async e => {
+    e.preventDefault()
+    if (!valid || saving) return
+    setSaving(true)
+    setError(null)
+    try {
+      const plan = { id: trainer.id, limit }
+      if (expiryText !== originalExpiry) plan.expiresAt = expiresAt
+      await api('/api/admin/user/trainer/seats', { method: 'POST', body: JSON.stringify(plan) })
+      toast(adminT('Personal training seats updated.'))
+      close()
+      done()
+    } catch (e) {
+      setError(e?.data?.code === 'not-free' ? adminT('Enable private training for this account first.') : adminT('Could not update personal training seats.'))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <form onSubmit={save}>
+    <h3>{adminT('Configure seats for {0}', trainer.name)}</h3>
+    <label>
+      <span className="small">{adminT('Seat limit')}</span>
+      <input className="field" type="number" min="0" max="1000" step="1" required value={limitText} onChange={e => setLimitText(e.target.value)} />
+    </label>
+    <div className="adm-hint">{adminT('Set the limit to 0 to pause new connections. Current students stay connected.')}</div>
+    <label style={{ display: 'block', marginTop: 12 }}>
+      <span className="small">{adminT('Expiration (local time)')}</span>
+      <input className="field" type="datetime-local" value={expiryText} onChange={e => setExpiryText(e.target.value)} />
+    </label>
+    <div className="adm-hint">{adminT('Leave the date blank for a plan without expiration.')}</div>
+    {error && <p role="alert" className="small">{error}</p>}
+    <Button style={{ marginTop: 12 }} type="submit" variant="primary" disabled={!valid || saving}>{adminT('Save seat plan')}</Button>
+  </form>
+}
+
 // Gyms (TRAINERS=on): create them, give the lead and trainer roles. Names and counts only: an
 // admin runs the place, the members decide who sees their training.
 function GymsCard({ users, tick }) {
@@ -292,7 +346,24 @@ function GymsCard({ users, tick }) {
         <button className="btn xs" onClick={() => toggle(g)}>{g.disabled ? adminT("Switch on") : adminT("Pause")}</button>
       </div>
     </div>)}
-    {d?.freeTrainers?.length > 0 && <div className="adm-hint" style={{ marginTop: 10 }}>{adminT("Free trainers:")}{' '}{d.freeTrainers.map(f => f.name).join(', ')}</div>}
+    {d?.freeTrainers?.length > 0 && <>
+      <h3>{adminT('Personal trainers')}</h3>
+      {d.freeTrainers.map(trainer => {
+        const seats = trainer.seats
+        const until = seats?.expiresAt == null ? null : new Date(seats.expiresAt).toLocaleString(dateLocale(), { dateStyle: 'medium', timeStyle: 'short' })
+        return <div key={trainer.id} className="row between" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>
+          <div>
+            <div className="small" style={{ fontWeight: 600 }}>{trainer.name}</div>
+            {seats ? <div className="adm-hint">
+              {adminT('{0} of {1} occupied · {2} available', seats.occupied, seats.limit, seats.available)}
+              {' · '}{seats.status === 'expired' ? adminT('Plan expired on {0}', until) : until ? adminT('Plan expires on {0}', until) : adminT('No expiration')}
+            </div> : <div className="adm-hint">{adminT('Seat limit not configured')}</div>}
+          </div>
+          <Button size="xs" variant="tinted" aria-label={adminT('Configure seats for {0}', trainer.name)} disabled={users.some(u => u.id === trainer.id && u.disabled)}
+            onClick={() => openSheet(close => <TrainerSeatsSheet trainer={trainer} close={close} done={load} />)}>{adminT('Configure seats')}</Button>
+        </div>
+      })}
+    </>}
   </div>
 }
 

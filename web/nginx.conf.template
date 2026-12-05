@@ -56,7 +56,7 @@ server {
         # fail fast — every /api request hangs until it times out. Anywhere else, set RESOLVER to
         # the DNS the platform actually provides: on Kubernetes that is the kube-dns/CoreDNS
         # service address (`kubectl -n kube-system get svc kube-dns`, commonly 10.96.0.10).
-        resolver ${RESOLVER} valid=10s ipv6=off;
+        resolver ${RESOLVER} valid=10s ipv6=${RESOLVER_IPV6};
         set $api_upstream http://${BACKEND}:${PORT};
         # With a URI after the host, a proxy_pass built from variables sends that URI verbatim;
         # an empty one (the map's no-match case) sends the request's own target, as before.
@@ -89,7 +89,7 @@ server {
     # streams and buffering stays on. The token travels in the Authorization header, untouched.
     location = ${BASE_PATH}/mcp {
         client_max_body_size 1m;
-        resolver ${RESOLVER} valid=10s ipv6=off;
+        resolver ${RESOLVER} valid=10s ipv6=${RESOLVER_IPV6};
         set $mcp_upstream http://${MCP_BACKEND}:${MCP_PORT};
         proxy_pass $mcp_upstream/mcp;
         proxy_http_version 1.1;
@@ -108,7 +108,7 @@ server {
     # which the map takes the prefix off). Only these documents, proxied to the api, which answers
     # 404 unless MCP=on.
     location ~ ^(\Q${BASE_PATH}\E)?/\.well-known/(oauth-authorization-server|oauth-protected-resource|openid-configuration)(\Q${BASE_PATH}\E)?(/mcp)?$ {
-        resolver ${RESOLVER} valid=10s ipv6=off;
+        resolver ${RESOLVER} valid=10s ipv6=${RESOLVER_IPV6};
         set $api_upstream http://${BACKEND}:${PORT};
         proxy_pass $api_upstream$api_request_uri;
         proxy_http_version 1.1;
@@ -138,7 +138,7 @@ server {
         proxy_buffering off;
         proxy_read_timeout 300s;
         proxy_send_timeout 300s;
-        resolver ${RESOLVER} valid=10s ipv6=off;
+        resolver ${RESOLVER} valid=10s ipv6=${RESOLVER_IPV6};
         set $api_upstream http://${BACKEND}:${PORT};
         # The same mapped target as the block above: under a prefix the upload has to reach the
         # API's /api/media/... route too.

@@ -1,0 +1,274 @@
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import Buddy from '../components/Buddy.jsx'
+import Icon from '../components/Icon.jsx'
+import { Button } from '../components/ui.jsx'
+import { api } from '../lib/api.js'
+import { confirmSheet } from '../sheets.jsx'
+import '../coach.css'
+
+const ENDPOINT = '/api/buddy'
+const SETTLED_ERRORS = new Set([
+  'cancelled', 'consent-required', 'history-cleared', 'insufficient-credits', 'interrupted',
+  'invalid-request', 'plan-required', 'provider-error', 'request-conflict', 'stale-request', 'timeout'
+])
+const ERROR_TEXT = {
+  'buddy-off': 'O chat do Buddy está temporariamente indisponível.',
+  busy: 'O Buddy está ocupado. Aguarde alguns instantes.',
+  cancelled: 'A mensagem foi cancelada. Nenhum crédito foi usado.',
+  'consent-changed': 'O aviso de privacidade foi atualizado. Leia a nova versão para continuar.',
+  'consent-required': 'Autorize o envio de mensagens para continuar.',
+  'history-cleared': 'Esta resposta já foi removida do histórico.',
+  'insufficient-credits': 'Seus créditos do Buddy acabaram.',
+  interrupted: 'O envio foi interrompido. Nenhum crédito foi usado.',
+  'invalid-request': 'Confira o tamanho da mensagem e tente novamente.',
+  pending: 'A resposta ainda está sendo preparada. Aguarde alguns instantes e tente a mesma mensagem.',
+  'plan-required': 'Seu plano precisa incluir o chat do Buddy.',
+  'provider-error': 'O Buddy não conseguiu responder. Nenhum crédito foi usado.',
+  'rate-limited': 'Você atingiu o limite de mensagens. Tente novamente mais tarde.',
+  'request-conflict': 'O identificador desta mensagem já foi usado. Envie novamente.',
+  'stale-request': 'O prazo deste envio acabou ou o relógio do aparelho está fora de sincronia.',
+  'storage-error': 'O saldo e o histórico estão temporariamente indisponíveis.',
+  timeout: 'O Buddy demorou para responder. Nenhum crédito foi usado.'
+}
+
+const post = (path, payload) => api(ENDPOINT + path, { method: 'POST', body: JSON.stringify(payload) })
+const numberFormat = new Intl.NumberFormat('pt-BR')
+const creditsText = value => `${numberFormat.format(value)} ${value === 1 ? 'crédito' : 'créditos'}`
+const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+
+function newRequestId() {
+  if (crypto.randomUUID) return `${Date.now()}-${crypto.randomUUID()}`
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  return `${Date.now()}-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+function errorText(error, action) {
+  if (error?.status === 401) return 'Entre na sua conta do BudBoost para acessar o Buddy.'
+  const code = error?.data?.code
+  if (Object.hasOwn(ERROR_TEXT, code)) return ERROR_TEXT[code]
+  return action === 'chat'
+    ? 'Não foi possível confirmar o envio. Tente a mesma mensagem ou atualize a conversa.'
+    : 'Não foi possível atualizar a conversa. Confira a conexão e tente novamente.'
+}
+
+function validatedAccount(account) {
+  if (typeof account?.enabled !== 'boolean' || !Array.isArray(account.history)) throw new Error('invalid Buddy account')
+  return account
+}
+
+function sourceLink(source) {
+  if (typeof source?.url !== 'string' || typeof source.title !== 'string') return null
+  try {
+    const url = new URL(source.url)
+    return url.protocol === 'https:' && !url.username && !url.password ? { title: source.title, url: url.href } : null
+  } catch { return null }
+}
+
+function Exchange({ message }) {
+  const sources = (message.sources || []).map(sourceLink).filter(Boolean)
+  return <Fragment>
+    <div className="msg user">
+      <div className="msg-t">Você</div>
+      <div className="bub">{message.question}</div>
+    </div>
+    <div className="msg coach">
+      <div className="msg-t">Buddy</div>
+      <div className="bub">
+        {message.answer}
+        {!!sources.length && <div style={{ marginBlockStart: 10 }}>
+          <strong>Referências</strong>
+          <ul>{sources.map(({ title, url }) => <li key={url}>
+            <a href={url} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--acc-ink)' }}>{title}</a>
+          </li>)}</ul>
+        </div>}
+      </div>
+      {Number.isFinite(message.createdAt) && <time className="msg-t" dateTime={new Date(message.createdAt).toISOString()}>
+        {formatDate.format(message.createdAt)}
+      </time>}
+    </div>
+  </Fragment>
+}
+
+export default function BuddyChat() {
+  const nav = useNavigate()
+  const id = useId()
+  const [account, setAccount] = useState(null)
+  const [draft, setDraft] = useState('')
+  const [retry, setRetry] = useState(null)
+  const [busy, setBusy] = useState('load')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const lock = useRef(null)
+  const mounted = useRef(false)
+  const end = useRef(null)
+
+  const run = useCallback(async (action, work) => {
+    if (!mounted.current || (lock.current && !(action === 'privacy' && lock.current.action === 'chat'))) return
+    const key = { action }
+    lock.current = key
+    const current = () => lock.current === key
+    setBusy(action)
+    setError('')
+    setNotice('')
+    try { await work(current) }
+    catch (cause) { if (current()) setError(errorText(cause, action)) }
+    finally {
+      if (current()) {
+        lock.current = null
+        setBusy('')
+      }
+    }
+  }, [])
+
+  const load = useCallback(pending => run('load', async current => {
+    const next = validatedAccount(await api(ENDPOINT, { cache: 'no-store' }))
+    if (!current()) return
+    setAccount(next)
+    if (pending && next.history.some(message => message.requestId === pending.requestId)) {
+      setRetry(null)
+      setDraft('')
+      setNotice('Resposta recuperada no histórico.')
+    }
+  }), [run])
+
+  useEffect(() => {
+    mounted.current = true
+    void load()
+    return () => { mounted.current = false; lock.current = null }
+  }, [load])
+
+  const onConsent = accepted => run('privacy', async current => {
+    try {
+      const payload = accepted ? { accepted, version: account.disclosure.version } : { accepted }
+      const next = validatedAccount(await post('/consent', payload))
+      if (!current()) return
+      setAccount(next)
+      if (!accepted) {
+        setRetry(null)
+        setDraft('')
+        setNotice('Permissão revogada. Você ainda pode apagar o histórico.')
+      }
+    } catch (cause) {
+      if (current() && cause?.data?.code === 'consent-changed' && cause.data.disclosure) {
+        setAccount(previous => ({ ...previous, consent: false, disclosure: cause.data.disclosure }))
+      }
+      throw cause
+    }
+  })
+
+  const deleteHistory = () => confirmSheet({
+    danger: true,
+    title: 'Apagar histórico do Buddy?',
+    message: 'As perguntas e respostas serão removidas da sua conta em todos os dispositivos.',
+    confirmText: 'Apagar histórico',
+    cancelText: 'Cancelar',
+    onConfirm: () => run('privacy', async current => {
+      const next = validatedAccount(await api(ENDPOINT + '/history', { method: 'DELETE' }))
+      if (!current()) return
+      setAccount(next)
+      setRetry(null)
+      setDraft('')
+      setNotice('Histórico apagado.')
+    })
+  })
+
+  const canStart = account?.access && account.credits >= account.price
+  const canCompose = account?.enabled && account.consent && (canStart || retry)
+  const send = event => {
+    event.preventDefault()
+    if (!canCompose || !draft.trim()) return
+    void run('chat', async current => {
+      const request = retry || { requestId: newRequestId(), question: draft.trim() }
+      setRetry(request)
+      try {
+        const result = await post('/chat', request)
+        if (!current()) return
+        if (result?.message?.requestId !== request.requestId) throw new Error('invalid Buddy reply')
+        setAccount(previous => ({
+          ...previous, credits: result.credits,
+          history: [...previous.history.filter(message => message.requestId !== request.requestId), result.message]
+            .sort((a, b) => a.createdAt - b.createdAt).slice(-(previous.limits?.history || 50))
+        }))
+        setRetry(null)
+        setDraft('')
+        setNotice('Nova resposta do Buddy.')
+        requestAnimationFrame(() => end.current?.scrollIntoView?.({ block: 'nearest' }))
+      } catch (cause) {
+        if (!current()) return
+        const code = cause?.data?.code
+        const settled = SETTLED_ERRORS.has(code) || (!retry && (code === 'buddy-off' || cause?.status === 401))
+        // API transport timeouts have no server code and can arrive after the debit. Reuse this
+        // exact request ID and text until the server reports a definitive response.
+        setRetry(settled ? null : request)
+        const credits = cause?.data?.credits
+        if (Number.isSafeInteger(credits)) setAccount(previous => ({ ...previous, credits }))
+        if (code === 'consent-required') setAccount(previous => ({ ...previous, consent: false }))
+        if (code === 'plan-required') setAccount(previous => ({ ...previous, access: false }))
+        if (code === 'buddy-off') setAccount(previous => ({ ...previous, enabled: false }))
+        throw cause
+      }
+    })
+  }
+
+  const offline = account && !account.enabled
+  const disclosure = account?.disclosure
+  const canGrant = account?.enabled && account.access && !account.consent && disclosure?.text && Number.isInteger(disclosure.version)
+  const showPrivacy = account && (account.consent || account.history.length > 0 || retry)
+  const privacyLocked = !!busy && busy !== 'chat'
+  const charLimit = account?.limits?.questionChars || 1400
+
+  return <div className="narrow">
+    <header className="hdr">
+      <button type="button" className="iconbtn" data-back="/home" aria-label="Voltar para o início" onClick={() => nav('/home')}>
+        <Icon name="chevronLeft" />
+      </button>
+      <h1>Converse com o Buddy</h1>
+    </header>
+    <Buddy compact />
+    {!account && (busy ? <p role="status" className="muted">Carregando conversa…</p> :
+      <Button type="button" onClick={() => load()}>Tentar novamente</Button>)}
+    {account && <section className="card" aria-label="Plano e créditos">
+      <div className="row between" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <div><strong>{creditsText(account.credits)}</strong> <span className="small muted">disponíveis</span></div>
+        <Button type="button" variant="plain" size="sm" disabled={!!busy} onClick={() => load(retry)}>Atualizar conversa</Button>
+      </div>
+      {offline ? <p className="small muted">O chat do Buddy está temporariamente indisponível.</p> :
+        !account.access ? <p className="small muted">Seu plano atual não inclui acesso ao chat.</p> :
+          <p className="small muted">Plano Buddy ativo. Cada resposta usa {creditsText(account.price)}.</p>}
+      {account.enabled && account.access && !canStart && <p className="small muted">Seus créditos acabaram.</p>}
+    </section>}
+    {canGrant && <section className="card" aria-labelledby={`${id}-privacy`}>
+      <h2 id={`${id}-privacy`}>Privacidade da conversa</h2>
+      <p className="small">{disclosure.text}</p>
+      <Button type="button" variant="primary" icon="lock" disabled={!!busy} onClick={() => onConsent(true)}>Aceito e quero conversar</Button>
+    </section>}
+    {account?.history.length > 0 && <section aria-label="Histórico da conversa" style={{ marginBlockEnd: 16 }}>
+      <div className="msgs" role="log" aria-label="Mensagens">
+        {account.history.map(message => <Exchange key={message.requestId} message={message} />)}
+      </div>
+      <div ref={end} />
+    </section>}
+    {canCompose && <form className="card" onSubmit={send}>
+      <label htmlFor={`${id}-question`}>Sua mensagem</label>
+      <textarea id={`${id}-question`} className="field area" rows={3} value={draft} maxLength={charLimit}
+        placeholder="O que você quer saber sobre treino?" readOnly={busy === 'chat' || !!retry}
+        onChange={event => setDraft(event.target.value)} style={{ marginBlock: '8px 4px', boxSizing: 'border-box' }} />
+      <p className="small muted" style={{ marginBlock: '0 8px' }}>{draft.length}/{charLimit}</p>
+      <Button type="submit" variant="primary" icon="arrowUp" disabled={!!busy || !draft.trim()}>
+        {busy === 'chat' ? 'Enviando…' : retry ? 'Tentar a mesma mensagem' : 'Enviar mensagem'}
+      </Button>
+    </form>}
+    {busy === 'chat' && <p className="small muted" role="status">Buddy está preparando a resposta.</p>}
+    {notice && <p className="small" role="status">{notice}</p>}
+    {error && <p role="alert" className="card">{error}</p>}
+    {showPrivacy && <section className="card" aria-label="Gerenciar privacidade e histórico">
+      {account.consent && <Button type="button" icon="lock" disabled={privacyLocked} onClick={() => onConsent(false)}>Revogar permissão</Button>}
+      {(account.history.length > 0 || retry) && <Button type="button" variant="danger" icon="trash" disabled={privacyLocked}
+        onClick={deleteHistory}>Apagar histórico</Button>}
+    </section>}
+  </div>
+}

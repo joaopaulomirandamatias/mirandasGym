@@ -1101,7 +1101,7 @@ export const PT_BR_OVERRIDES = {
   'Your name': 'Seu nome',
   'Create passkey': 'Criar chave de acesso',
   'Your workouts. Your weights. Your profile.': 'Seus treinos. Seus pesos. Seu perfil.',
-  'Create new profile': 'Criar novo perfil',
+  'Create new profile': 'Criar conta',
   'This browser doesn\'t do passkeys, but you can still use openGym locally on this device.': 'Este navegador não funciona com chaves de acesso, mas você ainda pode usar o openGym localmente neste dispositivo.',
   'Sign out?': 'Sair?',
   'Sign out': 'Sair',

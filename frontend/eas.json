@@ -1,0 +1,27 @@
+{
+  "cli": {
+    "appVersionSource": "local"
+  },
+  "build": {
+    "preview": {
+      "distribution": "internal",
+      "node": "22.23.4",
+      "env": {
+        "VITE_BUDBOOST_ACCOUNT": "1"
+      },
+      "android": {
+        "image": "latest",
+        "buildType": "apk",
+        "config": "android.yml",
+        "env": {
+          "ORG_GRADLE_PROJECT_budboostApplicationId": "com.mirandastech.budboost"
+        }
+      },
+      "ios": {
+        "image": "macos-tahoe-26.4-xcode-26.4",
+        "scheme": "App",
+        "config": "ios.yml"
+      }
+    }
+  }
+}

@@ -203,7 +203,7 @@ describe('the timing log of the Live Activity buttons (iOS)', () => {
     expect(tick.match(/await activity\.update\(/g).length).toBe(tick.match(/tap\.willUpdate\(\)/g).length)
   })
   it('one subsystem and category to filter by, and only numbers and fixed words in a line', () => {
-    expect(log).toMatch(/Logger\(subsystem: "ch\.opengym\.app", category: "live"\)/)
+    expect(log).toMatch(/Logger\(subsystem: "com\.mirandastech\.budboost", category: "live"\)/)
     // Nothing of the workout: no id, no exercise, no state.
     expect(log).not.toMatch(/wid|exId|exName|state\./)
     // The names are literals, or the kind after it was checked against the four fixed words.

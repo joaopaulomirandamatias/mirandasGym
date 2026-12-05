@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "BudBoost",
+    "slug": "budboost",
+    "owner": "joaopaulomirandamatias",
+    "version": "1.4.6",
+    "android": {
+      "package": "com.mirandastech.budboost"
+    },
+    "ios": {
+      "bundleIdentifier": "com.mirandastech.budboost"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "cc3c7e14-a178-4601-b68e-8b2b5608c426"
+      }
+    }
+  }
+}

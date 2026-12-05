@@ -16,6 +16,8 @@ import { api, webauthnOK, passkeyAssertion, passwordLogin, passwordRegister, pas
 import { askAddDeviceData } from '../sheets.jsx'
 import { Row, Button } from './ui.jsx'
 import { MOBILE } from '../lib/mobile.js'
+import { BUDBOOST_SERVER } from '../lib/budboost.js'
+import { connectWithPassword } from '../lib/remote.js'
 import { oidcOn, oidcLabel, startWebSignIn } from '../lib/oidc.js'
 
 // The server's floor (api/password.js MIN_LENGTH), checked here first so the common mistake is
@@ -76,11 +78,17 @@ const dismissed = e => e?.name === 'NotAllowedError' || e?.name === 'AbortError'
 // merges what this device kept for it (adoptProfile).
 async function signedIn(u, close) {
   const st = useStore.getState()
-  st.setUser(u, { adopt: true })
-  close()
-  await st.adoptProfile(askAddDeviceData)
+  if (BUDBOOST_SERVER) {
+    close()
+    await st.afterConnect(u, BUDBOOST_SERVER, askAddDeviceData)
+  } else {
+    st.setUser(u, { adopt: true })
+    close()
+    await st.adoptProfile(askAddDeviceData)
+  }
   toast(t('Welcome back, {0}', u.name))
 }
+const appPasswordTransport = BUDBOOST_SERVER ? [connectWithPassword] : []
 
 const field = { autoCapitalize: 'none', autoCorrect: 'off', spellCheck: false }
 const codeStyle = { letterSpacing: '.14em', fontWeight: 600, textAlign: 'center' }
@@ -113,7 +121,12 @@ export function PasswordSignInSheet({ close, onPasskey }) {
       : null
     if (bad) { setErr(bad); return }
     setBusy(true); setErr(null)
-    try { await signedIn(reset ? await passwordResetRedeem(n, code.trim(), next) : await passwordLogin(n, pw), close) }
+    try {
+      const u = reset
+        ? await passwordResetRedeem(n, code.trim(), next, ...appPasswordTransport)
+        : await passwordLogin(n, pw, ...appPasswordTransport)
+      await signedIn(u, close)
+    }
     catch (e) { setErr(passwordError(e)) }
     finally { setBusy(false) }
   }
@@ -177,8 +190,14 @@ export function PasswordRegisterForm({ close, inviteOnly, name, setName, code, s
     if (bad) { setErr(bad); return }
     setBusy(true); setErr(null)
     try {
-      const u = await passwordRegister(n, pw, code.trim(), mail)
+      const u = await passwordRegister(n, pw, code.trim(), mail, ...appPasswordTransport)
       const st = useStore.getState()
+      if (BUDBOOST_SERVER) {
+        close()
+        await st.afterConnect(u, BUDBOOST_SERVER, askAddDeviceData)
+        toast(t('Welcome, {0}', u.name))
+        return
+      }
       st.setUser(u); close()
       if (hasData(useStore.getState().S)) { await st.pushState(); toast(t('Profile created, and this device’s data moved into it')) }
       else { await st.pullState(); toast(t('Welcome, {0}', u.name)) }

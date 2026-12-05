@@ -131,6 +131,50 @@ test('signs in with the right password, case-insensitively by profile name, like
   assert.ok(h.audit().some(e => e.ev === 'auth.password.ok' && e.uid === 'u1'));
 });
 
+test('registers on Android, signs into the same profile on iOS and keeps browser cookie sign-in', async t => {
+  const h = await startServer(t, { env: { ALLOW_GUEST: '0' } });
+  const app = origin => ({ Origin: origin, 'Sec-Fetch-Site': 'cross-site', 'X-BudBoost-Session': 'app' });
+  const body = { name: 'BudBoost test profile', password: GOOD };
+  const registered = await h.req('POST', '/api/register/password', { body, headers: app('https://localhost') });
+  assert.equal(registered.status, 200);
+  assert.equal(registered.cookie, null);
+  assert.ok(registered.body.token);
+  const credentials = { Authorization: 'Bearer ' + registered.body.token };
+  const profile = (await h.req('GET', '/api/me', { headers: credentials })).body.user;
+  assert.deepEqual(profile, registered.body.user);
+  assert.equal((await h.req('GET', '/api/config')).body.allow_guest, false);
+  assert.equal((await h.req('GET', '/api/data')).status, 401);
+  assert.equal((await h.req('GET', '/api/data', { headers: credentials })).status, 200);
+
+  const signedIn = await h.req('POST', '/api/login/password', { body, headers: app('capacitor://localhost') });
+  assert.equal(signedIn.status, 200);
+  assert.equal(signedIn.cookie, null);
+  assert.ok(signedIn.body.token);
+  assert.deepEqual(signedIn.body.user, profile);
+
+  const web = await h.req('POST', '/api/login/password', { body });
+  assert.equal(web.status, 200);
+  assert.ok(web.cookie);
+  assert.equal(web.body.token, undefined);
+  assert.deepEqual(web.body.user, profile);
+});
+
+test('app session requests do not bypass origin checks for websites or requests with cookies', async t => {
+  const h = await startServer(t, { users: [withPassword('u1', 'Ana')] });
+  for (const { origin, cookie } of [
+    { origin: 'https://another.example' },
+    { origin: 'https://localhost', cookie: `gymsid=${mintSession('u1')}` }
+  ]) {
+    const r = await h.req('POST', '/api/login/password', {
+      body: { name: 'Ana', password: GOOD }, cookie,
+      headers: { Origin: origin, 'Sec-Fetch-Site': 'cross-site', 'X-BudBoost-Session': 'app' }
+    });
+    assert.equal(r.status, 403);
+    assert.equal(r.body.token, undefined);
+    assert.equal(r.cookie, null);
+  }
+});
+
 test('a wrong password and an unknown name get the same answer, after the same work', async t => {
   const h = await startServer(t, { users: [withPassword('u1', 'Ana'), user('u2', 'Bea')] });
   const time = async (name, ip) => {

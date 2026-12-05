@@ -51,6 +51,8 @@ import { installViewportGuard } from './lib/viewport-guard.js'
 import { installChipDrag } from './lib/hchips.js'
 import { syncPushSubscription } from './lib/push.js'
 import { MOBILE, nativePlatform } from './lib/mobile.js'
+import { BUDBOOST_SERVER } from './lib/budboost.js'
+import { APP_LANGUAGE, BUD_BRANDING } from './lib/brand.js'
 import { isOn } from './lib/modules.js'
 import { useTour } from './lib/tour.js'
 import { useTourOffer } from './lib/tour-offer.js'
@@ -96,6 +98,9 @@ function lazyView(load) {
 }
 const Admin = lazyView(() => import('./views/Admin.jsx'))
 const CoachChat = lazyView(() => import('./views/CoachChat.jsx'))
+const BudBoostWeek = lazyView(() => import('./views/BudBoostWeek.jsx'))
+const BuddyChat = lazyView(() => import('./views/BuddyChat.jsx'))
+const BudBoostChallenges = lazyView(() => import('./views/BudBoostChallenges.jsx'))
 const Connect = lazyView(() => import('./views/Connect.jsx'))
 const Measurements = lazyView(() => import('./views/Measurements.jsx'))
 const CoachIntake = lazyView(() => import('./views/CoachIntake.jsx'))
@@ -252,7 +257,7 @@ function Shell() {
   // A profile that never picked a language follows the instance default or the browser (#303) —
   // worked out here, on this device, and never written into the synced state (lib/default-lang.js).
   const config = useStore(s => s.config)
-  const lang = effectiveLang(S, config)
+  const lang = effectiveLang(S, config ?? (BUDBOOST_SERVER ? { default_lang: APP_LANGUAGE } : null))
   useEffect(() => { setLang(lang, S.enParens?.[baseLang(lang)] ?? true, S.enOnly?.[baseLang(lang)] === true) }, [lang, S.enParens, S.enOnly])
   // Same shape as the language: a module-level display setting, pushed when it changes (#139).
   // The profile's weight step (Settings → Weight step, lib/weight-step.js) stands in for each lift's
@@ -378,9 +383,8 @@ function Shell() {
   }, [inWorkout])
   // The chat owns the bottom of the screen as well: its composer sits where the tabs would be.
   // The first-launch card has no tabs either: they changed the route behind it.
-  const noTabs = inWorkout || loc.pathname === '/coach' || needsMobileOnboarding || permSteps
-
-  const authed = user || isGuest
+  const authed = BUDBOOST_SERVER ? ready && user : user || isGuest
+  const noTabs = inWorkout || loc.pathname === '/coach' || needsMobileOnboarding || permSteps || !authed
   // The first setup is through (sign-in or "Use on this device", and the phone's permission
   // steps): "Want a 1-minute tour?" once, on a profile with nothing logged yet, or "Finish the
   // tour?" once after one was closed halfway (lib/tour.js). In the first idle moment after the
@@ -405,9 +409,12 @@ function Shell() {
     </div>
   )
 
-  const view = l => (!authed ? <Login /> : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
+  const view = l => (!authed || (BUDBOOST_SERVER && needsMobileOnboarding) ? <Login /> : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
     <Routes location={l}>
       <Route path="/home" element={<Home />} />
+      <Route path="/central" element={<BudBoostWeek />} />
+      {BUD_BRANDING && user && <Route path="/buddy" element={<BuddyChat key={user.id} />} />}
+      {BUD_BRANDING && user && <Route path="/desafios" element={<BudBoostChallenges key={user.id} />} />}
       {/* A module switched off (Settings → Modules, lib/modules.js) takes its screens with it: the
           route falls through to the catch-all redirect below. The data stays where it is. */}
       {isOn(S, 'checkin') && <Route path="/checkin" element={<CheckIn />} />}
@@ -467,9 +474,9 @@ function Shell() {
       <SyncBanner />
       {!noTabs && <TabBar onStart={startOrPreview} onPick={startPickerSheet} />}
       {!noTabs && authed && <ScrollTopButton off={loc.pathname === '/workout'} path={loc.pathname} />}
-      <RestTimer />
+      {(!BUDBOOST_SERVER || authed) && <RestTimer />}
       {/* A circuit's clock, the whole screen (lib/circuit.js): opened from its card in the workout. */}
-      <CircuitPlayer />
+      {(!BUDBOOST_SERVER || authed) && <CircuitPlayer />}
       <Modals />
       <Toast />
       <TimerFlash />

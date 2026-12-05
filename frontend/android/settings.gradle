@@ -1,3 +1,4 @@
+rootProject.name = 'BudBoost'
 include ':app'
 // The Wear OS watch app (wear/, docs/WEAR_OS.md): its own APK/AAB, the phone's applicationId.
 // It talks to the phone through Google Play services, so F-Droid's build deletes the folder

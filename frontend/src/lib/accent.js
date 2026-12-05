@@ -16,7 +16,7 @@
 // A grey goes further, so it never looks like a switched-off button (THEMES below, accent.test.js).
 import { ACCENTS, ACCENT_INK } from './format.js'
 
-// Two defaults since 1.4.5, when the app took on the logo's green:
+// New profiles use the brand's coral. Existing profiles retain their selected accent:
 // - NEW_ACCENT is what a profile started from nothing on a device wears (useStore freshState and
 //   restartedState, the demo). It is written into that copy, so it travels with it like a pick.
 // - DEFAULT_ACCENT is what every other copy draws when it carries no usable choice: one saved

@@ -1,0 +1,94 @@
+# Roadmap de implementação do BudBoost
+
+O BudBoost reúne planejamento e registro de treinos, acompanhamento de metas e incentivo à constância. O Buddy dá identidade ao produto e, em uma próxima fase, ajuda a pessoa a tomar decisões no dia a dia do treino.
+
+As fases indicam a ordem proposta de implementação. Datas, preços, limites de créditos e responsáveis ainda precisam ser definidos.
+
+## Agora · concluir a primeira versão
+
+| Entrega | Situação | Critério de conclusão |
+| --- | --- | --- |
+| Identidade BudBoost | Implementada na web e no código dos apps | Nome e logo BudBoost na entrada e na instalação, Buddy na entrada e na tela de treinos, português do Brasil como idioma inicial, coral `#FF6B35`, marinho `#101826` e branco-gelo `#F5F7FA`. |
+| Conta obrigatória | Ativa no servidor | Criar conta e entrar em `budboost.com.br` pelo Android e pelo navegador. O app já vem com o servidor configurado. Uma sessão anônima não pode consultar dados de perfil. |
+| Sincronização do perfil | Validada no navegador | O cadastro foi testado no Android e em navegadores com tela de computador e celular. Uma pesagem criada no computador apareceu no celular após entrar e recarregar. Outra pesagem ficou no navegador durante uma queda de rede simulada e chegou ao servidor quando a conexão voltou. |
+| Android | Build 61 validado no emulador | O APK assinado foi instalado sobre a versão anterior com a mesma chave. Na abertura, exibiu a marca BudBoost e o Buddy em português. Uma conta criada no navegador entrou no APK pelo servidor já configurado. |
+| iPhone | Aguarda assinatura da Apple | Renovar a sessão do Apple Developer, registrar um iPhone de teste e instalar o IPA gerado pelo Expo. |
+| Lembretes e metas | Configuração verificada | No emulador, o lembrete por dia de treino aceitou ativação e mostrou o campo de horário. Lembretes de academia e de registro aparecem no app. O menu web e a chave pública de notificações estão acessíveis. A entrega em segundo plano em aparelhos reais continua como teste de aceitação. |
+| Central semanal | Publicada no Railway | A mesma conta abriu a central no domínio do BudBoost em navegadores com tela de computador e celular. A tela mostra o progresso da semana, o próximo treino e o acesso aos lembretes. |
+
+## Próximas entregas
+
+### 1. Desafios em grupo
+
+O piloto inclui convite com leitura do regulamento, check-in com foto, revisão e classificação. O atalho fica no treino registrado. Os testes cobrem isolamento das fotos e limite diário. Falta validar as telas com duas contas no ambiente publicado.
+
+- Criar um desafio privado, com convite por link, período, fuso horário e regulamento visível antes da adesão.
+- Fazer check-in com uma foto da atividade. Os participantes veem os próprios envios e o conteúdo compartilhado com o grupo. Quem organiza pode validar ou rejeitar um envio com justificativa.
+- Montar o ranking por **dias com check-in válido**, com até um ponto por participante por dia e posição compartilhada em caso de empate. O servidor calcula a classificação e atualiza o ranking ao mudar a validação.
+- Permitir a retirada da foto e a saída do desafio. Exibir no envio quem verá a imagem, remover os metadados de localização e limitar o acesso aos participantes autorizados.
+- Usar o treino registrado como atalho para o check-in, mantendo a publicação da foto sob controle da pessoa. Avaliar desafios por equipe e metas coletivas após validar o formato individual.
+
+**Aceite do MVP.** Duas contas entram pelo convite, registram fotos, recebem a mesma classificação nos dispositivos e têm as fotos isoladas de usuários de fora do grupo. Enviar duas vezes no mesmo dia gera no máximo um ponto.
+
+A referência funcional para desafios, atividade comprovada e regras de pontuação é o [GymRats](https://www.gymrats.app/).
+
+### 2. Chat com o Buddy
+
+- O piloto reúne chat, fontes revisadas, busca local em português, consentimento, exclusão de histórico e painel administrativo de planos e créditos. Os testes usam respostas simuladas. A escolha do modelo e os limites estão na [arquitetura do Buddy](BUDDY_ARQUITETURA.md).
+- Transformar o mascote em um parceiro de conversa sobre academia, treino, recuperação e nutrição voltada à atividade física. Começar em português do Brasil, com sugestões como adaptar um treino ao tempo disponível ou entender como progredir nas cargas.
+- Reaproveitar a estrutura de chat e ligar o histórico de treinos, as metas e o contexto da conversa somente quando a pessoa permitir. Mostrar quando uma sugestão considera esses dados e permitir excluir o histórico de chat.
+- Definir o que cada plano inclui. Mostrar saldo e custo antes de enviar quando houver cobrança. O servidor verifica o acesso, reserva o crédito e registra um débito único por resposta concluída. Falhas e reenvios da mesma mensagem não cobram em duplicidade.
+- Oferecer orientação geral para atividade física e alimentação. Quando a conversa envolver sintomas, lesões ou condutas clínicas, orientar a buscar avaliação profissional.
+
+**Aceite do MVP.** A pessoa conversa quando o plano e o saldo permitem, entende o motivo de um bloqueio e consegue acompanhar o consumo. Uma resposta com erro não reduz o saldo de forma definitiva.
+
+### 3. Central de metas e lembretes
+
+- Reunir plano semanal, progresso da meta e lembretes em um lugar. Oferecer mensagens amigáveis do Buddy quando a pessoa ativar os incentivos.
+- Permitir horário silencioso, frequência por tipo de aviso e pausa temporária. Evitar lembretes duplicados quando um treino já foi registrado ou mais de um dispositivo está conectado.
+- Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.
+
+**Aceite do MVP.** A pessoa escolhe quando ser avisada, consegue pré-visualizar um alerta e pode desligar cada tipo de aviso. Treinos feitos no prazo ficam fora dos alertas de treino perdido.
+
+### 4. BudBoost para personal trainers
+
+O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno, painel do personal, atribuição de treinos e acompanhamento. Os testes cobrem a última vaga disputada por dois alunos e a preservação do histórico quando o vínculo é encerrado. [Recursos técnicos de treinadores](TRAINERS.md)
+
+**Modelo inicial de revenda.** O personal contrata um pacote de vagas por aluno ativo e define o preço do acompanhamento que vende. Na primeira fase, ele cobra o aluno pelo próprio canal, e o BudBoost cobra a mensalidade do personal. A margem do personal depende da diferença entre o preço de venda e os custos de vaga, cobrança e atendimento. Preços e faixas de vagas ficam para validar no piloto.
+
+- **Ativação e controle de vagas.** O personal envia um convite. O aluno cria sua conta, aceita o vínculo e escolhe o que compartilha. Contabilizar a vaga após aceite, mostrar ocupação e vencimento, e liberar vagas encerradas no próximo ciclo definido pelo plano.
+- **Prescrição e acompanhamento.** Usar os fluxos existentes de criar rotinas, duplicar treinos para alunos, programar dias, conferir adesão e comentar sessões. Aumentar a produtividade com modelos reutilizáveis, revisão semanal e alerta de baixa frequência.
+- **Limites de acesso.** Separar a vaga comercial do consentimento de dados. Cada personal vê somente o que o aluno autorizou. Ao sair da relação, o aluno mantém sua conta e o histórico. O personal perde acesso aos dados revogados.
+- **Oferta comercial.** Usar o Asaas no piloto de mensalidades do personal pelo site. Manter a cobrança do aluno pelo personal no primeiro ciclo. A próxima fase pode permitir que o personal defina a mensalidade do aluno no BudBoost e receba sua parte pelo split do Asaas.
+
+**Aceite do MVP.** Um personal com duas vagas convida alunos, publica um treino para cada um e acompanha somente os dados compartilhados. O terceiro aceite respeita o limite do pacote. Ao encerrar o vínculo, o aluno conserva seus treinos e o personal deixa de acessá-los.
+
+### 5. Cobrança pelo Asaas
+
+| Oferta | Fluxo do piloto | Aceite |
+| --- | --- | --- |
+| Pacote de vagas do personal | Assinatura pelo site com checkout hospedado do Asaas. Começar com cartão recorrente e validar Pix e boleto conforme o fluxo escolhido. | Pagamento confirmado abre o ciclo contratado uma vez. Renovação estende a validade. Vencimento bloqueia novos vínculos e preserva as contas e os treinos dos alunos. |
+| Acompanhamento vendido ao aluno | O personal cobra pelo canal que já usa. Após o piloto, testar assinatura com split e conta Asaas do recebedor identificada por `walletId`. | A conciliação mostra valor bruto, taxas, repasse e valor líquido para cada parte. O piloto de split cobre cancelamento, estorno e atraso. |
+| Planos e créditos do Buddy | Checkout pelo site e saldo na conta BudBoost. Publicar compras digitais no iPhone e Android conforme os termos e a elegibilidade de cada loja. | Pagamento confirmado libera créditos uma vez. A conta mantém acesso nos dispositivos compatíveis. Estorno tem tratamento próprio e auditável. |
+
+- Testar no Sandbox com pagamentos simulados. O backend associa a referência interna à cobrança e valida o token do webhook. Registrar o ID de cada evento e confirmar cobrança, valor e ciclo antes de liberar vagas ou créditos. Cobrir reenvio, eventos fora de ordem, vencimento, cancelamento e estorno. [Sandbox e API](https://docs.asaas.com/docs/visao-geral) · [Webhooks](https://docs.asaas.com/docs/receba-eventos-do-asaas-no-seu-endpoint-de-webhook) · [Eventos de cobrança](https://docs.asaas.com/docs/webhook-para-cobrancas)
+- Usar o checkout hospedado para coleta de cartão. Em assinaturas comuns, Pix e boleto geram uma cobrança por ciclo. O Pix Automático exige autorização do pagador e segue outro fluxo. Testar o split recorrente com as contas dos recebedores e repasse calculado sobre o valor líquido quando percentual. [Checkout recorrente](https://docs.asaas.com/docs/checkout-com-assinatura-recorrente) · [Assinaturas](https://docs.asaas.com/docs/faq-assinaturas) · [Pix Automático](https://docs.asaas.com/docs/pix-automatico) · [Split](https://docs.asaas.com/docs/split-em-assinaturas)
+- Para oferta digital dentro da App Store brasileira, avaliar Compra no App e os requisitos do StoreKit para pagamento alternativo. No Google Play, conferir a inscrição e integração exigidas pelo programa de faturamento aplicável ao Brasil. A compra pelo site terá validação separada do fluxo nativo. [App Store no Brasil](https://developer.apple.com/br/support/payment-options-on-the-app-store-in-brazil/) · [Google Play no Brasil](https://support.google.com/googleplay/android-developer/answer/13821247?hl=pt-BR)
+
+## Melhorias para diferenciar o BudBoost
+
+| Prioridade proposta | Melhoria | Resultado esperado |
+| --- | --- | --- |
+| Alta | **Treino que cabe no dia** | Ajustar a sessão ao tempo e aos equipamentos disponíveis, com alternativas para os exercícios. A pessoa revisa as trocas antes de salvar. |
+| Alta | **Resumo semanal do Buddy** | Reunir treinos feitos, meta da semana e um próximo passo. Abrir o treino sugerido diretamente do resumo. |
+| Média | **Metas de consistência no grupo** | Incentivar frequência e participação, com metas individuais dentro de uma meta coletiva. Comparar dias válidos sem privilegiar quem treina por mais horas ou tem acesso a equipamentos mais caros. |
+| Média | **Turmas para academias e personal trainers** | Convidar alunos, distribuir rotinas e acompanhar adesão mediante compartilhamento autorizado pelo aluno. |
+| Média | **Retomada de treino com conexão instável** | Permitir registro durante a sessão e mostrar claramente quando alterações locais chegaram ao servidor. Validar recuperação de sessão após fechar o app ou ficar sem rede. |
+
+## Como medir
+
+- **Ativação** · proporção de contas criadas que concluem o primeiro treino em até sete dias.
+- **Constância** · dias com treino registrado por semana e retorno após quatro semanas.
+- **Desafios** · convites aceitos, participantes com primeiro check-in, conclusão e fotos rejeitadas.
+- **Buddy** · conversas iniciadas, respostas úteis, custo por conversa e divergências de crédito.
+- **Confiabilidade** · sucesso no cadastro, tempo de sincronização, registros recuperados e lembretes duplicados.

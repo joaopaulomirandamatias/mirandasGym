@@ -15,6 +15,8 @@ import webpush from 'web-push';
 import * as coachConfig from './coach/config.js';
 import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
+import { createBuddyRoutes } from './coach/buddy/routes.js';
+import { createChallengeRoutes } from './challenges/routes.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
@@ -70,7 +72,7 @@ const PORT = +(process.env.PORT || 3000);
 const DATA = process.env.DATA_DIR || '/data';
 const RP_ID = process.env.RP_ID || 'localhost';
 const ORIGIN = process.env.ORIGIN || 'http://localhost:8080';
-const RP_NAME = process.env.RP_NAME || 'openGym';
+const RP_NAME = process.env.RP_NAME || 'BudBoost';
 // Admin dashboard (issue): admins are matched by uid (or the admin flag FIRST_USER_ADMIN sets);
 // INVITE_ONLY gates new signups behind a code the admin generates. Off by default, so a fresh
 // self-hosted instance stays open.
@@ -104,6 +106,8 @@ const PASSWORD_LOGIN = /^(1|true|yes|on)$/i.test(process.env.PASSWORD_LOGIN || '
 // Trainers, gym leads and studios (docs/TRAINERS.md). Off by default: with it off every
 // /api/sharing, /api/trainer and /api/admin/gyms route answers 404 and the app shows nothing.
 const TRAINERS = /^(1|true|yes|on)$/i.test(process.env.TRAINERS || '');
+const BUDDY_ENABLED = /^(1|true|yes|on)$/i.test(process.env.BUDDY_ENABLED || '') && !!process.env.OPENAI_API_KEY?.trim();
+const GROUP_CHALLENGES = /^(1|true|yes|on)$/i.test(process.env.GROUP_CHALLENGES || '');
 // How a gym lead gets to see a member: 'row' (own consent row, default), 'mirror' or 'none'
 // (api/trainers/scopes.js LEAD_MODES).
 const TRAINERS_LEAD_ACCESS = process.env.TRAINERS_LEAD_ACCESS || 'row';
@@ -502,11 +506,12 @@ function readStateCached(uid) {
 // it, so the change wins the member's devices' merge like one from a second device), then stampPut
 // joins the records and the document goes in one revision further. The devices see the new revision
 // on their next check (every half minute) and merge it. `skipIf(result)` true leaves the file alone.
-// A profile with no document on the server yet is refused: there is nothing of theirs to merge into.
-function writeStateAs(uid, fn, { skipIf = null } = {}) {
-  const cur = readStateStrict(uid);
-  if (cur === UNREADABLE) throw new OrgError(503, 'state-unreadable', 'that profile cannot be read right now');
-  if (!cur) throw new OrgError(409, 'not-synced', 'they have not synced this profile with the server yet');
+// Only a caller authorized to initialize a profile may write before the member's first sync.
+function writeStateAs(uid, fn, { skipIf = null, allowEmpty = false } = {}) {
+  const stored = readStateStrict(uid);
+  if (stored === UNREADABLE) throw new OrgError(503, 'state-unreadable', 'that profile cannot be read right now');
+  if (!stored && !allowEmpty) throw new OrgError(409, 'not-synced', 'they have not synced this profile with the server yet');
+  const cur = stored || {};
   const next = JSON.parse(JSON.stringify(cur));
   const t = Math.max(Date.now(), highestStamp(cur) + 1);
   const result = fn(next, t);
@@ -872,6 +877,19 @@ const SIGN_IN_ROUTES = new Set([
   'POST /api/login/password', 'POST /api/register/password', 'POST /api/login/password-reset',
   'POST /api/device-link/options', 'POST /api/device-link/verify'
 ]);
+const APP_PASSWORD_ROUTES = new Set([
+  'POST /api/login/password', 'POST /api/register/password', 'POST /api/login/password-reset'
+]);
+const APP_SESSION_HEADER = 'x-budboost-session';
+function appPasswordSession(req) {
+  const origin = req.headers.origin;
+  return req.headers[APP_SESSION_HEADER] === 'app' && !cookieToken(req) && (!origin || APP_ORIGINS.has(origin));
+}
+function sendPasswordSession(req, res, user) {
+  const profile = publicUser(user);
+  if (appPasswordSession(req)) return json(res, 200, { user: profile, token: makeSession(user) });
+  json(res, 200, { user: profile }, { 'Set-Cookie': sessionCookie(user) });
+}
 // A verify error as the answer's body: a passkey made at an address that is not ORIGIN/RP_ID gets
 // the same `code` as the origin check's 403, so the app explains both alike.
 const verifyAnswer = e => ({
@@ -889,6 +907,9 @@ function bearerAuthenticates(req) {
 function csrfOk(req, key) {
   if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
   if (CSRF_EXEMPT.has(key)) return true;
+  // Capacitor explicitly requests a bearer response without cookies. Other origins still go
+  // through the cookie sign-in routes' normal CSRF check.
+  if (APP_PASSWORD_ROUTES.has(key) && appPasswordSession(req)) return true;
   // The paired mobile app authenticates with a Bearer token. A browser never attaches one on its
   // own, so there is no ambient authority for a hostile page to borrow and no origin to check.
   // That holds only when the Bearer is the credential that acts, so it has to authenticate by
@@ -1619,6 +1640,8 @@ function removeAccount(u) {
   try { coachConfig.clearProfileAuth(u.id); } catch { /* nothing stored */ }
   // The Coach's own record of them: plans waiting for a yes, the job history, the cohort switch.
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
+  try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
+  try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
   // Their photos and videos — the one place a profile's folder under uploads/ is removed.
   try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
   // Their integrations: connections, sealed secrets and anything still waiting to be sent.
@@ -1675,7 +1698,7 @@ const passwordRoutes = {
       if (!still()) return json(res, 401, WRONG);
     }
     audit(req, 'auth.password.ok', { user });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendPasswordSession(req, res, user);
   },
 
   // For browsers that cannot make a passkey at all: plain http on a LAN address, some Firefox
@@ -1738,7 +1761,7 @@ const passwordRoutes = {
     db.users.push(user);
     saveDb();
     audit(req, 'auth.register.ok', { user, msg: inv ? inv.code + ' · password' : 'password' });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendPasswordSession(req, res, user);
   },
 
   // What Settings shows: whether a password is set, and whether it could be removed.
@@ -1914,7 +1937,7 @@ const passwordRoutes = {
     ACCOUNT_FAILS.clear(acctKey(user));
     saveDb();
     audit(req, 'auth.password.reset', { user });
-    json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
+    sendPasswordSession(req, res, user);
   }
 };
 
@@ -2565,6 +2588,15 @@ function oauthRoutes() {
   };
 }
 
+const buddyApi = createBuddyRoutes({
+  dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
+  enabled: BUDDY_ENABLED, audit
+});
+const groupChallenges = createChallengeRoutes({
+  dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress,
+  on: () => GROUP_CHALLENGES
+});
+
 const routes = {
   // 503 rather than a flag in a 200: the container healthcheck is `wget --spider`, which reads
   // the status and nothing else, and an instance that cannot write its data directory is exactly
@@ -2617,6 +2649,8 @@ const routes = {
       // block is how the app knows this server does not take photos and videos at all.
       ...(MEDIA_ON ? { media: mediaConfig(MEDIA_LIMITS) } : {}),
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
+      ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
+      ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       // The community library: only to a session and only with LIBRARY=on.
       ...(LIBRARY.on && readSession(req) ? { shared: publicLibraryConfig(LIBRARY, currentConsent('library')) } : {}),
       // Which integrations this server offers (only to a session, like the Coach block). Absent
@@ -3640,6 +3674,8 @@ const routes = {
   // them: they are closures over db and SECRET, and passing them in keeps that module free of
   // a cycle. Every one of them is inert while the feature is unconfigured.
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
+  ...buddyApi.routes,
+  ...groupChallenges.routes,
 
   /* ---------- integrations ---------- */
   // integrations/routes.js, handed the same helpers. With INTEGRATIONS unset they answer an empty
@@ -3732,7 +3768,8 @@ const server = http.createServer(async (req, res) => {
       // X-OpenGym-Account: the account a media upload is meant for (GHSA-699c-6p5r-q574).
       // PATCH and If-Match: a new version of a shared item (library/routes.js).
       // Content-Encoding: a paired phone's gzipped sync push (readBody, #1489).
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding' +
+        (APP_ORIGINS.has(origin) ? ', X-BudBoost-Session' : ''),
       'Access-Control-Max-Age': '86400',
       ...(pna ? { 'Access-Control-Allow-Private-Network': 'true' } : {})
     });

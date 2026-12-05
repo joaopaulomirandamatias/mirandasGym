@@ -1,0 +1,37 @@
+build:
+  name: BudBoost Android APK
+  steps:
+    - eas/checkout
+    - run:
+        name: Install the JDK 21 toolchain required by Capacitor
+        command: |
+          set -eu
+          jdk_dir="$HOME/.budboost-jdk-21"
+          archive="$(mktemp)"
+          trap 'rm -f "$archive"' EXIT
+          curl --fail --silent --show-error --location --retry 2 -o "$archive" \
+            'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz'
+          printf '%s  %s\n' bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e "$archive" | sha256sum -c -
+          mkdir -p "$jdk_dir"
+          tar -xzf "$archive" -C "$jdk_dir" --strip-components=1
+          "$jdk_dir/bin/javac" -version
+          set-env JAVA_HOME "$jdk_dir"
+    - run:
+        name: Package the Capacitor web bundle
+        command: |
+          npm ci --ignore-scripts
+          npm run build:mobile
+    - eas/inject_android_credentials
+    - eas/run_gradle:
+        inputs:
+          command: :app:assembleFdroidRelease
+    - run:
+        name: Verify and name the signed APK
+        command: |
+          set -eu
+          set -- android/app/build/outputs/apk/fdroid/release/*.apk
+          test "$#" -eq 1
+          test -f "$1"
+          "${ANDROID_HOME}/build-tools/35.0.0/apksigner" verify "$1"
+          mv "$1" "$(dirname "$1")/BudBoost-Android.apk"
+    - eas/find_and_upload_build_artifacts

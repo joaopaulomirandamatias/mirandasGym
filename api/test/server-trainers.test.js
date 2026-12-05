@@ -175,10 +175,81 @@ test('a trainer deleting their account leaves the members their log, without the
   assert.equal((await call('u_tim', 'GET', '/api/sharing')).body.connections.length, 0);
 });
 
+test('a private trainer allocates the last available seat once, and ending a grant preserves the member’s data', async t => {
+  const { call, dataDir } = await start(t);
+  const overview = user => call(user, 'GET', '/api/trainer');
+  const accept = id => call('u_marco', 'POST', '/api/trainer/requests/answer', { id, accept: true });
+  const configure = (user, plan) => call(user, 'POST', '/api/admin/user/trainer/seats', { id: 'u_marco', ...plan });
+  const dataFile = path.join(dataDir, 'state-u_lea.json');
+  const historicalWorkouts = JSON.parse(fs.readFileSync(dataFile, 'utf8')).workouts;
+  fs.writeFileSync(path.join(dataDir, 'state-u_marco.json'), JSON.stringify({
+    unit: 'kg', _rev: 1, routines: [{ id: 'm1', name: 'Full body', ex: [{ id: 'squat' }] }]
+  }));
+  await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_marco', free: true });
+  assert.equal((await overview('u_marco')).body.seats, null);
+  const { code } = (await call('u_marco', 'POST', '/api/trainer/codes', { maxUses: 3 })).body;
+  const requestSeat = async member => {
+    const { body: preview } = await call(member, 'POST', '/api/sharing/code', { code });
+    assert.equal(preview.seats, undefined);
+    const r = await call(member, 'POST', '/api/sharing/connect', { code, scopes: { ...preview.defaults, plans: 'apply' }, consent: preview.consent });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.status, 'pending');
+    return r.body.id;
+  };
+
+  const lea = await requestSeat('u_lea');
+  assert.equal((await accept(lea)).status, 200, 'legacy trainers can activate a new grant');
+  assert.equal((await configure('u_marco', { limit: 2 })).status, 403);
+  assert.equal((await configure('u_admin', { limit: '2' })).body.code, 'trainer-seats-limit');
+  assert.equal((await configure('u_admin', { limit: 2, expiresAt: 'later' })).body.code, 'trainer-seats-expiry');
+  const plan = await configure('u_admin', { limit: 2 });
+  assert.equal(plan.status, 200);
+  assert.deepEqual(plan.body.seats, { limit: 2, used: 1, held: 0, occupied: 1, available: 1, expiresAt: null, status: 'active' });
+  assert.equal((await configure('u_admin', { id: 'u_tim', limit: 2 })).body.code, 'not-free');
+
+  const pending = [await requestSeat('u_lena'), await requestSeat('u_tim')];
+  assert.equal((await overview('u_marco')).body.seats.used, 1, 'pending requests do not use a seat');
+  const results = await Promise.all(pending.map(accept));
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  assert.equal(results.find(r => r.status === 409).body.code, 'trainer-seats-full');
+  const waiting = pending[results.findIndex(r => r.status === 409)];
+  const own = (await overview('u_marco')).body;
+  assert.equal(own.seats.used, 2);
+  assert.equal(own.seats.available, 0);
+  assert.equal(own.requests[0].id, waiting);
+  assert.equal((await overview('u_tim')).body.seats, null);
+  const admin = (await call('u_admin', 'GET', '/api/admin/gyms')).body;
+  assert.deepEqual(admin.freeTrainers.find(p => p.id === 'u_marco').seats, own.seats);
+  assert.equal((await call('u_marco', 'GET', '/api/trainer/member?id=u_lea')).status, 200);
+  const assigned = await call('u_marco', 'POST', '/api/trainer/assign', { memberIds: ['u_lea', 'u_lena', 'u_tim'], routineId: 'm1' });
+  assert.equal(assigned.status, 200);
+  assert.deepEqual(assigned.body.results.map(r => r.outcome).sort(), ['applied', 'applied', 'skipped'], JSON.stringify(assigned.body.results));
+  const newStudent = assigned.body.results.find(r => r.memberId !== 'u_lea' && r.outcome === 'applied').memberId;
+  const firstState = (await call(newStudent, 'GET', '/api/data')).body;
+  assert.equal(firstState.rev, 1);
+  assert.equal(firstState.state.routines[0].name, 'Full body');
+  const assignedData = fs.readFileSync(dataFile, 'utf8');
+  const studentState = JSON.parse(assignedData);
+  assert.deepEqual(studentState.workouts, historicalWorkouts);
+  assert.ok(studentState.routines.some(r => r.name === 'Full body'));
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/disconnect', { id: lea })).status, 200);
+  assert.equal((await accept(waiting)).status, 200);
+  assert.equal((await call('u_marco', 'GET', '/api/trainer/member?id=u_lea')).status, 403);
+  assert.equal((await call('u_lea', 'GET', '/api/data')).status, 200);
+  assert.equal(fs.readFileSync(dataFile, 'utf8'), assignedData);
+
+  const waitingMember = assigned.body.results.find(r => r.outcome === 'skipped').memberId;
+  const unreadable = path.join(dataDir, `state-${waitingMember}.json`);
+  fs.writeFileSync(unreadable, '{');
+  const blocked = await call('u_marco', 'POST', '/api/trainer/assign', { memberIds: [waitingMember], routineId: 'm1' });
+  assert.equal(blocked.body.results[0].reason, 'state-unreadable');
+  assert.equal(fs.readFileSync(unreadable, 'utf8'), '{');
+});
+
 test('TRAINERS off: every new route is a 404 the app can read, config says nothing', async t => {
   const { call } = await start(t, { TRAINERS: '' });
   assert.equal((await call('u_lea', 'GET', '/api/config')).body.trainers, undefined);
-  for (const [m, p] of [['GET', '/api/sharing'], ['POST', '/api/sharing/code'], ['GET', '/api/trainer'], ['POST', '/api/trainer/codes'], ['GET', '/api/admin/gyms'], ['POST', '/api/admin/gyms/new']]) {
+  for (const [m, p] of [['GET', '/api/sharing'], ['POST', '/api/sharing/code'], ['GET', '/api/trainer'], ['POST', '/api/trainer/codes'], ['GET', '/api/admin/gyms'], ['POST', '/api/admin/gyms/new'], ['POST', '/api/admin/user/trainer/seats']]) {
     const r = await call(m === 'GET' ? 'u_lea' : 'u_admin', m, p, m === 'POST' ? {} : undefined);
     assert.equal(r.status, 404, p); assert.equal(r.body.code, 'trainers-off', p);
   }

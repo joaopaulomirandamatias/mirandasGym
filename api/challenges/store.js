@@ -1,0 +1,121 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { atomicWrite } from '../durable.js';
+import { ChallengeError } from './limits.js';
+
+const MIB = 1024 * 1024;
+const PHOTO_NAME = /^([A-Za-z0-9_-]{22})\.png(?:\.tmp)?$/;
+const PHOTO_ID = /^[A-Za-z0-9_-]{22}$/;
+const unavailable = () => new ChallengeError(503, 'challenge-storage', 'O armazenamento dos desafios está indisponível.');
+const retainedIds = groups => new Set(groups.flatMap(group => group.checkins.map(checkin => checkin.id)));
+
+export function createChallengeStore(dataDir) {
+  const directory = path.join(dataDir, 'challenges');
+  const photos = path.join(directory, 'photos');
+  const statePath = path.join(directory, 'state.json');
+  function photoPath(id) {
+    if (typeof id !== 'string' || !PHOTO_ID.test(id)) throw unavailable();
+    return path.join(photos, `${id}.png`);
+  }
+  let groups;
+
+  function removeFile(file) {
+    try { fs.unlinkSync(file); }
+    catch (error) {
+      if (error.code !== 'ENOENT') console.error('challenge photo could not be removed:', error.code);
+    }
+  }
+
+  function read() {
+    if (groups) return groups;
+    let state;
+    try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw unavailable();
+      // A fresh installation has no stored photos. Missing state with existing photos may be
+      // a damaged volume or a partial restore. Preserve the files until the state is recovered.
+      if (fs.existsSync(photos) && fs.readdirSync(photos).some(name => name.endsWith('.png') && PHOTO_NAME.test(name))) throw unavailable();
+      state = { version: 1, groups: [] };
+    }
+    if (state?.version !== 1 || !Array.isArray(state.groups) || state.groups.some(group =>
+      !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
+      group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)))) {
+      throw unavailable();
+    }
+    // A crash after moving an upload into place but before committing its reference leaves an
+    // orphan. A crash after withdrawal can leave one too. A photo is never served without the ref.
+    const used = retainedIds(state.groups);
+    if (fs.existsSync(photos)) {
+      for (const name of fs.readdirSync(photos)) {
+        const match = PHOTO_NAME.exec(name);
+        if (match && (name.endsWith('.tmp') || !used.has(match[1]))) removeFile(path.join(photos, name));
+      }
+    }
+    groups = state.groups;
+    return groups;
+  }
+
+  function commit(next) {
+    const previous = read();
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    atomicWrite(statePath, JSON.stringify({ version: 1, groups: next }), 0o600);
+    groups = next;
+    const retained = retainedIds(next);
+    for (const { checkins } of previous) {
+      for (const old of checkins) if (!retained.has(old.id)) removeFile(photoPath(old.id));
+    }
+  }
+
+  function save(group) {
+    const all = read();
+    commit(all.some(g => g.id === group.id) ? all.map(g => g.id === group.id ? group : g) : [...all, group]);
+  }
+
+  function savePhoto(group, checkin, data) {
+    let mine = 0, total = 0;
+    for (const current of read()) {
+      for (const pic of current.checkins) {
+        total += pic.bytes;
+        if (pic.userId === checkin.userId) mine += pic.bytes;
+      }
+    }
+    if (mine + data.length > 20 * MIB) throw new ChallengeError(413, 'photo-quota', 'Retira fotos antigas para liberar espaço.');
+    fs.mkdirSync(photos, { recursive: true, mode: 0o700 });
+    const { bavail, bsize } = fs.statfsSync(photos, { bigint: true });
+    if (total + data.length > 256 * MIB || bavail * bsize < BigInt(128 * MIB + data.length)) {
+      throw new ChallengeError(507, 'challenge-storage-full', 'O servidor está sem espaço para fotos dos desafios.');
+    }
+    const file = photoPath(checkin.id);
+    try {
+      atomicWrite(file, data, 0o600);
+      save(group);
+    } catch (error) {
+      removeFile(file);
+      removeFile(`${file}.tmp`);
+      throw error;
+    }
+  }
+
+  function removeUser(userId) {
+    const all = read();
+    if (!all.some(group => group.members.some(member => member.userId === userId))) return;
+    commit(all.filter(group => group.organizerId !== userId).map(group => withoutMember(group, userId)));
+  }
+
+  return {
+    read, save, savePhoto, removeUser,
+    remove: id => commit(read().filter(group => group.id !== id)),
+    readPhoto: id => {
+      try { return fs.readFileSync(photoPath(id)); }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    },
+  };
+}
+
+export function withoutMember(group, userId) {
+  return {
+    ...group,
+    members: group.members.filter(member => member.userId !== userId),
+    checkins: group.checkins.filter(checkin => checkin.userId !== userId),
+  };
+}

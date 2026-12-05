@@ -433,6 +433,26 @@ export async function serverConfig(serverBase) {
   catch { return null }
 }
 
+export async function appPasswordSession(serverBase, path, body) {
+  let data
+  try {
+    data = await request(serverBase + path, {
+      method: 'POST',
+      credentials: 'omit',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', 'X-BudBoost-Session': 'app' },
+      body: JSON.stringify(body)
+    }, TIMEOUT_GET_MS)
+  } catch (e) {
+    if (e?.status != null || e?.code) throw e
+    throw await whyUnreachable(serverBase, PROBE_MS)
+  }
+  if (!data.user?.id || typeof data.token !== 'string' || !data.token) {
+    throw failure(t('Sign-in failed'), 'bad-response', 200)
+  }
+  return data
+}
+
 const bufToB64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 const b64uToBuf = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer
 
@@ -512,17 +532,18 @@ export async function createPasskey(options) {
 // these answers with the same session cookie a passkey sign-in sets, so callers treat the user
 // they return exactly alike.
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) })
+const webPasswordSession = async (path, body) => (await post(path, body)).user
 // `name` is whatever was typed in "Name or e-mail": it goes in the original `name` field, which
 // the server matches against the profile's sign-in e-mail when it holds an "@" and against the
 // name otherwise — so the app and a server a version apart still understand each other.
-export async function passwordLogin(name, password) {
-  return (await post('/api/login/password', { name, password })).user
+export function passwordLogin(name, password, session = webPasswordSession) {
+  return session('/api/login/password', { name, password })
 }
 // `email` is optional, and sent only when there is one: a server from before the field would
 // otherwise ignore it without a word, which is the same thing.
-export async function passwordRegister(name, password, code, email) {
-  return (await post('/api/register/password', { name, password, code: code || '', ...(email ? { email } : {}) })).user
+export function passwordRegister(name, password, code, email, session = webPasswordSession) {
+  return session('/api/register/password', { name, password, code: code || '', ...(email ? { email } : {}) })
 }
-export async function passwordResetRedeem(name, code, next) {
-  return (await post('/api/login/password-reset', { name, code, next })).user
+export function passwordResetRedeem(name, code, next, session = webPasswordSession) {
+  return session('/api/login/password-reset', { name, code, next })
 }

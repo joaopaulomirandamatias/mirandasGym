@@ -5,8 +5,10 @@ import { hasData } from '../store/useStore.js'
 import { t } from '../lib/i18n.js'
 import { DEMO, REPO } from '../lib/demo.js'
 import { guestAllowed } from '../lib/guest.js'
+import { BUDBOOST_SERVER } from '../lib/budboost.js'
 import { useState, useRef, useEffect } from 'react'
 import BrandLogo from '../components/BrandLogo.jsx'
+import Buddy from '../components/Buddy.jsx'
 import LanguageChip from '../components/LanguageChip.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
@@ -23,8 +25,9 @@ function RegisterSheet({ close }) {
   const inviteOnly = !!config?.invite_only
   // A password is offered only where the instance allows it (#118), and is the only choice in a
   // browser that cannot make a passkey. Where both work, the passkey stays the first one.
-  const pwOn = passwordOn(config)
-  const [how, setHow] = useState(webauthnOK() ? 'passkey' : 'password')
+  const pwOn = !!BUDBOOST_SERVER || passwordOn(config)
+  const passkey = !BUDBOOST_SERVER && webauthnOK()
+  const [how, setHow] = useState(passkey ? 'passkey' : 'password')
   const ref = useRef(null)
   useEffect(() => { setTimeout(() => ref.current?.focus(), 250) }, [])
   // Boot already fetched this; retry here only if that attempt failed, so the invite field still
@@ -41,7 +44,7 @@ function RegisterSheet({ close }) {
       else { await pullState(); useUI.getState().toast(t('Welcome, {0}', u.name)) }
     } catch (e) { if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') useUI.getState().toast(passkeyError(e, t('Registration failed'))) }
   }
-  const choose = pwOn && webauthnOK() && <>
+  const choose = pwOn && passkey && <>
     <Segmented options={[{ value: 'passkey', label: t('Passkey'), icon: 'fingerprint' }, { value: 'password', label: t('Password'), icon: 'key' }]}
       value={how} onChange={setHow} />
     <div style={{ height: 12 }} />
@@ -101,10 +104,19 @@ export default function Login() {
   const head = <>
     {/* #1037: the language before anything else, in the corner where it stays out of the way. */}
     <LanguageChip />
-    {/* The official lockup (assets/logo), not an icon from the app's set. */}
     <h1 style={{ margin: '0 0 10px', display: 'flex', justifyContent: 'center' }}><BrandLogo size={36} /></h1>
   </>
-  const wrap = { display: 'flex', flexDirection: 'column', justifyContent: 'center', minHeight: '78vh', textAlign: 'center' }
+  const wrap = { display: 'flex', flexDirection: 'column', justifyContent: 'center', paddingTop: 56, minHeight: '78vh', textAlign: 'center' }
+
+  if (BUDBOOST_SERVER) return (
+    <div className="narrow" style={wrap}>
+      {head}
+      <Buddy />
+      <Button variant="primary" icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in')}</Button>
+      <div style={{ height: 10 }} />
+      <Button icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
+    </div>
+  )
 
   // Demo build: no backend to sign in against — the only way in is the local guest profile.
   if (DEMO) return (
@@ -139,7 +151,7 @@ export default function Login() {
   return (
     <div className="narrow" style={wrap}>
       {head}
-      <div className="muted" style={{ marginBottom: 34 }}>{t('Your workouts. Your weights. Your profile.')}</div>
+      <Buddy />
       {ssoNote}
       {ssoButton}
       {webauthnOK() ? <>

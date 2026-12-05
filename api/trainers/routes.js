@@ -38,6 +38,11 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
   const nameOf = uid => userById(uid)?.name || '';
   const person = uid => ({ id: uid, name: nameOf(uid) });
   const self = u => ({ kind: 'self', id: u.id, name: u.name });
+  const sessionCurrent = (req, res, user) => {
+    if (readSession(req)?.id === user.id) return true;
+    json(res, 401, { error: 'not signed in' });
+    return false;
+  };
   const gymCard = gid => {
     const g = org.gym(gid);
     if (!g) return null;
@@ -147,6 +152,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
 
     'POST /api/sharing/connect': guard('sharing.write', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const pre = normalizeCode(body.code) ? org.findCode(body.code) : null;
       // A gym's join code: a membership and the lead row, agreed to under the lead text.
       if (pre?.kind === 'gym') {
@@ -177,6 +183,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
 
     'POST /api/sharing/update': guard('sharing.write', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       if (!consentBody(res, body.consent)) return;
       const out = org.updateScopes(user.id, idOf(body.id), body.scopes, body.lang);
       log.append(user.id, { ev: 'grant.update', actor: self(user), grantId: out.grant.id });
@@ -187,6 +194,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
 
     'POST /api/sharing/disconnect': guard('sharing.write', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const g = org.grant(idOf(body.id));
       if (!g || g.memberId !== user.id || g.status === 'ended') return json(res, 404, { error: 'no such connection', code: 'no-grant' });
       org.endGrant(g.id, 'member');
@@ -235,6 +243,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
       });
       json(res, 200, {
         canInviteFree: roles.freeTrainer,
+        seats: org.trainerSeats(user.id),
         gyms: roles.staff.filter(s => s.role === 'trainer').map(s => ({ id: s.gymId, name: org.gym(s.gymId)?.name || '', disabled: !!org.gym(s.gymId)?.disabled })),
         codes: org.codesOf(user.id).map(c => ({ id: c.id, gymId: c.gymId, uses: c.uses, maxUses: c.maxUses, expires: c.expires })),
         requests, members
@@ -260,7 +269,14 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
 
     'POST /api/trainer/requests/answer': guard('trainer.answer', async (req, res, user) => {
       const body = await readBody(req);
-      const g = org.answer(user.id, idOf(body.id), body.accept === true);
+      if (!sessionCurrent(req, res, user)) return;
+      const id = idOf(body.id);
+      const request = org.grant(id);
+      if (body.accept === true && request?.kind === 'trainer' && request.granteeId === user.id && request.status === 'pending') {
+        const member = userById(request.memberId);
+        if (!member || member.disabled) return json(res, 404, { error: 'no such request', code: 'no-request' });
+      }
+      const g = org.answer(user.id, id, body.accept === true);
       const actor = { kind: 'trainer', id: user.id, name: user.name };
       log.append(g.memberId, { ev: body.accept === true ? 'grant.accept' : 'grant.decline', actor, grantId: g.id });
       if (body.accept === true) notify.notice(g.memberId, 'connected', { from: actor, names: [user.name], grantId: g.id });
@@ -269,6 +285,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
 
     'POST /api/trainer/disconnect': guard('trainer.answer', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const g = org.grant(idOf(body.id));
       if (!g || g.kind !== 'trainer' || g.granteeId !== user.id || g.status === 'ended') return json(res, 404, { error: 'no such member', code: 'no-grant' });
       org.endGrant(g.id, 'trainer');
@@ -285,7 +302,7 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
         leadMode: org.leadMode,
         gyms: o.gyms.map(g => ({ ...g, counts: org.gymCounts(g.id),
           staff: o.staff.filter(s => s.gymId === g.id && !s.until).map(s => ({ userId: s.userId, name: nameOf(s.userId), role: s.role, since: s.since, ...(s.source ? { source: s.source } : {}) })) })),
-        freeTrainers: o.trainers.filter(t => !t.until).map(t => ({ ...person(t.userId), since: t.since })),
+        freeTrainers: o.trainers.filter(t => !t.until).map(t => ({ ...person(t.userId), since: t.since, seats: org.trainerSeats(t.userId) })),
         grants: o.grants.filter(g => g.status === 'active').length
       });
     }),
@@ -336,8 +353,19 @@ export function trainerRoutes({ json, readBody, readSession, requireAdmin, userB
       org.setFreeTrainer(target.id, body.free === true);
       audit(req, body.free === true ? 'admin.trainer.add' : 'admin.trainer.remove', { user: admin, target });
       json(res, 200, { ok: true, free: body.free === true });
+    }),
+
+    'POST /api/admin/user/trainer/seats': adminGuard('admin.gyms', async (req, res) => {
+      const body = await readBody(req);
+      const currentAdmin = requireAdmin(req, res);
+      if (!currentAdmin) return;
+      const target = userById(idOf(body.id));
+      if (!target || target.disabled) return json(res, 404, { error: 'no such user' });
+      const seats = org.setTrainerSeats(target.id, { limit: body.limit, expiresAt: body.expiresAt });
+      audit(req, 'admin.trainer.seats', { user: currentAdmin, target, msg: `limit=${seats.limit}, expiresAt=${seats.expiresAt ?? 'none'}` });
+      json(res, 200, { ok: true, seats });
     })
   };
   // The dashboard's routes (dashboard-routes.js) share the helpers above.
-  return { routes, helpers: { guard, nameOf, person, self, gymCard, pausedWhy, consentBody, lookupCode, lapseSuggestions, offerPrivate, trainerLeaves, trainerReturns, text, idOf } };
+  return { routes, helpers: { guard, nameOf, person, self, gymCard, pausedWhy, consentBody, lookupCode, lapseSuggestions, offerPrivate, trainerLeaves, trainerReturns, text, idOf, sessionCurrent } };
 }

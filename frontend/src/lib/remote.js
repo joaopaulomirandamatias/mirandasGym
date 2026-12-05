@@ -6,7 +6,9 @@
 // server's RP_ID), so auth here is a short one-time code redeemed from an already signed-in
 // browser tab (Settings → "Pair the mobile app") for a bearer token — see api/server.js's
 // /api/pair/create + /api/pair/redeem.
-import { pairRedeem, setRemoteAuth } from './api.js'
+import { appPasswordSession, pairRedeem, setRemoteAuth } from './api.js'
+import { BUDBOOST_SERVER } from './budboost.js'
+import { t } from './i18n.js'
 import { phoneSignIn } from './oidc-app.js'
 import { loadRemoteFile, saveRemoteFile } from './mobile.js'
 import { clearCfAccess } from './cf-access.js'
@@ -27,6 +29,16 @@ export function normalizeServerUrl(raw) {
 
 export async function loadRemote() {
   return loadRemoteFile()
+}
+
+export async function connectWithPassword(path, credentials) {
+  const base = BUDBOOST_SERVER
+  const { token, user } = await appPasswordSession(base, path, credentials)
+  if (!(await saveRemoteFile({ mode: 'remote', base, token, user }))) {
+    throw new Error(t('Could not save'))
+  }
+  setRemoteAuth(base, token)
+  return user
 }
 
 export async function chooseLocal() {

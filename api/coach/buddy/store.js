@@ -1,0 +1,80 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { atomicWrite, syncDir } from '../../durable.js';
+import { deriveKey, open, seal } from '../../integrations/crypto.js';
+
+export const REQUEST_AGE_MS = 24 * 60 * 60 * 1000;
+const RESERVATION_MS = 30 * 1000;
+
+export class BuddyStorageError extends Error {
+  constructor(cause) {
+    super('Buddy storage unavailable', { cause });
+  }
+}
+
+const empty = () => ({ v: 1, plan: 'none', expiresAt: null, credits: 0, spentCredits: 0, consent: null, history: [], requests: [] });
+
+export function createBuddyStore({ dir, secret, now = Date.now }) {
+  if (typeof secret !== 'string' || secret.length < 16) throw new Error('Buddy server secret missing');
+  const key = deriveKey('budboost-buddy:' + secret);
+  const fileOf = uid => path.join(dir, createHash('sha256').update(uid).digest('hex') + '.enc');
+  const aadOf = uid => 'buddy:' + uid;
+
+  // Transactions are synchronous within the API process. Like the account database, the
+  // mounted data directory belongs to a single API writer.
+  function write(uid, state) {
+    try {
+      if (fs.mkdirSync(dir, { recursive: true, mode: 0o700 })) syncDir(path.dirname(dir));
+      atomicWrite(fileOf(uid), seal(key, JSON.stringify(state), aadOf(uid)), 0o600);
+    } catch (cause) {
+      throw new BuddyStorageError(cause);
+    }
+  }
+
+  function read(uid) {
+    let state;
+    try {
+      const plain = open(key, fs.readFileSync(fileOf(uid), 'utf8'), aadOf(uid));
+      if (plain == null) throw new Error('could not open Buddy record');
+      state = JSON.parse(plain);
+      if (state?.v !== 1) throw new Error('unsupported Buddy record');
+    } catch (cause) {
+      if (cause.code === 'ENOENT') return empty();
+      throw new BuddyStorageError(cause);
+    }
+
+    const time = now();
+    let changed = false;
+    // A process that stops after reserving a credit leaves no reply to charge for. Keep the
+    // terminal request ID around so retries learn the outcome without launching work again.
+    for (const request of state.requests) {
+      if (request.status === 'pending' && time - request.createdAt >= RESERVATION_MS) {
+        request.status = 'interrupted';
+        request.settledAt = time;
+        changed = true;
+      }
+    }
+    const recent = state.requests.filter(request => request.status === 'pending' ||
+      Math.max(request.createdAt + REQUEST_AGE_MS, request.validUntil) > time);
+    if (recent.length !== state.requests.length) {
+      state.requests = recent;
+      changed = true;
+    }
+    if (changed) write(uid, state);
+    return state;
+  }
+
+  function removeUser(uid) {
+    try {
+      const file = fileOf(uid);
+      fs.rmSync(file, { force: true });
+      fs.rmSync(file + '.tmp', { force: true });
+      syncDir(dir);
+    } catch (cause) {
+      throw new BuddyStorageError(cause);
+    }
+  }
+
+  return { read, write, removeUser };
+}

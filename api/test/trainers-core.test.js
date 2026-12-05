@@ -154,6 +154,71 @@ test('removeUser: a member leaves no trace, a trainer leaves ended grants and th
   assert.equal(org.get().codes.length, 0);
 });
 
+test('dated seat plans retain a leaving student’s slot until renewal, and survive reload', t => {
+  const dir = tmp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'org.json');
+  let at = 1000;
+  const now = () => at;
+  let org = createOrgStore({ file, now });
+  org.setFreeTrainer('tr', true);
+  org.setTrainerSeats('tr', { limit: 1, expiresAt: 2000 });
+  const code = org.createCode({ ownerId: 'tr', maxUses: 5 }).code;
+  const request = memberId => org.connect({ memberId, code: org.findCode(code), scopes: TRAINER_DEFAULTS }).grant.id;
+  const first = request('a');
+  org.answer('tr', first, true);
+  org.endGrant(first, 'member');
+  assert.equal(org.grant(first).status, 'ended');
+  assert.equal(org.memberRecord('a').consents.some(c => !c.revokedAt), false);
+  const beforeReload = org.trainerSeats('tr');
+  assert.deepEqual(beforeReload, { limit: 1, used: 0, held: 1, occupied: 1, available: 0, expiresAt: 2000, status: 'active' });
+  org = createOrgStore({ file, now });
+  assert.deepEqual(org.trainerSeats('tr'), beforeReload);
+  const second = request('b');
+  const before = fs.readFileSync(file, 'utf8');
+  assert.throws(() => org.answer('tr', second, true), e => e.code === 'trainer-seats-full');
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  assert.equal(org.grant(second).status, 'pending');
+  const resumed = request('a');
+  org.setTrainerSeats('tr', { limit: 0 });
+  assert.throws(() => org.answer('tr', resumed, true), e => e.code === 'trainer-seats-full');
+  org.setTrainerSeats('tr', { limit: 1 });
+  org.answer('tr', resumed, true);
+  assert.equal(org.trainerSeats('tr').used, 1);
+  assert.equal(org.trainerSeats('tr').held, 0);
+  org.endGrant(resumed, 'trainer');
+  at = 2000;
+  assert.equal(org.trainerSeats('tr').status, 'expired');
+  assert.throws(() => org.answer('tr', second, true), e => e.code === 'trainer-seats-expired');
+  assert.equal(org.setTrainerSeats('tr', { limit: 1, expiresAt: 3000 }).available, 1);
+  org.answer('tr', second, true);
+  org.endGrant(second, 'member');
+  assert.equal(org.trainerSeats('tr').held, 1);
+  org.removeUser('b');
+  assert.equal(org.trainerSeats('tr').available, 1, 'erasing the member removes their held reservation');
+  org.removeUser('tr');
+  assert.equal(org.trainerSeats('tr'), null);
+});
+
+test('a full private plan cannot be bypassed by converting a studio connection', () => {
+  const org = createOrgStore({ file: null });
+  org.setFreeTrainer('tr', true);
+  org.setTrainerSeats('tr', { limit: 0 });
+  const gym = org.createGym({ name: 'FitBox' });
+  org.setStaff(gym.id, 'tr', 'trainer', true);
+  const code = org.createCode({ ownerId: 'tr', gymId: gym.id }).code;
+  const { grant } = org.connect({ memberId: 'm', code: org.findCode(code), scopes: TRAINER_DEFAULTS });
+  org.answer('tr', grant.id, true);
+  assert.equal(org.trainerSeats('tr').used, 0, 'the studio grant does not use private seats');
+  assert.throws(() => org.stayPrivate({ memberId: 'm', grantId: grant.id }), e => e.code === 'trainer-seats-full');
+  assert.equal(org.grant(grant.id).status, 'active');
+  org.setTrainerSeats('tr', { limit: 1 });
+  const privateGrant = org.stayPrivate({ memberId: 'm', grantId: grant.id });
+  assert.equal(privateGrant.gymId, null);
+  assert.equal(org.grant(grant.id).status, 'ended');
+  assert.equal(org.trainerSeats('tr').used, 1);
+});
+
 test('OIDC claims: the role map, and syncing only what claims gave', () => {
   const org = createOrgStore({ file: null });
   const g = org.createGym({ name: 'FitBox' });

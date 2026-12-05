@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { unlink as unlinkNutrition } from '../lib/sister-nutrition.js'
-import { api, setRemoteAuth } from '../lib/api.js'
+import { api, serverConfig, setRemoteAuth } from '../lib/api.js'
+import { BUDBOOST_SERVER } from '../lib/budboost.js'
 import { localTZ } from '../lib/format.js'
 import { t } from '../lib/i18n.js'
 import { registerCustom, healCustomEx } from '../lib/exercises.js'
@@ -554,7 +555,13 @@ export const useStore = create((set, get) => {
   // in again, and nothing on it is lost meanwhile.
   const failed = (e, extra = {}) => {
     const lastError = { status: e?.status ?? 0, code: e?.code || (e?.status === 401 ? 'auth' : isNetworkError(e) ? 'network' : 'http') }
-    if (refused(e)) setSync({ auth: true, offline: false, lastError, ...extra })
+    if (refused(e)) {
+      if (BUDBOOST_SERVER) {
+        setRemoteAuth('', null)
+        get().setUser(null)
+      }
+      setSync({ auth: true, offline: false, lastError, ...extra })
+    }
     else if (isNetworkError(e)) setSync({ offline: true, lastError, ...extra })
     else setSync({ offline: false, lastError, ...extra })
   }
@@ -1131,6 +1138,7 @@ export const useStore = create((set, get) => {
   // it sees the new copy, or it joins its own copy of the account into it (QA 2026-10-06).
   const clearLocalSession = () => {
     const hadMedia = keptHashes(get().S).size > 0
+    const unpaired = BUDBOOST_SERVER ? forgetRemote() : null
     get().setUser(null)
     localStorage.removeItem('gym_guest')
     forgetSync()
@@ -1170,7 +1178,7 @@ export const useStore = create((set, get) => {
         .then(all => mediaStore.retainOnly(new Set(Object.values(all).flatMap(e => [...keptHashes(e?.state)])), { keepPutAfter: since }))
         .catch(() => {})
     }
-    return MOBILE ? Promise.all([wiped, coachGone]).then(([w]) => w) : wiped
+    return MOBILE ? Promise.all([wiped, coachGone, unpaired]).then(([w]) => w) : wiped
   }
 
   /* The changes a forced sign-out or disconnect keeps, so that no change is ever lost silently.
@@ -1786,10 +1794,10 @@ export const useStore = create((set, get) => {
       if (MOBILE && S.autoBackup) writeAutoBackup(S)
     },
 
-    isGuest: () => localStorage.getItem('gym_guest') === '1',
+    isGuest: () => !BUDBOOST_SERVER && localStorage.getItem('gym_guest') === '1',
     // Choosing to go on without a server ends whatever was said about the last one.
     setGuest(v) {
-      if (v) localStorage.setItem('gym_guest', '1'); else localStorage.removeItem('gym_guest')
+      if (v && !BUDBOOST_SERVER) localStorage.setItem('gym_guest', '1'); else localStorage.removeItem('gym_guest')
       set({})
       if (v) setSync({ auth: false, offline: false, lastError: null })
     },
@@ -1809,7 +1817,11 @@ export const useStore = create((set, get) => {
     async refreshConfig() {
       if (configFetch) return configFetch
       configFetch = (async () => {
-        try { const c = await api('/api/config'); rememberDefaultLang(c); set({ config: c }); return c }
+        try {
+          const c = BUDBOOST_SERVER && !get().user ? await serverConfig(BUDBOOST_SERVER) : await api('/api/config')
+          if (c) { rememberDefaultLang(c); set({ config: c }) }
+          return c
+        }
         catch { return null }
         finally { configFetch = null }
       })()
@@ -2150,7 +2162,7 @@ export const useStore = create((set, get) => {
     // the phone stays paired when that comes back owed and not stashed.
     async disconnectServer(opts) {
       const r = await get().signOut(opts)
-      if (r.owed && !r.stashed) return r
+      if (BUDBOOST_SERVER || (r.owed && !r.stashed)) return r
       await forgetRemote()
       setPairedBase(null)
       setSync({ server: null })
@@ -2193,7 +2205,7 @@ export const useStore = create((set, get) => {
       const key = stashKey(serverBase(), uid)
       if (all[key]) { delete all[key]; await writeStashes(all) }
       await clearLocalSession()
-      if (MOBILE) {
+      if (MOBILE && !BUDBOOST_SERVER) {
         await forgetRemote()
         setPairedBase(null)
         setSync({ server: null })
@@ -2219,7 +2231,8 @@ export const useStore = create((set, get) => {
       // device was paired to a server ("connect to my server" mode, lib/remote.js), in which
       // case it behaves exactly like the signed-in web flow below, straight from here.
       if (MOBILE) {
-        const remote = await loadRemote()
+        const connection = await loadRemote()
+        const remote = !BUDBOOST_SERVER || connection?.base === BUDBOOST_SERVER ? connection : null
         // Before the first request: a server behind Cloudflare Access answers nothing without it.
         await loadCfAccess({ pairedBase: remote?.mode === 'remote' ? remote.base : '' })
         set({ coachLocal: coachDeviceSettings(await loadCoachDevice()) })
@@ -2265,12 +2278,25 @@ export const useStore = create((set, get) => {
           finishBoot()
           return
         }
-        const saved = await nativeLoad()
-        const S = get().S
-        if (saved && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
-          persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
-        } else if (hasData(S)) {
-          nativePersist(true)   // first run after an update from a file-less version: seed the mirror
+        if (BUDBOOST_SERVER && connection?.mode === 'remote') {
+          // Keep an older build's copy under its original owner and server for adoption.
+          setPairedBase(connection.base)
+          await restoreFromMirror(connection)
+        } else {
+          const saved = await nativeLoad()
+          const S = get().S
+          if (saved && (!hasData(S) || (saved._ts || 0) >= (S._ts || 0))) {
+            persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
+          } else if (hasData(S)) {
+            nativePersist(true)   // first run after an update from a file-less version: seed the mirror
+          }
+        }
+        if (BUDBOOST_SERVER) {
+          get().setUser(null)
+          get().setGuest(false)
+          await get().loadConfig()
+          finishBoot({ needsMobileOnboarding: !hasData(get().S) })
+          return
         }
         if (get().user) {
           // A phone that lost its pairing to a refused token under an earlier version: that boot
