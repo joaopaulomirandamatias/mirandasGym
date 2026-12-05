@@ -38,7 +38,7 @@ O projeto usa a Play Billing Library 9.1.0 no flavor `play`. No diretório `fron
 eas build --platform android --profile play-internal
 ```
 
-Envie o AAB para a faixa de testes internos do Google Play Console e confira o `versionCode` da listagem antes do envio. Instale pelo link de adesão com uma conta licenciada para testar compras. Se o Google Play assinar a versão de teste com um certificado diferente do APK público, use um perfil separado no Android para manter a instalação atual. [Testes internos do Google Play](https://support.google.com/googleplay/android-developer/answer/9845334) · [Assinatura de apps Android](https://developer.android.com/studio/publish/app-signing)
+Envie o AAB para a faixa de testes internos do Google Play Console e confira o `versionCode` da listagem antes do envio. Instale pelo link de adesão com uma conta licenciada para testar compras. Se o Google Play assinar a versão de teste com um certificado incompatível com o APK público, use outro aparelho ou um emulador separado para preservar a instalação atual. [Testes internos do Google Play](https://support.google.com/googleplay/android-developer/answer/9845334) · [Regras de atualização](https://developer.android.com/google/play/app-updates)
 
 Os perfis do Expo recusam certificados de assinatura desativados para novas distribuições. No APK direto, a verificação também confere o certificado efetivo na versão mínima do Android e exige a prova de rotação que conserva os dados instalados e bloqueia o retorno à assinatura anterior. [Verificação e rotação de assinaturas](https://developer.android.com/tools/apksigner)
 

@@ -43,6 +43,10 @@
         "config": "ios.yml"
       }
     },
+    "ios-testflight": {
+      "extends": "preview",
+      "distribution": "store"
+    },
     "play-internal": {
       "distribution": "store",
       "credentialsSource": "local",

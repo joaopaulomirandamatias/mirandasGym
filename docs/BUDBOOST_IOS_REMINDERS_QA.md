@@ -18,9 +18,18 @@ O teste carrega um treino fictício e configura um dia diferente para treino, in
 
 O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial. Ele precisa de um runtime universal com identificador próprio. Se for preciso baixar esse runtime, informe uma versão oferecida ao runner em `BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION`. O XCUITest de notificações usa o procedimento anterior com o bundle Debug.
 
-O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulator.yml) usa o runner Intel do GitHub para executar a tela inicial e o teste Debug de lembretes. Ele guarda a captura da tela inicial e os registros da fixture fictícia por três dias.
+O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulator.yml) usa o runner Intel do GitHub. O push verifica a tela inicial Release. O disparo manual, quando o workflow estiver disponível na branch padrão, permite ativar também `test_reminders`. O teste Debug pode ser executado localmente com o comando acima. As evidências do CI ficam disponíveis por três dias.
 
 ## Aceite em aparelho
 
+O perfil `ios-testflight` usa o fluxo Release de distribuição pela App Store. Depois de vincular a equipe Apple ao Expo, confira o identificador `com.mirandastech.budboost` e o número de build disponível no App Store Connect. Gere a versão no diretório `frontend` e informe o ID da build concluída em `BUDBOOST_IOS_BUILD_ID` para enviar ao TestFlight. [Distribuir no TestFlight](https://docs.expo.dev/submit/testflight/)
+
+```sh
+eas build --platform ios --profile ios-testflight
+eas submit --platform ios --id "$BUDBOOST_IOS_BUILD_ID"
+```
+
+- **Instalação.** Instale pelo grupo interno do TestFlight. Abra o BudBoost, confirme o português, o servidor integrado e o primeiro login com uma conta de QA do BudBoost.
 - **App nativo.** Confira treino, incentivo e check-in com a tela bloqueada e o app em segundo plano. Teste a pausa e a retomada em horários futuros. Separe a entrega de alertas já agendados da consulta em segundo plano, cuja execução o iOS decide.
-- **Safari PWA.** Em iOS 16.4 ou superior, instale o site de QA em HTTPS na Tela de Início, abra pelo ícone e autorize os avisos por um toque. Confira a entrega com a tela bloqueada. Se o navegador for escolhido como destino exclusivo, sincronize também o app nativo e verifique que só a PWA recebe.
+- **Safari PWA.** Em iOS 16.4 ou superior, instale o site de QA em HTTPS na Tela de Início, abra pelo ícone e autorize os avisos por um toque. Em Configurações → Lembretes → Notificações, use **Testar neste navegador** para validar a inscrição. A confirmação na tela indica que o serviço aceitou o teste. Confira o aviso no próprio iPhone.
+- **Destino exclusivo.** Selecione a PWA como destino dos lembretes, sincronize o app nativo e marque um horário futuro. Bloqueie a tela e registre o horário e qual app entregou o aviso. Repita com treino, incentivo e check-in, considerando a frequência, a pausa e o horário silencioso.
