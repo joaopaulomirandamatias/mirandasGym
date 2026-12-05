@@ -216,6 +216,39 @@ test('chargebacks suspend a cycle while Asaas catches up and late receipts canno
   assert.equal((await s.account()).access, false);
 });
 
+test('a final recurring refund holds through a failed lookup, restart and lagging receipts', async t => {
+  let lookupUnavailable = false;
+  const s = setup(t, { provider: { async lookupPayment(id) {
+    if (lookupUnavailable) throw new Error('fixture lookup unavailable');
+    return s.payments.get(id);
+  } } });
+  await s.start();
+  const paid = s.canonical();
+  await s.paymentHook('PAYMENT_CONFIRMED', paid, '2026-01-31T12:00:00', 'evt_paid');
+  assert.equal((await s.account()).credits, 3);
+  const refund = () => s.paymentHook('PAYMENT_REFUNDED', paid, '2026-01-31T12:05:00', 'evt_final_refund');
+
+  lookupUnavailable = true;
+  await assert.rejects(refund(), /requires verification/);
+  assert.equal((await s.account()).access, false);
+  s.initialize();
+  lookupUnavailable = false;
+  s.payments.set(paid.id, { ...paid, status: 'REFUND_IN_PROGRESS', refundPending: true });
+  await assert.rejects(refund(), /requires verification/);
+  s.payments.set(paid.id, paid);
+  await s.paymentHook('PAYMENT_RECEIVED', paid, '2026-01-31T12:06:00', 'evt_receipt_stale');
+  assert.equal((await s.account()).access, false);
+
+  s.payments.set(paid.id, { ...paid, status: 'REFUNDED', refundedAmountCents: 1400 });
+  await refund();
+  await refund();
+  s.initialize();
+  s.payments.set(paid.id, paid);
+  await s.paymentHook('PAYMENT_RECEIVED', paid, '2026-01-31T12:07:00', 'evt_lag_after_final');
+  assert.equal((await s.get()).subscriptions.individual.status, 'reversed');
+  assert.equal((await s.account()).access, false);
+});
+
 test('an expired subscription at initial linkage keeps only the confirmed paid period', async t => {
   const s = setup(t);
   await s.start();

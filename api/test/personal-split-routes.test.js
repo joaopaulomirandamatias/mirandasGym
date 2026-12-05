@@ -40,6 +40,7 @@ function fixture(t) {
   let eventNo = 0;
   let orderId;
   let cancelFails = false;
+  let lookupUnavailable = false;
   const provider = createAsaasSandbox({ ...cfg, now: () => now, fetchImpl: async (url, { method, body }) => {
     const target = new URL(url);
     assert.equal(target.origin, 'https://api-sandbox.asaas.com');
@@ -58,6 +59,7 @@ function fixture(t) {
       return paidSplit ? Response.json(paidSplit) : new Response('', { status: 404 });
     }
     if (pathname.startsWith('/payments/') && method === 'GET') {
+      if (lookupUnavailable) return new Response('', { status: 503 });
       const value = payments.get(pathname.split('/').at(-1));
       return value ? Response.json(value) : new Response('', { status: 404 });
     }
@@ -72,12 +74,17 @@ function fixture(t) {
     }
     assert.fail('Unexpected Sandbox request in fixture');
   } });
-  const app = createPersonalSplitRoutes({ cfg, provider, ordersFile: path.join(directory, 'orders'), ledgerFile: path.join(directory, 'ledger'),
-    readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
-    json: (_res, status, body) => ({ status, body }), now: () => now,
-    userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
-    linkFor: (uid, grantee) => uid === learner && grantee === trainer ? activeLink : null,
-  });
+  let app;
+  function restart() {
+    app?.stop();
+    app = createPersonalSplitRoutes({ cfg, provider, ordersFile: path.join(directory, 'orders'), ledgerFile: path.join(directory, 'ledger'),
+      readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
+      json: (_res, status, body) => ({ status, body }), now: () => now,
+      userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
+      linkFor: (uid, grantee) => uid === learner && grantee === trainer ? activeLink : null,
+    });
+  }
+  restart();
   t.after(() => app.stop());
   const call = (uid, method = 'GET', suffix = '', body) => app.routes[`${method} ${BASE}${suffix}`]({ uid, body }, {});
   const create = () => call(learner, 'POST', '/checkout', { offerId: orderOffer.id });
@@ -94,12 +101,13 @@ function fixture(t) {
   const confirmCheckout = () => send('CHECKOUT_PAID', { checkout: {
     id: checkoutId, externalReference: orderId, status: 'PAID', chargeTypes: ['RECURRENT'],
   } });
-  return { call, create, pay, send, confirmCheckout, requests, get orderId() { return orderId; },
+  return { call, create, pay, send, confirmCheckout, requests, restart, get orderId() { return orderId; },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
     setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
     setPaidSplit(value) { paidSplit = value; },
     setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
-    setSubscriptionStatus(value) { subscriptionStatus = value; }, failCancel(value) { cancelFails = value; } };
+    setSubscriptionStatus(value) { subscriptionStatus = value; }, failCancel(value) { cancelFails = value; },
+    failLookup(value) { lookupUnavailable = value; } };
 }
 
 test('split pilot is off by default and accepts only a private HTTPS catalog with designated payer and separate wallet', () => {
@@ -244,6 +252,61 @@ test('a stale receipt does not clear a verified refund hold, and a verified newe
   assert.equal((await f.call(learner)).body.orders[0].status, 'suspended');
   await f.send('PAYMENT_REFUND_DENIED', { payment: lookup }, '2027-01-20 11:00:00');
   assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+});
+
+test('a final split refund keeps the balance withheld through lookup failure, restart and later receipts', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const row = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  assert.equal((await row()).trainerNetCents, 4800);
+  const refunded = { ...paid, status: 'REFUNDED', split: [{ ...paid.split[0], status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] };
+  const refundNotice = () => f.send('PAYMENT_REFUNDED', { payment: refunded }, '2027-01-20 11:05:00', 'evt_final');
+
+  f.failLookup(true);
+  await assert.rejects(refundNotice, /verification pending/);
+  assert.equal((await row()).trainerNetCents, null);
+  f.restart();
+  f.failLookup(false);
+  f.pay('pay_first', { ...paid, status: 'REFUND_IN_PROGRESS', refunds: [{ value: 100, status: 'PENDING' }] });
+  await assert.rejects(refundNotice, /verification pending/);
+
+  f.pay('pay_first', paid);
+  await f.send('PAYMENT_RECEIVED', { payment: paid }, '2027-01-20 11:06:00', 'evt_lagging_receipt');
+  assert.equal((await row()).trainerNetCents, null);
+  assert.ok((await row()).issues.includes('verification-pending'));
+
+  f.pay('pay_first', refunded);
+  await refundNotice();
+  await refundNotice();
+  f.restart();
+  const saved = await row();
+  assert.deepEqual([saved.status, saved.trainerNetCents, saved.customerRefundedCents, saved.issues], ['REFUNDED', 0, 10000, []]);
+  await f.send('PAYMENT_PARTIALLY_REFUNDED', { payment: paid }, '2027-01-20 11:04:00', 'evt_partial_delayed');
+  assert.deepEqual(await row(), saved);
+});
+
+test('the refund hold requires the reported cumulative partial refund amount', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const receiptFor = value => ({ ...paid, status: 'PARTIALLY_REFUNDED',
+    refunds: [{ status: 'DONE', value, refundedSplits: [{ id: splitId, value: value / 2, done: true }] }] });
+  const partial = receiptFor(20);
+  const partialNotice = () => f.send('PAYMENT_PARTIALLY_REFUNDED', { payment: partial }, '2027-01-20 11:05:00', 'evt_partial');
+  const row = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+
+  f.pay('pay_first', receiptFor(10));
+  await assert.rejects(partialNotice, /verification pending/);
+  assert.equal((await row()).trainerNetCents, null);
+  f.pay('pay_first', partial);
+  await partialNotice();
+  await partialNotice();
+  const verified = await row();
+  assert.deepEqual([verified.trainerNetCents, verified.customerRefundedCents, verified.issues], [3800, 2000, []]);
 });
 
 test('settlement notice waits until the payment lookup exposes the split', async t => {

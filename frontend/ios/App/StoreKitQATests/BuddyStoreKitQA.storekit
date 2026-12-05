@@ -1,0 +1,36 @@
+{
+  "identifier": "1CF087EC",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "1.99",
+      "familyShareable": false,
+      "internalID": "01FC8B9B",
+      "localizations": [
+        {
+          "description": "Recarga fictícia para o teste local do Buddy.",
+          "displayName": "Recarga de teste do Buddy",
+          "locale": "pt_BR"
+        },
+        {
+          "description": "Fictional credits for the Buddy local test.",
+          "displayName": "Buddy test top-up",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "com.mirandastech.budboost.qa.credits",
+      "referenceName": "Buddy local consumable",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {
+    "_askToBuyEnabled": false,
+    "_billingIssuesEnabled": false,
+    "_failTransactionsEnabled": false,
+    "_locale": "pt_BR",
+    "_storefront": "BRA",
+    "_storeKitErrors": []
+  },
+  "subscriptionGroups": [],
+  "version": { "major": 3, "minor": 0 }
+}

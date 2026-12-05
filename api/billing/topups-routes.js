@@ -11,7 +11,8 @@ const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const HOLD = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
   'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
-const ADVERSE = new Set(['PAYMENT_DELETED', 'PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED', 'PAYMENT_REFUND_IN_PROGRESS',
+const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']);
+const ADVERSE = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED', 'PAYMENT_REFUND_IN_PROGRESS',
   'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 const UNRESOLVED = new Set(['creating', 'ready', 'pending', 'review']);
 const VERIFY_AGAIN = Symbol('verify again');
@@ -98,20 +99,34 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       if (!sameCheckout(order, checkoutId, payment.reference) || payment.invalidReference ||
           orders.some(item => item.id !== order.id && (item.checkoutId === checkoutId || item.paymentId === payment.id))) return;
       const status = paymentState(payment);
+      const finalNotice = FINAL_REFUNDS.has(event.type);
       const matchesPack = payment.detached === true && payment.billingType === 'CREDIT_CARD' &&
         payment.amountCents === order.pack.amountCents;
-      if (!matchesPack && !(order.paymentId && (status === 'suspended' || status === 'refunded'))) {
+      if (!matchesPack && !(order.paymentId && (status === 'suspended' || status === 'refunded' || finalNotice || order.finalRefundPending))) {
         if (!order.paymentId) {
           order.checkoutId ||= checkoutId;
           order.status = 'review';
         }
         return;
       }
+      if (order.status === 'refunded' && status !== 'refunded') return;
+      if (finalNotice && status !== 'refunded') {
+        order.checkoutId ||= checkoutId;
+        order.paymentId ||= payment.id;
+        order.status = 'suspended';
+        order.finalRefundPending = true;
+        recordTime(order, event);
+        return VERIFY_AGAIN;
+      }
+      if (order.finalRefundPending && status !== 'refunded') {
+        // Repair an interruption between persisting the hold and writing to the wallet.
+        grant(order, false);
+        return;
+      }
       if (!status) {
         if (RECEIPTS.has(event.type) || ADVERSE.has(event.type) || event.type === 'CHECKOUT_PAID') throw retry();
         return;
       }
-      if (order.status === 'refunded' && status !== 'refunded') return;
       const older = event.at && order.observedAt && event.at < order.observedAt;
       if (status === 'paid') {
         // The lookup can lag a reversal webhook. An older adverse event after a confirmed
@@ -137,6 +152,7 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
       order.paymentId = payment.id;
       order.status = status;
       delete order.reversalPending;
+      delete order.finalRefundPending;
       recordTime(order, event);
     }, event);
     if (retryNeeded === VERIFY_AGAIN) {
@@ -196,8 +212,15 @@ export function createBuddyTopups({ cfg, file, readSession, readBody, json, wall
     const target = event.payment;
     if (!RECEIPTS.has(event.type) && !ADVERSE.has(event.type)) return;
     if (order.paymentId && order.paymentId !== target.id) return;
-    const current = await asaas.lookupPayment(target.id);
+    let current, lookupError;
+    try { current = await asaas.lookupPayment(target.id); }
+    catch (error) { lookupError = error; }
     if (!current) {
+      if (FINAL_REFUNDS.has(event.type) && order.paymentId === target.id && order.checkoutId) {
+        observe(order.id, event, { id: target.id, reference: order.id }, order.checkoutId);
+        return;
+      }
+      if (lookupError) throw lookupError;
       // A confirmed 404 after a deletion only affects a charge already verified for this order.
       if (event.type !== 'PAYMENT_DELETED' || order.paymentId !== target.id || !order.checkoutId) throw retry();
       observe(order.id, event, { id: target.id, reference: order.id, deleted: true }, order.checkoutId);

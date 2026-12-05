@@ -318,6 +318,36 @@ test('canonical checkout confirmation, duplicate notifications, month end and su
   assert.equal(JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0].payments.length, 2);
 });
 
+test('a rescheduled renewal cannot overlap a recognized period and a moved cycle still lasts one month', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id });
+  await f.event('CHECKOUT_PAID', 'first-paid', 'checkout', checkout);
+  const current = (await f.status()).body.plan;
+  assert.equal(current.expiresAt, when('2026-02-28T03:00:00Z'));
+
+  f.setTime('2026-02-15T13:00:00Z');
+  f.payment('overlapping', { originalDueDate: '2026-02-15', dueDate: '2026-02-15' });
+  await f.pay('PAYMENT_CONFIRMED', 'overlapping-renewal-paid', 'overlapping');
+  assert.deepEqual((await f.status()).body.plan, current);
+  assert.equal((await f.status()).body.checkout.status, 'review');
+
+  f.setTime('2026-03-15T13:00:00Z');
+  f.payment('rescheduled', { originalDueDate: '2026-03-15', dueDate: '2026-03-20' });
+  await f.pay('PAYMENT_CONFIRMED', 'rescheduled-renewal-paid', 'rescheduled');
+  assert.deepEqual((await f.status()).body.plan, { limit: 2,
+    startsAt: when('2026-03-15T03:00:00Z'), expiresAt: when('2026-04-15T03:00:00Z') });
+
+  f.boot();
+  f.payment('rescheduled', { originalDueDate: '2026-03-31', dueDate: '2026-03-31' });
+  await f.pay('PAYMENT_RECEIVED', 'late-new-date', 'rescheduled');
+  assert.equal((await f.status()).body.plan.expiresAt, when('2026-04-15T03:00:00Z'));
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.deepEqual(saved.orders[0].payments.map(row => row.id), ['pay_initial', 'rescheduled']);
+});
+
 test('a pending refund suspends a legacy paid cycle until a later provider confirmation', async t => {
   const f = fixture(t);
   await f.start();

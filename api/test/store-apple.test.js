@@ -123,6 +123,7 @@ test('a malformed, tampered, mismatched or unbound signed transaction cannot iss
   const [header, payload] = receipt.split('.');
   const invalid = [
     `${header}.${payload}.tampered`, f.sign(PURCHASE), f.receipt('alice', { environment: 'Production' }),
+    f.receipt('alice', { environment: 'Xcode' }), f.receipt('alice', { environment: 'LocalTesting' }),
     f.receipt('alice', { bundleId: 'com.other.app' }), f.receipt('alice', { productId: '__proto__' }),
     f.receipt('alice', { productId: 'unconfigured' }), f.receipt('alice', { quantity: 2 }),
     f.receipt('alice', { type: 'Auto-Renewable Subscription' }), f.receipt('alice', { transactionId: Number(ID) }),
@@ -161,6 +162,8 @@ test('the V2 envelope and nested transaction are checked before any wallet chang
     f.notification('REFUND', refund.replace(/\.[^.]+$/, '.tampered')),
     f.notification('REFUND', refund, null, { bundleId: 'com.other.fixture' }),
     f.notification('REFUND', refund, null, { environment: 'Production' }),
+    f.notification('REFUND', refund, null, { environment: 'Xcode' }),
+    f.notification('REFUND', f.receipt('alice', { environment: 'LocalTesting', revocationDate: NOW - 20_000 })),
     f.notification('REFUND', f.receipt('alice', { bundleId: 'com.other.fixture' })),
     f.notification('REFUND', refund, { version: '1.0' }),
     f.notification('REFUND', purchase)

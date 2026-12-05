@@ -42,6 +42,17 @@ public class BuddyAppleStorePlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private var buying = false
     private var updates: Task<Void, Never>?
 
+    #if DEBUG && targetEnvironment(simulator) && BUDBOOST_STOREKIT_TEST
+    @MainActor private var usesLocalStoreKit = false
+
+    /// This instance is created and invoked by hosted XCTest. The bridge registers the default instance.
+    @MainActor static func localStoreKitForTesting() -> BuddyAppleStorePlugin {
+        let plugin = BuddyAppleStorePlugin()
+        plugin.usesLocalStoreKit = true
+        return plugin
+    }
+    #endif
+
     override public func load() {
         NotificationCenter.default.addObserver(
             self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil
@@ -69,10 +80,18 @@ public class BuddyAppleStorePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    private static func isSandbox() async -> Bool {
+    @available(iOS 16, *)
+    @MainActor private func accepts(_ environment: AppStore.Environment) -> Bool {
+        #if DEBUG && targetEnvironment(simulator) && BUDBOOST_STOREKIT_TEST
+        if usesLocalStoreKit { return environment == .xcode }
+        #endif
+        return environment == .sandbox
+    }
+
+    @MainActor private func isStoreAvailable() async -> Bool {
         guard #available(iOS 16, *),
               case let .verified(app)? = try? await AppTransaction.shared else { return false }
-        return app.environment == .sandbox
+        return accepts(app.environment)
     }
 
     private func identifiers(_ call: CAPPluginCall) -> (UUID, UUID)? {
@@ -91,7 +110,7 @@ public class BuddyAppleStorePlugin: CAPPlugin, CAPBridgedPlugin {
     @MainActor private func collect(_ result: VerificationResult<Transaction>, for current: Scope) -> Bool {
         guard #available(iOS 16, *), scope == current,
               case let .verified(transaction) = result,
-              transaction.environment == .sandbox, transaction.productType == .consumable,
+              accepts(transaction.environment), transaction.productType == .consumable,
               transaction.purchasedQuantity == 1, transaction.ownershipType == .purchased,
               transaction.appAccountToken == current.account,
               current.recoverableProducts.contains(transaction.productID) else { return false }
@@ -107,14 +126,14 @@ public class BuddyAppleStorePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func availability(_ call: CAPPluginCall) {
         Task { @MainActor in
-            call.resolve(["available": await Self.isSandbox()])
+            call.resolve(["available": await self.isStoreAvailable()])
         }
     }
 
     @objc func queryProducts(_ call: CAPPluginCall) {
         guard let ids = productIDs(call) else { call.reject("Invalid products", "apple-products"); return }
         Task { @MainActor in
-            guard await Self.isSandbox() else { call.reject("Sandbox required", "apple-unavailable"); return }
+            guard await self.isStoreAvailable() else { call.reject("Sandbox required", "apple-unavailable"); return }
             do {
                 let products = try await Product.products(for: ids).filter { $0.type == .consumable }
                 call.resolve(["products": products.map { [
@@ -164,7 +183,7 @@ public class BuddyAppleStorePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             self.buying = true
             defer { self.buying = false }
-            guard AppStore.canMakePayments, await Self.isSandbox(), self.scope == current else {
+            guard AppStore.canMakePayments, await self.isStoreAvailable(), self.scope == current else {
                 call.reject("Sandbox purchase unavailable", "apple-unavailable")
                 return
             }

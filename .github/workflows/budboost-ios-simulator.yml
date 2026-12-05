@@ -3,11 +3,19 @@ name: BudBoost iOS Simulator QA
 on:
   push:
     branches: [codex/budboost-roadmap]
-    paths: [.github/workflows/budboost-ios-simulator.yml]
+    paths:
+      - .github/workflows/budboost-ios-simulator.yml
+      - frontend/ios/ci/add-storekit-tests.rb
+      - frontend/ios/App/App/BuddyAppleStorePlugin.swift
+      - frontend/ios/App/StoreKitQATests/**
   workflow_dispatch:
     inputs:
       test_reminders:
         description: Run the reminder UI test after the sign-in check
+        type: boolean
+        default: true
+      test_storekit:
+        description: Run the local StoreKit XCTest suite after the sign-in check
         type: boolean
         default: true
 
@@ -23,7 +31,7 @@ jobs:
     # Standard GitHub-hosted Intel runners are free for this public repository.
     if: ${{ !github.event.repository.private }}
     runs-on: macos-26-intel
-    timeout-minutes: 55
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -65,8 +73,8 @@ jobs:
       - name: Open BudBoost and verify the Portuguese sign-in screen
         timeout-minutes: 18
         run: bash scripts/ios-simulator-smoke.sh
-      - name: Package the local reminder fixture and add the UI test target
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && inputs.test_reminders }}
+      - name: Package the local test app
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (github.event_name == 'push' || inputs.test_reminders || inputs.test_storekit) }}
         id: fixture
         env:
           VITE_BUDBOOST_ACCOUNT: '0'
@@ -77,14 +85,11 @@ jobs:
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep 15
           done
-          ruby ios/ci/add-ui-tests.rb
-      - name: Verify notification scheduling, pause and resume with XCUITest
+      - name: Select the Intel runtime for local tests
         if: ${{ !cancelled() && steps.fixture.outcome == 'success' }}
-        timeout-minutes: 32
+        id: test_runtime
         run: |
-          output='ios/build/reminders'
-          mkdir -p "$output"
-          runtime=$(xcrun simctl list runtimes -j | node -e '
+          xcrun simctl list runtimes -j | node -e '
             const { runtimes } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
             const ios = runtimes.filter(runtime => runtime.isAvailable &&
               runtime.identifier.startsWith("com.apple.CoreSimulator.SimRuntime.iOS-"))
@@ -94,9 +99,25 @@ jobs:
               !ambiguous.has(runtime.identifier))
             intel.sort((a, b) => b.version.localeCompare(a.version, "en", { numeric: true }))
             if (!intel.length) throw new Error("No unambiguous Intel iOS Simulator runtime is available")
-            process.stdout.write(intel[0].identifier)
-          ')
-          device=$(xcrun simctl create 'BudBoost reminders QA' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+            console.log(`identifier=${intel[0].identifier}`)
+            // StoreKitTest configuration mutations fail via CLI on iOS 26.5 (FB22237318).
+            // iOS 26.2 is the known working runtime until a fixed iOS 26.6+ is available.
+            const [fixed, older] = [
+              /^26\.(?:[6-9]|[1-9]\d)(?:\.|$)/,
+              /^26\.[12](?:\.|$)/
+            ].map(versions => intel.find(runtime => versions.test(runtime.version)))
+            if (fixed || older) console.log(`storekit_identifier=${(fixed ?? older).identifier}`)
+          ' >> "$GITHUB_OUTPUT"
+      - name: Verify notification scheduling, pause and resume with XCUITest
+        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && inputs.test_reminders }}
+        timeout-minutes: 32
+        env:
+          SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.identifier }}
+        run: |
+          output='ios/build/reminders'
+          mkdir -p "$output"
+          ruby ios/ci/add-ui-tests.rb
+          device=$(xcrun simctl create 'BudBoost reminders QA' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$SIMULATOR_RUNTIME")
           cleanup() {
             xcrun simctl shutdown "$device" || true
             xcrun simctl delete "$device" || true
@@ -114,6 +135,52 @@ jobs:
               /error:|Testing failed/ { print > "/dev/stderr" }' | tee "$output/qa.log"
           grep -Eq 'Test Case .*test3ReminderAndNudgeArePendingNotifications.* passed' "$output/qa.log"
           grep -Fq '** TEST SUCCEEDED **' "$output/qa.log"
+      - name: Verify the BudBoost purchase bridge with local StoreKit
+        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && (github.event_name == 'push' || inputs.test_storekit) }}
+        timeout-minutes: 25
+        env:
+          SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.storekit_identifier }}
+        run: |
+          output='ios/build/storekit-qa'
+          mkdir -p "$output"
+          if [ -z "$SIMULATOR_RUNTIME" ]; then
+            echo 'No compatible Intel runtime for local StoreKit is available (iOS 26.2, 26.1, or 26.6+).' >&2
+            exit 1
+          fi
+          printf 'StoreKit Test runtime: %s\n' "$SIMULATOR_RUNTIME" | tee "$output/qa.log"
+          ruby ios/ci/add-storekit-tests.rb
+          device=$(xcrun simctl create 'BudBoost StoreKit QA' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$SIMULATOR_RUNTIME")
+          cleanup() {
+            xcrun simctl shutdown "$device" || true
+            xcrun simctl delete "$device" || true
+          }
+          trap cleanup EXIT
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild test -workspace ios/App/App.xcworkspace -scheme BudBoostStoreKitTests -configuration Debug \
+            -destination "platform=iOS Simulator,id=$device,arch=x86_64" \
+            -derivedDataPath "$output/DerivedData" -resultBundlePath "$output/fixture.xcresult" \
+            -only-testing:BudBoostStoreKitTests/BuddyAppleStoreTests -parallel-testing-enabled NO \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='DEBUG BUDBOOST_STOREKIT_TEST' 2>&1 \
+            | awk '/^Test (Case|Suite) |^Executed |^\*\* TEST/ { print; fflush(); next }
+              /error:|Testing failed/ { print > "/dev/stderr" }' | tee -a "$output/qa.log"
+          xcrun xcresulttool get test-results summary --path "$output/fixture.xcresult" | node -e '
+            const { passedTests, failedTests, skippedTests } = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+            if (!Number.isInteger(passedTests) || passedTests < 2 || failedTests !== 0 || skippedTests !== 0) {
+              throw new Error("The local StoreKit suite must pass both purchase scenarios without skips")
+            }
+            console.log(`StoreKit XCTest: ${passedTests} passed, ${failedTests} failed, ${skippedTests} skipped`)
+          ' | tee -a "$output/qa.log"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() && (github.event_name == 'push' || inputs.test_storekit) }}
+        with:
+          name: budboost-storekit-simulator-qa
+          path: |
+            frontend/ios/build/storekit-qa/fixture.xcresult/
+            frontend/ios/build/storekit-qa/qa.log
+          if-no-files-found: warn
+          retention-days: 3
       - name: Export the fictional reminder fixture evidence
         if: ${{ always() }}
         run: |

@@ -25,6 +25,7 @@ function setup(t) {
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'orders.json');
   const s = { calls: [], grants: new Map(), changes: 0, lookup: new Map(), list: [], checkoutHook: null, failAfterGrant: false,
+    lookupUnavailable: false,
     now: Date.parse('2026-12-05T12:00:00Z') };
   const provider = createAsaasSandbox({ ...cfg, fetchImpl: async (url, options) => {
     const request = new URL(url);
@@ -40,6 +41,7 @@ function setup(t) {
       assert.equal(request.searchParams.get('checkoutSession'), checkoutId);
       return Response.json({ hasMore: false, data: s.list });
     }
+    if (s.lookupUnavailable) return new Response(null, { status: 503 });
     const row = s.lookup.get(request.pathname.split('/').at(-1));
     return row ? Response.json(row) : new Response(null, { status: 404 });
   } });
@@ -260,6 +262,37 @@ test('chargeback and pending refunds hold credits until an authoritative clean p
   assert.equal(await s.status(), 'suspended');
   assert.equal([...s.grants.values()][0].active, false);
   assert.equal(s.changes, 4);
+});
+
+test('a final top-up refund holds through a failed lookup, restart and lagging receipts', async t => {
+  const s = setup(t);
+  await s.begin();
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_confirmed', 1);
+  assert.equal([...s.grants.values()][0].active, true);
+
+  const refund = () => s.paymentEvent('PAYMENT_REFUNDED', 'evt_final', 2);
+  s.lookupUnavailable = true;
+  await assert.rejects(refund(), /confirmation pending/);
+  assert.equal([...s.grants.values()][0].active, false);
+  s.reopen();
+  s.lookupUnavailable = false;
+  s.lookup.set(id, s.payment({ status: 'REFUND_IN_PROGRESS', refunds: [{ value: 7.65, status: 'PENDING' }] }));
+  await assert.rejects(refund(), /confirmation pending/);
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_receipt_stale', 3);
+  assert.equal(await s.status(), 'suspended');
+  assert.equal([...s.grants.values()][0].active, false);
+
+  s.lookup.set(id, s.payment({ status: 'REFUNDED', refunds: [{ value: 7.65, status: 'DONE' }] }));
+  await refund();
+  await refund();
+  assert.equal(await s.status(), 'refunded');
+  s.reopen();
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_after_refund', 4);
+  assert.equal(await s.status(), 'refunded');
+  assert.equal(s.changes, 2);
 });
 
 test('a create timeout is recovered only when a looked-up payment proves the original reference', async t => {

@@ -11,7 +11,8 @@ const OPEN = new Set(['creating', 'ready', 'pending', 'review']);
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const REVERSED = new Set(['REFUNDED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS',
   'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL', 'DELETED']);
-const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED', 'PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED',
+const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']);
+const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED',
   'PAYMENT_REFUND_IN_PROGRESS', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE',
   'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 const CONFIRMATIONS = new Set(['CHECKOUT_PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
@@ -37,16 +38,28 @@ function splitMayBeStale(payment, charge, splitId) {
     (payment.split.length === 1 && charge.splitId === splitId && SPLIT_AWAITING_SETTLEMENT.has(charge.splitStatus));
 }
 
-function reversalConfirmed(event, charge, payment, prior) {
+function reversalConfirmed(event, charge, payment) {
   if (charge.status === 'REFUNDED' && charge.customerRefundedCents === charge.grossCents) return true;
   if (event.type === 'PAYMENT_DELETED') return charge.status === 'DELETED';
-  if (event.type === 'PAYMENT_PARTIALLY_REFUNDED') {
-    const notified = event.payment?.refundedAmountCents;
-    return notified > 0 ? charge.customerRefundedCents >= notified : charge.customerRefundedCents > (prior?.customerRefundedCents || 0);
-  }
   if (event.type === 'PAYMENT_REFUND_IN_PROGRESS') return ['REFUND_REQUESTED', 'REFUND_IN_PROGRESS'].includes(charge.status) ||
     (Array.isArray(payment.refunds) && payment.refunds.some(item => item.status === 'PENDING'));
   return CHARGEBACK_STATES.has(charge.status);
+}
+
+function finalRefundRequirement(event, prior, pending) {
+  const saved = pending?.finalRefund;
+  if (saved?.full || event.type === 'PAYMENT_REFUNDED') return { full: true };
+  if (event.type !== 'PAYMENT_PARTIALLY_REFUNDED' || (saved && pending.eventId === event.id)) return saved;
+  const notified = event.payment?.refundedAmountCents;
+  const minimumCents = notified > 0 ? notified :
+    Math.min(prior?.grossCents ?? Number.MAX_SAFE_INTEGER, (prior?.customerRefundedCents ?? 0) + 1);
+  return { minimumCents: Math.max(saved?.minimumCents ?? 0, minimumCents) };
+}
+
+function finalRefundConfirmed(expected, charge) {
+  return !!charge && charge.customerRefundedCents <= charge.grossCents && (expected.full
+    ? charge.status === 'REFUNDED' && charge.customerRefundedCents === charge.grossCents
+    : charge.customerRefundedCents >= expected.minimumCents);
 }
 
 export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSession, readBody, json, linkFor, userById,
@@ -216,16 +229,34 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     return charge.issues.length ? null : { payment: enriched, charge };
   }
 
+  function holdPayment(order, paymentId, event, seen, finalRefund) {
+    edit(order.id, draft => {
+      draft.pendingChecks = { ...draft.pendingChecks, [paymentId]: {
+        eventId: event.id, at: event.at || seen || '', ...(finalRefund ? { finalRefund } : {}),
+      } };
+    });
+  }
+
   async function reconcilePayment(order, event, paymentId, checkoutProof) {
+    const pending = order.pendingChecks?.[paymentId];
+    const prior = ledger.getCharge(paymentId, order.id);
     if (ledger.hasEvent(event.id, paymentId, order.id)) {
-      if (order.pendingChecks?.[paymentId]?.eventId === event.id) edit(order.id, draft => { delete draft.pendingChecks[paymentId]; });
+      if (pending?.eventId === event.id && (!pending.finalRefund || finalRefundConfirmed(pending.finalRefund, prior))) {
+        edit(order.id, draft => { delete draft.pendingChecks[paymentId]; });
+      }
       if (order.cancelRequested) await finishCancellation(order.id);
       return;
     }
-    const prior = ledger.getCharge(paymentId, order.id);
-    let payment = await asaas.lookupPersonalSplitPayment(paymentId);
+    let payment, lookupError;
+    try { payment = await asaas.lookupPersonalSplitPayment(paymentId); }
+    catch (error) { lookupError = error; }
     const scope = { ...order, reference: order.id };
     if (!payment) {
+      if (prior && FINAL_REFUNDS.has(event.type)) {
+        holdPayment(order, paymentId, event, order.observedAt?.[paymentId], finalRefundRequirement(event, prior, pending));
+        throw retry();
+      }
+      if (lookupError) throw lookupError;
       if (event.type !== 'PAYMENT_DELETED' || !prior || !['PENDING', 'OVERDUE', 'DELETED'].includes(prior.status)) throw retry();
       payment = { id: paymentId, subscription: order.subscriptionId, customer: order.customerId,
         billingType: 'CREDIT_CARD', dueDate: prior.dueDate, status: 'PENDING', deleted: true,
@@ -267,6 +298,14 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     const seen = checked?.observedAt?.[paymentId];
     const older = event.at && seen && event.at < seen;
     const pendingSince = checked?.pendingChecks?.[paymentId];
+    const finalRefund = finalRefundRequirement(event, prior, pendingSince);
+    // A receipt or a transient reversal cannot replace a notice of a completed refund.
+    // Resolve the original event against the accumulated refund amount in a verified payment.
+    if (finalRefund && !FINAL_REFUNDS.has(event.type)) return;
+    if (finalRefund && !finalRefundConfirmed(finalRefund, projected)) {
+      holdPayment(order, paymentId, event, seen, finalRefund);
+      throw retry();
+    }
     const settlement = await settledSplit(scope, payment, projected, prior, event, older, pendingSince);
     if (settlement) {
       payment = settlement.payment;
@@ -280,15 +319,13 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
     const lostRefund = prior && (projected.customerRefundedCents < prior.customerRefundedCents ||
       projected.trainerRefundedCents < prior.trainerRefundedCents);
     if (lostRefund && older) return;
-    const staleReversal = lostRefund || (REVERSAL_NOTICES.has(event.type) && !reversalConfirmed(event, projected, payment, prior) && !older);
+    const staleReversal = lostRefund || (REVERSAL_NOTICES.has(event.type) && !reversalConfirmed(event, projected, payment) && !older);
     const splitStillPending = !older && (!event.splitId || !projected.splitId || projected.splitId === event.splitId) &&
       ((event.type === 'PAYMENT_SPLIT_DONE' && !['DONE', 'REFUNDED', 'CANCELLED'].includes(projected.splitStatus)) ||
         (event.type === 'PAYMENT_SPLIT_CANCELLED' && !['REFUNDED', 'CANCELLED'].includes(projected.splitStatus)));
     if (staleReversal || splitStillPending ||
         (CONFIRMATIONS.has(event.type) && !PAID.has(projected.status) && !reversed && !older)) {
-      if (prior) edit(order.id, draft => {
-        draft.pendingChecks = { ...draft.pendingChecks, [paymentId]: { eventId: event.id, at: event.at || seen || '' } };
-      });
+      if (prior) holdPayment(order, paymentId, event, seen, finalRefund);
       throw retry();
     }
     if (pendingSince && pendingSince.eventId !== event.id && !reversed && (!event.at || event.at <= pendingSince.at)) return;

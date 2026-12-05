@@ -4,7 +4,8 @@ const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const SUSPENDED = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
   'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const RESTORES = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
-export const ADVERSE_PAYMENT = new Set(['PAYMENT_DELETED', 'PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED',
+export const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']);
+export const ADVERSE_PAYMENT = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED',
   'PAYMENT_REFUND_IN_PROGRESS', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE',
   'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 export const CONFIRM_PAYMENT = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
@@ -44,10 +45,15 @@ export function observePayment(order, known, payment, event, period) {
   let status = paymentStatus(payment);
   const older = event.at && known?.observedAt && event.at < known.observedAt;
   const adverse = ADVERSE_PAYMENT.has(event.type);
+  const finalRefundPending = FINAL_REFUNDS.has(event.type) && status !== 'refunded';
+  if (known?.finalRefundPending && status !== 'refunded' && !finalRefundPending) return null;
   // Suspend a previously confirmed grant while a new reversal notification outruns the lookup.
   // A later confirmed observation can restore a suspended grant, and never a settled refund.
   let awaitingReversal = false;
-  if (adverse && (status === 'paid' || status === 'pending')) {
+  if (finalRefundPending) {
+    status = 'suspended';
+    awaitingReversal = true;
+  } else if (adverse && (status === 'paid' || status === 'pending')) {
     if (older) return null;
     if (!known) return { retry: true };
     status = 'suspended';
@@ -63,5 +69,6 @@ export function observePayment(order, known, payment, event, period) {
   }
   const observedAt = event.at && (!known?.observedAt || event.at > known.observedAt) ? event.at : known?.observedAt;
   return { retry: awaitingReversal, payment: { id: payment.id, ...period, status,
-    ...(observedAt ? { observedAt } : {}), ...(awaitingReversal ? { awaitingReversal: true } : {}) } };
+    ...(observedAt ? { observedAt } : {}), ...(awaitingReversal ? { awaitingReversal: true } : {}),
+    ...(finalRefundPending ? { finalRefundPending: true } : {}) } };
 }

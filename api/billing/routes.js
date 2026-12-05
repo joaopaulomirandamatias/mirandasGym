@@ -16,8 +16,8 @@ const ADVERSE = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED', 'PAYMENT_REFUND_IN
   'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
 const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
 const PAYMENT_EVENTS = new Set([...RECEIPTS, ...ADVERSE, 'PAYMENT_OVERDUE']);
-const openCheckout = order => ['creating', 'ready', 'review'].includes(order.status);
-const canCancelCheckout = order => !!order.checkoutId && !order.subscriptionId && !order.checkoutPaid && openCheckout(order);
+const openCheckout = order => !order.subscriptionId && ['creating', 'ready', 'review'].includes(order.status);
+const canCancelCheckout = order => !!order.checkoutId && !order.checkoutPaid && openCheckout(order);
 const CHECKOUT_STATUS = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID', 'PAID'],
   ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.paid && payment.expiresAt > at);
@@ -253,8 +253,14 @@ export function createPersonalBilling({
       subscription = await verifiedSubscription(order, payment, order.plan.amountCents);
       if (!subscription) return null;
     }
-    const cycle = billingCycle(payment.originalDueDate || payment.dueDate, Number(order.day.slice(-2)));
-    if (!cycle || cycle.startsAt < billingCycle(order.day).startsAt) return null;
+    const due = payment.originalDueDate || payment.dueDate;
+    const anchor = Number(order.day.slice(-2));
+    const anchored = billingCycle(due, anchor);
+    if (!anchored || anchored.startsAt < billingCycle(order.day).startsAt) return null;
+    const [year, month, day] = due.split('-').map(Number);
+    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    // Normal short months use the original anchor. A moved due date starts its own month.
+    const cycle = day === Math.min(anchor, lastDay) ? anchored : billingCycle(due);
     return { id: payment.id, ...cycle, subscription, matchesPlan };
   }
 
@@ -270,6 +276,10 @@ export function createPersonalBilling({
         return;
       }
       const existing = draft.payments.findIndex(item => item.id === cycle.id);
+      if (existing < 0 && draft.payments.some(row => entitlement.startsAt < row.expiresAt && row.startsAt < entitlement.expiresAt)) {
+        draft.status = 'review';
+        return;
+      }
       // A later event may confirm payment from the current paid period after the renewal was stopped.
       if (draft.cancelledAt && entitlement.paid && !draft.payments[existing]?.paid) {
         if (entitlement.startsAt > draft.cancelledAt || payment.paymentDate > billingDay(draft.cancelledAt)) return;

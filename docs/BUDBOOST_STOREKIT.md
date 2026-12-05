@@ -50,4 +50,10 @@ node --test --test-concurrency=1 test/store-apple.test.js
 
 Os testes locais usam transações e notificações fictícias com os campos do contrato da Apple, repetição, estados fora de ordem, troca de conta, exclusão e retomada de escrita persistente. Também verificam que o SDK oficial rejeita um JWS sem assinatura válida, sem rede.
 
+### Compra local no simulador
+
+O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulator.yml) usa um produto consumível fictício de configuração local do Xcode. O teste nativo verifica preço, vínculo com a conta, retomada e finalização da transação após confirmação de teste. A configuração do produto fica no alvo de XCTest. A API pública valida recibos do Sandbox da App Store e rejeita os ambientes locais `Xcode` e `LocalTesting`. [StoreKit Testing no Xcode](https://developer.apple.com/documentation/xcode/setting-up-storekit-testing-in-xcode)
+
+### Homologação na App Store Sandbox
+
 Para homologar, use um build iOS conectado à App Store Sandbox ou TestFlight, os produtos consumíveis cadastrados, uma URL HTTPS de notificações V2 do Sandbox e as credenciais de histórico. O perfil `ios-testflight` já resolve a configuração Release de loja no Expo. A mesma versão interna pode servir ao teste de compra, abertura e lembretes no aparelho. Verifique a confirmação e a retomada após perda de rede em um dispositivo, os estornos parcial e integral, a reversão, a recuperação de um aviso perdido e o saldo depois de cada etapa. [Build de teste para iPhone](BUDBOOST_IOS_REMINDERS_QA.md#aceite-em-aparelho) · [Testes de estorno no Sandbox](https://developer.apple.com/documentation/storekit/testing-refund-requests)

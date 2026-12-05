@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { createAsaasSandbox } from './asaas.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
-import { ADVERSE_PAYMENT, currentPaidCycle, datesForPayment, observePayment, SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
+import { ADVERSE_PAYMENT, currentPaidCycle, datesForPayment, FINAL_REFUNDS, observePayment, SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
 import { billingDay, createBillingStore } from './store.js';
 
 const PREFIX = 'buddy_subscription_';
@@ -131,12 +131,17 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
   }
 
   async function reconcilePayment(order, event, paymentId, checkoutId) {
-    let payment = await asaas.lookupPayment(paymentId);
-    if (payment && payment.id !== paymentId) return;
     const known = order.payments.find(row => row.id === paymentId);
+    let payment, lookupError;
+    try { payment = await asaas.lookupPayment(paymentId); }
+    catch (error) { lookupError = error; }
+    if (payment && payment.id !== paymentId) return;
     if (!payment) {
-      if (!(known && event.type === 'PAYMENT_DELETED')) throw retry();
-      payment = { id: paymentId, deleted: true, subscriptionId: order.subscriptionId };
+      if (known && FINAL_REFUNDS.has(event.type)) {
+        payment = { id: paymentId, subscriptionId: order.subscriptionId };
+      } else if (known && event.type === 'PAYMENT_DELETED' && !lookupError) {
+        payment = { id: paymentId, deleted: true, subscriptionId: order.subscriptionId };
+      } else throw lookupError || retry();
     }
     if (!payment.subscriptionId || (order.subscriptionId && order.subscriptionId !== payment.subscriptionId) ||
         payment.invalidReference || (payment.reference && payment.reference !== order.id) ||
