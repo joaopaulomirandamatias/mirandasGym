@@ -102,6 +102,7 @@ const CoachChat = lazyView(() => import('./views/CoachChat.jsx'))
 const BudBoostWeek = lazyView(() => import('./views/BudBoostWeek.jsx'))
 const AdaptWorkout = lazyView(() => import('./views/AdaptWorkout.jsx'))
 const PersonalBilling = lazyView(() => import('./views/PersonalBilling.jsx'))
+const PersonalSplit = lazyView(() => import('./views/PersonalSplit.jsx'))
 const BuddyChat = lazyView(() => import('./views/BuddyChat.jsx'))
 const BuddyCredits = lazyView(() => import('./views/BuddyCredits.jsx'))
 const BuddySubscriptions = lazyView(() => import('./views/BuddySubscriptions.jsx'))
@@ -427,6 +428,10 @@ function Shell() {
       <Route path="/central" element={<BudBoostWeek />} />
       {BUD_BRANDING && <Route path="/adapt-workout" element={<AdaptWorkout />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/trainer/billing" element={<PersonalBilling key={user.id} />} />}
+      {BUD_BRANDING && user && !MOBILE && <Route path="/personal-split" element={
+        config?.billing?.personalSplitSandbox === true ? <PersonalSplit key={user.id} />
+          : ready ? <Navigate to="/settings/account" replace /> : null
+      } />}
       {BUD_BRANDING && user && <Route path="/buddy" element={<BuddyChat key={user.id}
         canManageSubscriptions={config?.billing?.buddySubscriptionsSandbox === true} />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/buddy/credits" element={<BuddyCredits key={user.id} />} />}

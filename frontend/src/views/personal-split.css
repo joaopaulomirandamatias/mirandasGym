@@ -1,0 +1,56 @@
+.personal-split-list {
+  display: grid;
+  gap: 10px;
+  margin-block-start: 24px;
+}
+
+.personal-split-section-head,
+.personal-split-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.personal-split-section-head {
+  justify-content: space-between;
+}
+
+.personal-split-card {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.personal-split-list .personal-split-card {
+  margin: 0;
+}
+
+.personal-split-card h3 {
+  margin: 0 0 4px;
+}
+
+.personal-split-details {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 10px 16px;
+  margin: 0;
+}
+
+.personal-split-details dt {
+  color: var(--label-2);
+  font-size: var(--fs-footnote);
+}
+
+.personal-split-details dd {
+  margin: 3px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.personal-split-amounts {
+  border-top: var(--hair) solid var(--sep);
+  padding-top: 12px;
+}

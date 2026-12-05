@@ -12,6 +12,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { dateLocale, t } from '../lib/i18n.js'
 import { MOBILE } from '../lib/mobile.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { fmtDaysAgo, todayISO } from '../lib/format.js'
 import { categoryLabel } from '../lib/sharing-api.js'
 import {
@@ -139,6 +140,7 @@ function SeatPlan({ seats }) {
 function MemberList({ list, overview, reload, selected, setSelected, openMember, currentId, loading, canUseTemplates }) {
   const nav = useNavigate()
   const billing = useStore(s => s.config?.billing?.personalSandbox === true)
+  const splitPilot = useStore(s => s.config?.billing?.personalSplitSandbox === true)
   const openSheet = useUI(s => s.openSheet)
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('attention')
@@ -174,6 +176,9 @@ function MemberList({ list, overview, reload, selected, setSelected, openMember,
     </div>}
     {overview?.canInviteFree && overview.seats && <SeatPlan seats={overview.seats} />}
     {overview?.canInviteFree && billing && !MOBILE && <Button onClick={() => nav('/trainer/billing')}>Testar assinatura de vagas</Button>}
+    {BUD_BRANDING && !MOBILE && splitPilot && <Button icon="calculator" onClick={() => nav('/personal-split', { state: { fromTrainer: true } })}>
+      Acompanhamentos e repasses
+    </Button>}
     <Requests overview={overview} reload={reload} />
     {n > 0 && <>
       <SearchField value={query} onChange={setQuery} onClear={() => setQuery('')} placeholder={t('Search members')} aria-label={t('Search members')} />

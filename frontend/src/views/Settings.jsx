@@ -59,6 +59,7 @@ import { effectiveLang } from '../lib/default-lang.js'
 import { DEMO, REPO } from '../lib/demo.js'
 import { MOBILE, isAndroid, shareExport, shareExportBlob, syncReminder } from '../lib/mobile.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { NUDGE_COPY, NUDGE_TONES, toneOf } from '../lib/nudge.js'
 import ReminderPolicy, { ReminderDestination } from '../components/ReminderPolicy.jsx'
 import { referencedFiles } from '../lib/media-refs.js'
@@ -1466,6 +1467,8 @@ export default function Settings({ page = null, find = null, via = null, entryKe
           {user.admin && <Row icon="crown" iconTint="var(--indigo)" title={t('Admin dashboard')} accessory="chevron" onClick={() => nav('/admin')} />}
           {pageVisible('trainer', ctx) && <Row icon="personCircle" iconTint="var(--acc)" title={t('Trainer & gym')} subtitle={t('Who sees what of your training')} accessory="chevron" onClick={() => nav('/settings/trainer')} />}
           {pageVisible('trainer', ctx) && showsDashboard(config) && <Row icon="clipboard" iconTint="var(--orange)" title={t('Trainer dashboard')} subtitle={t('The people you train, and how they are doing')} accessory="chevron" onClick={() => nav('/trainer')} />}
+          {BUD_BRANDING && !MOBILE && config?.billing?.personalSplitSandbox === true &&
+            <Row icon="calculator" iconTint="var(--acc)" title="Acompanhamento com personal" accessory="chevron" onClick={() => nav('/personal-split')} />}
           <PasskeysRow state={passkeys.st} changed={credsChanged} />
           <OidcRow state={passkeys.st} changed={credsChanged} />
           <DeviceLinkRow state={passkeys.st} />
