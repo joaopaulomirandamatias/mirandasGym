@@ -1,4 +1,5 @@
 import { published, visibleThread } from './social.js';
+import { isDebutCheckin } from './store.js';
 
 const DAY = 86_400_000;
 const DISPLAY_LIMIT = 10;
@@ -65,6 +66,7 @@ export function weeklyProjection({ group, viewer, window, weeks, milestoneWeek, 
   const visible = (weeks.get(weekStart) ?? []).filter(({ checkin }) => visibleThread(checkin, viewer));
   return { weekStart, weekEnd, timeZone: group.timeZone,
     previousWeekStart, nextWeekStart,
-    checkins: visible.slice(0, DISPLAY_LIMIT).map(({ checkin, day }) => ({ checkinId: checkin.id, user: person(checkin.userId), day })),
+    checkins: visible.slice(0, DISPLAY_LIMIT).map(({ checkin, day }) => ({ checkinId: checkin.id, user: person(checkin.userId), day,
+      ...(isDebutCheckin(group, checkin) ? { debut: true } : {}) })),
     totalCheckins: visible.length, hasCollectiveMilestone: weekStart === milestoneWeek };
 }

@@ -21,7 +21,7 @@ const fromPush = '2026-11-30'
 const oldWeek = '2026-11-09'
 const recap = { weekStart: fromPush, weekEnd: '2026-12-06', timeZone: challenge.timeZone, hasCollectiveMilestone: true,
   previousWeekStart: oldWeek, nextWeekStart: currentWeek, totalCheckins: 1,
-  checkins: [{ checkinId: 'visible-checkin', user: peer, day: '2026-12-04', durationSeconds: 3720, privateNote: 'Segredo da conta' }] }
+  checkins: [{ checkinId: 'visible-checkin', user: peer, day: '2026-12-04', debut: true, durationSeconds: 3720, privateNote: 'Segredo da conta' }] }
 const empty = { weekStart: currentWeek, weekEnd: '2026-12-13', timeZone: challenge.timeZone,
   previousWeekStart: fromPush, nextWeekStart: null, totalCheckins: 0, checkins: [], hasCollectiveMilestone: false }
 const lookup = week => `/api/challenges/weekly?id=${challenge.id}&weekStart=${week}`
@@ -37,7 +37,7 @@ beforeEach(() => {
     if (url === lookup(currentWeek)) return empty
     if (url === lookup(fromPush)) return recap
     if (url === lookup(oldWeek)) return { ...empty, weekStart: oldWeek, weekEnd: '2026-11-15', nextWeekStart: fromPush }
-    if (url.startsWith('/api/challenges/checkin?')) return { checkin: { id: 'visible-checkin', user: peer, day: '2026-12-04', status: 'approved', shareWithGroup: true,
+    if (url.startsWith('/api/challenges/checkin?')) return { checkin: { id: 'visible-checkin', user: peer, day: '2026-12-04', status: 'approved', shareWithGroup: true, debut: true,
       social: { reactionCounts: { like: 0, cheer: 0, together: 0 }, commentCount: 0, myReaction: null } } }
     if (url.startsWith('/api/challenges/comments?')) return { comments: [], nextOffset: null }
     throw new Error(`Unexpected request: ${url}`)
@@ -75,15 +75,17 @@ it('opens the advertised week and requests the selected publication through its 
   expect(mocks.api).toHaveBeenCalledWith(lookup(fromPush))
   expect(mocks.api).not.toHaveBeenCalledWith(lookup(currentWeek))
   expect(host.textContent).toContain('1 check-in compartilhado')
+  expect(host.querySelector('.challenge-weekly .challenge-debut')?.textContent).toBe('Estreia no desafio')
   expect(host.textContent).not.toContain('Segredo da conta')
   expect(mocks.apiBlob).not.toHaveBeenCalled()
   await click(aria('Abrir check-in de Rita'))
   expect(mocks.api).toHaveBeenCalledWith(`/api/challenges/checkin?id=${challenge.id}&checkinId=visible-checkin`)
   expect(host.textContent).toContain('Check-in do resumo')
-  expect(byText('Boa! 0')).toBeDefined()
+  expect(byText('Boa estreia! 0')).toBeDefined()
   await click(aria('Semana anterior'))
   expect(mocks.api).toHaveBeenCalledWith(lookup(oldWeek))
   expect(host.textContent).not.toContain('Check-in do resumo')
+  expect(host.querySelector('.challenge-weekly .challenge-debut')).toBeNull()
 })
 
 it('uses the current week if the link has an invalid calendar day', async () => {

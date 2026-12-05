@@ -506,6 +506,28 @@ describe('interações dentro do desafio', () => {
   }
   const openGroup = () => render('/desafios?id=' + group.id)
 
+  it('oferece Boa estreia no mesmo incentivo e exibe o selo somente em publicações compartilhadas', async () => {
+    const debut = { ...shared, id: 'debut-photo', debut: true }
+    current({ checkins: [debut, { ...shared, id: 'other-public' },
+      { ...shared, id: 'private', debut: true, user: member, shareWithGroup: false }] })
+    mockSocial((url, opts) => {
+      if (url !== base + '/reaction') return
+      const selected = JSON.parse(opts.body).reaction
+      return Promise.resolve({ social: { ...social, myReaction: selected,
+        reactionCounts: { ...social.reactionCounts, cheer: selected ? 1 : 0 } } })
+    })
+    await openGroup()
+    expect(host.querySelectorAll('.challenge-debut')).toHaveLength(1)
+    expect(button('Boa! 0')).toBeDefined()
+    await click('Boa estreia! 0')
+    expect(button('Boa estreia! 1').getAttribute('aria-pressed')).toBe('true')
+    await click('Boa estreia! 1')
+    expect(sent(base + '/reaction')).toEqual([
+      { id: group.id, checkinId: debut.id, reaction: 'cheer' },
+      { id: group.id, checkinId: debut.id, reaction: null },
+    ])
+  })
+
   it('alterna a reação do participante e esconde interações se o check-in não for público', async () => {
     current({ checkins: [shared, { ...shared, id: 'private', shareWithGroup: false }] })
     mockSocial((url, opts) => {

@@ -28,6 +28,7 @@ const ACHIEVEMENTS = Object.freeze({
   'collective-goal': 'Meta coletiva atingida',
 });
 const NEWS_EVENTS = new Set(['checkin-approved', 'achievement']);
+const CONVERSATION_EVENTS = new Set(['comment', 'reply']);
 const COLLECTIVE_MILESTONE = 'collective-milestone';
 const PAIR_EVENTS = new Set(['pair-invite', 'pair-cheer']);
 function pushKind(event) {
@@ -79,6 +80,13 @@ function validWeeklyPreference({ weeklySummary, weeklyEnabledEpoch, weeklyNewsSi
     (weeklyKindSince === undefined || (weeklyKindSince && typeof weeklyKindSince === 'object' && !Array.isArray(weeklyKindSince) &&
       Object.entries(weeklyKindSince).every(([kind, epoch]) => PUSH_KINDS.includes(kind) && validSeq(epoch)))) &&
     (weeklyPushWeek === undefined || validWeek(weeklyPushWeek));
+}
+
+function validConversationRecipients(event) {
+  const discussion = event?.conversation;
+  return discussion === undefined || (discussion && CONVERSATION_EVENTS.has(event.kind) && Number.isSafeInteger(discussion.epoch) &&
+    discussion.epoch >= 0 && Array.isArray(discussion.followers) && discussion.followers.every(row =>
+      row && isKey(row.userId) && isKey(row.subscriptionId)));
 }
 
 function newEnoughForPush(event, policy) {
@@ -136,18 +144,24 @@ function load(file) {
         (!Array.isArray(value.recordedMilestones) || !value.recordedMilestones.every(isKey)))) {
       throw new Error('invalid challenge activity store');
     }
-    return value;
+    if (value.events.every(validConversationRecipients)) return value;
+    return { ...value, events: value.events.map(event => {
+      if (validConversationRecipients(event)) return event;
+      const { conversation, ...directEvent } = event;
+      return directEvent;
+    }) };
   } catch (error) {
     if (error.code === 'ENOENT') return { version: 1, seq: 0, events: [], policies: [] };
     throw new ChallengeError(503, 'challenge-alert-store', 'Os avisos do desafio estão indisponíveis.');
   }
 }
 
-const label = event => {
+const label = (event, viewerId) => {
   if (event.kind === COLLECTIVE_MILESTONE) return 'O grupo atingiu a meta coletiva de dias de treino.';
   if (event.kind === 'pair-invite') return 'Convidou você para formar uma dupla.';
   if (event.kind === 'pair-cheer') return 'Enviou um incentivo para a dupla.';
   if (event.kind === 'checkin-approved') return 'Compartilhou um check-in aprovado.';
+  if (CONVERSATION_EVENTS.has(event.kind) && event.ownerId !== viewerId) return 'Há uma nova mensagem em uma conversa que você acompanha.';
   if (event.kind === 'comment') return 'Comentou no seu check-in.';
   if (event.kind === 'reply') return 'Respondeu ao seu comentário.';
   if (event.kind === 'reaction') return 'Seu check-in recebeu incentivo.';
@@ -193,7 +207,12 @@ export function createChallengeAlerts({
     if (event.actorId === viewerId || !userById(event.actorId) || userById(event.actorId)?.disabled) return false;
     const { challengeId, actorId, checkinId, commentId, parentId, ownerId, kind } = event;
     if (kind === 'achievement' && !isMember(challengeId, actorId)?.achievements.includes(event.achievement)) return false;
-    if (kind === 'reply' && (viewerId !== ownerId || !isKey(parentId))) return false;
+    if (kind === 'reply' && !isKey(parentId)) return false;
+    if (CONVERSATION_EVENTS.has(kind) && viewerId !== ownerId) {
+      const follower = event.conversation?.followers.find(row => row.userId === viewerId);
+      return !!follower && !!social.canSeeConversation?.({ challengeId, viewerId, authorId: actorId, checkinId, commentId, parentId,
+        subscriptionId: follower.subscriptionId, epoch: event.conversation.epoch });
+    }
     const news = NEWS_EVENTS.has(kind);
     return social.canSee({
       challengeId, viewerId, authorId: actorId, checkinId, commentId,
@@ -223,7 +242,7 @@ export function createChallengeAlerts({
         ...(event.kind === COLLECTIVE_MILESTONE ? {} : { createdAt: event.createdAt }),
         ...(event.kind === 'reaction' || event.kind === COLLECTIVE_MILESTONE ? {} : { actor: userById(event.actorId)?.name || 'Participante' }),
         ...(event.checkinId ? { checkinId: event.checkinId } : {}),
-        text: label(event)
+        text: label(event, userId)
       });
     }
     const rows = [...grouped.values()];
@@ -258,9 +277,20 @@ export function createChallengeAlerts({
     return { recipients, newsEpoch: authorization.epoch, ...(groupRecipients.length ? { groupRecipients } : {}) };
   }
 
+  function conversationRecipients({ challengeId, actorId, checkinId, commentId, parentId, ownerId }) {
+    const discussion = social.conversationAudience?.({ challengeId, authorId: actorId, checkinId, commentId, parentId });
+    // Keep one source for the direct recipient even when that person also follows the check-in.
+    const followers = validSeq(discussion?.epoch) && Array.isArray(discussion.followers)
+      ? discussion.followers.filter(row => row && isKey(row.userId) && isKey(row.subscriptionId) && row.userId !== ownerId && row.userId !== actorId)
+      : [];
+    return { recipients: [ownerId, ...followers.map(row => row.userId)],
+      ...(followers.length ? { conversation: { epoch: discussion.epoch, followers } } : {}) };
+  }
+
   function append(event, store = state(), audience) {
     if (store.events.some(row => row.id === event.id)) return store;
-    const admission = NEWS_EVENTS.has(event.kind) ? newsRecipients(event, store) : { recipients: audience ?? [event.ownerId] };
+    const admission = NEWS_EVENTS.has(event.kind) ? newsRecipients(event, store)
+      : CONVERSATION_EVENTS.has(event.kind) ? conversationRecipients(event) : { recipients: audience ?? [event.ownerId] };
     if (!admission) return store;
     const entry = { ...event, ...admission, seq: store.seq + 1,
       recipients: [...new Set(admission.recipients.filter(uid => uid && uid !== event.actorId))] };
@@ -562,7 +592,8 @@ export function createChallengeAlerts({
     const events = store.events.filter(row => !inScope(row) || (row.actorId !== userId && row.ownerId !== userId))
       .map(row => inScope(row) && row.recipients.includes(userId) ? {
         ...row, recipients: row.recipients.filter(uid => uid !== userId),
-        ...(row.groupRecipients ? { groupRecipients: row.groupRecipients.filter(uid => uid !== userId) } : {})
+        ...(row.groupRecipients ? { groupRecipients: row.groupRecipients.filter(uid => uid !== userId) } : {}),
+        ...(row.conversation ? { conversation: { ...row.conversation, followers: row.conversation.followers.filter(follower => follower.userId !== userId) } } : {})
       } : row)
       .filter(row => row.recipients.length);
     if (policies.length === store.policies.length && events.length === store.events.length &&

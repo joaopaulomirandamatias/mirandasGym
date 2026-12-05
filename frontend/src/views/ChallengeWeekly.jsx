@@ -24,6 +24,10 @@ export function challengeWeekOf(value) {
 
 const addDays = (value, days) => new Date(calendarDate(value).getTime() + days * dayMs).toISOString().slice(0, 10)
 
+export function ChallengeDebut() {
+  return <span className="tag acc challenge-debut">Estreia no desafio</span>
+}
+
 export default function ChallengeWeekly({ currentWeek, weekStart, ended, endWeek, result, selectWeek, openCheckin, openFeed, retry }) {
   const titleId = useId()
   if (!weekStart) return null
@@ -67,10 +71,13 @@ export default function ChallengeWeekly({ currentWeek, weekStart, ended, endWeek
       {total === 0 && recap.hasCollectiveMilestone !== true && <p className="muted">Nenhum destaque nesta semana.</p>}
       {total > 0 && <p>{number.format(total)} {total === 1 ? 'check-in compartilhado' : 'check-ins compartilhados'}</p>}
       {checkins.length > 0 && <ul className="challenge-weekly-entries" aria-label="Check-ins compartilhados da semana">
-        {checkins.map(({ checkinId, user, day }) => {
+        {checkins.map(({ checkinId, user, day, debut }) => {
           const name = user?.name || 'Participante'
           return <li key={checkinId}>
-            <div><strong>{name}</strong><time className="small muted" dateTime={day}>{dateLabel.format(calendarDate(day))}</time></div>
+            <div>
+              <strong>{name}</strong><time className="small muted" dateTime={day}>{dateLabel.format(calendarDate(day))}</time>
+              {debut === true && <ChallengeDebut />}
+            </div>
             <Button type="button" variant="ghost" trailingIcon="chevronRight" aria-label={'Abrir check-in de ' + name}
               onClick={() => openCheckin(checkinId, weekStart)}>Abrir check-in</Button>
           </li>

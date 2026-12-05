@@ -2,8 +2,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { ChallengeError, LIMITS, MAX_JSON_UPLOAD } from './limits.js';
 import { cleanPhoto } from './photo.js';
-import { createChallengeStore, firstNewsPublication, withoutMember } from './store.js';
-import { dropInteractions, memberView, published, socialView, visibleComment, visibleThread } from './social.js';
+import { createChallengeStore, firstNewsPublication, isDebutCheckin, withoutMember } from './store.js';
+import { canSeeConversation, conversationAudience, dropInteractions, memberView, published, socialView, visibleComment, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
 import { createWeeklySources, weeklyProjection, weeklyWindow } from './weekly.js';
@@ -236,12 +236,14 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   function viewCheckin(group, checkin, viewer) {
     const uid = viewer.userId;
     const { id, userId, day, createdAt, status, shareWithGroup, reason, workoutId } = checkin;
+    const shared = visibleThread(checkin, viewer);
     return {
       id, user: person(userId), day, createdAt, status, shareWithGroup,
       ...(isPrivateReader(group, checkin, uid) && reason ? { reason } : {}),
       ...(userId === uid && workoutId ? { workoutId } : {}),
       ...(userId === uid && checkin.audienceLocked ? { audienceLocked: true } : {}),
-      ...(visibleThread(checkin, viewer) ? { social: socialView(checkin, viewer) } : {})
+      ...(shared && isDebutCheckin(group, checkin) ? { debut: true } : {}),
+      ...(shared ? { social: socialView(checkin, viewer) } : {})
     };
   }
   function approvedDays(group) {
@@ -411,6 +413,12 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return weeklyWindow(group, dayAt(now(), group.timeZone), weekStart);
   }
   const social = {
+    conversationAudience(args) {
+      return conversationAudience(currentSocialGroup(args.challengeId, args.authorId), args, viewerOf);
+    },
+    canSeeConversation(args) {
+      return canSeeConversation(currentSocialGroup(args.challengeId, args.viewerId), args, viewerOf);
+    },
     canSeePairNotice({ viewerId, event }) {
       if (event.ownerId !== viewerId) return false;
       const group = currentSocialGroup(event.challengeId, viewerId);
@@ -660,12 +668,12 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       let next = { ...checkin, status: body.status, reason };
       if (!published(next)) next = dropInteractions(next);
       const updated = trackCollectiveMilestone(group, withCheckin(group, next));
-      store.save(updated);
-      publishIfChanged(updated, checkin, next);
+      const saved = store.save(updated);
+      publishIfChanged(saved, checkin, next);
       if (group.collectiveMilestone === undefined && updated.collectiveMilestone) {
         socialEvent({ id: `collective-milestone:${group.id}`, kind: 'collective-milestone', challengeId: group.id });
       }
-      return json(res, 200, { checkin: viewCheckin(updated, next, viewer) });
+      return json(res, 200, { checkin: viewCheckin(saved, next, viewer) });
     }, { body: true }),
     'POST /api/challenges/withdraw': guard('write', ({ user, res, body }) => {
       const group = groupOf(body.id, user.id);

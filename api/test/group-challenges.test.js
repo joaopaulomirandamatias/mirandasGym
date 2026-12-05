@@ -184,6 +184,119 @@ test('legacy pending check-ins can publish news and ambiguous legacy publication
   assert.deepEqual(f.events.map(event => event.checkinId), [oldPending]);
 });
 
+test('a debut stays on the original public check-in through retries, reshares, removal and rejoining', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { id, code } = await create(f.call, { ...challenge, endDate: '2026-08-04' });
+  const join = actor => f.call('/join', { actor, body: { code } });
+  for (const actor of ['alice', 'bob']) assert.equal((await join(actor)).status, 200);
+  assert.equal((await f.call('/alerts/preference', { actor: 'bob', method: 'PATCH', body: { id, newsAudience: 'group' } })).status, 200);
+  const submit = async shareWithGroup => {
+    const response = await f.call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup, debut: true } });
+    assert.equal(response.status, 201);
+    assert.equal(response.data.checkin.debut, undefined);
+    return response.data.checkin.id;
+  };
+  const review = checkinId => f.call('/review', { body: { id, checkinId, status: 'approved' } });
+  const read = (actor, checkinId) => f.call(`/checkin?id=${id}&checkinId=${checkinId}`, { actor });
+  const share = (checkinId, shareWithGroup) => f.call('/audience', {
+    actor: 'alice', method: 'PATCH', body: { id, checkinId, shareWithGroup }
+  });
+  const weekly = () => f.call(`/weekly?id=${id}`, { actor: 'bob' }).then(response => response.data.checkins);
+  const priorPrivate = await submit(false);
+  assert.equal((await review(priorPrivate)).data.checkin.debut, undefined);
+  assert.equal((await read('bob', priorPrivate)).status, 404);
+  f.setTime('2026-08-01T16:00:00Z');
+  const first = await submit(true);
+  const approvals = await Promise.all([review(first), review(first)]);
+  assert.deepEqual(approvals.map(row => row.data.checkin.debut), [true, true]);
+  assert.equal((await read('bob', first)).data.checkin.debut, true);
+  assert.deepEqual((await weekly()).map(row => [row.checkinId, row.debut]), [[first, true]]);
+  assert.equal((await f.call(`/alerts?id=${id}`, { actor: 'bob' })).data.items.filter(row => row.checkinId === first).length, 1);
+
+  assert.equal((await share(first, false)).data.checkin.debut, undefined);
+  assert.equal((await read('alice', first)).data.checkin.debut, undefined);
+  assert.equal((await read('organizer', first)).data.checkin.debut, undefined);
+  assert.equal((await read('bob', first)).status, 404);
+  assert.deepEqual(await weekly(), []);
+  f.restart();
+  assert.equal((await share(first, true)).data.checkin.debut, true);
+  assert.equal((await share(priorPrivate, true)).data.checkin.debut, undefined, 'an earlier private workout did not qualify before sharing');
+  assert.equal(f.events.filter(event => event.checkinId === first).length, 1);
+  assert.equal((await f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'block' } })).status, 200);
+  assert.deepEqual(await weekly(), []);
+  assert.equal((await read('bob', first)).status, 404);
+  assert.equal((await f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation: 'unblock' } })).status, 200);
+
+  assert.equal((await f.call('/withdraw', { actor: 'alice', body: { id, checkinId: first } })).status, 200);
+  f.restart();
+  f.setTime('2026-08-02T16:00:00Z');
+  const second = await submit(true);
+  assert.equal((await review(second)).data.checkin.debut, undefined);
+  assert.equal((await weekly()).some(row => row.debut), false);
+  assert.equal((await f.call('/leave', { actor: 'alice', body: { id } })).status, 200);
+  assert.equal((await join('alice')).status, 200);
+  f.setTime('2026-08-03T16:00:00Z');
+  const third = await submit(true);
+  assert.equal((await review(third)).data.checkin.debut, undefined);
+  assert.equal((await f.call('/leave', { actor: 'alice', body: { id } })).status, 200);
+  const state = path.join(f.dir, 'challenges/state.json');
+  const history = () => JSON.parse(fs.readFileSync(state)).groups[0].firstSharedBy;
+  assert.deepEqual(history(), [{ userId: 'alice', checkinId: first }]);
+  f.eraseUser('alice');
+  assert.deepEqual(history(), []);
+});
+
+test('first voluntary sharing after approval returns the debut from the saved publication', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { id, code } = await create(f.call);
+  assert.equal((await f.call('/join', { actor: 'alice', body: { code } })).status, 200);
+  const submitted = await f.call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: false } });
+  const checkinId = submitted.data.checkin.id;
+  assert.equal((await f.call('/review', { body: { id, checkinId, status: 'approved' } })).data.checkin.debut, undefined);
+  const share = () => f.call('/audience', { actor: 'alice', method: 'PATCH', body: { id, checkinId, shareWithGroup: true } });
+  assert.equal((await share()).data.checkin.debut, true);
+  assert.equal((await share()).data.checkin.debut, true);
+  assert.deepEqual(f.events.map(row => row.kind), ['checkin-approved']);
+});
+
+test('legacy debut history derives by publication epoch and preserves hidden and ambiguous originals without alerts', async t => {
+  const f = await fixture(t, { activityAlerts: true });
+  const { id, code } = await create(f.call);
+  for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
+  const submit = async actor => (await f.call('/checkin', { actor, body: { id, photo: file, shareWithGroup: true } })).data.checkin.id;
+  const olderUpload = await submit('alice');
+  const ambiguous = await submit('bob');
+  f.setTime('2026-08-01T16:00:00Z');
+  const firstPublication = await submit('alice');
+  const bobLater = await submit('bob');
+  for (const checkinId of [firstPublication, olderUpload, ambiguous, bobLater]) {
+    assert.equal((await f.call('/review', { body: { id, checkinId, status: 'approved' } })).status, 200);
+  }
+  const share = (actor, checkinId, shareWithGroup) => f.call('/audience', {
+    actor, method: 'PATCH', body: { id, checkinId, shareWithGroup }
+  });
+  assert.equal((await share('alice', firstPublication, false)).status, 200);
+  assert.equal((await share('bob', ambiguous, false)).status, 200);
+  const state = path.join(f.dir, 'challenges/state.json');
+  const saved = JSON.parse(fs.readFileSync(state));
+  delete saved.groups[0].firstSharedBy;
+  const legacy = saved.groups[0].checkins.find(checkin => checkin.id === ambiguous);
+  delete legacy.newsPublishedAt;
+  delete legacy.newsPublishedEpoch;
+  fs.writeFileSync(state, JSON.stringify(saved));
+  const emitted = f.events.length;
+  f.restart();
+  assert.equal((await f.call(`/weekly?id=${id}`)).data.checkins.some(row => row.debut), false);
+  assert.equal(f.events.length, emitted);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(state)).groups[0], 'firstSharedBy'), false, 'reading does not write a migration or issue a notice');
+  assert.equal((await share('alice', firstPublication, true)).data.checkin.debut, true);
+  assert.equal((await share('bob', ambiguous, true)).data.checkin.debut, true);
+  assert.equal(f.events.length, emitted);
+  f.restart();
+  const rows = (await f.call(`/weekly?id=${id}`)).data.checkins;
+  assert.deepEqual(new Set(rows.filter(row => row.debut).map(row => row.checkinId)), new Set([firstPublication, ambiguous]));
+});
+
 test('the weekly recap uses the group week at publication, keeps private check-ins out and links late highlights', async t => {
   const f = await fixture(t);
   f.setTime('2026-11-01T17:00:00Z');
@@ -210,7 +323,7 @@ test('the weekly recap uses the group week at publication, keeps private check-i
   assert.equal(sunday.status, 200);
   assert.deepEqual(sunday.data, { weekStart: '2026-10-26', weekEnd: '2026-11-01', timeZone: 'America/Los_Angeles',
     previousWeekStart: null, nextWeekStart: null, checkins: [
-      { checkinId: sundayPublic, user: { id: 'alice', name: 'alice' }, day: '2026-11-01' }
+      { checkinId: sundayPublic, user: { id: 'alice', name: 'alice' }, day: '2026-11-01', debut: true }
     ], totalCheckins: 1, hasCollectiveMilestone: true });
   const push = f.social.weeklyContext({ challengeId: id, viewerId: 'bob', weekStart: '2026-10-26' });
   assert.deepEqual(push.candidates, [
@@ -233,7 +346,7 @@ test('the weekly recap uses the group week at publication, keeps private check-i
   assert.equal((await review(delayedPublic)).status, 200);
   assert.equal((await recap('alice', '2026-10-26')).data.nextWeekStart, '2027-02-08');
   assert.deepEqual((await recap('alice')).data.checkins, [
-    { checkinId: delayedPublic, user: { id: 'bob', name: 'bob' }, day: '2027-02-09' }
+    { checkinId: delayedPublic, user: { id: 'bob', name: 'bob' }, day: '2027-02-09', debut: true }
   ]);
   f.restart();
   const latePush = f.social.weeklyContext({ challengeId: id, viewerId: 'alice', weekStart: '2027-02-08' });

@@ -12,7 +12,7 @@ import { ChallengeCalendar, ChallengeGroupStats, ChallengeHero, ChallengeRanking
 import { ChallengePeople, ChallengeReports, CheckinSocial } from './ChallengeSocial.jsx'
 import ChallengeAlerts from './ChallengeAlerts.jsx'
 import ChallengePair from './ChallengePair.jsx'
-import ChallengeWeekly, { challengeWeekOf, validChallengeWeek } from './ChallengeWeekly.jsx'
+import ChallengeWeekly, { ChallengeDebut, challengeWeekOf, validChallengeWeek } from './ChallengeWeekly.jsx'
 
 const BASE = '/api/challenges'
 const checkinAudienceHint = 'Depois da aprovação, quem segue você ou recebe novidades da turma pode receber um aviso sobre o check-in compartilhado.'
@@ -348,11 +348,13 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, 
   const canReview = challenge.isOrganizer && (entry.status === 'pending' || !!challenge.teamCount)
   const canReject = canReview && entry.status !== 'rejected'
   const canChangeAudience = socialEnabled && own && (entry.shareWithGroup || entry.audienceLocked !== true)
+  const published = entry.status === 'approved' && entry.shareWithGroup === true && entry.audienceLocked !== true
+  const debut = published && entry.debut === true
   const initials = name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0]).join('').toLocaleUpperCase('pt-BR')
   return <article className="card challenge-feed-entry">
     <div className="challenge-entry-top">
       <span className="challenge-entry-avatar" aria-hidden="true">{initials}</span>
-      <div><h4>{name}</h4><p className="intg-lead">{STATUS[entry.status]}</p></div>
+      <div><h4>{name}</h4><p className="intg-lead">{STATUS[entry.status]}</p>{debut && <ChallengeDebut />}</div>
     </div>
     {(own || challenge.isOrganizer) && <p className="muted">
       {entry.shareWithGroup && entry.status === 'approved' ? 'Foto compartilhada no grupo' : 'Foto restrita ao participante e à organização'}
@@ -379,8 +381,8 @@ function CheckinEntry({ entry, challenge, own, showing, toggle, done, maxBytes, 
       <Button type="submit" variant="danger" disabled={action.busy}>Confirmar rejeição</Button>
     </form>}
     {socialEnabled && own && entry.audienceLocked === true && <p className="small muted">A organização ocultou esta foto do grupo.</p>}
-    {entry.status === 'approved' && entry.shareWithGroup === true && entry.social &&
-      <CheckinSocial identity={identity} value={entry.social} userId={userId} own={own} initialCommentsOpen={initialCommentsOpen}
+    {published && entry.social &&
+      <CheckinSocial identity={identity} value={entry.social} userId={userId} own={own} debut={debut && !own} initialCommentsOpen={initialCommentsOpen}
         onUnavailable={() => done('As interações deste check-in não estão disponíveis.')} />}
     <Problem>{action.error}</Problem>
   </article>

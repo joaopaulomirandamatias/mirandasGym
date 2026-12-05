@@ -70,7 +70,8 @@ function useSocialPages(route, params, field) {
       setPage(old => {
         const items = new Map(offset ? old.items.map(item => [item.id, item]) : [])
         for (const entry of result[field]) items.set(entry.id, entry)
-        return { items: [...items.values()], nextOffset: result.nextOffset, loaded: true, busy: false, error: '', unavailable: false }
+        return { items: [...items.values()], nextOffset: result.nextOffset, loaded: true, busy: false, error: '', unavailable: false,
+          followingConversation: result.followingConversation }
       })
     } catch (error) {
       if (controller.signal.aborted) return
@@ -88,7 +89,8 @@ function useSocialPages(route, params, field) {
   const include = item => setPage(old => old.items.some(entry => entry.id === item.id)
     ? old : { ...old, items: [...old.items, item] })
   const excludeBranch = id => setPage(old => ({ ...old, items: old.items.filter(item => item.id !== id && item.parentId !== id) }))
-  return { ...page, load, include, excludeBranch }
+  const setFollowingConversation = followingConversation => setPage(old => ({ ...old, followingConversation }))
+  return { ...page, load, include, excludeBranch, setFollowingConversation }
 }
 
 function ReportButton({ identity, commentId, reply = false, onUnavailable }) {
@@ -185,6 +187,16 @@ function Comments({ identity, userId, updateCount, hideSocial }) {
       setNotice(comment.parentId ? 'Resposta apagada.' : 'Comentário apagado.')
     }),
   })
+  const toggleFollowing = () => action.run(async () => {
+    const result = await api(url('/conversation'), { method: 'PATCH', body: JSON.stringify({
+      ...identity, following: !pages.followingConversation
+    }) })
+    if (typeof result?.followingConversation !== 'boolean') throw new Error('Invalid conversation subscription')
+    return result.followingConversation
+  }, following => {
+    pages.setFollowingConversation(following)
+    setNotice(following ? 'Você está acompanhando esta conversa.' : 'Você deixou de acompanhar esta conversa.')
+  })
   useEffect(() => { if (pages.unavailable) hideSocial?.() }, [pages.unavailable])
   if (pages.unavailable) return null
   const sorted = [...pages.items].sort((a, b) => a.createdAt - b.createdAt)
@@ -212,6 +224,9 @@ function Comments({ identity, userId, updateCount, hideSocial }) {
     </li>
   }
   return <div className="challenge-comments">
+    {typeof pages.followingConversation === 'boolean' && <Button type="button" icon="bell" variant="ghost" disabled={busy} onClick={toggleFollowing}>
+      {pages.followingConversation ? 'Deixar de acompanhar conversa' : 'Acompanhar conversa'}
+    </Button>}
     {notice && <p className="small muted" role="status">{notice}</p>}
     {pages.busy && <p className="small muted" role="status">Carregando comentários…</p>}
     <Problem>{pages.error}</Problem>
@@ -229,7 +244,7 @@ function Comments({ identity, userId, updateCount, hideSocial }) {
   </div>
 }
 
-export function CheckinSocial({ identity, value, userId, own, onUnavailable, initialCommentsOpen = false }) {
+export function CheckinSocial({ identity, value, userId, own, onUnavailable, initialCommentsOpen = false, debut = false }) {
   const action = useSocialAction(onUnavailable)
   const [social, setSocial] = useState(value)
   const [open, setOpen] = useState(initialCommentsOpen)
@@ -245,7 +260,7 @@ export function CheckinSocial({ identity, value, userId, own, onUnavailable, ini
       {reactions.map(({ id, label, icon }) => <Button type="button" key={id} icon={icon}
         variant={social.myReaction === id ? 'tinted' : 'ghost'} aria-pressed={social.myReaction === id}
         disabled={action.busy} onClick={() => react(id)}>
-        {label} <span className="challenge-reaction-count">{number.format(social.reactionCounts[id] || 0)}</span>
+        {id === 'cheer' && debut && !own ? 'Boa estreia!' : label} <span className="challenge-reaction-count">{number.format(social.reactionCounts[id] || 0)}</span>
       </Button>)}
       <Button type="button" variant="ghost" icon="chat" aria-expanded={open} aria-controls={open ? commentsId : undefined}
         onClick={() => setOpen(v => !v)}>

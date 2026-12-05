@@ -35,9 +35,9 @@ const button = name => [...host.querySelectorAll('button')].find(el => el.textCo
 const click = async name => { await act(async () => { button(name).click() }) }
 const submit = async form => { await act(async () => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })) }) }
 const commentPage = url => url.startsWith('/api/challenges/comments?')
-const mount = (commentCount, initialCommentsOpen) => act(async () => {
+const mount = (commentCount, initialCommentsOpen, options = {}) => act(async () => {
   root.render(<CheckinSocial identity={identity} value={{ reactionCounts, myReaction: null, commentCount }}
-    userId={user.id} own onUnavailable={onUnavailable} initialCommentsOpen={initialCommentsOpen} />)
+    userId={user.id} own onUnavailable={onUnavailable} initialCommentsOpen={initialCommentsOpen} {...options} />)
 })
 const writeReply = async text => {
   const field = host.querySelector('form[id] textarea')
@@ -54,6 +54,51 @@ it('loads the conversation immediately for a check-in linked from an activity no
   expect(api).toHaveBeenCalledExactlyOnceWith('/api/challenges/comments?id=challenge-qa&checkinId=checkin-qa', expect.any(Object))
   expect(button('2 comentários').getAttribute('aria-expanded')).toBe('true')
   expect(host.textContent).toContain(answer.text)
+  expect(button('Acompanhar conversa')).toBeUndefined()
+})
+
+it('allows privately following and unfollowing a conversation under comments without sending a comment', async () => {
+  let followingConversation = false
+  vi.mocked(api).mockImplementation(async (url, options) => {
+    if (commentPage(url)) return { comments: [original], nextOffset: null, followingConversation }
+    expect(options.method).toBe('PATCH')
+    followingConversation = JSON.parse(options.body).following
+    return { followingConversation }
+  })
+  await mount(1)
+  expect(button('Acompanhar conversa')).toBeUndefined()
+  await click('1 comentário')
+  await click('Acompanhar conversa')
+  expect(button('Deixar de acompanhar conversa')).toBeDefined()
+  expect(host.textContent).toContain('Você está acompanhando esta conversa.')
+  await click('1 comentário')
+  await click('1 comentário')
+  await click('Deixar de acompanhar conversa')
+  expect(button('Acompanhar conversa')).toBeDefined()
+  expect(host.textContent).toContain('Você deixou de acompanhar esta conversa.')
+  const writes = vi.mocked(api).mock.calls.filter(([, options]) => options?.method)
+  expect(writes).toEqual([true, false].map(following => ['/api/challenges/conversation', { method: 'PATCH', body: JSON.stringify({ ...identity, following }) }]))
+})
+
+it('keeps the server subscription choice when a write fails', async () => {
+  vi.mocked(api).mockImplementation(async url => {
+    if (commentPage(url)) return { comments: [original], nextOffset: null, followingConversation: true }
+    throw new TypeError('offline')
+  })
+  await mount(1, true)
+  await click('Deixar de acompanhar conversa')
+  expect(button('Deixar de acompanhar conversa')).toBeDefined()
+  expect(host.querySelector('[role="alert"]').textContent).toContain('Tente novamente')
+})
+
+it('uses Boa estreia for peer debuts with the same cheer reaction and count', async () => {
+  vi.mocked(api).mockResolvedValue({ social: { reactionCounts: { ...reactionCounts, cheer: 1 }, myReaction: 'cheer', commentCount: 0 } })
+  await mount(0, false, { own: false, debut: true })
+  await click('Boa estreia! 0')
+  expect(api).toHaveBeenCalledExactlyOnceWith('/api/challenges/reaction', { method: 'POST', body: JSON.stringify({ ...identity, reaction: 'cheer' }) })
+  expect(button('Boa estreia! 1').getAttribute('aria-pressed')).toBe('true')
+  await mount(0, false, { own: true, debut: true })
+  expect(button('Boa estreia! 1')).toBeUndefined()
 })
 
 it('groups paginated replies under their original, skips orphans and offers one level of responses', async () => {

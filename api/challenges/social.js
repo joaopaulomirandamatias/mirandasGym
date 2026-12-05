@@ -5,6 +5,7 @@ const capacity = Object.freeze({
   comments: { group: 1100, thread: 60 },
   reactions: { group: 1500, thread: LIMITS.maxMembers },
   reports: { group: 400, thread: LIMITS.maxMembers },
+  conversations: { group: 1200, thread: LIMITS.maxMembers },
 });
 const dismissedReportLimit = 300;
 export const reactions = Object.freeze(['like', 'cheer', 'together']);
@@ -34,8 +35,11 @@ function validComments(rows) {
 
 export function validSocialData(group) {
   const validRelation = row => typeof row?.from === 'string' && typeof row.to === 'string' && row.from !== row.to;
+  const members = new Set(group.members.map(member => member?.userId));
   return optionalList(group.follows, validRelation) && optionalList(group.blocks, validRelation) && group.checkins.every(checkin =>
     validComments(checkin.comments) &&
+    optionalList(checkin.conversationFollowers, row => userIdOf(row) && members.has(row.userId) && itemId(row.subscriptionId)) &&
+    new Set((checkin.conversationFollowers ?? []).map(row => row.userId)).size === (checkin.conversationFollowers?.length ?? 0) &&
     optionalList(checkin.reactions, row => userIdOf(row) && reactions.includes(row.reaction)) &&
     optionalList(checkin.reports, row => userIdOf(row) && itemId(row.id) && (row.commentId === undefined || itemId(row.commentId)) &&
       reportReasons.includes(row.reason) && Number.isFinite(row.reportedAt)) &&
@@ -79,7 +83,9 @@ export function changeRelationship(group, from, to, operation) {
     return next.length === blocks.length ? group : { ...group, blocks: next };
   }
   if (blocks.some(entry => allows(entry, from, to))) return group;
-  return { ...group, blocks: [...blocks, { from, to }], follows: follows.filter(entry => !pair(entry, from, to)) };
+  return { ...group, blocks: [...blocks, { from, to }], follows: follows.filter(entry => !pair(entry, from, to)),
+    checkins: group.checkins.map(checkin => checkin.userId === from ? unsubscribe(checkin, to)
+      : checkin.userId === to ? unsubscribe(checkin, from) : checkin) };
 }
 
 export function visibleThread(checkin, viewer) {
@@ -97,6 +103,55 @@ export function visibleComment(checkin, viewer, id) {
   return visibleComments(checkin, viewer).find(comment => comment.id === id) ?? null;
 }
 
+export function conversationSubscription(checkin, userId) {
+  return checkin.conversationFollowers?.find(row => row.userId === userId);
+}
+
+function unsubscribe(checkin, userId) {
+  if (!conversationSubscription(checkin, userId)) return checkin;
+  return { ...checkin, conversationFollowers: checkin.conversationFollowers.filter(entry => entry.userId !== userId) };
+}
+
+export function setConversationFollowing(group, checkin, userId, following, token) {
+  if (!following) return unsubscribe(checkin, userId);
+  if (conversationSubscription(checkin, userId)) return checkin;
+  reserveEntry(group, checkin, 'conversations');
+  return { ...checkin, conversationFollowers: [...(checkin.conversationFollowers ?? []), { userId, subscriptionId: token() }] };
+}
+
+function discussionMessage(group, { checkinId, commentId, parentId, authorId }) {
+  const checkin = group?.checkins.find(row => row.id === checkinId);
+  if (!published(checkin)) return null;
+  const comment = checkin.comments?.find(row => row.id === commentId && row.parentId === parentId && row.userId === authorId);
+  if (!comment) return null;
+  const parent = parentId && checkin.comments.find(row => row.id === parentId && row.parentId === undefined);
+  return parentId && !parent ? null : { checkin, authorId, parent };
+}
+
+function discussionVisible(group, { checkin, authorId, parent }, viewerId, epoch, viewerOf) {
+  if (viewerId === authorId) return false;
+  const viewer = viewerOf(group, viewerId);
+  const authors = [checkin.userId, authorId, ...(parent ? [parent.userId] : [])];
+  return viewer.canSeeMember(viewerId) && authors.every(id => viewer.canSeeMember(id)) && !(group.newsBlocks ?? []).some(row =>
+    row.epoch > epoch && authors.some(id => pair(row, viewerId, id)));
+}
+
+export function conversationAudience(group, event, viewerOf) {
+  const message = discussionMessage(group, event);
+  if (!message) return null;
+  const epoch = group.newsEpoch ?? 0;
+  return { epoch, followers: (message.checkin.conversationFollowers ?? []).filter(({ userId }) =>
+    discussionVisible(group, message, userId, epoch, viewerOf)) };
+}
+
+export function canSeeConversation(group, event, viewerOf) {
+  const { viewerId, subscriptionId, epoch } = event;
+  const message = discussionMessage(group, event);
+  return !!message && itemId(subscriptionId) && Number.isSafeInteger(epoch) && epoch >= 0 &&
+    conversationSubscription(message.checkin, viewerId)?.subscriptionId === subscriptionId &&
+    discussionVisible(group, message, viewerId, epoch, viewerOf);
+}
+
 export function socialView(checkin, viewer) {
   const reactionCounts = { like: 0, cheer: 0, together: 0 };
   let myReaction = null;
@@ -111,6 +166,7 @@ export function socialView(checkin, viewer) {
 function entries(checkin, kind) {
   if (kind === 'comments') return (checkin.comments?.length ?? 0) + (checkin.commentTombstones?.length ?? 0);
   if (kind === 'reports') return (checkin.reports ?? []).filter(report => !report.dismissed).length;
+  if (kind === 'conversations') return checkin.conversationFollowers?.length ?? 0;
   return checkin.reactions?.length ?? 0;
 }
 
@@ -142,8 +198,8 @@ export function tombstones(checkin, comments) {
 }
 
 export function dropInteractions(checkin) {
-  if (!checkin.comments && !checkin.reactions && !checkin.reports) return checkin;
-  const { comments, reactions, reports, ...entry } = checkin;
+  if (!checkin.comments && !checkin.reactions && !checkin.reports && !checkin.conversationFollowers) return checkin;
+  const { comments, reactions, reports, conversationFollowers, ...entry } = checkin;
   return { ...entry, commentTombstones: tombstones(checkin, comments ?? []) };
 }
 
@@ -173,5 +229,6 @@ export function withoutMemberSocial(group, userId) {
   return { ...group,
     ...(group.follows ? { follows: group.follows.filter(entry => !touches(entry, userId)) } : {}),
     ...(group.blocks ? { blocks: group.blocks.filter(entry => !touches(entry, userId)) } : {}),
-    checkins: group.checkins.filter(checkin => checkin.userId !== userId).map(checkin => withoutInteractionsBy(checkin, userId)) };
+    checkins: group.checkins.filter(checkin => checkin.userId !== userId)
+      .map(checkin => withoutInteractionsBy(unsubscribe(checkin, userId), userId)) };
 }

@@ -14,6 +14,25 @@ const publicationStates = new Set(['unseen', 'published', 'withdrawn']);
 const pairKey = ({ from, to }) => JSON.stringify(from < to ? [from, to] : [to, from]);
 const followKey = ({ from, to }) => JSON.stringify([from, to]);
 
+export function isDebutCheckin(group, checkin) {
+  return group.firstSharedBy?.some(({ userId, checkinId }) => userId === checkin.userId && checkinId === checkin.id) === true;
+}
+
+function seedDebuts(group) {
+  if (group.firstSharedBy !== undefined) return group;
+  const first = new Map();
+  // An ambiguous legacy withdrawal may be an earlier publication. Preserve that reference
+  // so a subsequent check-in cannot replace it. Only a visible thread can display a debut.
+  const recorded = group.checkins.filter(checkin => checkin.newsPublishedEpoch !== undefined ||
+    checkin.newsPublication === 'published' || checkin.newsPublication === 'withdrawn' || published(checkin));
+  recorded.sort((a, b) => (a.newsPublishedEpoch ?? 0) - (b.newsPublishedEpoch ?? 0) ||
+    (a.createdAt ?? 0) - (b.createdAt ?? 0) || a.id.localeCompare(b.id));
+  for (const { userId, id } of recorded) {
+    if (typeof userId === 'string' && userId && !first.has(userId)) first.set(userId, { userId, checkinId: id });
+  }
+  return { ...group, firstSharedBy: [...first.values()] };
+}
+
 export function firstNewsPublication(previous, next) {
   return published(next) && !published(previous) && (!previous || previous.newsPublication === 'unseen' ||
     (previous.newsPublication === undefined && previous.status === 'pending'));
@@ -40,11 +59,22 @@ function trackNewsChanges(previous, group, now) {
   if (previous.checkins !== group.checkins) {
     const publishedAt = newMilestone?.createdAt ?? now();
     const before = new Map(previous.checkins.map(checkin => [checkin.id, checkin]));
+    const debuts = new Set(previous.firstSharedBy.map(row => row.userId));
+    const firstShared = [];
     next = { ...next, checkins: group.checkins.map(checkin => {
-      const revised = withNewsPublication(before.get(checkin.id), checkin, newsEpoch, publishedAt);
-      publishedCheckin ||= revised.newsPublishedEpoch === newsEpoch;
+      const prior = before.get(checkin.id);
+      const revised = withNewsPublication(prior, checkin, newsEpoch, publishedAt);
+      const newPublication = revised.newsPublishedEpoch === newsEpoch;
+      const legacyShared = prior?.newsPublication === undefined && !published(prior) &&
+        revised.newsPublication === 'withdrawn' && published(revised);
+      publishedCheckin ||= newPublication;
+      if ((newPublication || legacyShared) && !debuts.has(revised.userId)) {
+        debuts.add(revised.userId);
+        firstShared.push({ userId: revised.userId, checkinId: revised.id });
+      }
       return revised;
     }) };
+    if (firstShared.length) next.firstSharedBy = [...previous.firstSharedBy, ...firstShared];
   }
   const currentMembers = new Set(previous.members.map(member => member.userId));
   const joined = group.members.filter(member => !currentMembers.has(member.userId));
@@ -83,6 +113,22 @@ function validNewsHistory(group) {
           Number.isSafeInteger(newsPublishedAt) && newsPublishedAt >= 0 && newsPublishedAt < 8.64e15 && validEpoch(newsPublishedEpoch))) &&
     (newsBlocks === undefined || (Array.isArray(newsBlocks) && newsBlocks.length <= members.size * (members.size - 1) / 2 &&
       newsBlocks.every(row => row && row.from !== row.to && members.has(row.from) && members.has(row.to) && validEpoch(row.epoch))));
+}
+
+function validDebutHistory(group) {
+  const { firstSharedBy } = group;
+  if (firstSharedBy === undefined) return true;
+  if (!Array.isArray(firstSharedBy)) return false;
+  const users = new Set();
+  const photos = new Set();
+  const authors = new Map(group.checkins.map(checkin => [checkin.id, checkin.userId]));
+  for (const row of firstSharedBy) {
+    if (typeof row?.userId !== 'string' || !row.userId || typeof row.checkinId !== 'string' || !PHOTO_ID.test(row.checkinId) ||
+        users.has(row.userId) || photos.has(row.checkinId) || (authors.has(row.checkinId) && authors.get(row.checkinId) !== row.userId)) return false;
+    users.add(row.userId);
+    photos.add(row.checkinId);
+  }
+  return true;
 }
 
 function validTeams(group) {
@@ -137,7 +183,8 @@ export function createChallengeStore(dataDir, now = Date.now) {
     if (state?.version !== 1 || !Array.isArray(state.groups) || state.groups.some(group =>
       !Array.isArray(group?.members) || !Array.isArray(group?.checkins) ||
       group.checkins.some(checkin => typeof checkin?.id !== 'string' || !PHOTO_ID.test(checkin.id)) ||
-      !validTeams(group) || !validSocialData(group) || !validPairData(group) || !validCollectiveMilestone(group) || !validNewsHistory(group))) {
+      !validTeams(group) || !validSocialData(group) || !validPairData(group) || !validCollectiveMilestone(group) ||
+      !validNewsHistory(group) || !validDebutHistory(group))) {
       throw unavailable();
     }
     // A crash after moving an upload into place but before committing its reference leaves an
@@ -149,7 +196,7 @@ export function createChallengeStore(dataDir, now = Date.now) {
         if (match && (name.endsWith('.tmp') || !used.has(match[1]))) removeFile(path.join(photos, name));
       }
     }
-    groups = state.groups;
+    groups = state.groups.map(seedDebuts);
     return groups;
   }
 
@@ -167,9 +214,9 @@ export function createChallengeStore(dataDir, now = Date.now) {
   function save(group) {
     const all = read();
     const previous = all.find(entry => entry.id === group.id);
-    if (!previous) return commit([...all, group]);
-    const next = trackNewsChanges(previous, group, now);
-    commit(all.map(entry => entry === previous ? next : entry));
+    const next = previous ? trackNewsChanges(previous, group, now) : seedDebuts(group);
+    commit(previous ? all.map(entry => entry === previous ? next : entry) : [...all, next]);
+    return next;
   }
 
   function savePhoto(group, checkin, data) {
@@ -199,9 +246,12 @@ export function createChallengeStore(dataDir, now = Date.now) {
 
   function removeUser(userId) {
     const all = read();
-    const affected = new Set(all.filter(group => group.organizerId === userId || group.members.some(member => member.userId === userId)));
+    const affected = new Set(all.filter(group => group.organizerId === userId || group.members.some(member => member.userId === userId) ||
+      group.firstSharedBy.some(row => row.userId === userId)));
     if (!affected.size) return [];
-    commit(all.filter(group => group.organizerId !== userId).map(group => affected.has(group) ? withoutMember(group, userId) : group));
+    commit(all.filter(group => group.organizerId !== userId).map(group => affected.has(group)
+      ? { ...withoutMember(group, userId), firstSharedBy: group.firstSharedBy.filter(row => row.userId !== userId) }
+      : group));
     return [...affected].map(({ id, organizerId }) => ({ id, challengeRemoved: organizerId === userId }));
   }
 

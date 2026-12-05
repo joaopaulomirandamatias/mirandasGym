@@ -1,8 +1,8 @@
 import { ChallengeError, LIMITS } from './limits.js';
 import { withoutPairsBetween } from './pair-routes.js';
 import {
-  changeRelationship, commentKey, deleteComment, dropInteractions, published, reactions, relationshipOperations, reportReasons,
-  reserveEntry, socialView, trimDismissedReports, visibleComment, visibleComments, visibleThread,
+  changeRelationship, commentKey, conversationSubscription, deleteComment, dropInteractions, published, reactions, relationshipOperations,
+  reportReasons, reserveEntry, setConversationFollowing, socialView, trimDismissedReports, visibleComment, visibleComments, visibleThread,
 } from './social.js';
 
 const PAGE = 20;
@@ -68,8 +68,8 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       if (checkin.shareWithGroup !== body.shareWithGroup) {
         next = { ...checkin, shareWithGroup: body.shareWithGroup };
         if (!next.shareWithGroup) next = dropInteractions(next);
-        updated = withCheckin(group, next);
-        store.save(updated);
+        updated = store.save(withCheckin(group, next));
+        next = openCheckin(updated, checkin.id);
         publishIfChanged(updated, checkin, next);
       }
       return json(res, 200, { checkin: viewCheckin(updated, next, viewerOf(updated, user.id)) });
@@ -108,8 +108,21 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       const viewer = viewerOf(group, user.id);
       const checkin = openThread(group, query.get('checkinId'), viewer);
       const { items, nextOffset } = page(visibleComments(checkin, viewer), pageOffset(query));
-      return json(res, 200, { comments: items.map(commentView), nextOffset });
+      return json(res, 200, { comments: items.map(commentView), nextOffset,
+        followingConversation: !!conversationSubscription(checkin, user.id) });
     }),
+    'PATCH /api/challenges/conversation': guard('relationship', ({ user, res, body }) => {
+      const group = groupOf(body?.id, user.id);
+      const viewer = viewerOf(group, user.id);
+      const checkin = openThread(group, body.checkinId, viewer);
+      const { following } = body;
+      if (typeof following !== 'boolean' || Object.keys(body).some(key => !['id', 'checkinId', 'following'].includes(key))) {
+        throw invalid('challenge-conversation', 'Escolha se quer acompanhar esta conversa.');
+      }
+      const next = setConversationFollowing(group, checkin, user.id, following, token);
+      if (next !== checkin) store.save(withCheckin(group, next));
+      return json(res, 200, { followingConversation: !!conversationSubscription(next, user.id) });
+    }, jsonBody),
     'POST /api/challenges/comment': guard('comment', ({ user, res, body }) => {
       const group = groupOf(body?.id, user.id);
       const viewer = viewerOf(group, user.id);
@@ -140,7 +153,9 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       const next = { ...checkin, comments: [...(checkin.comments ?? []), comment] };
       store.save(withCheckin(group, next));
       if (!parent) interaction('comment', group, next, user.id, comment.id);
-      else if (parent.userId !== user.id) interaction('reply', group, next, user.id, comment.id, { parentId, ownerId: parent.userId });
+      else if (parent.userId !== user.id || next.conversationFollowers?.some(entry => entry.userId !== user.id)) {
+        interaction('reply', group, next, user.id, comment.id, { parentId, ownerId: parent.userId });
+      }
       return json(res, 201, { comment: commentView(comment), commentCount: visibleComments(next, viewer).length });
     }, jsonBody),
     'DELETE /api/challenges/comment': guard('comment', ({ user, res, query }) => {

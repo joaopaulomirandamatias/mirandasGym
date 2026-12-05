@@ -6883,7 +6883,7 @@ paths:
           schema: { type: string, enum: [all, following], default: all }
       responses:
         '200':
-          description: Challenge with paginated check-ins, ranking, group aggregates and the signed-in member’s approved activity.
+          description: 'Challenge with paginated check-ins, ranking, group aggregates and the signed-in member’s approved activity. A visible first shared check-in can include `debut: true`.'
           content:
             application/json:
               schema:
@@ -7194,7 +7194,7 @@ paths:
         - { name: id, in: query, required: true, schema: { type: string } }
         - { name: checkinId, in: query, required: true, schema: { type: string } }
       responses:
-        '200': { description: A check-in visible to the current member with a social summary when it is approved and shared. }
+        '200': { description: 'A check-in visible to the current member. An approved and shared check-in includes a social summary and can include `debut: true` if it was the participant’s first shared post.' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Challenge or check-in unavailable. }
     post:
@@ -7450,9 +7450,43 @@ paths:
         - { name: checkinId, in: query, required: true, schema: { type: string } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
       responses:
-        '200': { description: Comment page and next offset if another page exists. Replies include the visible root comment's parentId. }
+        '200': { description: Comment page, next offset if another page exists and the caller’s private `followingConversation` flag. Replies include the visible root comment's parentId. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Shared check-in unavailable. }
+
+  /api/challenges/conversation:
+    patch:
+      tags: [shared]
+      operationId: setGroupCheckinConversationFollowing
+      summary: Follow or unfollow a check-in conversation
+      description: The preference is private and applies to new comments and replies on an approved and shared check-in. Unfollowing ends notices from this subscription. Direct comment and reply notices remain available to eligible recipients.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, checkinId, following]
+              properties:
+                id: { type: string }
+                checkinId: { type: string }
+                following: { type: boolean }
+      responses:
+        '200':
+          description: The caller’s updated conversation preference.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [followingConversation]
+                properties:
+                  followingConversation: { type: boolean }
+        '400': { description: Invalid conversation preference. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Shared check-in unavailable. }
+        '409': { description: The challenge reached the stored subscription limit. }
+        '429': { description: Request limit reached. }
 
   /api/challenges/comment:
     post:
@@ -7588,6 +7622,7 @@ paths:
                       properties:
                         checkinId: { type: string }
                         day: { type: string, format: date }
+                        debut: { type: boolean, description: Present and true for the participant’s first shared check-in. }
                         user:
                           type: object
                           required: [id, name]
