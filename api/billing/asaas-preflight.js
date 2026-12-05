@@ -35,10 +35,29 @@ function providerStatus(error) {
   if (error instanceof AsaasError) {
     if (error.upstreamStatus === 401) return 'chave-recusada';
     if (error.upstreamStatus === 403) return 'acesso-negado';
+    if (error.upstreamStatus === 429) return 'limite-do-provedor';
     if (error.code === 'asaas-webhook-list-incomplete') return 'paginacao-incompleta';
     if (error.code === 'asaas-invalid-response') return 'resposta-inesperada';
   }
   return 'consulta-indisponivel';
+}
+
+async function checkCustomers(provider, offers, issuerVerified) {
+  // Config already caps the catalog. Query each distinct customer once, without fanning out requests.
+  const ids = new Set(Array.from(offers.values(), offer => offer.customerId));
+  const report = { status: 'nao-verificado', total: ids.size, confirmed: 0, missing: 0, deleted: 0, unverified: ids.size };
+  if (!issuerVerified) return report;
+
+  for (const id of ids) {
+    try {
+      const state = await provider.customerStatus(id);
+      report[state]++;
+      report.unverified--;
+    } catch (error) {
+      return { ...report, status: providerStatus(error) };
+    }
+  }
+  return { ...report, status: report.missing || report.deleted ? 'cadastros-indisponiveis' : PASS };
 }
 
 /** Validate candidate catalogs and check the authenticated Sandbox configuration with GETs only. */
@@ -79,16 +98,18 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
   }
 
   if (report.pilots.A4) {
-    const offer = configs.get('A4')?.offers.values().next().value;
+    const offers = configs.get('A4')?.offers;
+    const offer = offers?.values().next().value;
     let status = 'nao-verificada';
-    if (offer && !['chave-recusada', 'acesso-negado'].includes(hook.status)) {
+    if (offer && !['chave-recusada', 'acesso-negado', 'limite-do-provedor'].includes(hook.status)) {
       try { status = (await provider.walletIds()).includes(offer.issuerWalletId) ? PASS : 'carteira-emissora-divergente'; }
       catch (error) { status = providerStatus(error); }
     }
     report.pilots.A4.issuerWallet = status;
+    if (offers) report.pilots.A4.customers = await checkCustomers(provider, offers, status === PASS);
   }
   report.ready = Object.values(report.pilots).every(entry => entry.catalog === 'valido' && entry.webhook === PASS &&
-    (entry.issuerWallet === undefined || entry.issuerWallet === PASS));
+    (entry.issuerWallet === undefined || (entry.issuerWallet === PASS && entry.customers?.status === PASS)));
   return report;
 }
 

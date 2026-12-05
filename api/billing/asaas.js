@@ -299,6 +299,14 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     return result.data.map(item => item.id.toLowerCase());
   }
 
+  async function customerStatus(id) {
+    if (!idOf(id) || !id.startsWith('cus_')) throw badRequest('Invalid Asaas customer ID.');
+    const customer = await request(`/customers/${id}`, { allowMissing: true });
+    if (!customer) return 'missing';
+    if (customer.id !== id || (customer.deleted != null && typeof customer.deleted !== 'boolean')) throw badResponse();
+    return customer.deleted === true ? 'deleted' : 'confirmed';
+  }
+
   async function webhookRegistrations(endpoint) {
     const target = callbackUrl(endpoint);
     const matches = [];
@@ -327,7 +335,7 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
   }
 
   return {
-    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription, cancelCheckout, walletIds, webhookRegistrations,
+    createCheckout, verifyWebhookToken, listCheckoutPayments, cancelSubscription, cancelCheckout, walletIds, customerStatus, webhookRegistrations,
     lookupPayment: id => lookup('payments', id, normalizePayment),
     // The Personal reconciler validates monetary details and keeps its own whitelisted projection.
     lookupPersonalSplitPayment: id => lookup('payments', id, payment => payment),

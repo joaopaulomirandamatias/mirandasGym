@@ -143,6 +143,11 @@ function fixture(t) {
     current.voidedPurchases = [{ purchaseToken: token, orderId }];
     write(current);
   }
+  function markFullyRefunded(token) {
+    const current = state();
+    current.receipts[token].productLineItem[0].productOfferDetails.refundableQuantity = 0;
+    write(current);
+  }
   function googleToken(additionalClaims = {}) {
     const now = Math.floor(Date.now() / 1000);
     const json = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -153,7 +158,7 @@ function fixture(t) {
   const journalFile = path.join(dir, 'billing', 'google-play', PACKAGE + '.enc');
   const readJournal = () => createGooglePurchaseJournal({ file: journalFile, secret, packageName: PACKAGE });
   const tokenKey = token => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', PACKAGE, 'purchase-token', token])).digest('base64url');
-  return { start, stop, call, web, bearer, putReceipt, putVoid, state, googleToken, readJournal, tokenKey, logs: () => logs };
+  return { start, stop, call, web, bearer, putReceipt, putVoid, markFullyRefunded, state, googleToken, readJournal, tokenKey, logs: () => logs };
 }
 
 test('Google Play pilot stays quiescent with the flag off or invalid push identity', async t => {
@@ -265,4 +270,45 @@ test('the startup job recovers a missed void for a consumed grant without a prod
   assert.equal(await balance(), 0);
   assert.deepEqual((await submit()).body, { status: 'revoked' });
   assert.deepEqual(f.state().calls, ['oauth', 'lookup', 'consume', 'oauth', 'voided']);
+});
+
+test('authenticated Play cancellation can retry across a restart until the publisher reflects the refund', async t => {
+  const f = fixture(t);
+  await f.start('1');
+  const headers = f.bearer('ana');
+  assert.equal((await f.call('/api/admin/buddy/access', { headers: f.web('admin'),
+    body: { userId: 'ana', plan: 'buddy', credits: 0 } })).status, 200);
+  const { body: offer } = await f.call(BASE, { headers });
+  const token = 'fixture-delayed-cancellation';
+  const otherToken = 'fixture-unrelated-paid';
+  const submit = purchaseToken => f.call(BASE + '/purchases', { headers, body: { productId: PRODUCT, purchaseToken } });
+  const balance = () => f.call('/api/buddy', { headers }).then(reply => reply.body.credits);
+  f.putReceipt(token, offer.obfuscatedAccountId, 'GPA.1111-1111-1120');
+  f.putReceipt(otherToken, offer.obfuscatedAccountId, 'GPA.1111-1111-1121');
+  assert.equal((await submit(token)).body.status, 'granted');
+  assert.equal((await submit(otherToken)).body.status, 'granted');
+  assert.equal(await balance(), 14);
+
+  const messageId = 'fixture-cancel-delayed-1';
+  const body = { subscription: SUBSCRIPTION, message: { messageId, data: Buffer.from(JSON.stringify({ packageName: PACKAGE,
+    oneTimeProductNotification: { notificationType: 2, purchaseToken: token, sku: PRODUCT } })).toString('base64') } };
+  const notify = () => f.call(BASE + '/rtdn', { headers: { Authorization: `Bearer ${f.googleToken()}` }, body });
+  assert.equal((await notify()).status, 503);
+  assert.equal(f.readJournal().noticeSeen(messageId), false);
+  assert.equal(await balance(), 14);
+
+  await f.stop();
+  f.markFullyRefunded(token);
+  await f.start('1');
+  assert.equal((await notify()).status, 200);
+  assert.equal(f.readJournal().noticeSeen(messageId), true);
+  assert.equal(f.readJournal().byToken(f.tokenKey(token)).status, 'revoked');
+  assert.equal(f.readJournal().byToken(f.tokenKey(otherToken)).status, 'granted');
+  assert.equal(await balance(), 7);
+  const lookups = f.state().calls.filter(call => call === 'lookup').length;
+  assert.equal((await notify()).status, 200);
+  assert.equal(await balance(), 7);
+  assert.equal(f.state().calls.filter(call => call === 'lookup').length, lookups);
+  assert.equal(f.state().calls.filter(call => call === 'consume').length, 2);
+  assert.ok(!f.state().calls.includes('blocked'));
 });

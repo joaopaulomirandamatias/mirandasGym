@@ -164,6 +164,90 @@ test('a pending payment is inert and a later verified notice can deliver the sam
   assert.deepEqual((await f.submit(token)).body, { status: 'granted', credits: 10 });
 });
 
+for (const confirmedState of ['CANCELLED', 'PURCHASED with no refundable units']) {
+  test(`the same one-time cancellation revokes a grant after restart when the lookup confirms ${confirmedState}`, async t => {
+    const f = fixture(t);
+    const token = 'receipt-cancelled-after-grant';
+    await f.receipt(token);
+    assert.equal((await f.submit(token)).body.status, 'granted');
+    const notice = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } };
+    const delivery = { id: 'cancel-before-canonical-state' };
+
+    assert.deepEqual(await f.rtdn(notice, delivery), { status: 503, body: {
+      code: 'store-provider-unavailable', error: 'store-provider-unavailable',
+    } });
+    assert.equal(f.total(), 10);
+    assert.equal(f.consumeCalls.length, 1);
+    assert.equal(f.saved().notices.includes(delivery.id), false);
+
+    f.restart();
+    const current = f.verified.get(token);
+    if (confirmedState === 'CANCELLED') current.purchaseStateContext.purchaseState = confirmedState;
+    else current.productLineItem[0].productOfferDetails.refundableQuantity = 0;
+
+    assert.deepEqual(await f.rtdn(notice, delivery), { status: 200, body: { ok: true } });
+    assert.equal(f.total(), 0);
+    assert.deepEqual(f.effects.map(effect => effect.active), [true, false]);
+    assert.equal(f.consumeCalls.length, 1);
+    assert.equal(f.saved().notices.includes(delivery.id), true);
+
+    f.restart();
+    const lookups = f.lookupCalls.length;
+    assert.equal((await f.rtdn(notice, delivery)).status, 200);
+    assert.equal(f.lookupCalls.length, lookups);
+    assert.deepEqual((await f.submit(token)).body, { status: 'revoked' });
+    assert.equal(f.effects.length, 2);
+  });
+}
+
+test('a one-time cancellation waits for a pending or unprocessed payment to become revoked without delivering it', async t => {
+  const f = fixture(t);
+  const token = 'receipt-cancelled-before-delivery';
+  const pending = await f.receipt(token, { state: 'PENDING', purchaseCompletionTime: undefined });
+  const cancelled = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } };
+  const delivery = { id: 'pending-cancellation' };
+
+  assert.equal((await f.rtdn(cancelled, delivery)).status, 503);
+  assert.deepEqual(await f.submit(token), { status: 202, body: { status: 'pending' } });
+  const paid = { ...pending, purchaseStateContext: { purchaseState: 'PURCHASED' }, purchaseCompletionTime: '2026-02-28T12:30:00Z' };
+  f.verified.set(token, paid);
+  assert.equal((await f.rtdn(cancelled, delivery)).status, 503);
+  assert.equal(f.total(), 0);
+
+  f.verified.set(token, { ...pending, purchaseStateContext: { purchaseState: 'CANCELLED' } });
+  assert.equal((await f.rtdn(cancelled, delivery)).status, 200);
+  f.restart();
+  f.verified.set(token, paid);
+  const purchased = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 1, purchaseToken: token } };
+  assert.equal((await f.rtdn(purchased)).status, 200);
+  assert.deepEqual((await f.submit(token)).body, { status: 'revoked' });
+  assert.equal(f.consumeCalls.length, 0);
+  assert.deepEqual(f.effects, []);
+});
+
+test('cancellation leaves an in-progress grant untouched until the same account and order are canonically revoked', async t => {
+  const f = fixture(t, { consume() { throw new Error('uncertain consume response'); } });
+  const token = 'receipt-cancelled-during-consumption';
+  const original = await f.receipt(token);
+  assert.equal((await f.submit(token)).status, 503);
+  const notice = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } };
+  const delivery = { id: 'settling-cancellation' };
+  assert.equal((await f.rtdn(notice, delivery)).status, 503);
+  await f.receipt(token, { uid: 'caio', state: 'CANCELLED' });
+  assert.equal((await f.rtdn(notice, delivery)).status, 503);
+  await f.receipt(token, { state: 'CANCELLED', orderId: 'GPA.1-2-3-9' });
+  assert.equal((await f.rtdn(notice, delivery)).status, 503);
+  assert.equal(f.saved().notices.includes(delivery.id), false);
+  assert.equal(f.total(), 10);
+
+  f.verified.set(token, { ...original, purchaseStateContext: { purchaseState: 'CANCELLED' } });
+  assert.equal((await f.rtdn(notice, delivery)).status, 200);
+  assert.equal(f.total(), 0);
+  assert.equal(f.total('caio'), 0);
+  assert.equal(f.consumeCalls.length, 1);
+  assert.deepEqual(f.effects.map(effect => effect.active), [true, false]);
+});
+
 test('one token or order never credits twice across concurrent requests and restarts', async t => {
   let finish;
   let started;

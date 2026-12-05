@@ -6,6 +6,8 @@ import { createGoogleVoidedRecovery } from './store-google-voided.js';
 
 const YET = 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED';
 const CONSUMED = 'CONSUMPTION_STATE_CONSUMED';
+const ONE_TIME_PRODUCT_PURCHASED = 1;
+const ONE_TIME_PRODUCT_CANCELED = 2;
 const ACK = new Set(['ACKNOWLEDGEMENT_STATE_PENDING', 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED']);
 const PUBSUB_RESOURCE = /^projects\/[A-Za-z0-9_-]{1,80}\/subscriptions\/[A-Za-z0-9_.~+%-]{3,255}$/;
 const MAX_FUTURE_MS = 5 * 60_000;
@@ -126,7 +128,7 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
 
   const voidedRecovery = createGoogleVoidedRecovery({ provider, journal, revokeKnown, now });
 
-  async function process(tokenKey, token, uid, product, canonical) {
+  async function process(tokenKey, token, uid, product, { canonical, requireRevocation = false } = {}) {
     let existing = journal.byToken(tokenKey);
     if (existing && (existing.userId !== uid || existing.productId !== product.productId)) throw badPurchase();
     if (existing?.status === 'revoked') {
@@ -145,6 +147,9 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
       revoke(tokenKey, orderKey, existing, { userId: uid, productId: product.productId });
       return { status: 'revoked' };
     }
+    // The cancellation notice may precede the state change in the Publisher API.
+    // Keep it eligible for Pub/Sub redelivery without delivering the purchase.
+    if (requireRevocation) throw unavailable();
     if (purchase.status === 'pending') {
       if (existing) throw unavailable();
       return { status: 'pending' };
@@ -185,7 +190,7 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
         // single quantity, so an associated void removes that grant, even if lookup lags.
         revoke(tokenKey, orderKey, prior);
       });
-    } else if (item && [1, 2].includes(item.notificationType)) {
+    } else if (item && [ONE_TIME_PRODUCT_PURCHASED, ONE_TIME_PRODUCT_CANCELED].includes(item.notificationType)) {
       if (typeof item.purchaseToken !== 'string' || !PLAY_TOKEN.test(item.purchaseToken) ||
           typeof item.sku !== 'string' || !PLAY_PRODUCT.test(item.sku)) throw new StoreError('store-notice-invalid', 400);
       const token = item.purchaseToken;
@@ -204,13 +209,9 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
         if (data.testPurchaseContext?.fopType !== 'TEST') return;
         const uid = existing?.userId || [...cfg.accounts].find(candidate => holderMatches(accountId(candidate), data.obfuscatedExternalAccountId));
         if (!canRestore(uid)) return;
-        if (item.notificationType === 2 && data.purchaseStateContext?.purchaseState !== 'CANCELLED') {
-          // A pending purchase cancellation is distinct from a paid void. Wait for canonical cancellation.
-          if (!existing || existing.status === 'settling') throw unavailable();
-          return;
-        }
-        const result = await process(tokenKey, token, uid, product, data);
-        if (item.notificationType === 1 && result.status === 'pending') throw unavailable();
+        const result = await process(tokenKey, token, uid, product, { canonical: data,
+          requireRevocation: item.notificationType === ONE_TIME_PRODUCT_CANCELED });
+        if (result.status === 'pending') throw unavailable();
       });
     }
     journal.remember(id);

@@ -7,6 +7,9 @@ const origin = 'https://homologacao.fixture.example';
 const webhook = `${origin}/api/billing/asaas/webhook`;
 const issuer = '4a0be632-1a94-478e-8c12-ddb6b1019475';
 const receiver = 'b52e659a-6a71-420b-9685-246acc211cf8';
+const customer = 'cus_fixture';
+const offer = { id: 'followup', label: 'Acompanhamento', amountCents: 900, learnerId: 'learner_fixture',
+  trainerId: 'trainer_fixture', customerId: customer, walletId: receiver, percentualValue: 15 };
 const credentials = { ASAAS_SANDBOX_API_KEY: '$aact_hmlg_fixture', ASAAS_SANDBOX_WEBHOOK_TOKEN: 'synthetic-webhook-secret-for-testing' };
 const env = { ...credentials,
   ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'trainer_fixture',
@@ -16,13 +19,24 @@ const env = { ...credentials,
   ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: 'learner_fixture',
   ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([{ id: 'grupo', label: 'Grupo', kind: 'group', credits: 20, amountCents: 900 }]),
   ASAAS_PERSONAL_SPLIT_SANDBOX_ISSUER_WALLET_ID: issuer,
-  ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify([{ id: 'followup', label: 'Acompanhamento', amountCents: 900,
-    learnerId: 'learner_fixture', trainerId: 'trainer_fixture', customerId: 'cus_fixture', walletId: receiver, percentualValue: 15 }])
+  ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify([offer])
 };
 
 const allEvents = asaasBillingWebhookEvents({ recurring: true, split: true });
 const registration = (events, overrides) => ({ url: webhook, enabled: true, interrupted: false, apiVersion: 3, hasAuthToken: true, id: 'private-registration',
   email: 'private@example.invalid', authToken: 'private-provider-token', events, ...overrides });
+
+const customerResponse = (id, extra) => Response.json({ id, name: 'private-customer-name', cpfCnpj: 'private-customer-document', ...extra });
+const sandboxFixture = (rows, loadCustomer = customerResponse) => (input, options) => {
+  const url = new URL(input);
+  assert.equal(url.origin, 'https://api-sandbox.asaas.com');
+  assert.equal(options.method, 'GET');
+  assert.equal(options.body, undefined);
+  if (url.pathname === '/v3/webhooks') return Response.json({ data: rows, hasMore: false });
+  if (url.pathname === '/v3/wallets/') return Response.json({ data: [{ id: issuer }] });
+  assert.ok(url.pathname.startsWith('/v3/customers/'));
+  return loadCustomer(url.pathname.split('/').at(-1));
+};
 
 test('preflight uses isolated read-only Sandbox requests, checks all four catalogs and never emits provider data', async () => {
   const requests = [];
@@ -36,15 +50,18 @@ test('preflight uses isolated read-only Sandbox requests, checks all four catalo
       assert.equal(options.body, undefined);
       assert.ok(options.headers.access_token === credentials.ASAAS_SANDBOX_API_KEY);
       if (url.pathname === '/v3/wallets/') return Response.json({ data: [{ id: issuer.toUpperCase() }] });
+      if (url.pathname === `/v3/customers/${customer}`) return customerResponse(customer);
       if (url.searchParams.get('offset') === '0') return Response.json({ data: [registration(allEvents.slice(0, 10)),
         registration(allEvents, { url: `${origin}/other` })], hasMore: true });
       return Response.json({ data: [registration(allEvents.slice(10))], hasMore: false });
     }
   });
-  assert.deepEqual(requests, ['/v3/webhooks?offset=0&limit=100', '/v3/webhooks?offset=2&limit=100', '/v3/wallets/']);
+  assert.deepEqual(requests, ['/v3/webhooks?offset=0&limit=100', '/v3/webhooks?offset=2&limit=100', '/v3/wallets/', `/v3/customers/${customer}`]);
   assert.equal(result.ready, true);
   assert.equal(result.pilots.A4.issuerWallet, 'conferido');
-  for (const forbidden of [webhook, issuer, receiver, 'cus_fixture', 'trainer_fixture', 'private-provider-token', 'private@example.invalid',
+  assert.deepEqual(result.pilots.A4.customers, { status: 'conferido', total: 1, confirmed: 1, missing: 0, deleted: 0, unverified: 0 });
+  for (const forbidden of [webhook, issuer, receiver, customer, 'private-customer-name', 'private-customer-document',
+    'trainer_fixture', 'private-provider-token', 'private@example.invalid',
     credentials.ASAAS_SANDBOX_API_KEY, credentials.ASAAS_SANDBOX_WEBHOOK_TOKEN]) assert.ok(!JSON.stringify(result).includes(forbidden));
   assert.ok(!Object.keys(env).some(key => key.endsWith('_SANDBOX')));
 });
@@ -59,6 +76,7 @@ test('reports missing events individually and distinguishes queue, endpoint, and
   assert.equal(result.pilots.A2.webhook, 'conferido');
   assert.deepEqual(result.pilots.A3.missingEvents, ['SUBSCRIPTION_CREATED']);
   assert.equal(result.pilots.A4.issuerWallet, 'carteira-emissora-divergente');
+  assert.deepEqual(result.pilots.A4.customers, { status: 'nao-verificado', total: 1, confirmed: 0, missing: 0, deleted: 0, unverified: 1 });
   for (const [record, expected] of [[{ url: `${webhook}/` }, 'url-ausente'], [{ enabled: false }, 'webhook-desativado'],
     [{ interrupted: true }, 'fila-interrompida'], [{ interrupted: undefined }, 'estado-nao-confirmado']]) {
     rows = [registration(events, record)];
@@ -77,9 +95,7 @@ test('all pilots require a v3 registration with evidence of a configured token',
     [[registration(allEvents, { hasAuthToken: false }), registration(allEvents, { apiVersion: 2 })], 'token-ausente'],
   ];
   for (const [rows, expected] of cases) {
-    const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env,
-      fetchImpl: input => new URL(input).pathname === '/v3/wallets/'
-        ? Response.json({ data: [{ id: issuer }] }) : Response.json({ data: rows, hasMore: false }) });
+    const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env, fetchImpl: sandboxFixture(rows) });
     assert.equal(result.ready, false);
     assert.equal(result.pilots.A4.issuerWallet, 'conferido');
     for (const entry of Object.values(result.pilots)) assert.equal(entry.webhook, expected);
@@ -111,12 +127,73 @@ test('only events from eligible webhook registrations at the exact endpoint cont
 test('only the split pilot requires subscription split disablement notices', async () => {
   const disabled = 'SUBSCRIPTION_SPLIT_DISABLED';
   const rows = [registration(allEvents.filter(event => event !== disabled))];
-  const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env,
-    fetchImpl: input => new URL(input).pathname === '/v3/wallets/'
-      ? Response.json({ data: [{ id: issuer }] }) : Response.json({ data: rows, hasMore: false }) });
+  const result = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3', 'A4'], env, fetchImpl: sandboxFixture(rows) });
   assert.equal(result.ready, false);
   assert.deepEqual(result.pilots.A4.missingEvents, [disabled]);
   for (const name of ['A1', 'A2', 'A3']) assert.equal(result.pilots[name].webhook, 'conferido');
+});
+
+test('only distinct customers are looked up sequentially and missing or deleted records block A4', async () => {
+  const missing = { ...offer, id: 'missing', learnerId: 'learner_missing', customerId: 'cus_missing' };
+  const deleted = { ...offer, id: 'deleted', learnerId: 'learner_deleted', customerId: 'cus_deleted' };
+  const requested = [];
+  let inFlight = 0;
+  let peak = 0;
+  const fetchImpl = sandboxFixture([registration(allEvents)], async id => {
+    requested.push(id);
+    peak = Math.max(peak, ++inFlight);
+    await new Promise(resolve => setImmediate(resolve));
+    inFlight--;
+    if (id === missing.customerId) return new Response(null, { status: 404 });
+    return customerResponse(id, { deleted: id === deleted.customerId });
+  });
+  const result = await runAsaasPreflight({ origin, pilots: ['A4'], fetchImpl, env: { ...env,
+    ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify([offer, { ...offer, id: 'same-customer' }, missing, deleted]) } });
+  assert.deepEqual(requested, [customer, missing.customerId, deleted.customerId]);
+  assert.equal(peak, 1);
+  assert.equal(result.ready, false);
+  assert.deepEqual(result.pilots.A4.customers, { status: 'cadastros-indisponiveis', total: 3, confirmed: 1, missing: 1, deleted: 1, unverified: 0 });
+});
+
+test('a mismatched customer or transient lookup leaves the remaining records unverified and is retryable', async () => {
+  const offers = [offer,
+    { ...offer, id: 'second', learnerId: 'learner_second', customerId: 'cus_second' },
+    { ...offer, id: 'third', learnerId: 'learner_third', customerId: 'cus_third' }];
+  const failures = [
+    ['resposta-inesperada', () => customerResponse('cus_someone_else')],
+    ['resposta-inesperada', id => customerResponse(id, { deleted: 'true' })],
+    ['consulta-indisponivel', () => new Response(null, { status: 503 })],
+    ['limite-do-provedor', () => new Response(null, { status: 429 })],
+  ];
+  const requestEnv = { ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) };
+  for (const [status, fail] of failures) {
+    const requested = [];
+    const fetchImpl = sandboxFixture([registration(allEvents)], id => {
+      requested.push(id);
+      return id === 'cus_second' ? fail(id) : customerResponse(id);
+    });
+    const result = await runAsaasPreflight({ origin, pilots: ['A4'], env: requestEnv, fetchImpl });
+    assert.equal(result.ready, false);
+    assert.deepEqual(requested, [customer, 'cus_second']);
+    assert.deepEqual(result.pilots.A4.customers, { status, total: 3, confirmed: 1, missing: 0, deleted: 0, unverified: 2 });
+  }
+  const retried = await runAsaasPreflight({ origin, pilots: ['A4'], env: requestEnv, fetchImpl: sandboxFixture([registration(allEvents)]) });
+  assert.equal(retried.ready, true);
+  assert.equal(retried.pilots.A4.customers.confirmed, 3);
+});
+
+test('runs only the existing webhook check for A1–A3 or an invalid A4 catalog', async () => {
+  const fetchImpl = (input, options) => {
+    assert.equal(new URL(input).pathname, '/v3/webhooks');
+    assert.equal(options.method, 'GET');
+    return Response.json({ data: [registration(allEvents)], hasMore: false });
+  };
+  const otherPilots = await runAsaasPreflight({ origin, pilots: ['A1', 'A2', 'A3'], env, fetchImpl });
+  assert.equal(otherPilots.ready, true);
+  for (const pilot of Object.values(otherPilots.pilots)) assert.deepEqual(pilot, { catalog: 'valido', webhook: 'conferido' });
+  const invalid = await runAsaasPreflight({ origin, pilots: ['A4'], fetchImpl, env: { ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: '[]' } });
+  assert.equal(invalid.ready, false);
+  assert.deepEqual(invalid.pilots.A4, { catalog: 'ausente-ou-invalido', webhook: 'conferido', issuerWallet: 'nao-verificada' });
 });
 
 test('pagination is bounded and reports failures without leaking the provider response', async () => {
