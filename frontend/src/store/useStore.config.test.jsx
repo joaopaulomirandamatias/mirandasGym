@@ -110,6 +110,29 @@ describe('server config', () => {
     expect(useStore.getState().config.coach.enabled).toBe(true)
   })
 
+  it('keeps the app access of the same owner offline and clears it when the pilot is removed', async () => {
+    const owner = { id: 'a', name: 'Ana' }
+    const appAccess = { userId: owner.id, tier: 'free', exerciseCatalog: 'basic', dailyExerciseLimit: 2, historyDays: 30, expiresAt: null }
+    useStore.getState().setUser(owner, { refresh: false })
+    api.mockResolvedValueOnce({ signed_in: true, coach: null, appAccess })
+    await useStore.getState().refreshConfig()
+    expect(useStore.getState().storedAppAccess).toEqual(appAccess)
+
+    useStore.getState().setUser(null)
+    expect(useStore.getState().storedAppAccess).toBeNull()
+    useStore.getState().setUser({ id: 'b' }, { refresh: false })
+    expect(useStore.getState().storedAppAccess).toBeNull()
+    useStore.getState().setUser(owner, { refresh: false })
+    api.mockRejectedValueOnce(new Error('offline'))
+    await useStore.getState().refreshConfig()
+    expect(useStore.getState().storedAppAccess).toEqual(appAccess)
+
+    api.mockResolvedValueOnce({ signed_in: true, coach: null })
+    await useStore.getState().refreshConfig()
+    expect(useStore.getState().storedAppAccess).toBeNull()
+    expect(localStorage.getItem('budboost_app_access_v1')).toBeNull()
+  })
+
   it('preserves a cookie-authenticated web boot answer before the identity is loaded', async () => {
     const config = { signed_in: true, invite_only: true, coach: null, trainers: { roles: ['trainer'] } }
     api.mockResolvedValue(config)
@@ -205,11 +228,14 @@ describe('BudBoost mobile sign-in config', () => {
   })
 
   it('drops a previous server’s configuration before requesting the newly paired server', async () => {
-    api.mockResolvedValueOnce(authenticated).mockRejectedValueOnce(new Error('offline'))
+    const appAccess = { userId: user.id, tier: 'free', exerciseCatalog: 'basic', dailyExerciseLimit: 2, historyDays: 30, expiresAt: null }
+    api.mockResolvedValueOnce({ ...authenticated, appAccess }).mockRejectedValueOnce(new Error('offline'))
     await launch(user)
+    expect(useStore.getState().storedAppAccess).toEqual(appAccess)
     await useStore.getState().afterConnect(user, 'https://other.example', vi.fn())
     expect(useStore.getState().sync.server).toBe('https://other.example')
     expect(useStore.getState().config).toBeNull()
+    expect(useStore.getState().storedAppAccess).toBeNull()
   })
 
   it('a sign-out during config prevents an old pairing from adopting or finishing onboarding', async () => {

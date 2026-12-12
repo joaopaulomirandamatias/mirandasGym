@@ -177,6 +177,50 @@ describe('push against a revisioned server', () => {
     expect(useStore.getState().S.workouts.map(w => w.id).sort()).toEqual(['w1', 'w2', 'w3'])
   })
 
+  it('keeps both copies after a quota rejection and retries when the saved workout changes', async () => {
+    vi.useFakeTimers()
+    const local = { ...clone(DEF), _ts: 300, workouts: [workout('offline')], restSec: 75 }
+    const remote = { ...clone(DEF), _ts: 200, workouts: [workout('from-phone')], _wid: 'phone-write' }
+    signedIn(local)
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 1, ts: 100 }))
+    api.mockRejectedValueOnce(httpError(409, { rev: 2, state: remote }))
+    api.mockRejectedValueOnce(httpError(422, { code: 'workout-daily-limit', conflicts: [{ date: '2026-09-01' }], rev: 2, wid: 'phone-write' }))
+
+    await useStore.getState().pushState()
+    expect(puts()).toHaveLength(2)
+    expect(useStore.getState().sync).toMatchObject({ status: 'error', pending: true, workoutAccessIssue: { code: 'workout-daily-limit', dates: ['2026-09-01'] } })
+    expect(sync()).toMatchObject({ rev: 2, wid: 'phone-write' })
+    expect(localStorage.getItem('gym_dirty')).toBe('1')
+    expect(JSON.parse(localStorage.getItem('gym_state_v1')).workouts.map(w => w.id).sort()).toEqual(['from-phone', 'offline'])
+
+    useStore.getState().update(s => { s.restSec = 80 })
+    await useStore.getState().pushState()
+    expect(puts()).toHaveLength(2)
+    api.mockResolvedValueOnce({ ok: true, rev: 3, wid: 'adjusted-write' })
+    useStore.getState().update(s => { s.workouts.find(w => w.id === 'offline').entries = [{ id: '0025', sets: [{ done: true }] }] })
+    await useStore.getState().pushState()
+    expect(puts()).toHaveLength(3)
+    expect(puts().at(-1)).toMatchObject({ baseRev: 2, baseWid: 'phone-write', state: { restSec: 80 } })
+    expect(useStore.getState().sync).toMatchObject({ status: 'ok', pending: false, workoutAccessIssue: null })
+    expect(localStorage.getItem('gym_dirty')).toBeNull()
+  })
+
+  it('merges the authoritative baseline before retrying a write missing its revision', async () => {
+    signedIn({ ...clone(DEF), _ts: 300, workouts: [workout('local')] })
+    const remote = { ...clone(DEF), _ts: 200, workouts: [workout('from-phone')], _wid: 'phone-write' }
+    api.mockRejectedValueOnce(httpError(428, { code: 'workout-revision-required', rev: 2, wid: 'phone-write' }))
+    api.mockResolvedValueOnce({ state: remote, rev: 2 })
+    api.mockResolvedValueOnce({ ok: true, rev: 3, wid: 'combined-write' })
+
+    await useStore.getState().pushState()
+    expect(gets()).toEqual([['/api/data']])
+    expect(puts()).toHaveLength(2)
+    expect(puts()[0].baseRev).toBeUndefined()
+    expect(puts()[1]).toMatchObject({ baseRev: 2, baseWid: 'phone-write' })
+    expect(puts()[1].state.workouts.map(w => w.id).sort()).toEqual(['from-phone', 'local'])
+    expect(sync()).toMatchObject({ rev: 3, wid: 'combined-write' })
+  })
+
   it('a replace meant for the server goes without a baseRev, the change after it with one', async () => {
     vi.useFakeTimers()
     signedIn({ ...clone(DEF), _ts: 100, routines: [routine('old')] })

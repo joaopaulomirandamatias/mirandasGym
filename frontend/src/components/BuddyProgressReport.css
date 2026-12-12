@@ -38,6 +38,10 @@
   overflow-wrap: anywhere;
 }
 
+.buddy-progress-action {
+  justify-self: start;
+}
+
 .buddy-progress-calendar {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));

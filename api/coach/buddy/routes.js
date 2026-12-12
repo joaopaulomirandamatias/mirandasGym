@@ -1,7 +1,9 @@
 import { createHash, createHmac } from 'node:crypto';
 import path from 'node:path';
 import { createWindow } from '../../rate-limit.js';
-import { answerBuddy, MAX_QUESTION_CHARS } from './index.js';
+import { answerBuddy, MAX_QUESTION_CHARS, PROGRESS_ANALYSIS_QUESTION } from './index.js';
+import { progressAnalysisFacts } from '../core/progress-analysis.js';
+import { validProgressDay, validProgressZone } from './progress-periods.js';
 import { summarizeTrainingProgress } from './progress.js';
 import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js';
 import { createSponsorStore } from './sponsor-store.js';
@@ -31,6 +33,12 @@ const PROGRESS_DISCLOSURE = {
   provider: DISCLOSURE.provider,
   text: 'Se você ativar, o BudBoost pode enviar à OpenAI a contagem de treinos registrados na semana e sua meta semanal em número de treinos, quando definida. O resumo vem da sua conta sincronizada. Você pode desativar o uso do progresso a qualquer momento e seguir conversando. As respostas anteriores ficam no histórico até você apagar.'
 };
+const PROGRESS_REPORT_DISCLOSURE = {
+  version: 1,
+  provider: DISCLOSURE.provider,
+  text: 'Nesta análise, o BudBoost envia à OpenAI o período escolhido, o total de dias com treino, o número de sessões, os minutos registrados e a comparação de sessões em intervalos equivalentes, quando disponível. A confirmação vale só para esta análise. A resposta e os totais usados ficam no seu histórico do Buddy, que você pode apagar quando quiser.'
+};
+const REPORT_FIELDS = new Set(['period', 'start', 'timeZone', 'accepted', 'version']);
 
 const ERRORS = {
   'not-signed-in': [401, 'Entre para usar o Buddy.'],
@@ -42,6 +50,11 @@ const ERRORS = {
   'consent-required': [403, 'Autorize o envio ao provedor antes de conversar com o Buddy.'],
   'invalid-personalization': [400, 'Informe se você aceita enviar seu progresso ao provedor.'],
   'personalization-changed': [409, 'Leia o aviso atualizado antes de autorizar o uso do progresso.'],
+  'invalid-progress-report': [400, 'Escolha um período válido para analisar o progresso.'],
+  'progress-report-consent-required': [403, 'Confirme o envio do resumo antes de pedir a análise.'],
+  'progress-report-consent-changed': [409, 'Leia o aviso atualizado antes de confirmar a análise.'],
+  'progress-report-plan-required': [403, 'Seu plano atual precisa incluir as análises de progresso.'],
+  'progress-report-unavailable': [409, 'O período está indisponível ou ainda não tem treinos registrados.'],
   'plan-required': [403, 'Seu plano atual precisa incluir acesso ao Buddy.'],
   'funding-changed': [409, 'A origem dos créditos mudou. Atualize a conversa antes de enviar.'],
   'insufficient-credits': [402, 'Seus créditos do Buddy acabaram.'],
@@ -103,9 +116,18 @@ const validCredits = credits => Number.isSafeInteger(credits) && credits >= 0 &&
 const accessVersion = state => state.accessVersion ?? 0;
 const advanceAccessVersion = state => { state.accessVersion = accessVersion(state) + 1; };
 // A past answer may repeat workout totals. Keep it readable in history without sending it again.
-const contextOf = history => history.slice(-3).filter(item => item.usedTrainingProgress !== true).flatMap(({ question, answer }) => [
+const contextOf = history => history.slice(-3).filter(item => item.usedTrainingProgress !== true && !item.progressReport).flatMap(({ question, answer }) => [
   { role: 'user', text: question }, { role: 'assistant', text: answer }
 ]);
+
+function progressSelection(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.keys(value).some(field => !REPORT_FIELDS.has(field))) return null;
+  const { period, start, timeZone, version } = value;
+  if ((period !== 'week' && period !== 'month') || !validProgressDay(start) || !validProgressZone(timeZone) ||
+      !Number.isSafeInteger(version) || version < 1) return null;
+  return { period, start, timeZone, version };
+}
 
 /**
  * Handler signatures match the API's existing route table. Use its session, JSON, body,
@@ -116,7 +138,7 @@ export function createBuddyRoutes({
   memberCycle = () => null, ownerCycle = () => null, personalMembers = () => [], topupsOffered = () => false,
   topupSourcesOffered, topupReviewPending = () => false, sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
   readTrainingState, paidIndividualCycle = () => null, paidGroupCycle = () => null, paidGroupLocked = () => false,
-  answer = answerBuddy, now = Date.now
+  progressAnalysisAllowed = () => true, answer = answerBuddy, now = Date.now
 }) {
   const store = createBuddyStore({ dir, secret, now });
   const sharedLedger = type => createSponsorStore({ dir: path.join(dir, type), secret, now,
@@ -276,6 +298,8 @@ export function createBuddyRoutes({
       ...(topupSourcesOffered && topupSources.length ? { topupSources } : {}),
       ...(reviewPending ? { topupReviewPending: true } : {}),
       ...(supportsProgress ? { personalization: { enabled: hasProgressConsent(state), disclosure: PROGRESS_DISCLOSURE } } : {}),
+      ...(supportsProgress && progressAnalysisAllowed(uid) === true
+        ? { progressAnalysis: { disclosure: PROGRESS_REPORT_DISCLOSURE } } : {}),
       history: state.history, limits, disclosure: DISCLOSURE
     };
   }
@@ -455,9 +479,15 @@ export function createBuddyRoutes({
       if (!enabled) return fail(res, 'buddy-off');
       const body = await readBody(req);
       if (!authorized(req, uid)) return fail(res, 'not-signed-in');
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(res, 'invalid-request');
       const requestId = body.requestId;
       const match = typeof requestId === 'string' && ID.exec(requestId);
-      const question = typeof body.question === 'string' && body.question.length <= MAX_QUESTION_CHARS && body.question.trim();
+      const isAnalysis = Object.hasOwn(body, 'progressReport');
+      const selection = isAnalysis ? progressSelection(body.progressReport) : null;
+      if (isAnalysis && (!selection || Object.hasOwn(body, 'question'))) return fail(res, 'invalid-progress-report');
+      if (isAnalysis && body.progressReport.accepted !== true) return fail(res, 'progress-report-consent-required');
+      const question = isAnalysis ? PROGRESS_ANALYSIS_QUESTION :
+        typeof body.question === 'string' && body.question.length <= MAX_QUESTION_CHARS && body.question.trim();
       if (!match || !question) return fail(res, 'invalid-request');
       const time = now();
       const issuedAt = Number(match[1]);
@@ -466,7 +496,9 @@ export function createBuddyRoutes({
 
       const state = store.read(uid);
       settleReceipt(uid, state);
-      const hash = fingerprint(question);
+      // Legacy chat replays still use the question digest. Reports bind the exact selected period
+      // and disclosure version, independent of a later edit to the training history.
+      const hash = selection ? 'progress-report:' + fingerprint(JSON.stringify(selection)) : fingerprint(question);
       const old = findRequest(state, requestId);
       if (old) {
         if (old.hash !== hash) return fail(res, 'request-conflict');
@@ -477,6 +509,7 @@ export function createBuddyRoutes({
         return json(res, 200, { message, ...replyBalance(uid, state, source), replayed: true });
       }
 
+      if (selection && progressAnalysisAllowed(uid) !== true) return fail(res, 'progress-report-plan-required');
       const funds = funding(uid, state, time);
       if (!funds.source) return fail(res, 'plan-required');
       if (funds.unavailable.has(body.funding)) throw funds.unavailable.get(body.funding);
@@ -490,13 +523,19 @@ export function createBuddyRoutes({
       if (choice.cycle && body.fundingKey !== fundingKey(uid, choice.cycle)) return fail(res, 'funding-changed');
       const cycle = choice.cycle || (choice.monthlyCredits >= PRICE ? choice.recurring : null);
       if (!hasConsent(state)) return fail(res, 'consent-required');
+      if (selection && selection.version !== PROGRESS_REPORT_DISCLOSURE.version) {
+        return fail(res, 'progress-report-consent-changed', { disclosure: PROGRESS_REPORT_DISCLOSURE });
+      }
       if (inFlight.has(uid) || state.requests.some(isPending)) return fail(res, 'pending');
       if (credits < PRICE) return fail(res, 'insufficient-credits', { credits, price: PRICE });
       const daily = state.requests.filter(request => request.createdAt + REQUEST_AGE_MS > time);
       if (daily.length >= MAX_DAILY_REQUESTS) return throttled(res, Math.ceil((daily[0].createdAt + REQUEST_AGE_MS - time) / 1000));
       if (inFlight.size >= MAX_ACTIVE_REQUESTS) return fail(res, 'busy');
 
-      const trainingProgress = supportsProgress && hasProgressConsent(state)
+      const progressReport = selection && supportsProgress
+        ? progressAnalysisFacts(readTrainingState(uid), { ...selection, at: time }) : null;
+      if (selection && !progressReport) return fail(res, 'progress-report-unavailable');
+      const trainingProgress = !selection && supportsProgress && hasProgressConsent(state)
         ? summarizeTrainingProgress(readTrainingState(uid), time) : null;
       const progressFlag = trainingProgress ? { usedTrainingProgress: true } : {};
       const sponsor = cycle ? { ownerId: cycle.ownerId, startsAt: cycle.startsAt,
@@ -525,8 +564,10 @@ export function createBuddyRoutes({
           controller.signal.addEventListener('abort', () => resolve({ code: controller.signal.reason === 'timeout' ? 'timeout' : 'cancelled' }), { once: true });
           timer = setTimeout(() => controller.abort('timeout'), TIMEOUT_MS);
         });
-        const provided = answer({ question, conversation: contextOf(state.history),
-          ...(trainingProgress ? { trainingProgress } : {}) }, { signal: controller.signal });
+        const input = progressReport ? { question, conversation: [], progressReport } : {
+          question, conversation: contextOf(state.history), ...(trainingProgress ? { trainingProgress } : {})
+        };
+        const provided = answer(input, { signal: controller.signal });
         result = await Promise.race([provided, stopped]);
       } catch {
         result = { code: 'provider-error' };
@@ -550,7 +591,8 @@ export function createBuddyRoutes({
         return fail(res, request?.status === 'interrupted' ? 'interrupted' : 'cancelled');
       }
       const validSession = authorized(req, uid);
-      if (!validSession || !validFunding || !hasConsent(current) || (trainingProgress && !hasProgressConsent(current))) {
+      const validAnalysis = !progressReport || progressAnalysisAllowed(uid) === true;
+      if (!validSession || !validFunding || !validAnalysis || !hasConsent(current) || (trainingProgress && !hasProgressConsent(current))) {
         finish(request, 'cancelled', now());
         store.write(uid, current);
         release();
@@ -564,7 +606,8 @@ export function createBuddyRoutes({
         return fail(res, code, replyBalance(uid, current, source));
       }
 
-      const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time, ...progressFlag };
+      const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time,
+        ...progressFlag, ...(progressReport ? { progressReport } : {}) };
       finish(request, 'done', now());
       if (sponsor) current.sponsorReceipt = { ...sponsor, requestId };
       else if (lot) lot.spent += PRICE;

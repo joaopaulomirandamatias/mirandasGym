@@ -22,6 +22,8 @@ import { keptHashes } from '../lib/media-refs.js'
 import { mediaStore, mediaStoreInUse } from '../lib/media-store.js'
 import { countChanges, syncFingerprint } from '../lib/sync-changes.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
+import { planWorkoutQuotaConflicts, workoutAccessIssue, workoutAccessSnapshot, workoutLimitMessage } from '../lib/plan-workout-access.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import { appBase } from '../lib/app-base.js'
 import { linkTokenFromSearch, stripLinkFromUrl } from '../lib/device-link.js'
 import { loadRemote, chooseLocal, forgetRemote, connect, connectWithProvider, normalizeServerUrl, renewToken } from '../lib/remote.js'
@@ -38,9 +40,28 @@ import { registerExerciseAliases } from '../lib/exercise-aliases.js'
 import { pushSupported, disablePush } from '../lib/push.js'
 
 const KEY = 'gym_state_v1'
+const APP_ACCESS_KEY = 'budboost_app_access_v1'
 const PUBLIC_CONFIG_FIELDS = ['invite_only', 'allow_guest', 'password_login', 'oidc', 'default_lang', 'media']
 const publicConfigOf = config => config && Object.fromEntries(PUBLIC_CONFIG_FIELDS
   .filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]))
+
+function readStoredAppAccess({ uid, server }) {
+  if (!uid || !server) return null
+  try {
+    const entry = JSON.parse(localStorage.getItem(APP_ACCESS_KEY))
+    return entry?.server === server && entry.access?.userId === uid ? entry.access : null
+  } catch { return null }
+}
+
+function rememberAppAccess(session, config) {
+  if (!session.uid || !session.server) return null
+  const access = config.appAccess?.userId === session.uid ? config.appAccess : null
+  try {
+    if (access) localStorage.setItem(APP_ACCESS_KEY, JSON.stringify({ server: session.server, access }))
+    else if (readStoredAppAccess(session)) localStorage.removeItem(APP_ACCESS_KEY)
+  } catch { /* The config in memory still applies. */ }
+  return access
+}
 // Where the saved copy stands with the server: the revision it descends from, and its own `_ts`
 // at that moment. `rev` goes back to the server as `baseRev` on every push, so a write over a
 // document this device never saw is refused (409) instead of dropping another device's work;
@@ -423,6 +444,7 @@ export const useStore = create((set, get) => {
   let lastCheck = 0
   let pollTm = null
   let offlineChanges = false   // work was waiting while offline — announce when it reaches the server
+  let workoutAccessBlock = null
   let backupTm = null      // phone: the auto-backup after workout media changed, on its debounce
   let adoptHold = false    // a sign-in's adoption has not decided yet: no pull, no push (ADOPT_KEY)
   let adopting = null      // the adoptProfile in flight
@@ -536,7 +558,7 @@ export const useStore = create((set, get) => {
      device syncs with, or null on a phone that has none. */
   // 'held': a sign-in's question about this device's own entries is still open (adoptProfile), and
   // nothing syncs until it is answered — said after a failed connection, which is why it is held.
-  const statusOf = (x, user) => x.auth ? 'auth' : !user ? 'local' : x.offline ? 'offline' : x.lastError ? 'error' : x.held ? 'held' : x.pending ? 'pending' : 'ok'
+  const statusOf = (x, user) => x.auth ? 'auth' : !user ? 'local' : x.offline ? 'offline' : (x.lastError || x.workoutAccessIssue) ? 'error' : x.held ? 'held' : x.pending ? 'pending' : 'ok'
   const sameError = (a, b) => (a && b ? a.status === b.status && a.code === b.code : a === b)
   const setSync = patch => {
     const cur = get().sync
@@ -575,7 +597,8 @@ export const useStore = create((set, get) => {
       localStorage.setItem(SYNCED_AT_KEY, String(at))
       if (fpOf !== S) { localStorage.setItem(SYNCED_FP_KEY, JSON.stringify(syncFingerprint(S))); fpOf = S }
     } catch { /* storage refused — only the count is lost */ }
-    reached({ pending: false, lastSynced: at })
+    workoutAccessBlock = null
+    reached({ pending: false, lastSynced: at, ...(get().sync.workoutAccessIssue ? { workoutAccessIssue: null } : {}) })
   }
   const readFingerprint = () => { try { return JSON.parse(localStorage.getItem(SYNCED_FP_KEY)) } catch { return null } }
 
@@ -606,6 +629,10 @@ export const useStore = create((set, get) => {
     pushAgain = false
     pulling = null
     adopting = null
+    workoutAccessBlock = null
+    if (get()?.sync?.workoutAccessIssue) setSync({ workoutAccessIssue: null, lastError: null })
+    const stored = readStoredAppAccess(syncSession)
+    if (get() && get().storedAppAccess !== stored) set({ storedAppAccess: stored })
   }
   // The session of the account and server this device syncs with now. Every way to another
   // account starts one on its own (newSession: setUser, the owner changing in another tab, a new
@@ -640,6 +667,14 @@ export const useStore = create((set, get) => {
     if (changedAccount || (config && !('coach' in config)) || (!config && configFetch && !isCurrent(configFetch.session))) {
       get().refreshConfig()
     }
+  }
+
+  const sameBlockedWorkouts = () => {
+    if (!workoutAccessBlock) return false
+    const { base } = metaOf()
+    const { issue, revision, writeId, snapshot } = workoutAccessBlock
+    return base?.rev === revision && base?.wid === writeId &&
+      workoutAccessSnapshot(get().S, issue) === snapshot
   }
 
   initReminderSync(() => get().S)
@@ -814,12 +849,14 @@ export const useStore = create((set, get) => {
     if (adoptHold) { if (!adopting && adoptOwed()) get().resumeAdoption(); return }
     if (pulling) return pulling
     const { base } = metaOf()
-    if (!base || owes()) return get().pullState()
+    const blocked = sameBlockedWorkouts()
+    if (!base || (owes() && !blocked)) return get().pullState()
     const tok = currentSession()
     try {
       const { rev, wid } = await api('/api/data/rev')
       if (!isCurrent(tok)) return
       if (rev !== base.rev || (base.wid && wid && wid !== base.wid)) return get().pullState()
+      if (blocked) return
       confirmed(get().S)   // nothing moved on either side
     } catch (e) {
       if (!isCurrent(tok)) return
@@ -932,6 +969,31 @@ export const useStore = create((set, get) => {
     } catch (e) {
       // Nor is a refusal: above all, a 409's server copy is that account's, never merged here.
       if (!isCurrent(tok)) return
+      const issue = workoutAccessIssue(e)
+      if (issue) {
+        workoutAccessBlock = { issue, revision: base?.rev, writeId: base?.wid, snapshot: workoutAccessSnapshot(S, issue) }
+        markOwed(true)
+        reached({ pending: true, workoutAccessIssue: issue })
+        return
+      }
+      if (e.status === 428 && (e.code || e.data?.code) === 'workout-revision-required' && attempt < 2) {
+        // A formerly unguarded blind write must first read and merge the actual baseline.
+        // Never echo a revision from an error against the stale local snapshot.
+        try {
+          const remote = await api('/api/data')
+          if (!isCurrent(tok)) return
+          if (remote?.state && Number.isSafeInteger(remote.rev)) {
+            mergeInto(get().S, remote.state, remote.rev)
+            return doPush(tok, attempt + 1)
+          }
+        } catch (failure) {
+          if (isCurrent(tok)) {
+            markOwed(true)
+            failed(failure, { pending: true })
+          }
+          return
+        }
+      }
       if (e.status === 409 && e.data && attempt < 2) {
         // Another device wrote since this one last read. The server sent its document along;
         // merge and push once more against that revision. A second refusal in a row leaves the
@@ -1553,6 +1615,7 @@ export const useStore = create((set, get) => {
   return {
     S: S0,
     user: user0,
+    storedAppAccess: readStoredAppAccess(syncSession),
     ready: false,
     // The connection as the screens show it — see statusOf above for every field.
     sync: sync0,
@@ -1645,7 +1708,13 @@ export const useStore = create((set, get) => {
     // is written, and the editor stays open with the edits.
     saveHistoryEdit() {
       let saved = null
-      get().update(S => { saved = saveWorkoutEdit(S) })
+      const appAccess = currentAppAccess(get())
+      get().update(S => {
+        const previous = appAccess?.dailyExerciseLimit ? S.workouts.slice() : null
+        saved = saveWorkoutEdit(S)
+        const conflict = previous && planWorkoutQuotaConflicts(previous, S.workouts, appAccess)[0]
+        if (conflict) throw new Error(workoutLimitMessage(conflict.limit))
+      })
       return saved
     },
     discardHistoryEdit() { get().update(S => { S.active = null }) },
@@ -1828,7 +1897,7 @@ export const useStore = create((set, get) => {
           if (c) {
             configServer = publicServer || session.server
             rememberDefaultLang(c)
-            set({ config: c })
+            set({ config: c, storedAppAccess: rememberAppAccess(session, c) })
           }
           return c
         }
@@ -1921,6 +1990,7 @@ export const useStore = create((set, get) => {
       if (adoptHold) return   // the sign-in has not decided what this copy is yet (adoptProfile)
       const tok = currentSession()   // before `pushing`: one for an account left behind is not waited on
       if (pushing) { pushAgain = true; return pushing.then(() => pushing) }
+      if (sameBlockedWorkouts()) return
       pushing = doPush(tok).finally(() => {
         // A session started since has let go of this push already (newSession), and its own
         // push in flight, if any, is not this one's to clear or to follow up.
@@ -2000,9 +2070,14 @@ export const useStore = create((set, get) => {
     async syncNow() {
       if (MOBILE) await reloadCfAccess().catch(() => false)   // #1529: Try again reads the Access token again first
       if (!get().user) { setSync({}); return get().sync }
+      const tok = currentSession()
+      if (currentAppAccess(get())) await get().refreshConfig()
+      if (!isCurrent(tok)) return get().sync
       // Held for a sign-in's question: "Sync now" is asking it (again), and the sync follows.
       if (adoptHold) { await get().resumeAdoption(); if (adoptHold) return get().sync }
       if (pulling) await pulling
+      if (!isCurrent(tok)) return get().sync
+      workoutAccessBlock = null
       await get().pullState()
       return get().sync
     },

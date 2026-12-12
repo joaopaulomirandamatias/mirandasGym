@@ -111,7 +111,7 @@ export function estimateMinutes (cfgs) {
  * The session for `terms` in about `minutes`. `seed` shuffles among close calls; `now` and
  * `today` keep it pure for tests. `exclude` holds ids to leave out (a pick swapped away).
  */
-export function buildSession (S, { terms = [], minutes = 40, seed = 1, now = Date.now(), today = null, exclude = [] } = {}) {
+export function buildSession (S, { terms = [], minutes = 40, seed = 1, now = Date.now(), today = null, exclude = [], exercises = allExercises(S) } = {}) {
   const bw = Array.isArray(S?.bodyweight) ? lastBW(S) : null
   const bodyweightKg = bw && bw.w > 0 ? (S.unit === 'lb' ? bw.w * LB_TO_KG : bw.w) : undefined
   let fatigue = {}
@@ -132,7 +132,7 @@ export function buildSession (S, { terms = [], minutes = 40, seed = 1, now = Dat
 
   // Every exercise that can be done here and is a real working set for at least one target muscle.
   const pool = []
-  for (const e of allExercises(S)) {
+  for (const e of exercises) {
     if (!e || skip.has(e.id) || isCardio(e) || !exAvailable(S, e)) continue
     const custom = isCustomEx(e)
     const n = count[e.id] || 0

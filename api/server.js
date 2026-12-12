@@ -27,6 +27,9 @@ import { buddyTopupConfig, buddyTopupRecoveryConfig } from './billing/topups-con
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
+import { appAccessPilotAccounts } from './billing/app-access.js';
+import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
+import { workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig } from './billing/personal-split-config.js';
@@ -128,6 +131,7 @@ const BUDDY_ENABLED = /^(1|true|yes|on)$/i.test(process.env.BUDDY_ENABLED || '')
 const BUDDY_PROGRESS_PUSH = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_PUSH || '');
 const BUDDY_PROGRESS_EMAIL = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_EMAIL || '');
 const GROUP_CHALLENGES = /^(1|true|yes|on)$/i.test(process.env.GROUP_CHALLENGES || '');
+const APP_ACCESS_ACCOUNTS = appAccessPilotAccounts(process.env);
 // How a gym lead gets to see a member: 'row' (own consent row, default), 'mirror' or 'none'
 // (api/trainers/scopes.js LEAD_MODES).
 const TRAINERS_LEAD_ACCESS = process.env.TRAINERS_LEAD_ACCESS || 'row';
@@ -568,6 +572,42 @@ function readStateCached(uid) {
   return S;
 }
 
+function appAccessForPilot(uid) {
+  if (!APP_ACCESS_ACCOUNTS.has(uid)) return null;
+  try {
+    return { ...buddySubscriptions.appAccess(uid), userId: uid };
+  } catch {
+    throw new OrgError(503, 'app-access-unavailable', 'Não foi possível conferir o plano agora.');
+  }
+}
+
+const workoutConflictId = value => Number.isInteger(value) ||
+  (typeof value === 'string' && /^[A-Za-z0-9_.:|+-]{1,128}$/.test(value)) ? value : null;
+
+function validateWorkoutWrite(uid, cur, next, overRead) {
+  if (!APP_ACCESS_ACCOUNTS.has(uid)) return;
+  const before = records(cur?.workouts);
+  const after = records(next.workouts);
+  if (JSON.stringify(before) === JSON.stringify(after)) return;
+  const { dailyExerciseLimit: limit } = appAccessForPilot(uid);
+  if (limit === null) return;
+  if (cur && !overRead) {
+    throw new OrgError(428, 'workout-revision-required', 'Atualize seus treinos antes de gravar a alteração.');
+  }
+  const invalid = workoutDateConflicts(before, after, { canonicalId: canonicalWorkoutExerciseId });
+  if (invalid.length) {
+    const conflicts = invalid.slice(0, 20).map(({ workoutId, reason }) => ({ workoutId: workoutConflictId(workoutId), reason }));
+    throw new OrgError(422, 'workout-date-invalid', 'Informe uma data válida para o treino.', { conflicts });
+  }
+  const over = workoutQuotaConflicts(before, after, { limit, canonicalId: canonicalWorkoutExerciseId });
+  if (over.length) {
+    const conflicts = over.slice(0, 20).map(({ date, count, addedExerciseIds }) => ({
+      date, count, limit, addedExerciseIds: addedExerciseIds.slice(0, 20).map(workoutConflictId).filter(id => id !== null),
+    }));
+    throw new OrgError(422, 'workout-daily-limit', 'Limite de exercícios do plano atingido.', { conflicts });
+  }
+}
+
 // A write the server makes into a profile on someone's behalf: a trainer's change, a suggestion the
 // member took, the member's Undo of a trainer change (trainers/ops.js). The same steps as PUT
 // /api/data, synchronous from read to rename so nothing can write in between: `fn(next, t)` changes
@@ -586,6 +626,7 @@ function writeStateAs(uid, fn, { skipIf = null, allowEmpty = false } = {}) {
   const result = fn(next, t);
   if (skipIf && skipIf(result)) return result;
   stampPut(cur, next, { stamped: true, now: t });
+  validateWorkoutWrite(uid, cur, next, true);
   const curRev = cur._rev || 0;
   next._rev = curRev + 1;
   next._ts = t;
@@ -625,8 +666,16 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
   // undone by the next device that merges (sync-stamps.js).
   // A document nested too deep to compare is the bad request the stringify below refuses too.
   const report = {};
-  try { stampPut(cur, state, { overRead, stamped, report }); }
-  catch (e) { if (e instanceof RangeError) return { status: 400, body: { error: 'invalid state' } }; throw e; }
+  try {
+    stampPut(cur, state, { overRead, stamped, report });
+    validateWorkoutWrite(uid, cur, state, overRead);
+  } catch (e) {
+    if (e instanceof RangeError) return { status: 400, body: { error: 'invalid state' } };
+    if (e instanceof OrgError) return { status: e.status, body: {
+      error: e.message, code: e.code, ...e.extra, rev: curRev, ...(cur?._wid ? { wid: cur._wid } : {}),
+    } };
+    throw e;
+  }
   state._rev = curRev + 1;          // server-owned; whatever the client sent is ignored
   // A writer that does not stamp (an older app) takes the revision it is told for the document it
   // sent, and only reads the profile again once the revision moves. When the server put back
@@ -2807,6 +2856,10 @@ const personalBilling = createPersonalBilling({
 const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
   readTrainingState: readStateCached,
+  progressAnalysisAllowed: uid => {
+    try { return appAccessForPilot(uid)?.tier !== 'free'; }
+    catch { return false; }
+  },
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
   topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.sources(uid).includes('individual'),
   topupSourcesOffered: (req, uid) => cookieToken(req) ? buddyTopups.sources(uid) : [],
@@ -2898,6 +2951,12 @@ const routes = {
   // the app it was before the feature existed.
   'GET /api/config': async (req, res) => {
     const uid = readSession(req)?.id;
+    let appAccess;
+    try { appAccess = appAccessForPilot(uid); }
+    catch (e) {
+      if (e instanceof OrgError) return json(res, e.status, { error: e.message, code: e.code });
+      throw e;
+    }
     const personalSandbox = personalBilling.available(uid);
     const personalRenewal = !!cookieToken(req) && personalBilling.ownsRenewal(uid);
     const personalCheckout = !!cookieToken(req) && personalBilling.ownsCheckout(uid);
@@ -2945,6 +3004,8 @@ const routes = {
       ...(MEDIA_ON ? { media: mediaConfig(MEDIA_LIMITS) } : {}),
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
+      ...(BUDDY_ENABLED && uid && appAccess?.tier !== 'free' ? { buddyProgressAnalysis: true } : {}),
+      ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && readSession(req) ? { buddyProgressEmail: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
@@ -3585,8 +3646,8 @@ const routes = {
     // Conditional write: a `baseRev` that is not the current revision means this client last
     // read an older document — another device has written since — and the copy it is about to
     // push would silently drop that write. The current document travels back with the 409, so
-    // the client can merge and try again without a second request. No `baseRev` (a client from
-    // before revisions, or a deliberate replace such as a backup import) overwrites, as before.
+    // the client can merge and try again without a second request. A request without `baseRev`
+    // can still overwrite, except when the Free pilot requires a revision to change saved workouts.
     // readState and atomicWrite are synchronous with nothing awaited between them, so the
     // compare-and-write is atomic for this process.
     const cur = readStateStrict(user.id);

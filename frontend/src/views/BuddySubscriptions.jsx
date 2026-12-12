@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { asaasSandboxLink } from '../lib/asaas-checkout.js'
 import { confirmSheet } from '../sheets.jsx'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { useStore } from '../store/useStore.js'
 import { Button } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import './buddy-subscriptions.css'
@@ -61,7 +63,9 @@ function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }
       {plans.map(offer => <li key={offer.id}>
         <div>
           <strong>{offer.label}</strong>
-          <p className="small muted">{count.format(offer.credits)} créditos por mês · {reais.format(offer.amountCents / 100)} por mês</p>
+          <p className="small muted">{offer.credits === 0
+            ? 'Acesso ao app, sem créditos de IA incluídos'
+            : `${count.format(offer.credits)} créditos por mês`} · {reais.format(offer.amountCents / 100)} por mês</p>
         </div>
         <Button type="button" variant="primary" disabled={busy} onClick={() => onStart(offer.id)}>
           Criar checkout de teste
@@ -96,7 +100,11 @@ export default function BuddySubscriptions() {
     try {
       const next = await api(endpoint + path, { ...options, signal: controller.signal })
       if (next?.mode !== 'sandbox' || !Array.isArray(next.plans) || !next.subscriptions) throw new Error('Invalid billing snapshot')
-      if (!controller.signal.aborted) setData(next)
+      if (!controller.signal.aborted) {
+        setData(next)
+        const store = useStore.getState()
+        if (currentAppAccess(store)) store.refreshConfig()
+      }
     } catch (cause) {
       if (!controller.signal.aborted) {
         const code = cause.data?.code

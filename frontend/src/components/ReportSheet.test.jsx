@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ S: null, printReport: vi.fn() }))
+const mocks = vi.hoisted(() => ({ S: null, config: null, printReport: vi.fn() }))
 vi.mock('../store/useStore.js', () => {
-  const snap = () => ({ S: mocks.S, user: { name: 'Ana' } })
+  const snap = () => ({ S: mocks.S, user: { id: 'ana', name: 'Ana' }, config: mocks.config })
   const useStore = selector => (selector ? selector(snap()) : snap())
   useStore.getState = snap
   return { useStore }
@@ -25,6 +25,7 @@ const iso = n => { const d = new Date(); d.setHours(12); d.setDate(d.getDate() -
 
 beforeEach(() => {
   mocks.printReport.mockReset()
+  mocks.config = null
   mocks.S = { unit: 'kg', workouts: [{ id: 'a', d: iso(2), entries: [] }, { id: 'b', d: iso(20), entries: [] }, { id: 'c', d: iso(60), entries: [] }], bodyweight: [] }
   close = vi.fn()
   host = document.createElement('div')
@@ -58,5 +59,21 @@ describe('ReportSheet', () => {
     expect(host.querySelectorAll('[data-datefield]')).toHaveLength(2)
     act(() => button('3 months').click())
     expect(summary()).toContain('3 workouts')
+  })
+
+  it('uses the plan’s date window for the History PDF and preserves the explicit export from Settings', () => {
+    mocks.config = { appAccess: { userId: 'ana', tier: 'free', historyDays: 30 } }
+    act(() => root.render(<ReportSheet key="history" close={close} fromHistory />))
+    expect(button('3 months')).toBeUndefined()
+    act(() => button('Create PDF').click())
+    const [limited, range] = mocks.printReport.mock.calls[0]
+    expect(limited.workouts.map(w => w.id)).toEqual(['a', 'b'])
+    const { from, to } = reportRange('4w', { today: todayISO() })
+    expect(range).toMatchObject({ range: 'custom', from, to })
+    act(() => root.render(<ReportSheet key="settings" close={close} />))
+    act(() => button('3 months').click())
+    act(() => button('Create PDF').click())
+    expect(mocks.printReport.mock.calls[1][0]).toBe(mocks.S)
+    expect(mocks.S.workouts).toHaveLength(3)
   })
 })

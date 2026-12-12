@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => {
   const m = { S: null, pending: null, job: null, last: null, toast: vi.fn(), refresh: vi.fn() }
-  m.store = () => ({ S: m.S, update: fn => { fn(m.S) } })
+  m.store = () => ({ S: m.S, user: m.user, config: m.config, update: fn => { fn(m.S) } })
   m.ui = () => ({ toast: m.toast, stopWork: vi.fn(), timer: null })
   return m
 })
@@ -58,6 +58,7 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
   mocks.S = state(); mocks.pending = null; mocks.job = null; mocks.last = null
+  mocks.user = null; mocks.config = null
   vi.clearAllMocks()
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
@@ -95,6 +96,22 @@ describe('Ask the Coach mid-workout', () => {
     expect([...host.querySelectorAll('button')].some(b => b.textContent.includes('Apply'))).toBe(false)
     act(() => { [...host.querySelectorAll('button')].find(b => b.textContent.includes('Dismiss')).click() })
     expect(api.resolvePending).toHaveBeenCalledWith({ id: 'p1', dismissed: true })
+  })
+
+  it('applies permissible instructions while keeping out-of-plan swaps and additions inactive', () => {
+    mocks.user = { id: 'pilot' }
+    mocks.config = { appAccess: { userId: 'pilot', tier: 'free', exerciseCatalog: 'basic' } }
+    const proposal = adapt()
+    proposal.changes.push(
+      { id: 'outside-swap', type: 'swap', entry: 1, exId: CURL, to: '5965', why: 'Try something else.' },
+      { id: 'outside-add', type: 'add', to: '5965', sets: 3, reps: 8, why: 'Alternative movement.' },
+    )
+    render(<AdaptProposal p={proposal} />)
+    expect(host.querySelectorAll('.pcard-chg.stale')).toHaveLength(2)
+    act(() => [...host.querySelectorAll('button')].find(b => b.textContent.includes('Apply 2 changes')).click())
+    expect(mocks.S.active.entries.map(entry => entry.id)).toEqual([BENCH, CURL])
+    expect(mocks.S.active.entries[1].sets).toHaveLength(1)
+    expect(api.resolvePending).toHaveBeenCalledWith({ id: 'p1', accepted: ['a0', 'a1'], rejected: ['outside-swap', 'outside-add'] })
   })
 
   it('says so when the Coach sees nothing to change', () => {

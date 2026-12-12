@@ -2,6 +2,9 @@ import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { countedS } from '../lib/counted-log.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { planHistoryState, planHistoryWindow } from '../lib/plan-history-access.js'
+import { todayISO } from '../lib/format.js'
 import { exOr } from '../lib/exercises.js'
 import { t, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
 import { nameIn } from '../lib/a11y-name.js'
@@ -27,7 +30,10 @@ const exerciseName = id => (id ? exerciseNameFor(exOr(id)) : null)
 export default function StructuralBalance() {
   const nav = useNavigate()
   // Exercises kept out of progression are kept out of the statistics too (lib/counted-log.js).
-  const S = countedS(useStore(s => s.S))
+  const state = useStore(s => s.S)
+  const access = useStore(currentAppAccess)
+  const today = todayISO()
+  const S = useMemo(() => countedS(planHistoryState(state, planHistoryWindow(access, today))), [state, access, today])
   const update = useStore(s => s.update)
   // Own keys only: a synced or imported id such as "constructor" would otherwise find an
   // Object.prototype member and take the screen down.

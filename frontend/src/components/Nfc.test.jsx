@@ -11,6 +11,8 @@ const m = vi.hoisted(() => {
   const state = { S: null, sheets: [], toasts: [], navs: [], write: null, onLink: null }
   state.store = () => ({
     S: state.S,
+    user: state.user,
+    config: state.config,
     update: mut => { const next = structuredClone(state.S); mut(next); state.S = next },
   })
   return state
@@ -55,6 +57,7 @@ const EX_B = Object.keys(EXIDX)[1]
 
 beforeEach(() => {
   m.S = { routines: [{ id: 'r1', name: 'Push', ex: [{ id: EX_A }] }], week: { [today()]: ['r1'] }, dayPlan: {}, workouts: [], queue: { ids: [] }, gymCards: [], customEx: [] }
+  m.user = null; m.config = null
   m.sheets = []; m.toasts = []; m.navs = []
   m.write = () => Promise.resolve(true)
   _resetNfcRunForTests()
@@ -165,6 +168,32 @@ describe('a tapped sticker', () => {
   it('outside a workout a machine sticker opens the exercise', () => {
     handleTagLink('opengym://exercise/' + EX_B, 1000)
     expect(exerciseDetailSheet).toHaveBeenCalledWith(EXIDX[EX_B])
+  })
+
+  it('keeps a saved out-of-plan exercise readable and prevents adding a new one by tag on Grátis', () => {
+    const outside = '5965'
+    m.user = { id: 'pilot' }
+    m.config = { appAccess: { userId: 'pilot', tier: 'free', exerciseCatalog: 'basic' } }
+    handleTagLink('opengym://exercise/' + outside, 1000)
+    expect(exerciseDetailSheet).toHaveBeenCalledWith(EXIDX[outside])
+    m.S.active = { id: 'active', start: 1, cur: 0, entries: [{ id: '0025', sets: [] }] }
+    handleTagLink('opengym://exercise/' + outside, 6000)
+    expect(confirmSheet).not.toHaveBeenCalled()
+    expect(addExerciseToSession(outside)).toBe(-1)
+    expect(m.S.active.entries).toHaveLength(1)
+    m.S.active.entries.push({ id: outside, sets: [] })
+    handleTagLink('opengym://exercise/' + outside, 11000)
+    expect(m.S.active.cur).toBe(1)
+  })
+
+  it('checks access again when the tag confirmation is accepted after a downgrade', () => {
+    m.user = { id: 'pilot' }
+    m.S.active = { id: 'active', start: 1, cur: 0, entries: [{ id: '0025', sets: [] }] }
+    handleTagLink('opengym://exercise/5965', 1000)
+    expect(confirmSheet).toHaveBeenCalledOnce()
+    m.config = { appAccess: { userId: 'pilot', tier: 'free', exerciseCatalog: 'basic' } }
+    confirmSheet.mock.calls[0][0].onConfirm()
+    expect(m.S.active.entries).toHaveLength(1)
   })
 
   it('an exercise this profile does not have just says so', () => {

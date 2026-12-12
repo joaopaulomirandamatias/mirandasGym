@@ -5,6 +5,8 @@
 import { Suspense, lazy, useEffect } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { planHistoryWindow } from '../lib/plan-history-access.js'
 import { useWrappedUI, openWrapped, openMonthStory } from '../lib/wrapped-ui.js'
 import { homeCardYear, wrappedYears, wrappedNow, withYear, notifyOn } from '../lib/wrapped.js'
 import { syncWrappedNotification, onWrappedNotificationOpen } from '../lib/wrapped-notify.js'
@@ -19,8 +21,9 @@ const Wrapped = lazy(() => import('./Wrapped.jsx'))
 /** Home, from Dec 1 to Jan 31: "Your 2026 in openGym is ready", until it is opened or put away. */
 export function WrappedHomeCard({ S }) {
   const update = useStore(s => s.update)
+  const limit = planHistoryWindow(useStore(currentAppAccess))
   const year = homeCardYear(S, wrappedNow())
-  if (!year) return null
+  if (!year || limit) return null
   return <div className="card wr-home" data-wrapped-home>
     <CardHead icon="sparkles" eyebrow={t('Your year in openGym')} title={<EmojiText text={t('Your {0} in openGym is ready 🎉', String(year))} />}
       sub={t('Workouts, records and one very honest personality test. Tap to see your year.')}
@@ -37,6 +40,7 @@ export function WrappedLayer({ ready }) {
   const year = useWrappedUI(s => s.year)
   const month = useWrappedUI(s => s.month)
   const S = useStore(s => s.S)
+  const limit = planHistoryWindow(useStore(currentAppAccess))
   const update = useStore(s => s.update)
   const loc = useLocation()
   const nav = useNavigate()
@@ -55,6 +59,6 @@ export function WrappedLayer({ ready }) {
     if (m) openWrapped(Number(m[1])); else openMonthStory(mm[1])
     nav(loc.pathname, { replace: true })
   }, [ready, loc.search]) // eslint-disable-line react-hooks/exhaustive-deps
-  if (!year && !month) return null
+  if ((!year && !month) || (limit && (year || month + '-01' < limit.from))) return null
   return <Suspense fallback={null}><Wrapped /></Suspense>
 }

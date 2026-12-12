@@ -1,3 +1,5 @@
+import { isEssencialPlanId } from './app-access.js';
+
 const ACCOUNT = /^[\w-]{1,64}$/;
 const PLAN = /^[a-z0-9-]{1,36}$/;
 export const BUDDY_SUBSCRIPTION_KINDS = ['individual', 'group'];
@@ -15,9 +17,10 @@ export function buddySubscriptionConfig(env, origin) {
     throw new Error('invalid Buddy subscription sandbox configuration');
   }
   const catalog = plans.map(plan => {
+    const minCredits = plan?.kind === 'individual' && isEssencialPlanId(plan.id) ? 0 : 1;
     if (typeof plan?.id !== 'string' || !PLAN.test(plan.id) || !BUDDY_SUBSCRIPTION_KINDS.includes(plan.kind) ||
         typeof plan.label !== 'string' || !plan.label.trim() || plan.label.length > 64 || /[\u0000-\u001f\u007f]/.test(plan.label) ||
-        !Number.isSafeInteger(plan.credits) || plan.credits < 1 || plan.credits > 100_000 ||
+        !Number.isSafeInteger(plan.credits) || plan.credits < minCredits || plan.credits > 100_000 ||
         !Number.isSafeInteger(plan.amountCents) || plan.amountCents < 500 || plan.amountCents > 1_000_000) {
       throw new Error('invalid Buddy subscription sandbox plan');
     }

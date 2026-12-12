@@ -5,6 +5,8 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t, tn } from '../lib/i18n.js'
 import { fmtNum, fmtVol, fmtDateRange } from '../lib/format.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { planHistoryState, planHistoryWindow } from '../lib/plan-history-access.js'
 import { recapDue, recapOf } from '../lib/recap.js'
 import { recapCardImage } from '../lib/recap-card.js'
 import { printReport } from '../lib/report-print.js'
@@ -37,8 +39,9 @@ function lineOf(r, unit) {
 /** Home: the recap due today, or nothing. */
 export function RecapHomeCard({ S }) {
   const update = useStore(s => s.update)
-  const r = recapDue(S)
-  if (!r) return null
+  const limit = planHistoryWindow(useStore(currentAppAccess))
+  const r = recapDue(planHistoryState(S, limit))
+  if (!r || (limit && r.from < limit.from)) return null
   const dismiss = () => update(s => { s.recapSeen = r.key })
   // The card is not a button: its text is (CardHead open), and the × sits beside it (card dismiss pass).
   return <div className="card tap-host recap-card" data-recap={r.kind}>
@@ -49,8 +52,11 @@ export function RecapHomeCard({ S }) {
 }
 
 function RecapSheet({ period, close }) {
-  const S = useStore(s => s.S)
+  const state = useStore(s => s.S)
+  const limit = planHistoryWindow(useStore(currentAppAccess))
   const user = useStore(s => s.user)
+  if (limit && period.from < limit.from) return <Button onClick={close}>{t('Done')}</Button>
+  const S = planHistoryState(state, limit)
   const r = recapOf(S, period)
   const tiles = tilesOf(r, S.unit)
   const words = { title: titleOf(r), dates: datesOf(r), tiles, top: topOf(r) }

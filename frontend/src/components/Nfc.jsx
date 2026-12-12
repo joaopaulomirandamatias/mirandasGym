@@ -7,6 +7,7 @@ import { useUI } from '../store/useUI.js'
 import { t } from '../lib/i18n.js'
 import { todayISO, exerciseNameText } from '../lib/format.js'
 import { EXIDX } from '../lib/exercises.js'
+import { basicCatalogueMessage, exerciseSelectionAllowed } from '../lib/plan-exercise-access.js'
 import { nav, navToWorkout } from '../lib/nav.js'
 import { platformNow } from '../lib/platform-now.js'
 import { tagUrl, parseTagUrl, routeTag, tagDebouncer } from '../lib/nfc-tags.js'
@@ -113,8 +114,10 @@ export const nfcExerciseSheet = ex => ui().openSheet(close => <ExerciseSticker e
 // Adds the machine's exercise after the current one, as the workout's own Add does with its
 // quick "+": the routine block it lands in decides its prescription, freestyle repeats last time.
 export function addExerciseToSession(id) {
+  const store = useStore.getState()
+  if (!exerciseSelectionAllowed(store, EXIDX[id])) { ui().toast(basicCatalogueMessage()); return -1 }
   let added = -1
-  useStore.getState().update(s => {
+  store.update(s => {
     const A = s.active
     if (!A || !Array.isArray(A.entries)) return
     const curEntry = A.entries[A.cur]
@@ -146,7 +149,8 @@ export function handleTagLink(url, now = Date.now()) {
   const tag = parseTagUrl(url)
   if (!tag) return false
   if (now < quietUntil || !fresh(url, now)) return true
-  const S = useStore.getState().S
+  const store = useStore.getState()
+  const S = store.S
   const r = routeTag(S, tag, { today: todayISO(), hasExercise: id => !!EXIDX[id] })
   // A check-in sticker at a place linked to an equipment profile switches to that gym (#808). A
   // start sticker gets there through beginWorkout, which does the same.
@@ -166,10 +170,18 @@ export function handleTagLink(url, now = Date.now()) {
       break
     case 'offer-add': {
       toWorkout()
+      if (!exerciseSelectionAllowed(store, EXIDX[r.id])) { ui().toast(basicCatalogueMessage()); break }
       const name = nameOf(r.id)
+      const owner = store.user?.id
+      const session = S.active
       confirmSheet({
         title: t('Add {0}?', name), message: t('It isn’t in this workout yet.'), confirmText: t('Add to this workout'),
-        onConfirm: () => { if (useStore.getState().S.active && addExerciseToSession(r.id) >= 0) ui().toast(t('“{0}” added', name)) },
+        onConfirm: () => {
+          const current = useStore.getState()
+          const active = current.S.active
+          if (current.user?.id !== owner || !active || active.id !== session.id || active.start !== session.start) return
+          if (addExerciseToSession(r.id) >= 0) ui().toast(t('“{0}” added', name))
+        },
       })
       break
     }

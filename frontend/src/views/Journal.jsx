@@ -2,6 +2,8 @@ import { useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { historyDayVisible, planHistoryWindow } from '../lib/plan-history-access.js'
 import { t, tn, exerciseNameFor, exerciseNameClass, dateLocale } from '../lib/i18n.js'
 import { exOr } from '../lib/exercises.js'
 import { fmtDate, todayISO, isoOf, uid } from '../lib/format.js'
@@ -165,7 +167,12 @@ export default function Journal() {
   const nav = useNavigate()
   const S = useStore(s => s.S)
   const update = useStore(s => s.update)
-  const all = useMemo(() => collectNotes(S), [S.workouts, S.measurements, S.dayNotes, S.recoverySessions, S.exNotes, S.routines, S.gymNotes, S.equipProfiles]) // eslint-disable-line react-hooks/exhaustive-deps
+  const access = useStore(currentAppAccess)
+  const today = todayISO()
+  const all = useMemo(() => {
+    const limit = planHistoryWindow(access, today)
+    return collectNotes(S).filter(note => !note.d || historyDayVisible(note.d, limit))
+  }, [S.workouts, S.measurements, S.dayNotes, S.recoverySessions, S.exNotes, S.routines, S.gymNotes, S.equipProfiles, access, today]) // eslint-disable-line react-hooks/exhaustive-deps
   const folders = foldersOf(S)
   const [filter, setFilterRaw] = useState(lastFilter)
   const [folderId, setFolderIdRaw] = useState(() => (folders.some(f => f.id === lastFolder) ? lastFolder : null))

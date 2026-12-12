@@ -35,8 +35,8 @@ function SexHint({ S }) {
 }
 
 /** Exercise details: this lift's level, hidden when it has no standard, no estimate or no weigh-in. */
-export function StrengthLevelBlock({ exId }) {
-  const S = useStore(s => s.S)
+export function StrengthLevelBlock({ exId, history }) {
+  const S = useStore(s => history ?? s.S)
   // Settings → Modules: Strength levels off hides the block; nothing is computed for it.
   if (!liftOf(exId) || !isOn(S, 'strength')) return null
   const lv = strengthLevel(S, exId)

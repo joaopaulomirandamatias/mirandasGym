@@ -584,6 +584,69 @@ test('workout.edit: a correction applied with "Change directly", suggested other
   assert.equal(h.state('u_lea').workouts.find(x => x.id === 'w1').name, 'Push A');
 });
 
+test('the pilot Free limit applies to personal trainer writes and suggestion acceptance', async t => {
+  const h = await start(t, {
+    BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'u_lea',
+    ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '0',
+  }, { workouts: [{
+    id: 'w1', d: today, name: 'Treino',
+    entries: [
+      { id: 1019, sets: [{ w: 10, r: 8, done: true }] },
+      { id: 'bench', sets: [{ w: 10, r: 8, done: true }] },
+      { id: 'curl', sets: [{ w: 10, r: 8, done: false }] },
+    ],
+  }] });
+  const { call } = h;
+  const { conn, consent } = await connected(h, { workouts: 'apply' });
+  const run = op => call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops: [op] });
+  const inbox = () => call('u_lea', 'GET', '/api/sharing/inbox').then(res => res.body);
+  const original = h.state('u_lea');
+  const before = await inbox();
+  const add = { op: 'workout.add', workout: {
+    d: today, entries: [{ id: 'curl', sets: [{ w: 10, r: 8 }] }],
+  } };
+  const complete = { op: 'workout.edit', id: 'w1', sets: [{ e: 2, s: 0, ex: 'curl', done: true }] };
+  const problem = {
+    error: 'Limite de exercícios do plano atingido.',
+    code: 'workout-daily-limit',
+    conflicts: [{ date: today, count: 3, limit: 2, addedExerciseIds: ['curl'] }],
+  };
+  for (const op of [add, complete]) {
+    const response = await run(op);
+    assert.equal(response.status, 422);
+    assert.deepEqual(response.body, problem);
+    assert.deepEqual(h.state('u_lea'), original);
+    assert.deepEqual((await inbox()).undo, before.undo);
+    assert.deepEqual((await inbox()).items, before.items);
+  }
+
+  const alreadyCounted = { ...add, workout: { ...add.workout, entries: [{ id: '3841', sets: [{ w: 10, r: 8 }] }] } };
+  const accepted = await run(alreadyCounted);
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.applied, 1);
+  const after = h.state('u_lea');
+  assert.equal(after._rev, original._rev + 1);
+  assert.equal(after.workouts.length, 2);
+  assert.equal((await inbox()).undo.length, before.undo.length + 1);
+
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/update', {
+    id: conn.id, scopes: { workouts: 'suggest' }, consent,
+  })).status, 200);
+  const suggestion = (await run(complete)).body;
+  assert.equal(suggestion.suggested, 1);
+  const pending = await inbox();
+  const attempt = await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id: suggestion.suggestionId, accept: true });
+  assert.equal(attempt.status, 422);
+  assert.deepEqual(attempt.body, problem);
+  assert.deepEqual(h.state('u_lea'), after);
+  assert.deepEqual((await inbox()).undo, pending.undo);
+  assert.equal((await inbox()).items.find(item => item.id === suggestion.suggestionId).status, 'open');
+  const undo = pending.undo.find(item => item.id === accepted.body.undoId);
+  assert.ok(undo);
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/undo', { id: undo.id })).status, 200);
+  assert.equal(h.state('u_lea').workouts.length, original.workouts.length);
+});
+
 test('an offer to stay privately lapses once the trainer may no longer train freely', async t => {
   const h = await start(t);
   const { call } = h;

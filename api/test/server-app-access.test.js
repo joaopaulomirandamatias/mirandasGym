@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { boundPort } from './helpers.mjs';
+
+const ORIGIN = 'https://budboost.test';
+const DAY = '2026-12-12';
+const PLAN = { id: 'essencial', label: 'Essencial', kind: 'individual', credits: 0, amountCents: 1990 };
+const FREE_ACCESS = { tier: 'free', exerciseCatalog: 'basic', dailyExerciseLimit: 2, historyDays: 30, expiresAt: null };
+const workout = (id, d, ...exercises) => ({
+  id, d, entries: exercises.map(exercise => ({ id: exercise, sets: [{ w: 10, r: 8, done: true }] })),
+});
+const writeId = snapshot => snapshot.wid || snapshot.state?._wid;
+const revisionOf = snapshot => ({
+  baseRev: snapshot.rev, ...(writeId(snapshot) ? { baseWid: writeId(snapshot) } : {}),
+});
+
+async function start(t, { initialFreeState, billingUnavailable = false, buddyEnabled = false } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-app-access-'));
+  const secret = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  const paidThrough = now + 3_600_000;
+  const users = ['free', 'paid', 'expired', 'outside'].map(id => ({ id, name: id }));
+  fs.writeFileSync(path.join(dataDir, 'secret'), secret, { mode: 0o600 });
+  fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+  if (initialFreeState) fs.writeFileSync(path.join(dataDir, 'state-free.json'), JSON.stringify(initialFreeState));
+  const billing = path.join(dataDir, 'billing');
+  fs.mkdirSync(billing);
+  const orders = [['paid', paidThrough], ['expired', now - 60_000]].map(([uid, expiresAt]) => ({
+    id: uid, userId: uid, groupId: null, plan: PLAN,
+    payments: [{ id: 'payment-' + uid, status: 'paid', startsAt: now - 7_200_000, expiresAt }],
+  }));
+  fs.writeFileSync(path.join(billing, 'buddy-subscriptions-sandbox.json'),
+    billingUnavailable ? '{' : JSON.stringify({ v: 1, orders, events: [] }));
+  const child = spawn(process.execPath, ['server.js'], {
+    cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'budboost.test',
+      BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'free,paid,expired',
+      BUDDY_ENABLED: buddyEnabled ? '1' : '0', OPENAI_API_KEY: 'fixture-not-used-for-live-calls',
+      BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_PUSH: '0',
+      ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '1',
+      ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: 'paid,expired',
+      ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([PLAN]),
+      ASAAS_SANDBOX_API_KEY: 'fixture-not-used', ASAAS_SANDBOX_WEBHOOK_TOKEN: 'fixture-not-used-for-live-calls-123',
+    },
+  });
+  let log = '';
+  child.stdout.on('data', chunk => log += chunk);
+  child.stderr.on('data', chunk => log += chunk);
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill('SIGKILL');
+      await closed;
+    }
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  const port = await boundPort(child, () => log);
+  const session = uid => {
+    const payload = uid + ':' + (now + 3_600_000) + ':0';
+    return payload + '.' + crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  };
+  const cookie = uid => ({ Cookie: '__Host-gymsid=' + session(uid) });
+  const bearer = token => ({ Authorization: 'Bearer ' + token });
+  const device = uid => bearer(session(uid));
+  async function call(method, route, headers = {}, body) {
+    const response = await fetch('http://127.0.0.1:' + port + route, {
+      method,
+      headers: { ...headers, Origin: ORIGIN, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, headers: response.headers, body: await response.json() };
+  }
+  const get = headers => call('GET', '/api/data', headers);
+  const put = (headers, workouts, base, sessionState = {}) => call('PUT', '/api/data', headers,
+    { state: { unit: 'kg', ...sessionState, workouts }, ...(base ? revisionOf(base) : {}) });
+  return { bearer, call, cookie, device, get, put, paidThrough };
+}
+
+test('exposes entitlements only for the authenticated pilot account and accepts paid and non-pilot history', async t => {
+  const h = await start(t);
+  const config = headers => h.call('GET', '/api/config', headers);
+  const guest = await config();
+  assert.equal(guest.status, 200);
+  assert.equal(guest.headers.get('cache-control'), 'no-store');
+  assert.equal('appAccess' in guest.body, false);
+  assert.equal('appAccess' in (await config(h.cookie('outside'))).body, false);
+  assert.deepEqual((await config(h.cookie('free'))).body.appAccess, { userId: 'free', ...FREE_ACCESS });
+  assert.deepEqual((await config(h.device('free'))).body.appAccess, { userId: 'free', ...FREE_ACCESS });
+  assert.deepEqual((await config(h.cookie('expired'))).body.appAccess, { userId: 'expired', ...FREE_ACCESS });
+  assert.deepEqual((await config(h.cookie('paid'))).body.appAccess, {
+    userId: 'paid', tier: 'essential', exerciseCatalog: 'full', dailyExerciseLimit: null, historyDays: null, expiresAt: h.paidThrough,
+  });
+  const three = [workout('entry', DAY, 'ex-a', 'ex-b', 'ex-c')];
+  assert.equal((await h.put(h.cookie('paid'), three)).status, 200);
+  assert.equal((await h.put(h.cookie('outside'), three)).status, 200);
+  const expired = await h.put(h.cookie('expired'), three);
+  assert.equal(expired.status, 422);
+  assert.deepEqual(expired.body.conflicts, [{ date: DAY, count: 3, limit: 2, addedExerciseIds: ['ex-a', 'ex-b', 'ex-c'] }]);
+});
+
+test('advertises progress analysis only to eligible signed-in profiles', async t => {
+  const h = await start(t, { buddyEnabled: true });
+  const config = uid => h.call('GET', '/api/config', uid ? h.cookie(uid) : {});
+  const account = uid => h.call('GET', '/api/buddy', h.cookie(uid));
+  for (const uid of [null, 'free', 'expired']) {
+    assert.equal((await config(uid)).body.buddyProgressAnalysis, undefined);
+    if (uid) assert.equal((await account(uid)).body.progressAnalysis, undefined);
+  }
+  for (const uid of ['paid', 'outside']) {
+    assert.equal((await config(uid)).body.buddyProgressAnalysis, true);
+    assert.equal((await account(uid)).body.progressAnalysis.disclosure.provider, 'OpenAI');
+  }
+  assert.equal((await account('paid')).body.credits, 0);
+});
+
+test('equal revisions race safely and the rebased third completed exercise leaves no change', async t => {
+  const h = await start(t);
+  const web = h.cookie('free');
+  const phone = h.device('free');
+  const first = workout('first', DAY, 1019);
+  assert.equal((await h.put(web, [first])).status, 200);
+  const snapshot = (await h.get(web)).body;
+  const sim = [workout('web', DAY, 'ex-b'), workout('phone', DAY, 'ex-c')];
+  const results = await Promise.all([
+    h.put(web, [first, sim[0]], snapshot),
+    h.put(phone, [first, sim[1]], snapshot),
+  ]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  const after = (await h.get(web)).body;
+  const lost = sim[results.findIndex(result => result.status === 409)];
+  const rebase = await h.put(phone, [...after.state.workouts, lost], after);
+  assert.equal(rebase.status, 422);
+  assert.deepEqual(rebase.body, {
+    error: 'Limite de exercícios do plano atingido.',
+    code: 'workout-daily-limit',
+    conflicts: [{ date: DAY, count: 3, limit: 2, addedExerciseIds: [lost.entries[0].id] }],
+    rev: after.rev, wid: writeId(after),
+  });
+  assert.deepEqual((await h.get(web)).body, after);
+
+  const alias = workout('same-exercise', DAY, '3841');
+  assert.equal((await h.put(web, [...after.state.workouts, alias], after)).status, 200);
+  const aliasesSaved = (await h.get(web)).body;
+  const legacyRequest = await h.put(phone, [alias]);
+  assert.equal(legacyRequest.status, 428);
+  assert.equal(legacyRequest.body.code, 'workout-revision-required');
+  assert.equal(legacyRequest.body.rev, aliasesSaved.rev);
+  assert.equal(legacyRequest.body.wid, writeId(aliasesSaved));
+  assert.deepEqual((await h.get(web)).body, aliasesSaved);
+  assert.equal((await h.put(phone, aliasesSaved.state.workouts, null, { unit: 'lb' })).status, 200);
+});
+
+test('undated history stays editable while new or expanded undated workouts require a calendar date', async t => {
+  const old = workout('undated', '2026-02-30', 'ex-a');
+  const initialFreeState = { unit: 'kg', workouts: [old], _rev: 4, _wid: '70ece00bcc495049' };
+  const h = await start(t, { initialFreeState });
+  const web = h.cookie('free');
+  const initial = (await h.get(web)).body;
+  assert.equal((await h.put(web, [{ ...old, name: 'Corrigido' }], initial)).status, 200);
+  const saved = (await h.get(web)).body;
+  const more = workout('undated', old.d, 'ex-a', 'ex-b');
+  const extra = await h.put(web, [more, workout('new', '2027-02-29')], saved);
+  assert.equal(extra.status, 422);
+  assert.equal(extra.body.code, 'workout-date-invalid');
+  assert.deepEqual(extra.body.conflicts, [
+    { workoutId: 'undated', reason: 'new-completed-work' },
+    { workoutId: 'new', reason: 'new-workout' },
+  ]);
+  assert.equal(extra.body.rev, saved.rev);
+  assert.equal(extra.body.wid, writeId(saved));
+  assert.deepEqual((await h.get(web)).body, saved);
+  assert.equal((await h.put(web, [{ ...more, d: DAY }], saved)).status, 200);
+});
+
+test('a token allowed to apply workouts shares its owner quota and current revision', async t => {
+  const h = await start(t);
+  const web = h.cookie('free');
+  assert.equal((await h.put(web, [workout('web', DAY, 'ex-a', 'ex-b')])).status, 200);
+  const minted = await h.call('POST', '/api/tokens', web, { name: 'Test', scopes: { workouts: 'apply' } });
+  assert.equal(minted.status, 200);
+  const token = h.bearer(minted.body.token);
+  assert.equal('appAccess' in (await h.call('GET', '/api/config', token)).body, false);
+  const current = (await h.call('GET', '/api/token/data', token)).body;
+  const res = await h.call('PUT', '/api/token/data', token, {
+    state: { ...current.state, workouts: [...current.state.workouts, workout('token', DAY, 'ex-c')] }, ...revisionOf(current),
+  });
+  assert.equal(res.status, 422);
+  assert.equal(res.body.code, 'workout-daily-limit');
+  assert.equal(res.body.wid, current.wid);
+  assert.equal('state' in res.body, false);
+  assert.deepEqual((await h.call('GET', '/api/token/data', token)).body, current);
+});
+
+test('unreadable billing leaves pilot workouts intact and other profiles usable', async t => {
+  const h = await start(t, { billingUnavailable: true });
+  const web = h.cookie('paid');
+  const config = await h.call('GET', '/api/config', web);
+  assert.equal(config.status, 503);
+  assert.equal(config.body.code, 'app-access-unavailable');
+  assert.equal((await h.put(web, [workout('entry', DAY, 'ex-a')])).status, 503);
+  assert.equal((await h.get(web)).body.rev, 0);
+  assert.equal((await h.put(h.cookie('outside'), [workout('entry', DAY, 'ex-a')])).status, 200);
+});

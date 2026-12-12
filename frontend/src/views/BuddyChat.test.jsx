@@ -4,10 +4,10 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import BuddyChat from './BuddyChat.jsx'
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn(), locationState: null }))
+const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn(), locationState: null, search: '' }))
 vi.mock('../lib/api.js', () => ({ api: mocks.api, IS_APPLE: false, IS_ANDROID: false, BIO: '' }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: mocks.confirm }))
-vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.nav, useLocation: () => ({ state: mocks.locationState }) }))
+vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.nav, useLocation: () => ({ state: mocks.locationState, search: mocks.search }) }))
 
 const account = (overrides = {}) => ({
   enabled: true, access: true, plan: 'buddy', credits: 2, price: 1, consent: true, history: [],
@@ -30,6 +30,7 @@ beforeEach(() => {
   mocks.confirm.mockReset()
   mocks.nav.mockReset()
   mocks.locationState = null
+  mocks.search = ''
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -54,6 +55,88 @@ async function type(text) {
     field.dispatchEvent(new Event('input', { bubbles: true }))
   })
 }
+
+const analysisDisclosure = { version: 1, provider: 'OpenAI', text: 'A OpenAI recebe o período e os totais de treino.' }
+const analysisAccount = overrides => account({ progressAnalysis: { disclosure: analysisDisclosure }, ...overrides })
+const analysisSearch = '?period=month&start=2026-11-01&timeZone=America%2FSao_Paulo'
+const analysisFacts = {
+  period: 'month', from: '2026-11-01', through: '2026-11-30', activeDays: 4, sessions: 5, recordedMinutes: 72,
+  comparison: { days: 30, current: { from: '2026-11-01', to: '2026-11-30', sessions: 5 },
+    previous: { from: '2026-10-01', to: '2026-10-30', sessions: 2 } },
+}
+const authorization = () => host.querySelector('.buddy-analysis-card input[type=checkbox]')
+const authorizeAnalysis = () => act(async () => authorization().click())
+
+it('opens the selected period without sending and asks for both authorizations before charging the chosen balance', async () => {
+  mocks.search = analysisSearch
+  mocks.locationState = { fundingSource: 'trainer' }
+  const fundingOptions = [
+    { source: 'individual', credits: 2, expiresAt: null },
+    { source: 'trainer', credits: 5, fundingKey: 'trainer-key', expiresAt: Date.now() + 60_000 },
+  ]
+  const configured = analysisAccount({ fundingOptions })
+  mocks.api.mockResolvedValueOnce({ ...configured, consent: false }).mockResolvedValueOnce(configured)
+    .mockImplementationOnce(async (_, options) => ({ credits: 4,
+      message: answer(JSON.parse(options.body), { question: 'Interpretar o progresso', progressReport: analysisFacts }) }))
+  await mount()
+  expect(host.textContent).toContain(analysisDisclosure.text)
+  expect(host.querySelector('.buddy-analysis-card').textContent).toContain('1 crédito')
+  expect(host.querySelector('.buddy-analysis-card').textContent).toContain('Personal')
+  expect(authorization()).toBeNull()
+  expect(button('Enviar análise').disabled).toBe(true)
+  expect(sendCalls()).toEqual([])
+  await click('Aceito e quero conversar')
+  expect(sendCalls()).toEqual([])
+  expect(authorization().checked).toBe(false)
+  expect(button('Enviar análise').disabled).toBe(true)
+  await authorizeAnalysis()
+  await click('Enviar análise')
+  const [request] = sendCalls()
+  expect(request).toEqual({ requestId: expect.any(String), funding: 'trainer', fundingKey: 'trainer-key',
+    progressReport: { period: 'month', start: '2026-11-01', timeZone: 'America/Sao_Paulo', accepted: true, version: 1 } })
+  expect(authorization().checked).toBe(false)
+  const facts = host.querySelector('[aria-label="Dados usados na análise"]')
+  expect([...facts.querySelectorAll('dd')].map(node => node.textContent)).toEqual(['4', '5', expect.stringMatching(/1.*12/)])
+  expect(facts.textContent).toContain('5 sessões')
+  expect(facts.textContent).toContain('2 sessões')
+  await click('Ver período na Central')
+  expect(mocks.nav).toHaveBeenLastCalledWith('/central?period=month&start=2026-11-01&analysis=1')
+})
+
+it('retries an uncertain paid analysis with the same payload and asks for a fresh approval after a disclosure update', async () => {
+  mocks.search = analysisSearch
+  const updated = { ...analysisDisclosure, version: 2, text: 'Aviso atualizado da análise.' }
+  mocks.api.mockResolvedValueOnce(analysisAccount()).mockRejectedValueOnce(new TypeError('offline'))
+    .mockRejectedValueOnce(apiError('progress-report-consent-changed', 409, { disclosure: updated }))
+    .mockImplementationOnce(async (_, options) => ({ credits: 1,
+      message: answer(JSON.parse(options.body), { progressReport: analysisFacts }) }))
+  await mount()
+  await authorizeAnalysis()
+  await click('Enviar análise')
+  expect(host.querySelector('textarea')).toBeNull()
+  await click('Tentar a mesma análise')
+  expect(sendCalls()[1]).toEqual(sendCalls()[0])
+  expect(host.textContent).toContain(updated.text)
+  expect(authorization().checked).toBe(false)
+  expect(button('Enviar análise').disabled).toBe(true)
+  await authorizeAnalysis()
+  await click('Enviar análise')
+  expect(sendCalls()[2].requestId).not.toBe(sendCalls()[0].requestId)
+  expect(sendCalls()[2].progressReport.version).toBe(2)
+})
+
+it('keeps regular chat available when the report plan or period is unavailable', async () => {
+  mocks.search = analysisSearch
+  mocks.api.mockResolvedValueOnce(account()).mockResolvedValueOnce(analysisAccount())
+  await mount()
+  expect(host.querySelector('.buddy-analysis-card')).toBeNull()
+  expect(host.querySelector('textarea')).toBeTruthy()
+  mocks.search = '?period=month&start=2026-02-29&timeZone=UTC'
+  await click('Atualizar conversa')
+  expect(host.querySelector('.buddy-analysis-card')).toBeNull()
+  expect(host.querySelector('textarea')).toBeTruthy()
+  expect(sendCalls()).toEqual([])
+})
 
 it('presents the current disclosure and asks for explicit consent before showing the composer', async () => {
   const disclosure = { version: 8, text: 'Aviso atualizado da OpenAI.' }

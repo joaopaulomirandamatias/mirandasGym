@@ -1,10 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { searchWithBrands } from '../lib/brand-search.js'
-import { BODYPARTS, allExercises, byEquipment, togglePick } from '../lib/exercises.js'
+import { BODYPARTS, byEquipment, togglePick } from '../lib/exercises.js'
+import { currentAppAccess, pickableExercises } from '../lib/plan-exercise-access.js'
+import { planHistoryState, planHistoryWindow } from '../lib/plan-history-access.js'
 import { activeProfile, exAvailable } from '../lib/equipment.js'
 import { bestWeightFor } from '../lib/history.js'
-import { fmtNum, exCount, exerciseNameText } from '../lib/format.js'
+import { fmtNum, exCount, exerciseNameText, todayISO } from '../lib/format.js'
 import { MUSCLES, MUSCLE_NAME, musclesOf } from '../lib/muscles.js'
 import { MUSCLE_GROUPS, groupTerm, groupOfTerm, matchesTerms, toggleTerm, shownMuscles, termsWeight } from '../lib/muscle-filter.js'
 import { t, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
@@ -23,6 +25,9 @@ const FAV = '☆'
 // a result into a selection; without it the explorer behaves like the normal Library.
 export default function MuscleExplorer({ onPick, onDetail, onPlan, onBuild, pickIcon = 'plus', initial = null }) {
   const S = useStore(s => s.S)
+  const access = useStore(currentAppAccess)
+  const today = todayISO()
+  const history = useMemo(() => planHistoryState(S, planHistoryWindow(access, today)), [S, access, today])
   // The filter (#885, #900, lib/muscle-filter.js): muscles and groups, AND by default. A group
   // chip picks the whole group and opens its muscles in the strip below, to pick one instead.
   const [terms, setTerms] = useState(() => (initial ? [initial] : []))
@@ -38,9 +43,9 @@ export default function MuscleExplorer({ onPick, onDetail, onPlan, onBuild, pick
   // (and the per-muscle counts) unless the user asks for everything.
   const profile = activeProfile(S)
   const catalog = useMemo(() => {
-    const all = allExercises(S)
+    const all = pickableExercises(S, access)
     return (profile && !showAll) ? all.filter(e => exAvailable(S, e)) : all
-  }, [S.customEx, S.equipFilterOn, S.activeEquipId, S.equipProfiles, showAll])
+  }, [S.customEx, S.exMerged, S.equipFilterOn, S.activeEquipId, S.equipProfiles, showAll, access])
   // One pass over the catalogue: asking musclesOf again for each of the muscles (5,632 exercises
   // times every muscle) was a 450 ms freeze when the page opened, 1.8 s on a slow phone (QA 1.4.5).
   const counts = useMemo(() => {
@@ -136,7 +141,7 @@ export default function MuscleExplorer({ onPick, onDetail, onPlan, onBuild, pick
           eqOn fallback above drops it only for this view if the new body part has nothing under
           it, without forgetting the choice. "All" clears it, since it spans every body part. */}
       <div className="chips" style={{ marginBottom: eqOpts.length > 1 ? 8 : 12 }}>
-        {favIds(S).length > 0 && <button className={'chip' + (favOn ? ' on' : '')} onClick={() => { setBp(FAV); setEq([]); setShown(40) }}><Icon name="starFill" className="fav-star" />{t('Favourites')} ({favHere})</button>}
+        {(access?.exerciseCatalog === 'basic' ? favHere > 0 || favOn : favIds(S).length > 0) && <button className={'chip' + (favOn ? ' on' : '')} onClick={() => { setBp(FAV); setEq([]); setShown(40) }}><Icon name="starFill" className="fav-star" />{t('Favourites')} ({favHere})</button>}
         {/* "Body part: Shoulders" for a screen reader: the muscle groups above have a Shoulders too (P4). */}
         <button className={'chip nocap' + (!bp ? ' on' : '')} aria-label={nameIn(t('Body part'), t('All'))} onClick={() => { setBp(''); setEq([]); setShown(40) }}>{t('All')}</button>
         {BODYPARTS.map(b => <button key={b} className={'chip' + (bp === b ? ' on' : '')} aria-label={nameIn(t('Body part'), t(b))} onClick={() => { setBp(b); setShown(40) }}>{t(b)}</button>)}
@@ -147,7 +152,7 @@ export default function MuscleExplorer({ onPick, onDetail, onPlan, onBuild, pick
       </div>}
       <div className={'list' + (S.exerciseView === 'cards' ? ' ex-grid' : '')}>
         {exercises.slice(0, shown).map(e => {
-          const best = bestWeightFor(S, e.id)
+          const best = bestWeightFor(history, e.id)
           const w = musclesOf(e)
           const primary = lit.some(m => w[m] === 1)
           // The name is the row's button, stretched over it; Plan is its sibling (card dismiss pass).

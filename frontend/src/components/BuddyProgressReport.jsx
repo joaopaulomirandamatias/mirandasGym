@@ -1,16 +1,20 @@
 import { useId, useMemo, useState } from 'react'
-import { buddyProgressReport } from '../lib/buddy-progress-report.js'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { buddyProgressReport, progressAnalysisLink } from '../lib/buddy-progress-report.js'
 import { exerciseHistory } from '../lib/exercise-history.js'
 import { allExercises } from '../lib/exercises.js'
 import { exView } from '../lib/ex-unit.js'
 import { isGymSplit, onlyPlace, placesOf } from '../lib/gym-split.js'
 import { metricEntriesForExercise } from '../lib/history.js'
 import { dateLocale, t } from '../lib/i18n.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { planHistoryState, planHistoryWindow } from '../lib/plan-history-access.js'
+import { useStore } from '../store/useStore.js'
 import {
-  exerciseNameText, fmtDate, fmtDateRange, fmtDur, fmtNum, isoOf, weekDayOffset, weekKey, weekOrder, weekStartOf,
+  exerciseNameText, fmtDate, fmtDateRange, fmtDur, fmtNum, isoOf, localTZ, weekDayOffset, weekKey, weekOrder, weekStartOf,
 } from '../lib/format.js'
 import LineChart from './LineChart.jsx'
-import { Segmented } from './ui.jsx'
+import { Button, Segmented } from './ui.jsx'
 import './BuddyProgressReport.css'
 
 function precedingDay(iso) {
@@ -28,20 +32,23 @@ function activityDescription(day, pt) {
   return [sessionCount(day.sessions, pt), day.timedSessions > 0 && fmtDur(day.durationMs)].filter(Boolean).join(' · ')
 }
 
-function ActivityCalendar({ report, weekStart, pt }) {
+function ActivityCalendar({ report, weekStart, pt, visibleFrom }) {
   const weekdays = new Intl.DateTimeFormat(dateLocale(), { weekday: 'short', timeZone: 'UTC' })
   const [selectedIso, setSelectedIso] = useState('')
-  const selected = report.days.find(day => day.iso === selectedIso)
+  const selected = (!visibleFrom || selectedIso >= visibleFrom) && report.days.find(day => day.iso === selectedIso)
   const firstColumn = weekDayOffset(new Date(report.range.from + 'T12:00:00').getDay(), weekStart) + 1
   return <>
     <div className="buddy-progress-calendar" role="group" aria-label={pt ? 'Calendário de treinos' : 'Workout calendar'}>
       {weekOrder(weekStart).map(day => <span key={day} aria-hidden="true">{weekdays.format(Date.UTC(2026, 0, 4 + day))}</span>)}
-      {report.days.map((day, index) => <button key={day.iso} type="button"
-        className={'buddy-progress-day' + (day.sessions > 0 ? ' is-active' : '')}
-        style={index === 0 ? { gridColumnStart: firstColumn } : undefined}
-        aria-pressed={selectedIso === day.iso}
-        aria-label={`${fmtDate(day.iso, true)} · ${activityDescription(day, pt)}`}
-        onClick={() => setSelectedIso(day.iso)}>{fmtNum(Number(day.iso.slice(-2)))}</button>)}
+      {report.days.map((day, index) => {
+        const position = index === 0 ? { gridColumnStart: firstColumn } : undefined
+        return visibleFrom && day.iso < visibleFrom
+          ? <span key={day.iso} style={position} aria-hidden="true" />
+          : <button key={day.iso} type="button" className={'buddy-progress-day' + (day.sessions > 0 ? ' is-active' : '')}
+            style={position} aria-pressed={selectedIso === day.iso}
+            aria-label={`${fmtDate(day.iso, true)} · ${activityDescription(day, pt)}`}
+            onClick={() => setSelectedIso(day.iso)}>{fmtNum(Number(day.iso.slice(-2)))}</button>
+      })}
     </div>
     {selected && <p className="small buddy-progress-day-detail" aria-live="polite">
       {fmtDate(selected.iso, true)} · {activityDescription(selected, pt)}
@@ -94,24 +101,41 @@ function ExerciseProgress({ S, workouts, pt }) {
 
 export default function BuddyProgressReport({ S, today, pt, noticePeriod, noticeStart }) {
   const heading = useId()
+  const nav = useNavigate()
+  const [params] = useSearchParams()
+  const fromAnalysis = params.get('analysis') === '1'
+  const analysisEnabled = useStore(state => Boolean(state.user && state.config?.buddyProgressAnalysis === true))
+  const appAccess = useStore(currentAppAccess)
+  const historyWindow = useMemo(() => planHistoryWindow(appAccess, today), [appAccess, today])
+  const visibleState = useMemo(() => planHistoryState(S, historyWindow), [S, historyWindow])
   const initialNotice = useMemo(() => {
     if ((noticePeriod !== 'week' && noticePeriod !== 'month') || !noticeStart) return null
-    const report = buddyProgressReport(S, { period: noticePeriod, today, anchor: noticeStart })
-    return report?.range.from === noticeStart && report.range.status === 'closed' ? report : null
-  }, [S, today, noticePeriod, noticeStart])
+    // The week start in a saved analysis is the first day of that week, even if the setting changed later.
+    const profile = fromAnalysis && noticePeriod === 'week'
+      ? { ...visibleState, weekStart: new Date(noticeStart + 'T12:00:00').getDay() } : visibleState
+    const report = buddyProgressReport(profile, { period: noticePeriod, today, anchor: noticeStart })
+    return report?.range.from === noticeStart && (fromAnalysis || report.range.status === 'closed') ? report : null
+  }, [visibleState, today, noticePeriod, noticeStart, fromAnalysis])
   const [period, setPeriod] = useState(() => initialNotice?.period || 'week')
   const [selection, setSelection] = useState(() => initialNotice ? 'notice' : 'current')
   const weekStart = weekStartOf(S)
   const firstDay = period === 'week' ? weekKey(today, weekStart) : today.slice(0, 7) + '-01'
   const fromNotice = period === initialNotice?.period && selection === 'notice'
-  const anchor = fromNotice ? noticeStart : selection === 'previous' ? precedingDay(firstDay) : today
-  const report = useMemo(() => buddyProgressReport(S, { period, today, anchor }), [S, period, today, anchor])
+  const anchor = selection === 'previous' ? precedingDay(firstDay) : today
+  const report = useMemo(() => fromNotice ? initialNotice : buddyProgressReport(visibleState, { period, today, anchor }),
+    [fromNotice, initialNotice, visibleState, period, today, anchor])
   const range = report?.range
-  const periodWorkouts = useMemo(() => !range || period !== 'month' ? [] : (S.workouts || [])
+  const periodWorkouts = useMemo(() => !range || period !== 'month' ? [] : (visibleState.workouts || [])
     .filter(workout => workout?.d >= range.from && workout.d <= range.through),
-  [S.workouts, range, period])
+  [visibleState.workouts, range, period])
   if (!report) return null
   const { totals, comparison } = report
+  const visibleFrom = historyWindow?.from
+  const periodOutsideHistory = visibleFrom && range.through < visibleFrom
+  const canCompare = !visibleFrom || comparison.previous.from >= visibleFrom
+  const matchesWeekStart = period !== 'week' || weekKey(range.from, weekStart) === range.from
+  const canAnalyze = analysisEnabled && appAccess?.tier !== 'free' && matchesWeekStart && totals.sessions > 0
+  const calendarWeekStart = fromNotice && fromAnalysis && period === 'week' ? new Date(range.from + 'T12:00:00').getDay() : weekStart
   return <section className="card buddy-progress" aria-labelledby={heading}>
     <h2 id={heading}>{pt ? 'Meu progresso' : 'My progress'}</h2>
     <Segmented value={period} onChange={value => { setPeriod(value); setSelection('current') }} options={[
@@ -121,23 +145,32 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
     <Segmented value={fromNotice ? 'notice' : selection === 'previous' ? 'previous' : 'current'} onChange={setSelection} options={[
       { value: 'current', label: pt ? 'Atual' : 'Current' },
       { value: 'previous', label: pt ? 'Anterior' : 'Previous' },
-      ...(period === initialNotice?.period ? [{ value: 'notice', label: pt ? 'Do aviso' : 'From notification' }] : []),
+      ...(period === initialNotice?.period ? [{ value: 'notice', label: fromAnalysis
+        ? (pt ? 'Da análise' : 'From analysis') : (pt ? 'Do aviso' : 'From notification') }] : []),
     ]} />
     <p className="small muted buddy-progress-period">
       {fmtDateRange(range.from, range.through)}
       {range.status === 'current' && (pt ? ' · Em andamento' : ' · In progress')}
     </p>
+    {visibleFrom && range.from < visibleFrom && <p className="small muted">
+      {pt ? `Seu plano mostra os últimos ${fmtNum(appAccess.historyDays)} dias de histórico (desde ${fmtDate(visibleFrom)}).`
+        : `Your plan shows the last ${fmtNum(appAccess.historyDays)} days of history (starting ${fmtDate(visibleFrom)}).`}
+    </p>}
     <dl className="buddy-progress-totals">
-      <div><dt>{pt ? 'Dias ativos' : 'Active days'}</dt><dd>{fmtNum(totals.activeDays)}</dd></div>
-      <div><dt>{pt ? 'Sessões' : 'Sessions'}</dt><dd>{fmtNum(totals.sessions)}</dd></div>
+      <div><dt>{pt ? 'Dias ativos' : 'Active days'}</dt><dd>{periodOutsideHistory ? '–' : fmtNum(totals.activeDays)}</dd></div>
+      <div><dt>{pt ? 'Sessões' : 'Sessions'}</dt><dd>{periodOutsideHistory ? '–' : fmtNum(totals.sessions)}</dd></div>
       <div><dt>{pt ? 'Tempo registrado' : 'Recorded time'}</dt>
         <dd>{totals.timedSessions > 0 ? fmtDur(totals.durationMs) : '–'}</dd></div>
     </dl>
-    {comparison.previous.sessions > 0 && <p className="small muted">
+    {canCompare && comparison.previous.sessions > 0 && <p className="small muted">
       {pt ? `${sessionCount(comparison.current.sessions, pt)} ante ${sessionCount(comparison.previous.sessions, pt)} no intervalo equivalente anterior.`
         : `${sessionCount(comparison.current.sessions, pt)} vs ${sessionCount(comparison.previous.sessions, pt)} in the equivalent previous period.`}
     </p>}
-    <ActivityCalendar key={range.from} report={report} weekStart={weekStart} pt={pt} />
-    {period === 'month' && <ExerciseProgress S={S} workouts={periodWorkouts} pt={pt} />}
+    {canAnalyze && <Button type="button" icon="sparkles" className="buddy-progress-action"
+      onClick={() => nav(progressAnalysisLink(period, range.from, localTZ()))}>
+      {pt ? 'Entender meu progresso' : 'Understand my progress'}
+    </Button>}
+    {!periodOutsideHistory && <ActivityCalendar key={range.from} report={report} weekStart={calendarWeekStart} pt={pt} visibleFrom={visibleFrom} />}
+    {period === 'month' && <ExerciseProgress S={visibleState} workouts={periodWorkouts} pt={pt} />}
   </section>
 }

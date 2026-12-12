@@ -5,6 +5,7 @@ import { t, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
 import { nameIn, said } from '../lib/a11y-name.js'
 import { uid, exerciseNameText } from '../lib/format.js'
 import { exOr } from '../lib/exercises.js'
+import { currentAppAccess, pickableExerciseById } from '../lib/plan-exercise-access.js'
 import { allLadders, reachedRung, saveLadder, deleteLadder, STEPS_MAX, NAME_MAX } from '../lib/ladders.js'
 import { LADDER_TOP, LADDER_BOTTOM } from '../lib/progression.js'
 import { exerciseDetailSheet, exercisePicker, confirmSheet } from '../sheets.jsx'
@@ -33,12 +34,18 @@ export const ladderName = l => (l.own ? l.name : NAME[l.id]?.() || l.id)
 /** A rung as it starts in a routine: three sets climbing from 5 to 12 reps on the ladder rule. */
 export const rungEntry = id => ({ id, sets: 3, reps: LADDER_TOP, repsMin: LADDER_BOTTOM, weight: 0, mode: 'reps', bodyweight: true, prog: 'ladder' })
 
+const canTrainRung = (store, id) => {
+  const access = currentAppAccess(store)
+  return access?.exerciseCatalog !== 'basic' || !!pickableExerciseById(store.S, access, id)
+}
+
 function TrainIt ({ ladder, rung, close }) {
   const S = useStore(s => s.S)
   const update = useStore(s => s.update)
   const id = ladder.steps[rung]
   const ex = exOr(id)
   const put = rid => {
+    if (!canTrainRung(useStore.getState(), id)) { close(); return }
     let name = ''
     update(s => {
       let r = rid === '_new' ? null : s.routines.find(x => x.id === rid)
@@ -73,6 +80,7 @@ function TrainIt ({ ladder, rung, close }) {
 function LadderCard ({ S, ladder, onEdit }) {
   const top = reachedRung(S, ladder)
   const next = Math.min(ladder.steps.length - 1, top + 1)
+  const canTrain = useStore(store => canTrainRung(store, ladder.steps[next]))
   const ui = useUI.getState()
   return <div className="card ladder-card" data-ladder={ladder.id}>
     <div className="row between" style={{ alignItems: 'baseline', gap: 8 }}>
@@ -93,7 +101,7 @@ function LadderCard ({ S, ladder, onEdit }) {
       })}
     </ol>
     <div className="row" style={{ gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-      <Button size="sm" variant="tinted" icon="plus" aria-label={nameIn(ladderName(ladder), t('Train it'))} onClick={() => ui.openSheet(close => <TrainIt ladder={ladder} rung={next} close={close} />)}>{t('Train it')}</Button>
+      {canTrain && <Button size="sm" variant="tinted" icon="plus" aria-label={nameIn(ladderName(ladder), t('Train it'))} onClick={() => ui.openSheet(close => <TrainIt ladder={ladder} rung={next} close={close} />)}>{t('Train it')}</Button>}
       {ladder.own && <Button size="sm" variant="ghost" aria-label={nameIn(ladderName(ladder), t('Edit'))} onClick={() => onEdit(ladder)}>{t('Edit')}</Button>}
     </div>
   </div>

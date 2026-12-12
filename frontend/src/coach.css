@@ -104,6 +104,15 @@
 .bub ul{margin:6px 0 0;padding-left:18px}
 .bub li{margin:2px 0}
 .msg-t{font-size:var(--fs-caption2);color:var(--label-3);margin:4px 8px 0}
+.buddy-analysis-card,.buddy-analysis-facts{display:grid;gap:12px}
+.buddy-analysis-card h2,.buddy-analysis-card p,.buddy-analysis-facts p,.buddy-analysis-facts dl,.buddy-analysis-facts dd{margin:0}
+.buddy-analysis-card .btn,.buddy-analysis-facts .btn{justify-self:start}
+.buddy-analysis-confirm{display:flex;gap:10px;align-items:flex-start;padding-block:4px}
+.buddy-analysis-confirm input{flex:none;margin-top:3px;accent-color:var(--acc)}
+.buddy-analysis-facts{margin-top:12px;padding-top:12px;border-top:1px solid var(--sep);white-space:normal}
+.buddy-analysis-facts dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:8px}
+.buddy-analysis-facts dt{color:var(--label-2);font-size:var(--fs-caption)}
+.buddy-analysis-facts dd{font-weight:700}
 .typing{display:flex;align-items:center;gap:5px;padding:14px 16px;min-width:64px}
 .typing i{width:8px;height:8px;border-radius:99px;background:var(--label-2);animation:typing 1.2s infinite ease-in-out}
 .typing i:nth-child(2){animation-delay:.15s}

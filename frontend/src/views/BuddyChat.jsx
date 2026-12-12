@@ -6,6 +6,8 @@ import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
 import { fundingLabels, isFundingSource } from '../lib/buddy-funding.js'
+import { progressAnalysisLink, progressAnalysisSelection } from '../lib/buddy-progress-report.js'
+import { fmtDate, fmtDateRange, fmtDur } from '../lib/format.js'
 import { useAppleStoreAvailable } from '../lib/apple-store.js'
 import { useGooglePlayStoreAvailable } from '../lib/google-play-store.js'
 import { MOBILE } from '../lib/mobile.js'
@@ -15,7 +17,9 @@ import '../coach.css'
 const ENDPOINT = '/api/buddy'
 const SETTLED_ERRORS = new Set([
   'cancelled', 'consent-required', 'funding-changed', 'history-cleared', 'insufficient-credits', 'interrupted',
-  'invalid-request', 'plan-required', 'provider-error', 'request-conflict', 'stale-request', 'timeout'
+  'invalid-progress-report', 'invalid-request', 'plan-required', 'progress-report-consent-changed',
+  'progress-report-consent-required', 'progress-report-plan-required', 'progress-report-unavailable',
+  'provider-error', 'request-conflict', 'stale-request', 'timeout'
 ])
 const ERROR_TEXT = {
   'buddy-off': 'O chat do Buddy está temporariamente indisponível.',
@@ -28,10 +32,15 @@ const ERROR_TEXT = {
   'insufficient-credits': 'Seus créditos do Buddy acabaram.',
   interrupted: 'O envio foi interrompido. Nenhum crédito foi usado.',
   'invalid-personalization': 'Não foi possível salvar sua escolha de personalização.',
+  'invalid-progress-report': 'Abra a Central e selecione outro período para analisar.',
   'invalid-request': 'Confira o tamanho da mensagem e tente novamente.',
   pending: 'A resposta ainda está sendo preparada. Aguarde alguns instantes e tente a mesma mensagem.',
   'personalization-changed': 'O aviso sobre o uso do progresso foi atualizado. Leia a nova versão antes de autorizar.',
   'plan-required': 'Seu plano precisa incluir o chat do Buddy.',
+  'progress-report-consent-changed': 'O aviso da análise foi atualizado. Leia a nova versão antes de confirmar.',
+  'progress-report-consent-required': 'Confirme o envio dos totais antes de pedir a análise.',
+  'progress-report-plan-required': 'Seu plano atual precisa incluir as análises de progresso.',
+  'progress-report-unavailable': 'O período está indisponível ou ainda não tem treinos sincronizados. Nenhum crédito foi usado.',
   'provider-error': 'O Buddy não conseguiu responder. Nenhum crédito foi usado.',
   'rate-limited': 'Você atingiu o limite de mensagens. Tente novamente mais tarde.',
   'request-conflict': 'O identificador desta mensagem já foi usado. Envie novamente.',
@@ -74,7 +83,7 @@ function errorText(error, action) {
   const code = error?.data?.code
   if (Object.hasOwn(ERROR_TEXT, code)) return ERROR_TEXT[code]
   return action === 'chat'
-    ? 'Não foi possível confirmar o envio. Tente a mesma mensagem ou atualize a conversa.'
+    ? 'Não foi possível confirmar o envio. Tente novamente ou atualize a conversa.'
     : 'Não foi possível atualizar a conversa. Confira a conexão e tente novamente.'
 }
 
@@ -91,7 +100,29 @@ function sourceLink(source) {
   } catch { return null }
 }
 
-function Exchange({ message }) {
+const sessionsText = value => `${numberFormat.format(value)} ${value === 1 ? 'sessão' : 'sessões'}`
+
+function AnalysisFacts({ report, onOpen }) {
+  const link = progressAnalysisLink(report.period, report.from)
+  if (!link) return null
+  const comparison = report.comparison
+  return <section className="buddy-analysis-facts" aria-label="Dados usados na análise">
+    <strong>Dados usados na análise</strong>
+    <p>{fmtDateRange(report.from, report.through)}</p>
+    <dl>
+      <div><dt>Dias ativos</dt><dd>{numberFormat.format(report.activeDays)}</dd></div>
+      <div><dt>Sessões</dt><dd>{numberFormat.format(report.sessions)}</dd></div>
+      <div><dt>Tempo registrado</dt><dd>{report.recordedMinutes === null ? 'Indisponível' : fmtDur(report.recordedMinutes * 60_000)}</dd></div>
+    </dl>
+    {comparison && <p className="small muted">
+      {sessionsText(comparison.current.sessions)} de {fmtDateRange(comparison.current.from, comparison.current.to)} e{' '}
+      {sessionsText(comparison.previous.sessions)} de {fmtDateRange(comparison.previous.from, comparison.previous.to)}.
+    </p>}
+    <Button type="button" size="sm" icon="calendar" onClick={() => onOpen(link)}>Ver período na Central</Button>
+  </section>
+}
+
+function Exchange({ message, onOpen }) {
   const sources = (message.sources || []).map(sourceLink).filter(Boolean)
   return <Fragment>
     <div className="msg user">
@@ -102,6 +133,7 @@ function Exchange({ message }) {
       <div className="msg-t">Buddy</div>
       <div className="bub">
         {message.answer}
+        {message.progressReport && <AnalysisFacts report={message.progressReport} onOpen={onOpen} />}
         {!!sources.length && <div style={{ marginBlockStart: 10 }}>
           <strong>Referências</strong>
           <ul>{sources.map(({ title, url }) => <li key={url}>
@@ -118,7 +150,7 @@ function Exchange({ message }) {
 }
 
 export default function BuddyChat({ canManageSubscriptions = false, storeConfig } = {}) {
-  const { state } = useLocation()
+  const { state, search, key: locationKey } = useLocation()
   const nav = useNavigate()
   const canUseAppleStore = useAppleStoreAvailable(storeConfig)
   const canUseGooglePlay = useGooglePlayStoreAvailable(storeConfig)
@@ -126,6 +158,7 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
   const [account, setAccount] = useState(null)
   const [draft, setDraft] = useState('')
   const [retry, setRetry] = useState(null)
+  const [analysisAcceptance, setAnalysisAcceptance] = useState(null)
   const [selectedFunding, setSelectedFunding] = useState(() => isFundingSource(state?.fundingSource) ? state.fundingSource : '')
   const [busy, setBusy] = useState('load')
   const [error, setError] = useState('')
@@ -158,7 +191,8 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     setAccount(next)
     if (pending && next.history.some(message => message.requestId === pending.requestId)) {
       setRetry(null)
-      setDraft('')
+      if (pending.progressReport) setAnalysisAcceptance(null)
+      else setDraft('')
       setNotice('Resposta recuperada no histórico.')
     }
   }), [run])
@@ -178,6 +212,7 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
       if (!accepted) {
         setRetry(null)
         setDraft('')
+        setAnalysisAcceptance(null)
         setNotice('Permissão revogada. Você ainda pode apagar o histórico.')
       }
     } catch (cause) {
@@ -197,7 +232,8 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
       setAccount(next)
       if (retry && next.history.some(message => message.requestId === retry.requestId)) {
         setRetry(null)
-        setDraft('')
+        if (retry.progressReport) setAnalysisAcceptance(null)
+        else setDraft('')
       }
       setNotice(accepted ? 'Uso do progresso ativado.' : 'Uso do progresso desativado para as próximas mensagens.')
     } catch (cause) {
@@ -223,6 +259,7 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
       setAccount(next)
       setRetry(null)
       setDraft('')
+      setAnalysisAcceptance(null)
       setNotice('Histórico apagado.')
     })
   })
@@ -255,45 +292,66 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     balances[0] + balances[1] === activeFunding.credits
   const canStart = account?.access && activeFunding?.credits >= account.price
   const canCompose = account?.enabled && account.consent && (canStart || retry)
-  const send = event => {
+  const analysisSelection = progressAnalysisSelection(search)
+  const retryAnalysis = retry?.progressReport
+  const analysis = retryAnalysis || analysisSelection
+  const analysisDisclosure = account?.progressAnalysis?.disclosure
+  const analysisAvailable = analysisDisclosure?.text && Number.isSafeInteger(analysisDisclosure.version)
+  const analysisKey = analysisSelection && `${locationKey}:${search}:${analysisDisclosure?.version}:${activeFunding?.source}:${account?.price}`
+  const acceptedAnalysis = analysisKey !== null && analysisAcceptance === analysisKey
+  const send = payload => run('chat', async current => {
+    const request = retry || {
+      requestId: newRequestId(), ...payload, funding: activeFunding.source,
+      ...(activeFunding.fundingKey ? { fundingKey: activeFunding.fundingKey } : {}),
+    }
+    setRetry(request)
+    try {
+      const result = await post('/chat', request)
+      if (!current()) return
+      if (result?.message?.requestId !== request.requestId) throw new Error('invalid Buddy reply')
+      setAccount(previous => ({
+        ...withBalances(previous, result, request.funding),
+        history: [...previous.history.filter(message => message.requestId !== request.requestId), result.message]
+          .sort((a, b) => a.createdAt - b.createdAt).slice(-(previous.limits?.history || 50))
+      }))
+      setRetry(null)
+      if (request.progressReport) setAnalysisAcceptance(null)
+      else setDraft('')
+      setNotice(request.progressReport ? 'Nova análise do Buddy.' : 'Nova resposta do Buddy.')
+      requestAnimationFrame(() => end.current?.scrollIntoView?.({ block: 'nearest' }))
+    } catch (cause) {
+      if (!current()) return
+      const code = cause?.data?.code
+      const settled = SETTLED_ERRORS.has(code) || (!retry && (code === 'buddy-off' || cause?.status === 401))
+      // API transport timeouts have no server code and can arrive after the debit. Reuse this
+      // exact request ID and payload until the server reports a definitive response.
+      setRetry(settled ? null : request)
+      if (settled && request.progressReport) setAnalysisAcceptance(null)
+      if (Number.isSafeInteger(cause?.data?.credits) || Array.isArray(cause?.data?.fundingOptions)) {
+        setAccount(previous => withBalances(previous, cause.data, request.funding))
+      }
+      if (code === 'consent-required') setAccount(previous => ({ ...previous, consent: false,
+        ...(previous.personalization ? { personalization: { ...previous.personalization, enabled: false } } : {}) }))
+      if (code === 'plan-required') setAccount(previous => ({ ...previous, access: false }))
+      if (code === 'progress-report-plan-required') setAccount(previous => ({ ...previous, progressAnalysis: undefined }))
+      if (code === 'buddy-off') setAccount(previous => ({ ...previous, enabled: false }))
+      if (code === 'progress-report-consent-changed' && cause.data.disclosure) {
+        setAccount(previous => ({ ...previous, progressAnalysis: { disclosure: cause.data.disclosure } }))
+      }
+      throw cause
+    }
+  })
+  const sendMessage = event => {
     event.preventDefault()
-    if (!canCompose || !draft.trim()) return
-    void run('chat', async current => {
-      const request = retry || {
-        requestId: newRequestId(), question: draft.trim(), funding: activeFunding.source,
-        ...(activeFunding.fundingKey ? { fundingKey: activeFunding.fundingKey } : {}),
-      }
-      setRetry(request)
-      try {
-        const result = await post('/chat', request)
-        if (!current()) return
-        if (result?.message?.requestId !== request.requestId) throw new Error('invalid Buddy reply')
-        setAccount(previous => ({
-          ...withBalances(previous, result, request.funding),
-          history: [...previous.history.filter(message => message.requestId !== request.requestId), result.message]
-            .sort((a, b) => a.createdAt - b.createdAt).slice(-(previous.limits?.history || 50))
-        }))
-        setRetry(null)
-        setDraft('')
-        setNotice('Nova resposta do Buddy.')
-        requestAnimationFrame(() => end.current?.scrollIntoView?.({ block: 'nearest' }))
-      } catch (cause) {
-        if (!current()) return
-        const code = cause?.data?.code
-        const settled = SETTLED_ERRORS.has(code) || (!retry && (code === 'buddy-off' || cause?.status === 401))
-        // API transport timeouts have no server code and can arrive after the debit. Reuse this
-        // exact request ID and text until the server reports a definitive response.
-        setRetry(settled ? null : request)
-        if (Number.isSafeInteger(cause?.data?.credits) || Array.isArray(cause?.data?.fundingOptions)) {
-          setAccount(previous => withBalances(previous, cause.data, request.funding))
-        }
-        if (code === 'consent-required') setAccount(previous => ({ ...previous, consent: false,
-          ...(previous.personalization ? { personalization: { ...previous.personalization, enabled: false } } : {}) }))
-        if (code === 'plan-required') setAccount(previous => ({ ...previous, access: false }))
-        if (code === 'buddy-off') setAccount(previous => ({ ...previous, enabled: false }))
-        throw cause
-      }
-    })
+    if (canCompose && !retryAnalysis && draft.trim()) void send({ question: draft.trim() })
+  }
+  const sendAnalysis = event => {
+    event.preventDefault()
+    if (!account?.enabled || !account.consent) return
+    if (retryAnalysis) void send()
+    else if (!retry && canStart && analysisAvailable && acceptedAnalysis) {
+      void send({ progressReport: { ...analysisSelection, accepted: true, version: analysisDisclosure.version } })
+    }
   }
 
   const offline = account && !account.enabled
@@ -364,20 +422,39 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
       <p className="small">{disclosure.text}</p>
       <Button type="button" variant="primary" icon="lock" disabled={!!busy} onClick={() => onConsent(true)}>Aceito e quero conversar</Button>
     </section>}
+    {analysis && account?.enabled && account.access && (analysisAvailable || retryAnalysis) &&
+      <form className="card buddy-analysis-card" aria-labelledby={`${id}-analysis`} onSubmit={sendAnalysis}>
+        <h2 id={`${id}-analysis`}>Entender meu progresso</h2>
+        <p><strong>{analysis.period === 'week' ? 'Semana de' : 'Mês iniciado em'} {fmtDate(analysis.start, false, true)}</strong></p>
+        <p className="small muted">{retryAnalysis ? 'Confirme o resultado do envio. A mesma análise só usa créditos uma vez.'
+          : <><strong>{creditsText(account.price)}</strong> · {fundingLabels[activeFunding?.source] || 'Saldo do Buddy'}</>}</p>
+        {!retryAnalysis && <p className="small">{analysisDisclosure.text}</p>}
+        {!account.consent && <p className="small muted">Autorize a conversa para continuar.</p>}
+        {account.consent && !retryAnalysis && <label className="buddy-analysis-confirm">
+          <input type="checkbox" checked={acceptedAnalysis} disabled={!!busy || !!retry || !canStart}
+            onChange={event => setAnalysisAcceptance(event.target.checked ? analysisKey : null)} />
+          <span>Autorizo o envio dos dados desta análise à {analysisDisclosure.provider || 'OpenAI'}.</span>
+        </label>}
+        <Button type="submit" variant="primary" icon="sparkles" disabled={!!busy || !account.consent ||
+          (!retryAnalysis && (!canStart || !!retry || !acceptedAnalysis))}>
+          {busy === 'chat' && retryAnalysis ? 'Enviando…' : retryAnalysis ? 'Tentar a mesma análise' : 'Enviar análise'}
+        </Button>
+      </form>}
     {account?.consent && (personalization?.enabled || canGrantProgress) && <section className="card" aria-labelledby={`${id}-progress`}>
       <h2 id={`${id}-progress`}>Personalizar com meu progresso</h2>
       <p className="small">{progressDisclosure?.text}</p>
       {personalization.enabled
-        ? <Button type="button" variant="plain" icon="lock" disabled={privacyLocked} onClick={() => onPersonalization(false)}>Desativar uso do progresso</Button>
+        ? <Button type="button" variant="plain" icon="lock" disabled={privacyLocked || (busy === 'chat' && Boolean(retryAnalysis))}
+          onClick={() => onPersonalization(false)}>Desativar uso do progresso</Button>
         : <Button type="button" icon="lock" disabled={!!busy} onClick={() => onPersonalization(true)}>Autorizar uso do progresso</Button>}
     </section>}
     {account?.history.length > 0 && <section aria-label="Histórico da conversa" style={{ marginBlockEnd: 16 }}>
       <div className="msgs" role="log" aria-label="Mensagens">
-        {account.history.map(message => <Exchange key={message.requestId} message={message} />)}
+        {account.history.map(message => <Exchange key={message.requestId} message={message} onOpen={nav} />)}
       </div>
       <div ref={end} />
     </section>}
-    {canCompose && <form className="card" onSubmit={send}>
+    {canCompose && !retryAnalysis && <form className="card" onSubmit={sendMessage}>
       <label htmlFor={`${id}-question`}>Sua mensagem</label>
       <textarea id={`${id}-question`} className="field area" rows={3} value={draft} maxLength={charLimit}
         placeholder="O que você quer saber sobre treino?" readOnly={busy === 'chat' || !!retry}

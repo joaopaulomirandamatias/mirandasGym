@@ -170,6 +170,188 @@ test('errors refund credits and filter the provider details from responses and h
   assert.deepEqual((await s.status()).history, []);
 });
 
+const analysisWeek = { period: 'week', start: '2025-06-09', timeZone: 'UTC', accepted: true, version: 1 };
+const analysisWorkouts = [
+  { d: '2025-06-03', privateNote: 'comparação privada' },
+  { d: '2025-06-11', start: 10, end: 90_010, entries: [{ name: 'exercício privado', weight: 50 }] },
+  { d: '2025-06-11', note: 'registro privado' },
+  { d: '2025-06-16', start: 10, end: 50_000 },
+];
+const analysisFacts = {
+  period: 'week', from: '2025-06-09', through: '2025-06-15', activeDays: 1, sessions: 2, recordedMinutes: 1,
+  comparison: { days: 7, current: { from: '2025-06-09', to: '2025-06-15', sessions: 2 },
+    previous: { from: '2025-06-02', to: '2025-06-08', sessions: 1 } },
+};
+const askProgress = (s, progressReport = analysisWeek, requestId = s.id(), uid = 'ana') =>
+  s.call('POST /api/buddy/chat', uid, { requestId, progressReport });
+
+test('progress analysis requires its own disclosure and validates the selection before booking a credit', async t => {
+  const s = setup(t, { routes: { readTrainingState: uid => uid === 'ana' ? { workouts: analysisWorkouts } : null } });
+  await s.provision({ credits: 1 });
+  const account = await s.status();
+  assert.equal(account.price, 1);
+  const disclosure = account.progressAnalysis.disclosure;
+  assert.equal(disclosure.version, 1);
+  assert.match(disclosure.text, /só para esta análise/);
+  assert.equal((await askProgress(s)).body.code, 'consent-required');
+  await s.consent();
+  await s.call('POST /api/buddy/personalization', 'ana', { accepted: true, version: 1 });
+  assert.equal((await askProgress(s, { ...analysisWeek, accepted: false })).body.code, 'progress-report-consent-required');
+  const outdated = await askProgress(s, { ...analysisWeek, version: 2 });
+  assert.equal(outdated.body.code, 'progress-report-consent-changed');
+  assert.deepEqual(outdated.body.disclosure, disclosure);
+  for (const bad of [
+    null, { ...analysisWeek, period: 'year' }, { ...analysisWeek, start: '2025-06-99' },
+    { ...analysisWeek, timeZone: 'Bad/Zone' }, { ...analysisWeek, activeDays: 9 }, { ...analysisWeek, userId: 'caio' },
+  ]) assert.equal((await askProgress(s, bad)).body.code, 'invalid-progress-report');
+  assert.equal((await askProgress(s, { ...analysisWeek, start: '2025-06-12' })).body.code, 'progress-report-unavailable');
+  assert.equal((await askProgress(s, { ...analysisWeek, start: '2025-06-16' })).body.code, 'progress-report-unavailable');
+  assert.equal((await s.status()).credits, 1);
+  assert.deepEqual(s.calls, []);
+});
+
+test('selected progress is private, calculated from the signed-in profile and excluded from future model history', async t => {
+  const reads = [];
+  const s = setup(t, { routes: { readTrainingState: uid => {
+    reads.push(uid);
+    return { userId: uid, workouts: analysisWorkouts, health: 'perfil privado' };
+  } }, answer: input => input.progressReport ? { ...answer, answer: 'Orientação privada da análise.' } : answer });
+  await s.provision();
+  await s.consent();
+  await s.chat({ question: 'Texto privado de um chat anterior.' });
+  await s.call('POST /api/buddy/personalization', 'ana', { accepted: true, version: 1 });
+
+  const response = await askProgress(s);
+  assert.equal(response.status, 200);
+  assert.equal(response.body.credits, 1);
+  assert.deepEqual(response.body.message.progressReport, analysisFacts);
+  assert.equal(response.body.message.usedTrainingProgress, undefined);
+  assert.deepEqual(s.calls[1], { question: response.body.message.question, conversation: [], progressReport: analysisFacts });
+  assert.deepEqual(reads, ['ana']);
+  assert.deepEqual((await s.status('caio')).history, []);
+
+  await s.chat({ question: 'Podemos falar de caminhada?' });
+  assert.ok(s.calls[2].conversation.some(({ text }) => text === 'Texto privado de um chat anterior.'));
+  assert.ok(s.calls[2].conversation.every(({ text }) => text !== 'Orientação privada da análise.'));
+  assert.deepEqual((await s.status()).history[1].progressReport, analysisFacts);
+});
+
+test('plan restrictions hide the report disclosure and reject new analyses while allowing chat and paid replay', async t => {
+  let allowed = true;
+  const reads = [];
+  const s = setup(t, { routes: {
+    progressAnalysisAllowed: uid => uid === 'ana' && allowed,
+    readTrainingState: uid => { reads.push(uid); return { workouts: analysisWorkouts }; },
+  } });
+  await s.provision();
+  await s.consent();
+  const requestId = s.id();
+  const first = await askProgress(s, analysisWeek, requestId);
+  assert.equal(first.status, 200);
+
+  allowed = false;
+  const account = await s.status();
+  assert.equal(account.progressAnalysis, undefined);
+  assert.equal(account.personalization.enabled, false);
+  const blocked = await askProgress(s);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.code, 'progress-report-plan-required');
+  assert.equal((await s.status()).credits, 2);
+  assert.deepEqual((await askProgress(s, analysisWeek, requestId)).body, { ...first.body, replayed: true });
+  assert.equal((await s.chat()).status, 200);
+  assert.equal(s.calls.length, 2);
+  assert.deepEqual(reads, ['ana']);
+});
+
+test('progress replay is priced once across restart even after editing profile and conflicts on changed scope', async t => {
+  let workouts = analysisWorkouts;
+  const readTrainingState = () => ({ workouts });
+  const s = setup(t, { routes: { readTrainingState } });
+  await s.provision();
+  await s.consent();
+  const requestId = s.id();
+  const first = await askProgress(s, analysisWeek, requestId);
+  assert.equal(first.status, 200);
+  workouts = [];
+  const restarted = s.on(s.make({ readTrainingState }));
+  const replay = await restarted('POST /api/buddy/chat', 'ana', { requestId, progressReport: analysisWeek });
+  assert.deepEqual(replay.body, { ...first.body, replayed: true });
+  for (const change of [{ period: 'month', start: '2025-06-01' }, { version: 2 }, { timeZone: 'America/Sao_Paulo' }]) {
+    const conflict = await restarted('POST /api/buddy/chat', 'ana', { requestId, progressReport: { ...analysisWeek, ...change } });
+    assert.equal(conflict.body.code, 'request-conflict');
+  }
+  const plain = await restarted('POST /api/buddy/chat', 'ana', { requestId, question: first.body.message.question });
+  assert.equal(plain.body.code, 'request-conflict');
+  const { period, start, timeZone, version } = analysisWeek;
+  const serialized = JSON.stringify({ period, start, timeZone, version });
+  assert.equal((await restarted('POST /api/buddy/chat', 'ana', { requestId, question: serialized })).body.code, 'request-conflict');
+  assert.equal((await askProgress(s, analysisWeek, requestId, 'caio')).body.code, 'plan-required');
+  assert.equal((await s.status()).spentCredits, 1);
+  assert.equal(s.calls.length, 1);
+});
+
+test('a plan change during analysis releases the credit without saving the answer', async t => {
+  let allowed = true;
+  let started;
+  let finishAnswer;
+  const providerStarted = new Promise(resolve => { started = resolve; });
+  const response = new Promise(resolve => { finishAnswer = resolve; });
+  const s = setup(t, {
+    routes: { progressAnalysisAllowed: () => allowed, readTrainingState: () => ({ workouts: analysisWorkouts }) },
+    answer: () => { started(); return response; },
+  });
+  await s.provision({ credits: 1 });
+  await s.consent();
+  const pending = askProgress(s);
+  await providerStarted;
+  allowed = false;
+  finishAnswer(answer);
+  assert.equal((await pending).body.code, 'cancelled');
+  const account = await s.status();
+  assert.equal(account.credits, 1);
+  assert.equal(account.spentCredits, 0);
+  assert.deepEqual(account.history, []);
+});
+
+test('provider error or revoking chat consent while a report is in flight makes its credit available again', async t => {
+  let announce;
+  let release;
+  const started = new Promise(resolve => { announce = resolve; });
+  const s = setup(t, {
+    routes: { readTrainingState: () => ({ workouts: analysisWorkouts }) },
+    answer(input, { signal }) {
+      if (release) announce(signal);
+      return release || { ok: false, code: 'provider-error' };
+    },
+  });
+  await s.provision({ credits: 1 });
+  await s.consent();
+  const failedId = s.id();
+  assert.equal((await askProgress(s, analysisWeek, failedId)).body.code, 'provider-error');
+  assert.equal((await askProgress(s, analysisWeek, failedId)).body.code, 'provider-error');
+  assert.equal((await s.status()).credits, 1);
+  assert.equal(s.calls.length, 1);
+
+  let done;
+  release = new Promise(resolve => { done = resolve; });
+  const requestId = s.id();
+  const pending = askProgress(s, analysisWeek, requestId);
+  const signal = await started;
+  assert.equal((await s.status()).credits, 0);
+  assert.equal((await askProgress(s, analysisWeek, requestId)).body.code, 'pending');
+  await s.call('POST /api/buddy/personalization', 'ana', { accepted: false });
+  assert.equal(signal.aborted, false);
+  const revoked = await s.consent({ accepted: false });
+  assert.equal(revoked.body.consent, false);
+  assert.equal(signal.aborted, true);
+  done(answer);
+  assert.equal((await pending).body.code, 'cancelled');
+  assert.equal((await s.status()).credits, 1);
+  assert.equal((await s.status()).spentCredits, 0);
+  assert.deepEqual((await s.status()).history, []);
+  assert.equal(s.calls.length, 2);
+});
+
 test('retains server-owned context and lets a user erase it without another debit', async t => {
   const s = setup(t);
   await s.provision();

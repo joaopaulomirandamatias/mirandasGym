@@ -13,6 +13,8 @@ import { fmtRest } from '../lib/duration.js'
 import { exTitle, appendLog } from '../lib/coach.js'
 import { useCoachStatus, requestAdapt, resolvePending, jobErrorText, isDeclined } from '../lib/coach-api.js'
 import { adaptFor, markAdaptStale, applyAdapt, adaptLogEntry } from '../lib/coach-adapt.js'
+import { EXIDX } from '../lib/exercises.js'
+import { basicCatalogueMessage, currentAppAccess, exerciseAllowedInCatalogue } from '../lib/plan-exercise-access.js'
 import Icon from './Icon.jsx'
 import { Button, Check, TextField } from './ui.jsx'
 import '../coach.css'
@@ -44,19 +46,29 @@ export function adaptTitle(c) {
 }
 
 /** The proposal as tickable cards: in the sheet during the workout, and in the Coach's chat. */
+const unavailableChoice = (change, state, access) => (change.type === 'swap' || change.type === 'add') &&
+  !exerciseAllowedInCatalogue(state, access, EXIDX[change.to])
+
 export function AdaptProposal({ p, onDone }) {
   const S = useStore(s => s.S)
+  const access = useStore(currentAppAccess)
+  const accountId = useStore(s => s.user?.id)
   const update = useStore(s => s.update)
   const toast = useUI(s => s.toast)
   const live = adaptFor(S, p)
-  const marked = useMemo(() => markAdaptStale(S, p), [S, p])
-  const [accepted, setAccepted] = useState(() => new Set(marked.filter(c => !c.stale).map(c => c.id)))
+  const marked = useMemo(() => markAdaptStale(S, p).map(c => ({ ...c, blocked: unavailableChoice(c, S, access) })), [S, p, access])
+  const [accepted, setAccepted] = useState(() => new Set(marked.filter(c => !c.stale && !c.blocked).map(c => c.id)))
   const toggle = id => setAccepted(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n })
-  const ids = [...accepted].filter(id => marked.some(c => c.id === id && !c.stale))
+  const ids = [...accepted].filter(id => marked.some(c => c.id === id && !c.stale && !c.blocked))
 
   const finish = () => { try { onDone?.() } catch { /* the sheet may be gone */ } }
   const apply = () => {
     if (!ids.length) { dismiss(); return }
+    const store = useStore.getState()
+    if (store.user?.id !== accountId) return
+    const latestAccess = currentAppAccess(store)
+    const permitted = marked.filter(c => ids.includes(c.id) && !unavailableChoice(c, store.S, latestAccess)).map(c => c.id)
+    if (!permitted.length) { toast(basicCatalogueMessage()); return }
     const ui = useUI.getState()
     ui.stopWork?.()
     // A running rest belongs to an exercise (timer.forIdx); a skip or a move shifts the indexes.
@@ -64,7 +76,7 @@ export function AdaptProposal({ p, onDone }) {
     const owner = rest?.forIdx != null ? S.active?.entries?.[rest.forIdx]?.id : null
     let applied = []
     update(s => {
-      applied = applyAdapt(s, p, ids).applied
+      applied = applyAdapt(s, p, permitted).applied
       if (applied.length) appendLog(s, adaptLogEntry(p, applied))
     })
     if (owner) {
@@ -76,6 +88,7 @@ export function AdaptProposal({ p, onDone }) {
     finish()
   }
   const dismiss = () => {
+    if (useStore.getState().user?.id !== accountId) return
     update(s => { appendLog(s, adaptLogEntry(p, [], { dismissed: true })) })
     resolvePending({ id: p.id, dismissed: true }).catch(() => {})
     finish()
@@ -88,13 +101,14 @@ export function AdaptProposal({ p, onDone }) {
       {!!p.summary && <p className="pcard-sum">{p.summary}</p>}
       {!live && <p className="pcard-sum" style={{ fontSize: 'var(--fs-footnote)', color: 'var(--gold-ink)' }}>{t('That workout is over, so these can’t be applied any more.')}</p>}
     </div>
-    {marked.map(c => <div key={c.id} className={'pcard-chg' + (c.stale ? ' stale' : '')}>
+    {marked.map(c => <div key={c.id} className={'pcard-chg' + (c.stale || c.blocked ? ' stale' : '')}>
       <div className="grow">
         <div className="pcard-chg-t">{adaptTitle(c)}</div>
         <div className="pcard-chg-w">{c.why}</div>
-        {c.stale && live && <div className="pcard-chg-stale">{t('Your workout moved on, so this one no longer fits.')}</div>}
+        {c.blocked ? <div className="pcard-chg-stale">{basicCatalogueMessage()}</div>
+          : c.stale && live && <div className="pcard-chg-stale">{t('Your workout moved on, so this one no longer fits.')}</div>}
       </div>
-      {!c.stale && <Check checked={accepted.has(c.id)} onChange={() => toggle(c.id)} label={adaptTitle(c)} />}
+      {!c.stale && !c.blocked && <Check checked={accepted.has(c.id)} onChange={() => toggle(c.id)} label={adaptTitle(c)} />}
     </div>)}
     <div className="pcard-note">{t('Logged sets and your routine stay as they are. The Coach is not a doctor or a physiotherapist. If something hurts, ask a professional.')}</div>
     <div className="pcard-ft">

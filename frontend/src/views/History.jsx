@@ -1,13 +1,16 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
-import { t, tn } from '../lib/i18n.js'
+import { t, tn, getLang } from '../lib/i18n.js'
+import { todayISO } from '../lib/format.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { planHistoryState, planHistoryWindow, workoutsWithAccessIssue } from '../lib/plan-history-access.js'
 import { WorkoutRow, DayNoteRow, workoutDetailSheet, logPastWorkoutSheet } from '../sheets.jsx'
 import { Button } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import EmptyState from '../components/EmptyState.jsx'
 import { dayNoteOf } from '../lib/day-notes.js'
-import { reportSheet } from '../components/ReportSheet.jsx'
+import { historyReportSheet } from '../components/ReportSheet.jsx'
 import { recoverySessionsOf } from '../lib/recovery-sessions.js'
 import { recoverySheet, RecoveryRow } from '../components/RecoverySheet.jsx'
 import { activitiesOf } from '../lib/activities.js'
@@ -34,8 +37,15 @@ let grownTo = HISTORY_PAGE
 
 export default function History() {
   const nav = useNavigate()
-  const S = useStore(s => s.S)
-  const rows = historyRows(S)
+  const state = useStore(s => s.S)
+  const access = useStore(currentAppAccess)
+  const issue = useStore(s => s.sync?.workoutAccessIssue)
+  const today = todayISO()
+  const historyWindow = planHistoryWindow(access, today)
+  const S = useMemo(() => planHistoryState(state, planHistoryWindow(access, today)), [state, access, today])
+  const pending = useMemo(() => workoutsWithAccessIssue(state.workouts, issue), [state.workouts, issue])
+  const rows = historyRows(S).filter(row => !row.w || !pending.includes(row.w))
+  const pt = getLang().startsWith('pt')
   const [shown, setShown] = useState(() => Math.max(HISTORY_PAGE, grownTo))
   const end = useRef(null)
   const more = rows.length > shown
@@ -54,7 +64,17 @@ export default function History() {
       <div style={{ flex: 1, marginInlineStart: 12 }}><h1>{t('History')}</h1><div className="sub">{tn('{0} workout', '{0} workouts', S.workouts.length)}</div></div>
       {/* A sauna, an ice bath (components/RecoverySheet.jsx): logged from here, listed below with the workouts. */}
       {rows.length > 0 && <button className="iconbtn" onClick={() => recoverySheet()} aria-label={t('Log recovery')} title={t('Log recovery')} style={{ marginInlineEnd: 8 }}><Icon name="sparkles" /></button>}
-      {S.workouts.length > 0 && <button className="iconbtn" onClick={reportSheet} aria-label={t('Performance report')} title={t('Performance report')}><Icon name="note" /></button>}</div>
+      {S.workouts.length > 0 && <button className="iconbtn" onClick={historyReportSheet} aria-label={t('Performance report')} title={t('Performance report')}><Icon name="note" /></button>}</div>
+    {historyWindow && <p className="small muted">{pt
+      ? `O plano Grátis mostra os últimos ${access.historyDays} dias. Seus treinos anteriores continuam salvos.`
+      : `The Free plan shows the last ${access.historyDays} days. Your earlier workouts stay saved.`}</p>}
+    {pending.length > 0 && <section className="card" style={{ marginBottom: 12 }} aria-labelledby="workouts-to-review">
+      <h2 id="workouts-to-review">{pt ? 'Treinos a ajustar' : 'Workouts to review'}</h2>
+      <p className="small muted">{pt ? 'Estes treinos estão no aparelho. Abra um registro para ajustá-lo e concluir a sincronização.'
+        : 'These workouts are saved on this device. Open a workout to adjust it and finish syncing.'}</p>
+      <div className="list">{pending.map((w, index) => <WorkoutRow key={w.id ?? index} w={w}
+        onClick={() => workoutDetailSheet(w, { syncRepair: true })} />)}</div>
+    </section>}
     {rows.length > 0 && <Button icon="plus" data-tour="history-add" onClick={logPastWorkoutSheet} style={{ marginBottom: 12 }}>{t('Log a past workout')}</Button>}
     {rows.length ? <><div className="list">{(more ? rows.slice(0, shown) : rows).map((r, i) => r.w
       ? <WorkoutRow key={r.w.id} w={r.w} tour={i === 0 ? 'history-row' : undefined} onClick={() => workoutDetailSheet(r.w)} />
@@ -62,7 +82,9 @@ export default function History() {
       : r.act ? <ActivityRow key={'act-' + r.act.id} a={r.act} />
       : <DayNoteRow key={'note-' + r.d} iso={r.d} note={r.note} />)}</div>
       {more && <div ref={end} aria-hidden="true" style={{ height: 1 }} />}</>
-      : <EmptyState icon="history" text={t('No workouts yet. Your first one will land here.')}>
+      : <EmptyState icon="history" text={historyWindow
+        ? (pt ? 'Nenhum registro no período disponível.' : 'No records in this period.')
+        : t('No workouts yet. Your first one will land here.')}>
         <Button variant="tinted" icon="plus" data-tour="history-add" onClick={logPastWorkoutSheet}>{t('Log a past workout')}</Button>
         <div style={{ height: 8 }} />
         <Button variant="ghost" icon="sparkles" onClick={() => recoverySheet()}>{t('Log recovery')}</Button>

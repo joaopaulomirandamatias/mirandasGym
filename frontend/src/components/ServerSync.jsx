@@ -5,8 +5,9 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t, tn } from '../lib/i18n.js'
-import { fmtAgo, changeCount } from '../lib/format.js'
+import { getLang, t, tn } from '../lib/i18n.js'
+import { fmtAgo, fmtDate, changeCount } from '../lib/format.js'
+import { nav } from '../lib/nav.js'
 import { passkeyLogin, passkeyError, webauthnOK } from '../lib/api.js'
 import { MOBILE, shareExport } from '../lib/mobile.js'
 import { offlineBuild } from '../lib/build-caps.js'
@@ -84,6 +85,23 @@ export function connectionView(sync, { mobile = MOBILE, online = isOnline(), off
         banner: sync.pending ? t('Offline. Your changes are saved on this device and sync when you’re back online.') : t('Offline. Showing the last copy synced with the server.'),
       }
     case 'error':
+      if (sync.workoutAccessIssue) {
+        const pt = getLang() === 'pt-BR'
+        const { code, dates } = sync.workoutAccessIssue
+        const day = dates?.length === 1 ? fmtDate(dates[0]) : null
+        const invalidDate = code === 'workout-date-invalid'
+        return {
+          tone: 'bad', icon: 'warning', action: 'history',
+          label: pt ? 'Ver treinos' : 'View workouts',
+          line: invalidDate
+            ? (pt ? 'Confira a data do treino' : 'Check the workout date')
+            : (pt ? 'Limite diário do Grátis' : 'Free plan daily limit'),
+          banner: invalidDate
+            ? (pt ? 'Seu treino está neste aparelho. Confira a data para sincronizar.' : 'Your workout is on this device. Check its date to sync.')
+            : (pt ? `O limite diário foi atingido${day ? ' em ' + day : ''}. Seus treinos estão neste aparelho para ajuste.`
+              : `The daily limit was reached${day ? ' on ' + day : ''}. Your workouts are on this device and can be edited.`),
+        }
+      }
       // Cloudflare Access in front of the server said no (#1529): its token, not the server.
       if (err.code === 'cf-access') return { tone: 'bad', icon: 'lock', action: 'retry', line: t('Cloudflare Access refused the request'), banner: mobile ? t('Cloudflare Access in front of your server refused this phone. Check the service token under Cloudflare Access. Your changes are kept here.') : t('Cloudflare Access in front of your server refused this browser. Reload the page to sign in again. Your changes are kept here.') }
       return err.code === 'bad-response'
@@ -279,6 +297,8 @@ export function ServerSyncSection({ children }) {
     <Row icon="globe" iconTint="var(--blue)" title={sync.server ? hostOf(sync.server) : t('Server address unknown')}
       subtitle={t('Signed in as {0}', user.name)} />
     <Row icon={view.icon} iconTint={TINT[view.tone]} title={view.line} subtitle={sub} className="sync-status" />
+    {view.action === 'history' && <Row icon="history" iconTint="var(--acc)" title={view.label}
+      subtitle={view.banner} accessory="chevron" onClick={() => nav('/history')} />}
     <Row icon="reset" iconTint="var(--acc)" title={busy ? t('Syncing…') : t('Sync now')} onClick={now} />
     {MOBILE && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
       onClick={() => ui().openSheet(close => <CfAccessSheet close={close} server={sync.server || ''} />)} />}

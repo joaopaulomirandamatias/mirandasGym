@@ -28,7 +28,9 @@ function setup(t, overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-subscription-test-'));
   let time = iso(firstDay);
   const now = () => time;
-  const cfg = buddySubscriptionConfig(sandbox, 'https://budboost.test');
+  const cfg = buddySubscriptionConfig({
+    ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify(overrides.catalog || catalog),
+  }, 'https://budboost.test');
   const users = new Map(['ana', 'caio', 'dora', 'admin'].map(id => [id, { id, name: id }]));
   const readSession = req => users.get(req.uid);
   const json = (res, status, body) => Object.assign(res, { status, body });
@@ -111,7 +113,8 @@ function setup(t, overrides = {}) {
   }
   return { call, get, start, cancel, consent, account, chat, setGroup, created, cancelled, cancelledCheckouts, payments, variants,
     canonical, checkoutHook, paymentHook, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
-    cycle: (...args) => subs.cycle(...args), advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
+    cycle: (...args) => subs.cycle(...args), appAccess: uid => subs.appAccess(uid),
+    advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
     retryCancellations: () => subs.retryCancellations() };
 }
 
@@ -211,6 +214,21 @@ test('recurring Sandbox is opt-in and validates account allowlist and plan entri
   assert.throws(() => buddySubscriptionConfig(plans('unknown'), 'https://budboost.test'));
 });
 
+test('included AI credits can be zero only on the individual Essencial SKU', () => {
+  const config = (id, kind, credits) => buddySubscriptionConfig({
+    ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([{ ...catalog[0], id, kind, credits }]),
+  }, 'https://budboost.test');
+  for (const id of ['essencial', 'essential']) {
+    assert.equal(config(id, 'individual', 0).catalog[0].credits, 0);
+    assert.throws(() => config(id, 'individual', -1), /invalid Buddy subscription sandbox plan/);
+    assert.throws(() => config(id, 'group', 0), /invalid Buddy subscription sandbox plan/);
+  }
+  for (const id of ['plus', 'max', 'individual-test']) {
+    assert.throws(() => config(id, 'individual', 0), /invalid Buddy subscription sandbox plan/);
+    assert.equal(config(id, 'individual', 1).catalog[0].credits, 1);
+  }
+});
+
 test('the provider adapter deletes only the verified subscription in the Asaas Sandbox', async () => {
   const calls = [];
   const adapter = createAsaasSandbox({ apiKey: sandbox.ASAAS_SANDBOX_API_KEY, async fetchImpl(url, options) {
@@ -282,6 +300,44 @@ test('individual credits require canonical payment and reset once each verified 
   await s.paymentHook('PAYMENT_RECEIVED', renewed, '2026-02-28T12:00:00');
   assert.equal((await s.account()).credits, 2);
   assert.equal((await s.account('caio')).access, false);
+});
+
+test('confirmed Essencial checkout opens the app while Buddy uses only separately added credits', async t => {
+  let generations = 0;
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, {
+    catalog: [plan],
+    answer: async () => {
+      generations++;
+      return { ok: true, answer: 'Resposta de teste.', sources: [] };
+    },
+  });
+  await s.consent();
+  assert.equal((await s.start(plan.id)).status, 201);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  const pending = s.canonical({ status: 'PENDING' });
+  await s.paymentHook('PAYMENT_CREATED', pending);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  const paid = { ...pending, status: 'CONFIRMED' };
+  s.payments.set(pending.id, paid);
+  await s.paymentHook('PAYMENT_CONFIRMED', paid);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  assert.equal(s.appAccess('ana').dailyExerciseLimit, null);
+  assert.equal(s.appAccess('caio').tier, 'free');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 0);
+  assert.equal((await s.account()).credits, 0);
+  assert.equal((await s.chat()).body.code, 'insufficient-credits');
+  assert.equal(generations, 0);
+
+  s.buddy.wallet.setGrant({ userId: 'ana', orderId: 'test-topup', credits: 1, active: true });
+  const funded = await s.chat();
+  assert.equal(funded.status, 200);
+  assert.equal(funded.body.credits, 0);
+  assert.equal(generations, 1);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  s.initialize();
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  assert.equal((await s.chat()).body.code, 'insufficient-credits');
 });
 
 test('chargebacks suspend a cycle while Asaas catches up and late receipts cannot undo a refund', async t => {

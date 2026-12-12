@@ -1,9 +1,11 @@
 import openai from '../core/adapters/openai.js';
 import { extractJSON } from '../core/parse.js';
+import { boundedProgressAnalysisFacts } from '../core/progress-analysis.js';
 import { retrieveBuddySources } from './knowledge.js';
 import { boundedTrainingProgress } from './progress.js';
 
 export const BUDDY_MODEL = 'gpt-6-luna';
+export const PROGRESS_ANALYSIS_QUESTION = 'Como interpretar meu progresso neste período e manter a constância?';
 const MAX_OUTPUT_TOKENS = 1000;
 const GENERATION_TIMEOUT_MS = 20000;
 export const MAX_QUESTION_CHARS = 1400;
@@ -21,6 +23,10 @@ Quando trainingProgress estiver presente e for relevante para a pergunta, use a 
 Retorne apenas o JSON solicitado. Use uma resposta concisa e uma lista de IDs das referências utilizadas, vazia quando nenhuma foi usada.
 `.trim();
 
+const PROGRESS_REPORT_RULES = `
+Use apenas os agregados em progressReport para interpretar o período selecionado. Dias ativos são datas com treino registrado e sessões são treinos salvos. O aplicativo exibe os números calculados e as duas janelas equivalentes quando houver comparação. Baseie-se nesses números sem extrapolar para visitas à academia, nível de esforço, condição física ou diagnóstico. Se recordedMinutes for null, a duração não está disponível. Se comparison for null, falta um período equivalente para comparar. Faça uma observação sobre o período e ofereça um próximo passo para a pessoa avaliar.
+`.trim();
+
 const SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -31,23 +37,28 @@ const SCHEMA = {
   }
 };
 
-export function prepareBuddyTurn({ question, conversation = [], trainingProgress } = {}) {
+export function prepareBuddyTurn({ question, conversation = [], trainingProgress, progressReport } = {}) {
+  const report = progressReport === undefined ? null : boundedProgressAnalysisFacts(progressReport);
+  if (progressReport !== undefined && !report) throw new RangeError('Resumo de progresso inválido.');
+  if (report) question = PROGRESS_ANALYSIS_QUESTION;
   if (typeof question !== 'string' || !question.trim() || question.length > MAX_QUESTION_CHARS) {
     throw new RangeError('Envie uma pergunta entre 1 e 1400 caracteres.');
   }
-  const history = (Array.isArray(conversation) ? conversation : [])
+  const history = (!report && Array.isArray(conversation) ? conversation : [])
     .slice(-MAX_TURNS)
     .filter(turn => ['user', 'assistant'].includes(turn?.role) && typeof turn.text === 'string')
     .map(({ role, text }) => ({ role, text: text.slice(0, MAX_TURN_CHARS) }));
   const sources = retrieveBuddySources(question);
   const picked = sources.length ? sources : retrieveBuddySources(history.findLast(turn => turn.role === 'user')?.text);
-  const progress = boundedTrainingProgress(trainingProgress);
+  const progress = report ? null : boundedTrainingProgress(trainingProgress);
   return {
+    system: report ? SYSTEM + '\n\n' + PROGRESS_REPORT_RULES : SYSTEM,
     sources: picked,
     prompt: JSON.stringify({
       question: question.trim(),
       history,
       ...(progress ? { trainingProgress: progress } : {}),
+      ...(report ? { progressReport: report } : {}),
       references: picked.map(({ id, title, summary }) => ({ id, title, summary }))
     })
   };
@@ -81,7 +92,7 @@ export async function answerBuddy(input, {
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const reply = await adapter.invoke({
     cfg: {}, model, env, fetch: adapter === openai ? singleGeneration(fetch, model, requestSignal) : fetch, signal: requestSignal,
-    system: SYSTEM, prompt: turn.prompt, schema: SCHEMA,
+    system: turn.system, prompt: turn.prompt, schema: SCHEMA,
     maxTokens: MAX_OUTPUT_TOKENS, reasoningEffort: 'none', timeoutMs: GENERATION_TIMEOUT_MS
   });
   if (reply.code !== 0 || requestSignal.aborted) return { ok: false, code: reply.timedOut || requestSignal.aborted ? 'timeout' : 'provider-error' };

@@ -12,7 +12,7 @@ const normalizeMetric = value => value === 'vol' ? 'vol' : 'time'
 // With `counts` ({ 'YYYY-MM-DD': n }) it draws those instead, with no Time/Volume switch: the
 // progress-photo gallery's chart of the days that have photos (#949). `legend` is then the
 // [fewer, more] words at the ends of the scale and `countLabel(n)` a day's tooltip.
-export default function Heatmap({ S, onDay, metric: selectedMetric, onMetricChange, counts, legend, countLabel }) {
+export default function Heatmap({ S, onDay, metric: selectedMetric, onMetricChange, counts, legend, countLabel, from }) {
   const wrapRef = useRef(null)
   const [localMetric, setLocalMetric] = useState(() => normalizeMetric(selectedMetric ?? S?.heatmapMetric))
   // Scrolled to today on the next frame, not inside the mount: reading scrollWidth there forced a
@@ -32,10 +32,10 @@ export default function Heatmap({ S, onDay, metric: selectedMetric, onMetricChan
 
   const agg = {}
   if (counts) {
-    for (const [day, n] of Object.entries(counts)) if (n > 0) agg[day] = { n }
+    for (const [day, n] of Object.entries(counts)) if (n > 0 && (!from || day >= from)) agg[day] = { n }
   } else (S.workouts || []).forEach(w => {
     const day = workoutDay(w)
-    if (!day) return
+    if (!day || (from && day < from)) return
     const a = agg[day] = agg[day] || { n: 0, vol: 0, min: 0 }
     a.n++
     // Recounted from the sets (sessionVolume), so units, per-side and the warm-up switch apply.
@@ -62,13 +62,16 @@ export default function Heatmap({ S, onDay, metric: selectedMetric, onMetricChan
   for (let wk = 0; wk <= 52; wk++) {
     const colStart = new Date(start); colStart.setDate(start.getDate() + wk * 7)
     const mo = colStart.getMonth()
-    const showM = mo !== lastMonth && colStart.getDate() <= 7 && wk < 51
+    const colEnd = new Date(colStart); colEnd.setDate(colEnd.getDate() + 6)
+    if (from && isoOf(colEnd) < from) continue
+    const showM = mo !== lastMonth && (from || (colStart.getDate() <= 7 && wk < 51))
     months.push(<span key={wk}>{showM ? t(MONTHS[mo]) : ''}</span>)
-    if (colStart.getDate() <= 7) lastMonth = mo
+    if (from || colStart.getDate() <= 7) lastMonth = mo
     const cells = []
     for (let d = 0; d < 7; d++) {
       const day = new Date(colStart); day.setDate(colStart.getDate() + d)
       const key = isoOf(day)
+      if (from && key < from) { cells.push(<div key={d} className="hm-c" style={{ visibility: 'hidden' }} aria-hidden="true" />); continue }
       const a = agg[key]
       // A day off with a note (#261): outlined, its note in the tooltip, and tappable like a
       // trained day so the note can be read (and changed) on a phone too.

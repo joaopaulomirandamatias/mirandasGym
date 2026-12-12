@@ -113,6 +113,16 @@ describe('connected and in step', () => {
 })
 
 describe('not connected — it says so, and what to do', () => {
+  it('opens the history for a quota rejection and says the workouts are kept on the device', async () => {
+    mocks.sync = sync('error', { pending: true, workoutAccessIssue: { code: 'workout-daily-limit', dates: [] } })
+    render()
+    expect(text()).toBe('The daily limit was reached. Your workouts are on this device and can be edited.')
+    expect(label()).toBe('View workouts')
+    await act(async () => { button().click() })
+    expect(mocks.navs).toEqual(['/history'])
+    expect(mocks.syncNow).not.toHaveBeenCalled()
+  })
+
   it('offline with changes waiting: kept on this device, and a retry that reports back', async () => {
     network(false)
     mocks.sync = sync('offline', { offline: true, pending: true, lastError: { status: 0, code: 'network' } })

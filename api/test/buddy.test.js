@@ -52,6 +52,38 @@ test('the model receives only bounded weekly counts from the optional structured
   ]);
 });
 
+test('a report turn sends only the projected aggregates and the fixed question to the model', async () => {
+  const facts = {
+    period: 'week', from: '2025-06-09', through: '2025-06-15', activeDays: 1, sessions: 2, recordedMinutes: null,
+    comparison: { days: 7, current: { from: '2025-06-09', to: '2025-06-15', sessions: 2 },
+      previous: { from: '2025-06-02', to: '2025-06-08', sessions: 1 } },
+  };
+  const reply = await answerBuddy({
+    question: 'Texto privado',
+    conversation: [{ role: 'assistant', text: 'Conversa privada' }],
+    trainingProgress: { sessionsThisWeek: 99, weeklyGoal: 7 },
+    progressReport: {
+      ...facts,
+      workout: { note: 'Treino privado' },
+      comparison: { ...facts.comparison, previous: { ...facts.comparison.previous, name: 'Nome privado' } },
+    },
+  }, { adapter: { async invoke({ prompt, system }) {
+    assert.match(system, /Se comparison for null/);
+    const submitted = JSON.parse(prompt);
+    assert.match(submitted.question, /interpretar meu progresso/);
+    assert.deepEqual(submitted.history, []);
+    assert.deepEqual(submitted.progressReport, facts);
+    assert.equal(submitted.trainingProgress, undefined);
+    assert.doesNotMatch(prompt, /privad[oa]/i);
+    return { code: 0, text: '{"answer":"Escolha um dia para o seu próximo treino.","sourceIds":[]}' };
+  } } });
+  assert.equal(reply.ok, true);
+  assert.throws(() => prepareBuddyTurn({
+    question: 'Texto privado', conversation: [{ role: 'user', text: 'Mais conversa privada' }],
+    progressReport: { ...facts, activeDays: 9 }
+  }), RangeError);
+});
+
 test('the projection counts calendar sessions within the configured week up to today', () => {
   const date = Date.parse('2025-06-15T12:00:00Z');
   const workouts = ['2025-06-13', '2025-06-14', '2025-06-14', '2025-06-15', '2025-06-16'].map(d => ({ d }));

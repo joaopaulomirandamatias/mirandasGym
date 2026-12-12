@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t, tn, exerciseNameFor, exerciseNameClass, dateLocale } from '../lib/i18n.js'
+import { t, tn, getLang, exerciseNameFor, exerciseNameClass, dateLocale } from '../lib/i18n.js'
 import { uid } from '../lib/format.js'
 import { exOr } from '../lib/exercises.js'
 import { MUSCLE_NAME } from '../lib/muscles.js'
 import { groupOfTerm } from '../lib/muscle-filter.js'
 import { buildSession, swapPick, sessionRoutine, DURATIONS } from '../lib/session-builder.js'
+import { currentAppAccess, pickableExercises } from '../lib/plan-exercise-access.js'
 import { startBuiltSession, exerciseDetailSheet } from '../sheets.jsx'
 import { nav } from '../lib/nav.js'
 import { Thumb } from './Media.jsx'
@@ -25,15 +26,17 @@ const amount = c => isoRun(c.mode === 'time' ? `${c.sets} × ${c.sec} s` : `${c.
 
 export function SessionBuilder ({ terms, close }) {
   const S = useStore(s => s.S)
+  const access = useStore(currentAppAccess)
   const update = useStore(s => s.update)
   const [minutes, setMinutes] = useState(40)
   const [seed, setSeed] = useState(1)
   const [swaps, setSwaps] = useState([])   // [index, seed] in order, replayed over the base
   const session = useMemo(() => {
-    let out = buildSession(S, { terms, minutes, seed })
-    for (const [i, sd] of swaps) out = swapPick(S, out, i, { seed: sd })
+    const exercises = access?.exerciseCatalog === 'basic' ? pickableExercises(S, access) : undefined
+    let out = buildSession(S, { terms, minutes, seed, exercises })
+    for (const [i, sd] of swaps) out = swapPick(S, out, i, { seed: sd, exercises })
     return out
-  }, [S.workouts, S.equipProfiles, S.activeEquipId, S.equipFilterOn, S.bench, S.dumbbells, S.customEx, S.favEx, terms, minutes, seed, swaps]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [S.workouts, S.equipProfiles, S.activeEquipId, S.equipFilterOn, S.bench, S.dumbbells, S.customEx, S.exMerged, S.favEx, access, terms, minutes, seed, swaps]) // eslint-disable-line react-hooks/exhaustive-deps
   const title = terms.map(termName).join(' + ')
   const shuffle = () => { setSwaps([]); setSeed(x => x + 1) }
   const swapOne = i => setSwaps(list => [...list, [i, seed * 31 + list.length + 7]])
@@ -49,7 +52,9 @@ export function SessionBuilder ({ terms, close }) {
   return <div className="sb" data-session-builder>
     <h3 style={{ marginBottom: 2 }}>{t('Session for {0}', title)}</h3>
     <div className="muted small" style={{ marginBottom: 12 }}>
-      {session.profileName ? t('Built from what “{0}” has.', session.profileName) : t('Built from the whole library. Pick a gym in Settings to narrow it.')}
+      {session.profileName ? t('Built from what “{0}” has.', session.profileName) : access?.exerciseCatalog === 'basic'
+        ? (getLang().startsWith('pt') ? 'Montado com exercícios do catálogo básico.' : 'Built from the basic exercise catalogue.')
+        : t('Built from the whole library. Pick a gym in Settings to narrow it.')}
     </div>
     <Segmented value={String(minutes)} onChange={v => { setSwaps([]); setMinutes(Number(v)) }}
       options={DURATIONS.map(m => ({ value: String(m), label: t('{0} min', m) }))} />

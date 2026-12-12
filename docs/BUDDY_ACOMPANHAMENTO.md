@@ -56,3 +56,22 @@ flowchart LR
 ## Validação do piloto
 
 Primeiro verificar os cálculos com históricos de treino fictícios e comparar os totais com o app. Testar no navegador e no celular com conta sem créditos e conta com histórico sincronizado. Após homologar os canais com destinatários de teste, medir visualização dos resumos, uso do atalho para o próximo treino, continuidade do registro na semana seguinte, cancelamentos, duplicidades e custo por entrega. Esses dados ajudam a decidir quais canais e análises entram em cada plano.
+
+## Piloto de acesso por plano
+
+| Recurso | Grátis | Essencial |
+| --- | --- | --- |
+| Catálogo para seleção | 50 exercícios, incluindo os dos planos iniciais e cinco opções de cardio | Catálogo completo |
+| Registro de treinos | Até dois exercícios distintos com séries de trabalho concluídas por data, somando os treinos daquele dia | Sem cota diária de exercícios |
+| Histórico exibido | Hoje e os 29 dias anteriores | Histórico completo |
+| Créditos do Buddy | Conforme a oferta de IA ou a recarga da conta | O plano pode incluir zero créditos. O ciclo pago libera os recursos do app mesmo com saldo de IA zero. |
+
+O servidor calcula o acesso a partir do ciclo individual pago. A cota compara os registros que já chegaram com o treino que está sendo gravado. Identificadores antigos do mesmo exercício contam uma vez. Séries de aquecimento ficam fora da cota. Dados anteriores continuam guardados e disponíveis para exportação e para consulta completa no Essencial.
+
+No piloto, use `BUDBOOST_APP_ACCESS_PILOT=1` e liste as contas de teste em `BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS`. A API valida também os treinos registrados pelo personal ou por token. Se dois aparelhos ultrapassarem a cota juntos, a gravação fica pendente neste aparelho. O histórico oferece acesso aos treinos a ajustar, e a sincronização tenta de novo após editar ou usar **Sincronizar agora**. Para homologar, testar a alteração pelo personal, o registro offline em dois aparelhos e um ciclo Essencial confirmado sem créditos.
+
+## Entender meu progresso
+
+Na área **Meu progresso**, a pessoa abre o período desejado e escolhe **Entender meu progresso**. O chat mostra o período, o saldo que será usado e o custo de um crédito antes de enviar. Cada pedido precisa de confirmação para compartilhar os totais desse período com a OpenAI. No piloto dos planos, o Essencial pode pedir a análise quando tiver crédito disponível. O Grátis continua com o resumo na Central e o acesso ao chat comum conforme o saldo.
+
+O BudBoost calcula dias ativos, sessões e minutos registrados. Quando existe um período anterior equivalente, envia o total de sessões para comparação. O chat apresenta esses números ao lado da análise e permite voltar ao relatório. Uma repetição do mesmo pedido recupera a análise salva com um único débito. Falha do provedor ou revogação durante o pedido libera a reserva.

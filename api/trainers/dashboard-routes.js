@@ -119,8 +119,10 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       : json(res, 404, { error: 'no such member', code: 'not-found' });
   };
   const opFail = (res, e) => {
-    if (e instanceof OpError || e instanceof OrgError) { json(res, e.status, { error: e.message, code: e.code }); return true; }
-    return false;
+    if (!(e instanceof OpError || e instanceof OrgError)) return false;
+    const workoutConflict = e.code === 'workout-daily-limit' || e.code === 'workout-date-invalid';
+    json(res, e.status, { error: e.message, code: e.code, ...(workoutConflict ? { conflicts: e.extra?.conflicts } : {}) });
+    return true;
   };
   function allowTrainerTools(user, res, code = 'no-template') {
     const roles = org.rolesOf(user.id);

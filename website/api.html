@@ -431,7 +431,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Instance flags, plus the Coach block for a signed-in caller.<span class="r-sig">{ invite_only: boolean, allow_guest: boolean, signed_in: boolean, gzip_body: boolean, buddyProgressPush: always true, buddyProgressEmail: always true, billing: object, coach: object | null, password_login: always true, oidc: object, default_lang: string, media: <a href="#schema-MediaConfig">MediaConfig</a>, integrations: object }</span></span>
+    <span class="p-desc">Instance flags, plus the Coach block for a signed-in caller.<span class="r-sig">{ invite_only: boolean, allow_guest: boolean, signed_in: boolean, gzip_body: boolean, buddyProgressPush: always true, buddyProgressEmail: always true, buddyProgressAnalysis: always true, appAccess: <a href="#schema-BudBoostAppAccess">BudBoostAppAccess</a>, billing: object, coach: object | null, password_login: always true, oidc: object, default_lang: string, media: <a href="#schema-MediaConfig">MediaConfig</a>, integrations: object }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
   </div>
     </div>
   </div>
@@ -2199,6 +2203,18 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">415</span>
     <span class="p-desc">Not sent as <code>application/json</code>, or with a <code>Content-Encoding</code> other than <code>gzip</code>.<span class="r-sig"><code>{&quot;error&quot;:&quot;content-encoding must be gzip or none&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">422</span>
+    <span class="p-desc">The candidate would exceed the profile's daily exercise limit or needs a valid date. The stored profile and revision are untouched.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">428</span>
+    <span class="p-desc">A profile in the Free pilot needs a baseline revision to change its saved workouts.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
   </div>
     </div>
   </div>
@@ -4168,7 +4184,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Send a message using one credit on successful completion</span>
   </summary>
   <div class="ep-body">
-
+<p>Send a question or request analysis of a report from the current account. Report analysis requires its own explicit, versioned confirmation. The provider receives only aggregate facts from the selected period. Retrying the same request ID and selection returns the saved result with one total debit.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -4178,9 +4194,39 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">Unix milliseconds followed by a hyphen and a UUID v4. Reuse for an ambiguous result.</span>
   </div>
   <div class="prow">
-    <span class="p-name">question<em class="p-req" title="required">required</em></span>
+    <span class="p-name">question</span>
     <span class="p-type">string <span class="p-hint">(&le; 1400 chars)</span></span>
     <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport</span>
+    <span class="p-type">object</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport.period<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;week&quot; | &quot;month&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport.start<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc">First date of the period as shown in the Central.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport.timeZone<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(&le; 128 chars)</span></span>
+    <span class="p-desc">IANA time zone used to determine today's calendar date.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport.accepted<em class="p-req" title="required">required</em></span>
+    <span class="p-type">always true</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport.version<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc">The account's report analysis disclosure version.</span>
   </div>
   <div class="prow">
     <span class="p-name">funding</span>
@@ -4200,6 +4246,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">Reply with curated references, remaining credits and replay status.<span class="r-sig">{ message: <a href="#schema-BuddyMessage">BuddyMessage</a>, credits: integer, fundingOptions: <a href="#schema-BuddyFundingOption">BuddyFundingOption</a>[], replayed: boolean }</span></span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">The request ID, question or report selection is invalid.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
   </div>
@@ -4209,11 +4259,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">403</span>
-    <span class="p-desc">Active plan and consent required.</span>
+    <span class="p-desc">Active plan and chat consent required. A report also requires its own consent and eligible plan access.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">409</span>
-    <span class="p-desc">Request in flight, conflicting id or funding source changed.</span>
+    <span class="p-desc">Request in flight, conflicting ID, changed funding or disclosure, or report period unavailable.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">429</span>
@@ -5445,8 +5495,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">The revision moved (body has <code>state</code> and <code>rev</code>), or the profile never synced (<code>not-synced</code>).</span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">422</span>
+    <span class="p-desc">The candidate would exceed the profile's daily exercise limit or needs a valid date. The stored profile and revision are untouched.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">429</span>
     <span class="p-desc">Too many writes with this token this hour.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
   </div>
     </div>
   </div>
@@ -6563,8 +6621,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">Not found, or <code>trainers-off</code>.</span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">422</span>
+    <span class="p-desc">The candidate would exceed the profile's daily exercise limit or needs a valid date. The stored profile and revision are untouched.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">429</span>
     <span class="p-desc">Over the account budget (<code>rate-limited</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
   </div>
     </div>
   </div>
@@ -7408,8 +7474,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">Not found, or <code>trainers-off</code>.</span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">422</span>
+    <span class="p-desc">The candidate would exceed the profile's daily exercise limit or needs a valid date. The stored profile and revision are untouched.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">429</span>
     <span class="p-desc">Over the account budget (<code>rate-limited</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
   </div>
     </div>
   </div>
@@ -7501,8 +7575,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc">Not found, or <code>trainers-off</code>.</span>
   </div>
   <div class="prow rrow">
+    <span class="r-code s4">422</span>
+    <span class="p-desc">The candidate would exceed the profile's daily exercise limit or needs a valid date. The stored profile and revision are untouched.</span>
+  </div>
+  <div class="prow rrow">
     <span class="r-code s4">429</span>
     <span class="p-desc">Over the account budget (<code>rate-limited</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
   </div>
     </div>
   </div>
@@ -12748,8 +12830,8 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow">
     <span class="p-name">plans[].credits<em class="p-req" title="required">required</em></span>
-    <span class="p-type">integer</span>
-    <span class="p-desc">Credits included in one confirmed monthly cycle.</span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Credits included in one confirmed monthly cycle. The individual Essencial offer can include zero.</span>
   </div>
   <div class="prow">
     <span class="p-name">plans[].amountCents<em class="p-req" title="required">required</em></span>
@@ -12922,6 +13004,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">usedTrainingProgress</span>
     <span class="p-type">always true</span>
     <span class="p-desc">Present only if the request included weekly progress with the provider.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressReport</span>
+    <span class="p-type"><a href="#schema-BuddyProgressAnalysisFacts">BuddyProgressAnalysisFacts</a></span>
+    <span class="p-desc"></span>
   </div>
   <div class="prow">
     <span class="p-name">sources<em class="p-req" title="required">required</em></span>
@@ -13413,6 +13500,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc"></span>
   </div>
   <div class="prow">
+    <span class="p-name">progressAnalysis</span>
+    <span class="p-type">object</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">progressAnalysis.disclosure<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-BuddyDisclosure">BuddyDisclosure</a></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
     <span class="p-name">history<em class="p-req" title="required">required</em></span>
     <span class="p-type"><a href="#schema-BuddyMessage">BuddyMessage</a>[]</span>
     <span class="p-desc"></span>
@@ -13440,6 +13537,163 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow">
     <span class="p-name">disclosure<em class="p-req" title="required">required</em></span>
     <span class="p-type"><a href="#schema-BuddyDisclosure">BuddyDisclosure</a></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyProgressAnalysisFacts">
+  <summary>
+    <span class="sch-name"><code>BuddyProgressAnalysisFacts</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">period<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;week&quot; | &quot;month&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">from<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">through<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">activeDays<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(1&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">recordedMinutes<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">comparison<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object | null</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BuddyProgressComparisonRange">
+  <summary>
+    <span class="sch-name"><code>BuddyProgressComparisonRange</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">from<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">to<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">sessions<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-BudBoostAppAccess">
+  <summary>
+    <span class="sch-name"><code>BudBoostAppAccess</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Present only when the authenticated profile participates in the pilot.</span>
+  </summary>
+  <div class="ep-body">
+<p>Access to the app follows its confirmed paid period and is independent of the Buddy credit balance.</p>
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">userId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">tier<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;free&quot; | &quot;essential&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">exerciseCatalog<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;basic&quot; | &quot;full&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">dailyExerciseLimit<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null</span>
+    <span class="p-desc">Distinct completed exercises per stored calendar date. Null means unlimited.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">historyDays<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null</span>
+    <span class="p-desc">Calendar days shown in history. Null means unlimited.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null</span>
+    <span class="p-desc">End of the confirmed paid period as milliseconds since the Unix epoch.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-WorkoutAccessError">
+  <summary>
+    <span class="sch-name"><code>WorkoutAccessError</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">error<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">code<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;workout-daily-limit&quot; | &quot;workout-date-invalid&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">rev</span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">Current revision on the profile owner's sync route.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">wid</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Current write ID on the profile owner's sync route.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">conflicts<em class="p-req" title="required">required</em></span>
+    <span class="p-type">(object | object)[]</span>
     <span class="p-desc"></span>
   </div>
 </div>

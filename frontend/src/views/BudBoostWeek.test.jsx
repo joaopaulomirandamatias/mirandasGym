@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { localTZ } from '../lib/format.js'
 import { setLang } from '../lib/i18n.js'
 import { useStore } from '../store/useStore.js'
 import BudBoostWeek, { weekOverview } from './BudBoostWeek.jsx'
@@ -24,6 +25,10 @@ const plan = extra => ({
   routines, workouts: [], dayPlan: {}, week: { 5: ['A', 'B'], 6: ['draft'], 0: ['B'] },
   weekStart: 1, ...extra,
 })
+
+function AnalysisLocation() {
+  return <p role="status">{useLocation().search}</p>
+}
 
 describe('BudBoost weekly overview', () => {
   it('counts only the selected week and opens the unfinished part of today’s plan', () => {
@@ -80,14 +85,15 @@ describe('next step on the weekly screen', () => {
     vi.useRealTimers()
   })
 
-  function render(S, query = '') {
-    useStore.setState({ S })
+  function render(S, query = '', config = null) {
+    useStore.setState({ S, user: config ? { id: 'ana' } : null, config })
     return act(async () => root.render(<MemoryRouter initialEntries={['/central' + query]}>
       <Routes>
         <Route path="/central" element={<BudBoostWeek />} />
         <Route path="/workout" element={<h1>Treino aberto</h1>} />
         <Route path="/plan" element={<h1>Plano aberto</h1>} />
         <Route path="/adapt-workout" element={<h1>Adaptação aberta</h1>} />
+        <Route path="/buddy" element={<AnalysisLocation />} />
       </Routes>
     </MemoryRouter>))
   }
@@ -153,6 +159,49 @@ describe('next step on the weekly screen', () => {
     expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
     await click('Anterior')
     expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('2')
+  })
+
+  it('opens the exact selected month and device time zone without sending anything', async () => {
+    await render(plan({ workouts: [{ id: 'a', d: today }, { id: 'b', d: '2026-11-10' }] }), '', {
+      buddyProgressAnalysis: true, appAccess: { userId: 'ana', tier: 'essential', historyDays: null, expiresAt: Date.now() + 60_000 },
+    })
+    await click('Mês')
+    await click('Anterior')
+    expect(host.querySelector('.buddy-progress').textContent).toContain('Entender meu progresso')
+    await click('Entender meu progresso')
+    const params = new URLSearchParams(host.querySelector('[role=status]').textContent)
+    expect(Object.fromEntries(params)).toEqual({ period: 'month', start: '2026-11-01', timeZone: localTZ() })
+  })
+
+  it('returns to the current month from a saved analysis', async () => {
+    await render(plan({ workouts: [{ id: 'a', d: today }] }), '?period=month&start=2026-12-01&analysis=1')
+    expect(byButton('Mês').getAttribute('aria-pressed')).toBe('true')
+    expect(byButton('Da análise').getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
+  })
+
+  it('retains the saved week if the profile now starts its weeks on another day', async () => {
+    const workouts = [{ id: 'a', d: '2026-11-29' }, { id: 'b', d: '2026-11-30' }, { id: 'c', d: today }]
+    await render(plan({ weekStart: 0, workouts }), '?period=week&start=2026-11-30&analysis=1')
+    const report = host.querySelector('.buddy-progress')
+    expect(byButton('Da análise').getAttribute('aria-pressed')).toBe('true')
+    expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('2')
+    await click('Atual')
+    expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('3')
+  })
+
+  it('keeps an older period link anchored and exposes only its portion inside the free history window', async () => {
+    const workouts = [{ id: 'old', d: '2026-11-04' }, { id: 'visible', d: '2026-11-05' }]
+    await render(plan({ workouts }), '?period=month&start=2026-11-01', {
+      buddyProgressAnalysis: true, appAccess: { userId: 'ana', tier: 'free', historyDays: 30 },
+    })
+    const report = host.querySelector('.buddy-progress')
+    expect(byButton('Do aviso').getAttribute('aria-pressed')).toBe('true')
+    expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
+    expect(report.querySelectorAll('.buddy-progress-day').length).toBe(26)
+    expect(report.textContent).toContain('últimos 30 dias de histórico')
+    expect(useStore.getState().S.workouts).toEqual(workouts)
+    expect(byButton('Entender meu progresso')).toBeUndefined()
   })
 
   it('falls back to the current week for invalid notification dates and unrelated query values', async () => {

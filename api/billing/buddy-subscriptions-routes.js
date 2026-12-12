@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { createAsaasSandbox } from './asaas.js';
+import { appAccessForCycle } from './app-access.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
 import { ADVERSE_PAYMENT, currentPaidCycle, datesForPayment, FINAL_REFUNDS, observePayment, SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
 import { billingDay, createBillingStore } from './store.js';
@@ -25,7 +26,7 @@ const checkoutMatches = (order, id, resource) => !!id && !resource.invalidRefere
 /** The shared Asaas webhook authenticates and normalizes events before dispatching here. */
 export function createBuddySubscriptions({ cfg, file, readSession, readBody, json, groupTarget = () => null,
   ownsGroup = () => false, canCheckout = () => true, now = Date.now, provider, onError = () => {} }) {
-  if (!cfg) return { routes: {}, available: () => false, cycle: () => null, groupLocked: () => false,
+  if (!cfg) return { routes: {}, available: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
     async handleWebhook() { return false; }, removeUser() {}, stop() {} };
 
   const asaas = provider || createAsaasSandbox(cfg);
@@ -50,6 +51,12 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
     if (!paid) return null;
     return { billingId: paid.order.id, startsAt: paid.payment.startsAt, expiresAt: paid.payment.expiresAt,
       buddyCredits: paid.order.plan.credits };
+  }
+
+  function appAccess(uid) {
+    const at = now();
+    const paid = available(uid) ? currentPaidCycle(ordersOf(uid, 'individual'), at) : null;
+    return appAccessForCycle(paid, at);
   }
 
   function groupLocked(uid, groupId) {
@@ -452,6 +459,6 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
   const sweep = setInterval(() => { void retryCancellations(); }, 5 * 60_000);
   sweep.unref?.();
 
-  return { routes, available, cycle, groupLocked, handleWebhook, removeUser, retryCancellations,
+  return { routes, available, cycle, appAccess, groupLocked, handleWebhook, removeUser, retryCancellations,
     stop() { clearInterval(sweep); budgets.stop(); } };
 }

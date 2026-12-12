@@ -328,6 +328,12 @@ paths:
                     type: boolean
                     const: true
                     description: Present for a signed-in caller when personal progress email is configured.
+                  buddyProgressAnalysis:
+                    type: boolean
+                    const: true
+                    description: Present for a signed-in caller eligible for on-demand Buddy analysis.
+                  appAccess:
+                    $ref: '#/components/schemas/BudBoostAppAccess'
                   billing:
                     type: object
                     properties:
@@ -401,6 +407,8 @@ paths:
                     coach: { enabled: true, provider: compatible, providerLabel: "OpenAI-compatible endpoint", authMode: instance, community: false }
                 passwordLogin: { value: { invite_only: true, allow_guest: false, password_login: true } }
                 media: { value: { invite_only: false, allow_guest: true, media: { imageMB: 2, gifMB: 8, videoMB: 100, videoSec: 60, audioMB: 2, quotaMB: 200, workouts: true, sounds: true, avatar: true } } }
+
+        '503': { $ref: '#/components/responses/AppAccessUnavailable' }
 
   /api/me:
     get:
@@ -1265,7 +1273,9 @@ paths:
         '401': { $ref: '#/components/responses/TokenRefused' }
         '403': { description: 'A key outside what the token may change (`scope`).' }
         '409': { description: 'The revision moved (body has `state` and `rev`), or the profile never synced (`not-synced`).' }
+        '422': { $ref: '#/components/responses/WorkoutAccessRefused' }
         '429': { description: Too many writes with this token this hour. }
+        '503': { $ref: '#/components/responses/AppAccessUnavailable' }
   /api/token/data/rev:
     get:
       tags: [tokens]
@@ -2452,6 +2462,20 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "content-encoding must be gzip or none" }
+        '422': { $ref: '#/components/responses/WorkoutAccessRefused' }
+        '428':
+          description: A profile in the Free pilot needs a baseline revision to change its saved workouts.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    properties:
+                      code: { type: string, const: workout-revision-required }
+                      rev: { type: integer }
+                      wid: { type: string }
+        '503': { $ref: '#/components/responses/AppAccessUnavailable' }
 
   /api/data/rev:
     get:
@@ -5569,11 +5593,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/WorkoutAccessRefused' }
         '429':
           description: Over the account budget (`rate-limited`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/AppAccessUnavailable' }
 
   /api/trainer/classes:
     get:
@@ -6088,11 +6114,13 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/WorkoutAccessRefused' }
         '429':
           description: Over the account budget (`rate-limited`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '503': { $ref: '#/components/responses/AppAccessUnavailable' }
 
   /api/sharing/inbox/seen:
     post:
@@ -6165,6 +6193,8 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '422': { $ref: '#/components/responses/WorkoutAccessRefused' }
+        '503': { $ref: '#/components/responses/AppAccessUnavailable' }
         '429':
           description: Over the account budget (`rate-limited`).
           content:
@@ -6848,16 +6878,33 @@ paths:
       tags: [coach]
       operationId: sendBuddyMessage
       summary: Send a message using one credit on successful completion
+      description: >-
+        Send a question or request analysis of a report from the current account.
+        Report analysis requires its own explicit, versioned confirmation. The provider
+        receives only aggregate facts from the selected period. Retrying the same request ID
+        and selection returns the saved result with one total debit.
       requestBody:
         required: true
         content:
           application/json:
             schema:
               type: object
-              required: [requestId, question]
+              required: [requestId]
+              oneOf:
+                - required: [question]
+                - required: [progressReport]
               properties:
                 requestId: { type: string, description: Unix milliseconds followed by a hyphen and a UUID v4. Reuse for an ambiguous result. }
                 question: { type: string, minLength: 1, maxLength: 1400 }
+                progressReport:
+                  type: object
+                  required: [period, start, timeZone, accepted, version]
+                  properties:
+                    period: { type: string, enum: [week, month] }
+                    start: { type: string, format: date, description: First date of the period as shown in the Central. }
+                    timeZone: { type: string, maxLength: 128, description: IANA time zone used to determine today's calendar date. }
+                    accepted: { type: boolean, const: true }
+                    version: { type: integer, minimum: 1, description: The account's report analysis disclosure version. }
                 funding: { type: string, enum: [individual, trainer, group], description: Explicit source from the last account response. Omitting this uses the default. }
                 fundingKey: { type: string, description: Opaque reference from the last account response. Required when spending Personal or group credits. }
       responses:
@@ -6873,6 +6920,11 @@ paths:
                   credits: { type: integer }
                   fundingOptions: { type: array, items: { $ref: '#/components/schemas/BuddyFundingOption' } }
                   replayed: { type: boolean }
+        '400':
+          description: The request ID, question or report selection is invalid.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '402':
           description: Insufficient credits.
@@ -6880,12 +6932,12 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '403':
-          description: Active plan and consent required.
+          description: Active plan and chat consent required. A report also requires its own consent and eligible plan access.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: Request in flight, conflicting id or funding source changed.
+          description: Request in flight, conflicting ID, changed funding or disclosure, or report period unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -8941,6 +8993,24 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
           example: { error: "the server is busy, try again in a moment", code: "busy" }
+    WorkoutAccessRefused:
+      description: The candidate would exceed the profile's daily exercise limit or needs a valid date. The stored profile and revision are untouched.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WorkoutAccessError'
+    AppAccessUnavailable:
+      description: The server could not read the profile's app access. No workout changes were committed.
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/Error'
+              - type: object
+                properties:
+                  code: { type: string, const: app-access-unavailable }
+                  rev: { type: integer }
+                  wid: { type: string }
     PasswordPolicy:
       description: >-
         The new password breaks the policy (`too-short` under 10 characters,
@@ -9266,7 +9336,7 @@ components:
               id: { type: string }
               label: { type: string }
               kind: { type: string, enum: [individual, group] }
-              credits: { type: integer, description: Credits included in one confirmed monthly cycle. }
+              credits: { type: integer, minimum: 0, description: Credits included in one confirmed monthly cycle. The individual Essencial offer can include zero. }
               amountCents: { type: integer, description: Price in Brazilian centavos. }
         subscriptions:
           type: object
@@ -9319,6 +9389,8 @@ components:
         answer: { type: string }
         createdAt: { type: integer, description: UTC milliseconds. }
         usedTrainingProgress: { type: boolean, const: true, description: Present only if the request included weekly progress with the provider. }
+        progressReport:
+          $ref: '#/components/schemas/BuddyProgressAnalysisFacts'
         sources:
           type: array
           items:
@@ -9478,6 +9550,11 @@ components:
           properties:
             enabled: { type: boolean, description: Separate consent to include weekly progress. False by default. }
             disclosure: { $ref: '#/components/schemas/BuddyDisclosure' }
+        progressAnalysis:
+          type: object
+          required: [disclosure]
+          properties:
+            disclosure: { $ref: '#/components/schemas/BuddyDisclosure' }
         history:
           type: array
           maxItems: 50
@@ -9489,6 +9566,69 @@ components:
             history: { type: integer }
             requestsPerDay: { type: integer }
         disclosure: { $ref: '#/components/schemas/BuddyDisclosure' }
+
+    BuddyProgressAnalysisFacts:
+      type: object
+      required: [period, from, through, activeDays, sessions, recordedMinutes, comparison]
+      properties:
+        period: { type: string, enum: [week, month] }
+        from: { type: string, format: date }
+        through: { type: string, format: date }
+        activeDays: { type: integer, minimum: 1 }
+        sessions: { type: integer, minimum: 1 }
+        recordedMinutes: { type: [integer, 'null'], minimum: 0 }
+        comparison:
+          type: [object, 'null']
+          required: [days, current, previous]
+          properties:
+            days: { type: integer, minimum: 1 }
+            current: { $ref: '#/components/schemas/BuddyProgressComparisonRange' }
+            previous: { $ref: '#/components/schemas/BuddyProgressComparisonRange' }
+
+    BuddyProgressComparisonRange:
+      type: object
+      required: [from, to, sessions]
+      properties:
+        from: { type: string, format: date }
+        to: { type: string, format: date }
+        sessions: { type: integer, minimum: 0 }
+
+    BudBoostAppAccess:
+      type: object
+      description: Present only when the authenticated profile participates in the pilot. Access to the app follows its confirmed paid period and is independent of the Buddy credit balance.
+      required: [userId, tier, exerciseCatalog, dailyExerciseLimit, historyDays, expiresAt]
+      properties:
+        userId: { type: string }
+        tier: { type: string, enum: [free, essential] }
+        exerciseCatalog: { type: string, enum: [basic, full] }
+        dailyExerciseLimit: { type: [integer, 'null'], description: Distinct completed exercises per stored calendar date. Null means unlimited. }
+        historyDays: { type: [integer, 'null'], description: Calendar days shown in history. Null means unlimited. }
+        expiresAt: { type: [integer, 'null'], description: End of the confirmed paid period as milliseconds since the Unix epoch. }
+
+    WorkoutAccessError:
+      type: object
+      required: [error, code, conflicts]
+      properties:
+        error: { type: string }
+        code: { type: string, enum: [workout-daily-limit, workout-date-invalid] }
+        rev: { type: integer, description: Current revision on the profile owner's sync route. }
+        wid: { type: string, description: Current write ID on the profile owner's sync route. }
+        conflicts:
+          type: array
+          items:
+            oneOf:
+              - type: object
+                required: [date, count, limit, addedExerciseIds]
+                properties:
+                  date: { type: string, format: date }
+                  count: { type: integer }
+                  limit: { type: integer }
+                  addedExerciseIds: { type: array, items: { type: string } }
+              - type: object
+                required: [workoutId, reason]
+                properties:
+                  workoutId: { type: [string, integer, 'null'], description: Null when the stored workout ID is incompatible with the sync contract. }
+                  reason: { type: string, enum: [new-workout, date-changed, new-completed-work] }
 
     Error:
       type: object
