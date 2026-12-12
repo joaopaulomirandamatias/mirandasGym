@@ -41,10 +41,13 @@ export function deviceId() {
 // before the worker looked for it has it by its next boot.
 const DEVICE_CACHE = 'opengym-device'
 const DEVICE_URL = '/opengym-device-id'
-async function shareDeviceId() {
+async function shareDeviceId(isCurrent) {
   const id = deviceId()
   if (!id) return
-  try { await (await caches.open(DEVICE_CACHE)).put(DEVICE_URL, new Response(id)) } catch { /* no Cache API: the worker sends none, as before */ }
+  try {
+    const cache = await caches.open(DEVICE_CACHE)
+    if (!isCurrent || isCurrent()) await cache.put(DEVICE_URL, new Response(id))
+  } catch { /* no Cache API: the worker sends none, as before */ }
 }
 
 // The worker is registered at boot; on https it is there within a moment, but a promise that
@@ -54,7 +57,16 @@ const readyWorker = (ms = 8000) => Promise.race([
   new Promise((_, reject) => setTimeout(() => reject(new Error('Service worker not ready')), ms))
 ])
 
-const post = sub => api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub.toJSON(), deviceId: deviceId() }) })
+// A browser prompt can outlive the session that opened it. An opt-in flow can stop new side
+// effects as soon as its owner changes. Existing callers use the same flow without this guard.
+function requireCurrentPushSession(isCurrent) {
+  if (isCurrent && !isCurrent()) throw new Error('The push registration session changed')
+}
+
+const post = (sub, isCurrent) => {
+  requireCurrentPushSession(isCurrent)
+  return api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription: sub.toJSON(), deviceId: deviceId() }) })
+}
 
 /* Hands the server this browser's subscription. A 409 means the server has this endpoint filed
    under another account with keys other than the ones sent, and moves it only for a caller that
@@ -65,26 +77,37 @@ const post = sub => api('/api/push/subscribe', { method: 'POST', body: JSON.stri
    with `refused` set, so Settings shows the switch off with the server's own words. One that
    never reached it (offline, or the browser would not subscribe) is thrown as it is, and
    Settings reads the browser's side, which by then holds nothing: off as well. */
-async function register(reg, key, sub) {
-  try { return await post(sub) } catch (e) { if (e.status !== 409) throw e }
+async function register(reg, key, sub, isCurrent) {
+  try { return await post(sub, isCurrent) } catch (e) { if (e.status !== 409) throw e }
   try {
+    requireCurrentPushSession(isCurrent)
     await sub.unsubscribe().catch(() => {})
+    requireCurrentPushSession(isCurrent)
     const fresh = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) })
-    try { return await post(fresh) } catch (e) { await fresh.unsubscribe().catch(() => {}); throw e }
+    try { return await post(fresh, isCurrent) } catch (e) {
+      if (!isCurrent || isCurrent()) await fresh.unsubscribe().catch(() => {})
+      throw e
+    }
   } catch (e) {
     throw e.status ? Object.assign(e, { refused: true }) : e
   }
 }
 
-export async function enablePush() {
+export async function enablePush(isCurrent) {
   if (!pushSupported()) throw new Error('Push notifications are not supported in this browser')
+  requireCurrentPushSession(isCurrent)
   const perm = await Notification.requestPermission()
+  requireCurrentPushSession(isCurrent)
   if (perm !== 'granted') throw new Error('Notifications permission was not granted')
   const reg = await readyWorker()
+  requireCurrentPushSession(isCurrent)
   const { key } = await api('/api/push/public-key')
+  requireCurrentPushSession(isCurrent)
   const subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) })
-  await shareDeviceId()
-  await register(reg, key, subscription)
+  requireCurrentPushSession(isCurrent)
+  await shareDeviceId(isCurrent)
+  await register(reg, key, subscription, isCurrent)
+  requireCurrentPushSession(isCurrent)
 }
 
 export async function disablePush() {
@@ -110,18 +133,25 @@ export async function disablePush() {
    - the server has the endpoint under another account → a fresh subscription, sent once more
      (register above); if that is refused too, it throws with `refused` set.
    Network failures propagate — the caller decides what "unknown" means for it. */
-export async function syncPushSubscription() {
+export async function syncPushSubscription(isCurrent) {
   if (!pushSupported() || Notification.permission !== 'granted') return false
+  requireCurrentPushSession(isCurrent)
   const reg = await readyWorker()
+  requireCurrentPushSession(isCurrent)
   let sub = await reg.pushManager.getSubscription()
+  requireCurrentPushSession(isCurrent)
   if (!sub) return false
-  await shareDeviceId()
+  await shareDeviceId(isCurrent)
+  requireCurrentPushSession(isCurrent)
   const { key } = await api('/api/push/public-key')
+  requireCurrentPushSession(isCurrent)
   const mine = sub.options?.applicationServerKey
   if (mine && key && bytesToUrlBase64(mine) !== key.replace(/=+$/, '')) {
     await sub.unsubscribe().catch(() => {})
+    requireCurrentPushSession(isCurrent)
     sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) })
-    await register(reg, key, sub)
+    await register(reg, key, sub, isCurrent)
+    requireCurrentPushSession(isCurrent)
     return true
   }
   // A row the server stores under no device id, or another one, is sent again with this
@@ -132,8 +162,10 @@ export async function syncPushSubscription() {
   // from before this answer sends no deviceId at all (not null): it cannot say, and a re-send it
   // never reports back would be a db.json write on every boot.
   const { subscribed, deviceId: storedAs } = await api('/api/push/status?endpoint=' + encodeURIComponent(sub.endpoint))
+  requireCurrentPushSession(isCurrent)
   const id = deviceId()
-  if (!subscribed || (id && storedAs !== undefined && storedAs !== id)) await register(reg, key, sub)
+  if (!subscribed || (id && storedAs !== undefined && storedAs !== id)) await register(reg, key, sub, isCurrent)
+  requireCurrentPushSession(isCurrent)
   return true
 }
 

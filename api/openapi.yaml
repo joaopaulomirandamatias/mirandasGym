@@ -320,6 +320,10 @@ paths:
                       True when `PUT /api/data` takes a gzipped body (`Content-Encoding: gzip`).
                       Sent to a signed-in caller only. Since v1.4.6; absent on an older server,
                       where the app sends the body plain.
+                  buddyProgressPush:
+                    type: boolean
+                    const: true
+                    description: Present for a signed-in caller when personal progress Web Push is enabled.
                   billing:
                     type: object
                     properties:
@@ -6371,6 +6375,56 @@ paths:
               schema: { $ref: '#/components/schemas/BuddyAccount' }
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/buddy/progress/notifications:
+    get:
+      tags: [coach]
+      operationId: getBuddyProgressNotifications
+      summary: Read the account's personal progress Web Push settings
+      responses:
+        '200':
+          description: Current settings, off until a browser is explicitly selected.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressNotificationSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress Web Push is disabled on this server. }
+        '503': { description: Settings storage is unavailable. }
+    put:
+      tags: [coach]
+      operationId: putBuddyProgressNotifications
+      summary: Enable summaries on one subscribed browser or turn off this channel
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [cadence]
+                  additionalProperties: false
+                  properties:
+                    cadence: { type: string, const: 'off' }
+                - type: object
+                  required: [cadence, deviceId, timeZone]
+                  additionalProperties: false
+                  properties:
+                    cadence: { type: string, enum: [weekly, monthly, both] }
+                    deviceId: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+                    timeZone: { type: string, maxLength: 128, example: America/Sao_Paulo }
+      responses:
+        '200':
+          description: Saved settings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressNotificationSettings' }
+        '400': { description: Invalid settings. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Request not made from the account's permitted origin. }
+        '404': { description: Progress Web Push is disabled on this server. }
+        '409': { description: The chosen browser is not subscribed for this account. }
+        '413': { description: The request body exceeds 1 KiB. }
+        '503': { description: Settings storage is unavailable. }
+
   /api/buddy/personal-credits:
     get:
       tags: [coach]
@@ -9248,6 +9302,15 @@ components:
                   required: [memberIds]
                   properties:
                     memberIds: { type: array, items: { type: string } }
+
+    BuddyProgressNotificationSettings:
+      type: object
+      required: [cadence, deviceId, timeZone]
+      additionalProperties: false
+      properties:
+        cadence: { type: string, enum: ['off', weekly, monthly, both] }
+        deviceId: { type: [string, 'null'] }
+        timeZone: { type: [string, 'null'] }
 
     BuddyAccount:
       type: object

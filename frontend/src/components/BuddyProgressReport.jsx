@@ -92,13 +92,19 @@ function ExerciseProgress({ S, workouts, pt }) {
   </div>
 }
 
-export default function BuddyProgressReport({ S, today, pt }) {
+export default function BuddyProgressReport({ S, today, pt, noticePeriod, noticeStart }) {
   const heading = useId()
-  const [period, setPeriod] = useState('week')
-  const [previous, setPrevious] = useState(false)
+  const initialNotice = useMemo(() => {
+    if ((noticePeriod !== 'week' && noticePeriod !== 'month') || !noticeStart) return null
+    const report = buddyProgressReport(S, { period: noticePeriod, today, anchor: noticeStart })
+    return report?.range.from === noticeStart && report.range.status === 'closed' ? report : null
+  }, [S, today, noticePeriod, noticeStart])
+  const [period, setPeriod] = useState(() => initialNotice?.period || 'week')
+  const [selection, setSelection] = useState(() => initialNotice ? 'notice' : 'current')
   const weekStart = weekStartOf(S)
   const firstDay = period === 'week' ? weekKey(today, weekStart) : today.slice(0, 7) + '-01'
-  const anchor = previous ? precedingDay(firstDay) : today
+  const fromNotice = period === initialNotice?.period && selection === 'notice'
+  const anchor = fromNotice ? noticeStart : selection === 'previous' ? precedingDay(firstDay) : today
   const report = useMemo(() => buddyProgressReport(S, { period, today, anchor }), [S, period, today, anchor])
   const range = report?.range
   const periodWorkouts = useMemo(() => !range || period !== 'month' ? [] : (S.workouts || [])
@@ -108,13 +114,14 @@ export default function BuddyProgressReport({ S, today, pt }) {
   const { totals, comparison } = report
   return <section className="card buddy-progress" aria-labelledby={heading}>
     <h2 id={heading}>{pt ? 'Meu progresso' : 'My progress'}</h2>
-    <Segmented value={period} onChange={setPeriod} options={[
+    <Segmented value={period} onChange={value => { setPeriod(value); setSelection('current') }} options={[
       { value: 'week', label: pt ? 'Semana' : 'Week' },
       { value: 'month', label: pt ? 'Mês' : 'Month' },
     ]} />
-    <Segmented value={previous ? 'previous' : 'current'} onChange={value => setPrevious(value === 'previous')} options={[
+    <Segmented value={fromNotice ? 'notice' : selection === 'previous' ? 'previous' : 'current'} onChange={setSelection} options={[
       { value: 'current', label: pt ? 'Atual' : 'Current' },
       { value: 'previous', label: pt ? 'Anterior' : 'Previous' },
+      ...(period === initialNotice?.period ? [{ value: 'notice', label: pt ? 'Do aviso' : 'From notification' }] : []),
     ]} />
     <p className="small muted buddy-progress-period">
       {fmtDateRange(range.from, range.through)}

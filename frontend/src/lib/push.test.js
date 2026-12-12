@@ -89,6 +89,74 @@ describe('deviceId', () => {
   })
 })
 
+describe('push setup owned by a signed-in action', () => {
+  it('does not prompt for a stale action', async () => {
+    const { enablePush } = await import('./push.js')
+    await expect(enablePush(() => false)).rejects.toThrow('session changed')
+    expect(Notification.requestPermission).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  })
+
+  it('stops when the account changes while waiting for permission', async () => {
+    const { enablePush } = await import('./push.js')
+    let completePermission
+    let current = true
+    Notification.requestPermission.mockImplementation(() => new Promise(resolve => { completePermission = resolve }))
+    const pending = enablePush(() => current)
+    current = false
+    completePermission('granted')
+    await expect(pending).rejects.toThrow('session changed')
+    expect(reg.pushManager.subscribe).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  })
+
+  it.each(['enablePush', 'syncPushSubscription'])('checks ownership after the worker becomes ready in %s', async method => {
+    const push = await import('./push.js')
+    let completeWorker
+    let current = true
+    const ready = new Promise(resolve => { completeWorker = resolve })
+    Object.defineProperty(navigator, 'serviceWorker', { value: { ready }, configurable: true })
+    const pending = push[method](() => current)
+    await Promise.resolve()
+    current = false
+    completeWorker(reg)
+    await expect(pending).rejects.toThrow('session changed')
+    expect(reg.pushManager.subscribe).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  })
+
+  it('keeps the completed browser subscription local when the action has expired', async () => {
+    const { enablePush } = await import('./push.js')
+    let completeSubscribe
+    let current = true
+    const created = makeSub(KEY)
+    reg.pushManager.subscribe.mockImplementationOnce(() => new Promise(resolve => { completeSubscribe = resolve }))
+    const pending = enablePush(() => current)
+    await vi.waitFor(() => expect(completeSubscribe).toBeTypeOf('function'))
+    current = false
+    completeSubscribe(created)
+    await expect(pending).rejects.toThrow('session changed')
+    expect(posts()).toEqual([])
+    expect(created.unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it('stops syncing before a lookup when reading the browser subscription outlives the action', async () => {
+    const { syncPushSubscription } = await import('./push.js')
+    let completeLookup
+    let current = true
+    const lookup = vi.spyOn(reg.pushManager, 'getSubscription')
+      .mockImplementationOnce(() => new Promise(resolve => { completeLookup = resolve }))
+    try {
+      const pending = syncPushSubscription(() => current)
+      await vi.waitFor(() => expect(completeLookup).toBeTypeOf('function'))
+      current = false
+      completeLookup(makeSub(KEY))
+      await expect(pending).rejects.toThrow('session changed')
+      expect(calls).toEqual([])
+    } finally { lookup.mockRestore() }
+  })
+})
+
 describe('sendTestPush', () => {
   it('targets only the current browser independently of the saved reminder destination', async () => {
     const { sendTestPush } = await import('./push.js')

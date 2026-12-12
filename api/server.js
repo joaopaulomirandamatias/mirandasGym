@@ -16,6 +16,7 @@ import * as coachConfig from './coach/config.js';
 import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
 import { createBuddyRoutes } from './coach/buddy/routes.js';
+import { createBuddyProgressNotices } from './coach/buddy/progress-notices.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
@@ -121,6 +122,7 @@ const PASSWORD_LOGIN = /^(1|true|yes|on)$/i.test(process.env.PASSWORD_LOGIN || '
 // /api/sharing, /api/trainer and /api/admin/gyms route answers 404 and the app shows nothing.
 const TRAINERS = /^(1|true|yes|on)$/i.test(process.env.TRAINERS || '');
 const BUDDY_ENABLED = /^(1|true|yes|on)$/i.test(process.env.BUDDY_ENABLED || '') && !!process.env.OPENAI_API_KEY?.trim();
+const BUDDY_PROGRESS_PUSH = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_PUSH || '');
 const GROUP_CHALLENGES = /^(1|true|yes|on)$/i.test(process.env.GROUP_CHALLENGES || '');
 // How a gym lead gets to see a member: 'row' (own consent row, default), 'mirror' or 'none'
 // (api/trainers/scopes.js LEAD_MODES).
@@ -692,6 +694,7 @@ function stateSummary(uid) {
   const r = S?.reminder;
   const sum = {
     mtimeMs: st.mtimeMs, size: st.size,
+    weekStart: S?.weekStart,
     rem: r && typeof r === 'object' ? { on: !!r.on, tz: r.tz, time: r.time, nudge: !!r.nudge } : { on: false },
     consent: !!S?.coach?.consent?.agreedAt,
     settled: '',   // a local date the reminder was found to owe nothing on, for this file
@@ -1717,6 +1720,7 @@ function removeAccount(u) {
   // The Coach's own record of them: plans waiting for a yes, the job history, the cohort switch.
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
+  try { buddyProgressNotices.removeUser(u.id); } catch { console.error('buddy: could not remove progress notifications'); }
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
@@ -2695,6 +2699,17 @@ const challengeAlerts = createChallengeAlerts({
   onError: () => console.error('challenges: activity alert dispatch could not finish')
 });
 if (GROUP_CHALLENGES) setInterval(challengeAlerts.tick, REMINDER_TICK_MS).unref();
+const buddyProgressNotices = createBuddyProgressNotices({
+  dataDir: DATA, json, readBody, readSession, userById, readState: readStateCached, readSummary: stateSummary,
+  enabled: () => BUDDY_PROGRESS_PUSH,
+  browserTarget(uid, requestedDeviceId) {
+    if (!deviceIdOf(requestedDeviceId)) return;
+    return db.subs.findLast(sub => sub.userId === uid && sub.deviceId === requestedDeviceId)?.deviceId;
+  },
+  sendPush: (uid, payload, deviceId, ttl) => sendPush(uid, payload, deviceId, ttl, true),
+  onError: () => console.error('buddy: could not dispatch progress notifications'),
+});
+if (BUDDY_PROGRESS_PUSH) setInterval(buddyProgressNotices.tick, REMINDER_TICK_MS).unref();
 let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
@@ -2874,6 +2889,7 @@ const routes = {
       ...(MEDIA_ON ? { media: mediaConfig(MEDIA_LIMITS) } : {}),
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
+      ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
@@ -3927,6 +3943,7 @@ const routes = {
   // a cycle. Every one of them is inert while the feature is unconfigured.
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
   ...buddyApi.routes,
+  ...buddyProgressNotices.routes,
   'GET /api/community-rules': communityRules.get,
   'POST /api/community-rules': communityRules.accept,
   ...groupChallenges.routes,

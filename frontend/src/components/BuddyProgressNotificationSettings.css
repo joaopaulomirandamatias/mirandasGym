@@ -1,0 +1,34 @@
+.buddy-progress-notifications {
+  display: grid;
+  gap: 8px;
+}
+
+.buddy-progress-notifications h2,
+.buddy-progress-notifications p {
+  margin: 0;
+}
+
+.buddy-progress-notifications h2 {
+  font-size: var(--fs-title3);
+}
+
+.buddy-progress-notification-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.buddy-progress-notification-actions label {
+  font-size: var(--fs-subhead);
+}
+
+.buddy-progress-notification-actions select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--label);
+  font: inherit;
+}

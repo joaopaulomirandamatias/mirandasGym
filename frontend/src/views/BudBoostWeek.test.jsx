@@ -80,9 +80,9 @@ describe('next step on the weekly screen', () => {
     vi.useRealTimers()
   })
 
-  function render(S) {
+  function render(S, query = '') {
     useStore.setState({ S })
-    return act(async () => root.render(<MemoryRouter initialEntries={['/central']}>
+    return act(async () => root.render(<MemoryRouter initialEntries={['/central' + query]}>
       <Routes>
         <Route path="/central" element={<BudBoostWeek />} />
         <Route path="/workout" element={<h1>Treino aberto</h1>} />
@@ -139,6 +139,26 @@ describe('next step on the weekly screen', () => {
     await act(async () => useStore.setState({ S: plan({ workouts: workouts.slice(1) }) }))
     expect(value('Sessões')).toBe('0')
     expect(value('Tempo registrado')).toBe('–')
+  })
+
+  it('opens the closed month from a Buddy notification on the signed-in profile', async () => {
+    await render(plan({ workouts: [
+      { id: 'a', d: '2026-10-10' },
+      { id: 'b', d: '2026-11-10' },
+      { id: 'c', d: '2026-11-11' },
+    ] }), '?period=month&start=2026-10-01')
+    const report = host.querySelector('.buddy-progress')
+    expect(byButton('Mês').getAttribute('aria-pressed')).toBe('true')
+    expect(byButton('Do aviso').getAttribute('aria-pressed')).toBe('true')
+    expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
+    await click('Anterior')
+    expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('2')
+  })
+
+  it('falls back to the current week for invalid notification dates and unrelated query values', async () => {
+    await render(plan({ workouts: [] }), '?period=month&start=2026-10-32&url=https://example.test')
+    expect(byButton('Semana').getAttribute('aria-pressed')).toBe('true')
+    expect(byButton('Do aviso')).toBeUndefined()
   })
 
   it('resumes an active workout ahead of any other recommendation', async () => {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { fmtChatTimestamp, fmtDate, fmtDateRange, fmtNum, isoOf, todayISO, weekKey, weekStartOf } from '../lib/format.js'
 import { daySessions } from '../lib/day-sessions.js'
@@ -10,6 +10,7 @@ import { getLang, t, useLang } from '../lib/i18n.js'
 import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
 import Buddy from '../components/Buddy.jsx'
+import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
 import BuddyProgressReport from '../components/BuddyProgressReport.jsx'
 import CardHead from '../components/CardHead.jsx'
 import Icon from '../components/Icon.jsx'
@@ -131,7 +132,11 @@ function chooseNextStep(active, { next, restToday, hasPlan }, ready, today, pt) 
 
 export default function BudBoostWeek() {
   const S = useStore(state => state.S)
+  const progressNoticeUser = useStore(state => state.config?.buddyProgressPush === true ? state.user?.id : null)
   const nav = useNavigate()
+  const [params] = useSearchParams()
+  const noticePeriod = params.get('period')
+  const noticeStart = params.get('start')
   useLang()
   const pt = getLang().startsWith('pt')
   const goalTextId = useId()
@@ -183,7 +188,9 @@ export default function BudBoostWeek() {
         nav('/adapt-workout' + (id ? '?routineId=' + encodeURIComponent(id) : ''))
       }}>{pt ? 'Adaptar treino ao meu dia' : 'Fit a workout into my day'}</Button>}
     </section>
-    <BuddyProgressReport S={S} today={today} pt={pt} />
+    <BuddyProgressReport key={`${noticePeriod}:${noticeStart}`} S={S} today={today} pt={pt}
+      noticePeriod={noticePeriod} noticeStart={noticeStart} />
+    {progressNoticeUser && <BuddyProgressNotificationSettings key={progressNoticeUser} userId={progressNoticeUser} pt={pt} />}
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
         sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />
