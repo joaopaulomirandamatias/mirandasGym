@@ -190,18 +190,45 @@ describe('next step on the weekly screen', () => {
     expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('3')
   })
 
-  it('keeps an older period link anchored and exposes only its portion inside the free history window', async () => {
+  it('keeps an older weekly link anchored and shows only days inside the free history window', async () => {
     const workouts = [{ id: 'old', d: '2026-11-04' }, { id: 'visible', d: '2026-11-05' }]
-    await render(plan({ workouts }), '?period=month&start=2026-11-01', {
+    await render(plan({ workouts }), '?period=week&start=2026-11-02', {
       buddyProgressAnalysis: true, appAccess: { userId: 'ana', tier: 'free', historyDays: 30 },
     })
     const report = host.querySelector('.buddy-progress')
     expect(byButton('Do aviso').getAttribute('aria-pressed')).toBe('true')
     expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
-    expect(report.querySelectorAll('.buddy-progress-day').length).toBe(26)
+    expect(report.querySelectorAll('.buddy-progress-day').length).toBe(4)
     expect(report.textContent).toContain('últimos 30 dias de histórico')
     expect(useStore.getState().S.workouts).toEqual(workouts)
     expect(byButton('Entender meu progresso')).toBeUndefined()
+  })
+
+  it('opens the current week if a free account follows an earlier monthly link', async () => {
+    const workouts = [
+      { id: 'old-1', d: '2026-11-18' }, { id: 'old-2', d: '2026-11-24' }, { id: 'current', d: today },
+    ]
+    await render(plan({ workouts }), '?period=month&start=2026-11-01', {
+      appAccess: { userId: 'ana', tier: 'free', historyDays: 30 },
+    })
+    const report = host.querySelector('.buddy-progress')
+    expect(byButton('Mês')).toBeUndefined()
+    expect(byButton('Do aviso')).toBeUndefined()
+    expect(report.textContent).toContain('O Grátis inclui o resumo semanal')
+    expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
+    expect(useStore.getState().S.workouts).toEqual(workouts)
+  })
+
+  it('returns to weekly when a paid cycle expires with the monthly view open', async () => {
+    const paid = { userId: 'ana', tier: 'essential', historyDays: null, expiresAt: Date.now() + 60_000 }
+    await render(plan({ workouts: [{ id: 'a', d: today }] }), '', { appAccess: paid })
+    await click('Mês')
+    expect(byButton('Mês').getAttribute('aria-pressed')).toBe('true')
+    await act(async () => vi.advanceTimersByTime(60_000))
+    expect(byButton('Mês')).toBeUndefined()
+    expect(host.querySelector('.buddy-progress').textContent).toContain('O Grátis inclui o resumo semanal')
+    await act(async () => useStore.setState({ config: { appAccess: { ...paid, expiresAt: Date.now() + 60_000 } } }))
+    expect(byButton('Mês').getAttribute('aria-pressed')).toBe('true')
   })
 
   it('falls back to the current week for invalid notification dates and unrelated query values', async () => {

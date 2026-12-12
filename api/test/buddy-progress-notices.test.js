@@ -12,7 +12,7 @@ const preference = (cadence = 'both', deviceId = DEVICE, timeZone = 'UTC') => ({
 const NAVIGATION = 'budboost-buddy-progress-week-2026-05-25';
 const trained = day => ({ d: day, id: 'workout', name: 'private note', bodyWeight: 71, start: 10, end: 50 });
 
-function fixture(t, { send, readSummary } = {}) {
+function fixture(t, { send, readSummary, allowMonth } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-notices-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-notices.json');
@@ -45,6 +45,7 @@ function fixture(t, { send, readSummary } = {}) {
     dataDir,
     now: () => at,
     enabled: () => enabled,
+    allowMonth,
     json: (res, status, body) => { res.status = status; res.body = body; },
     readSession: req => users.get(req.uid),
     readBody: async (req, options) => {
@@ -116,6 +117,43 @@ test('sends one generic push for coinciding elapsed periods in the chosen time z
   await f.tick();
   assert.equal(f.deliveries.length, 1);
   assert.deepEqual(f.errors, []);
+});
+
+test('preserves the monthly preference and sends the week once while the plan restricts the month', async t => {
+  let monthly = false;
+  const f = fixture(t, { allowMonth: () => monthly });
+  await put(f, preference());
+  f.at('2026-06-01T18:00:00Z');
+  await f.tick();
+  assert.deepEqual(f.deliveries.map(row => row.payload.period), ['week']);
+  assert.deepEqual(f.snapshot().accounts[0].attemptedThrough, { week: '2026-05-31', month: null });
+  assert.deepEqual((await f.call()).body, preference());
+
+  monthly = true;
+  f.restart();
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(f.deliveries.map(row => row.payload.period), ['week', 'month']);
+  assert.deepEqual(f.snapshot().accounts[0].attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+});
+
+test('rechecks monthly access for each browser before claiming its outgoing periods', async t => {
+  let nextMonth = true;
+  const f = fixture(t, {
+    allowMonth: uid => uid === 'ana' || nextMonth,
+    send(_fixture, { uid }) { if (uid === 'ana') nextMonth = false; },
+  });
+  await put(f, preference());
+  f.profiles.set('bia', { workouts: [trained('2026-05-31')] });
+  await put(f, preference('monthly', OTHER_DEVICE), 'bia');
+  f.at('2026-06-01T18:00:00Z');
+  await f.tick();
+  assert.deepEqual(f.deliveries.map(row => row.uid), ['ana']);
+  assert.equal(f.snapshot().accounts.find(row => row.uid === 'bia').attemptedThrough.month, null);
+
+  nextMonth = true;
+  await f.tick();
+  assert.deepEqual(f.deliveries.map(row => [row.uid, row.payload.period]), [['ana', 'week'], ['bia', 'month']]);
 });
 
 test('recognizes a Saturday-start user week across a calendar month boundary', async t => {
@@ -231,7 +269,7 @@ test('never retries after a transport timeout, restart or browser change', async
   assert.equal(f.deliveries.length, 1);
 });
 
-test('deleted, disabled and opted-out accounts are rechecked after reserving a batch', async t => {
+test('deleted, disabled and opted-out accounts are rechecked before sending the prepared batch', async t => {
   const f = fixture(t, { send: h => {
     h.users.delete('bia');
     h.remove('bia');

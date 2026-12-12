@@ -106,18 +106,21 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const fromAnalysis = params.get('analysis') === '1'
   const analysisEnabled = useStore(state => Boolean(state.user && state.config?.buddyProgressAnalysis === true))
   const appAccess = useStore(currentAppAccess)
+  const monthlyAllowed = appAccess?.tier !== 'free'
   const historyWindow = useMemo(() => planHistoryWindow(appAccess, today), [appAccess, today])
   const visibleState = useMemo(() => planHistoryState(S, historyWindow), [S, historyWindow])
   const initialNotice = useMemo(() => {
     if ((noticePeriod !== 'week' && noticePeriod !== 'month') || !noticeStart) return null
+    if (noticePeriod === 'month' && !monthlyAllowed) return null
     // The week start in a saved analysis is the first day of that week, even if the setting changed later.
     const profile = fromAnalysis && noticePeriod === 'week'
       ? { ...visibleState, weekStart: new Date(noticeStart + 'T12:00:00').getDay() } : visibleState
     const report = buddyProgressReport(profile, { period: noticePeriod, today, anchor: noticeStart })
     return report?.range.from === noticeStart && (fromAnalysis || report.range.status === 'closed') ? report : null
-  }, [visibleState, today, noticePeriod, noticeStart, fromAnalysis])
-  const [period, setPeriod] = useState(() => initialNotice?.period || 'week')
+  }, [visibleState, today, noticePeriod, noticeStart, fromAnalysis, monthlyAllowed])
+  const [chosenPeriod, setPeriod] = useState(() => initialNotice?.period || 'week')
   const [selection, setSelection] = useState(() => initialNotice ? 'notice' : 'current')
+  const period = monthlyAllowed ? chosenPeriod : 'week'
   const weekStart = weekStartOf(S)
   const firstDay = period === 'week' ? weekKey(today, weekStart) : today.slice(0, 7) + '-01'
   const fromNotice = period === initialNotice?.period && selection === 'notice'
@@ -138,10 +141,11 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const calendarWeekStart = fromNotice && fromAnalysis && period === 'week' ? new Date(range.from + 'T12:00:00').getDay() : weekStart
   return <section className="card buddy-progress" aria-labelledby={heading}>
     <h2 id={heading}>{pt ? 'Meu progresso' : 'My progress'}</h2>
-    <Segmented value={period} onChange={value => { setPeriod(value); setSelection('current') }} options={[
+    {monthlyAllowed ? <Segmented value={period} onChange={value => { setPeriod(value); setSelection('current') }} options={[
       { value: 'week', label: pt ? 'Semana' : 'Week' },
       { value: 'month', label: pt ? 'Mês' : 'Month' },
-    ]} />
+    ]} /> : <p className="small muted">{pt ? 'O Grátis inclui o resumo semanal. O Essencial libera o resumo mensal.'
+      : 'The Free plan includes the weekly summary. Essential unlocks the monthly summary.'}</p>}
     <Segmented value={fromNotice ? 'notice' : selection === 'previous' ? 'previous' : 'current'} onChange={setSelection} options={[
       { value: 'current', label: pt ? 'Atual' : 'Current' },
       { value: 'previous', label: pt ? 'Anterior' : 'Previous' },

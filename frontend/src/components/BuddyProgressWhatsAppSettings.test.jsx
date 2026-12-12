@@ -40,12 +40,14 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-const show = userId => root.render(<BuddyProgressWhatsAppSettings key={userId} userId={userId} pt />)
-async function mount() {
+const show = (userId, monthlyAllowed) => root.render(
+  <BuddyProgressWhatsAppSettings key={userId} userId={userId} pt monthlyAllowed={monthlyAllowed} />
+)
+async function mount(monthlyAllowed) {
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
-  await act(async () => show('owner-a'))
+  await act(async () => show('owner-a', monthlyAllowed))
 }
 
 const button = text => [...host.querySelectorAll('button')].find(item => item.textContent.trim() === text)
@@ -158,6 +160,29 @@ describe('Buddy WhatsApp summary preferences', () => {
     })
     expect(host.textContent).not.toContain(PHONE)
     expect(problem()).toContain('Não foi possível carregar')
+  })
+
+  it('preserves the paused monthly preference for a returning plan until a deliberate weekly save', async () => {
+    api.mockResolvedValueOnce({ ...ACTIVE, cadence: 'monthly' })
+    await mount(false)
+    expect(host.querySelector('[role="status"]').textContent).toContain('Mensal pausado no plano Grátis')
+    expect([...host.querySelectorAll('option')].map(option => option.value)).toEqual(['weekly'])
+    expect(button('Desativar e desvincular')).toBeDefined()
+    expect(writes()).toEqual([])
+
+    await act(async () => show('owner-a', true))
+    expect(host.querySelector('select').value).toBe('monthly')
+    expect([...host.querySelectorAll('option')].map(option => option.value)).toEqual(['weekly', 'monthly', 'both'])
+    expect(writes()).toEqual([])
+
+    await act(async () => show('owner-a', false))
+    const weekly = { cadence: 'weekly', timeZone: 'America/Belem' }
+    api.mockResolvedValueOnce({ ...ACTIVE, ...weekly })
+    await click('Salvar frequência')
+    expect(writes()).toEqual([[ENDPOINT, { method: 'PUT', body: JSON.stringify(weekly) }]])
+    await act(async () => show('owner-a', true))
+    expect(host.querySelector('select').value).toBe('weekly')
+    expect(host.querySelector('[role="status"]').textContent).toContain('Semanal')
   })
 
   it('suppresses an old verification response after changing account', async () => {

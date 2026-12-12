@@ -21,6 +21,7 @@ import { createBuddyProgressEmailContacts } from './coach/buddy/progress-email-c
 import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-delivery.js';
 import { createProgressEmailTransport } from './coach/buddy/progress-email-transport.js';
 import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
+import { progressPilotAccounts } from './coach/buddy/progress-pilot-accounts.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
@@ -580,6 +581,11 @@ function appAccessForPilot(uid) {
   } catch {
     throw new OrgError(503, 'app-access-unavailable', 'Não foi possível conferir o plano agora.');
   }
+}
+
+function buddyFullProgressAllowed(uid) {
+  try { return appAccessForPilot(uid)?.tier !== 'free'; }
+  catch { return false; }
 }
 
 const workoutConflictId = value => Number.isInteger(value) ||
@@ -2775,7 +2781,7 @@ const challengeAlerts = createChallengeAlerts({
 if (GROUP_CHALLENGES) setInterval(challengeAlerts.tick, REMINDER_TICK_MS).unref();
 const buddyProgressNotices = createBuddyProgressNotices({
   dataDir: DATA, json, readBody, readSession, userById, readState: readStateCached, readSummary: stateSummary,
-  enabled: () => BUDDY_PROGRESS_PUSH,
+  enabled: () => BUDDY_PROGRESS_PUSH, allowMonth: buddyFullProgressAllowed,
   browserTarget(uid, requestedDeviceId) {
     if (!deviceIdOf(requestedDeviceId)) return;
     return db.subs.findLast(sub => sub.userId === uid && sub.deviceId === requestedDeviceId)?.deviceId;
@@ -2786,17 +2792,10 @@ const buddyProgressNotices = createBuddyProgressNotices({
 if (BUDDY_PROGRESS_PUSH) setInterval(buddyProgressNotices.tick, REMINDER_TICK_MS).unref();
 const buddyEmailOrigin = URL.parse(OAUTH_ORIGIN);
 let buddyEmailTransport;
-let buddyEmailPilotAccounts;
+let buddyEmailPilotAccounts = null;
 if (BUDDY_PROGRESS_EMAIL) {
   try {
-    const configuredPilot = process.env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS;
-    if (configuredPilot !== undefined) {
-      const accounts = configuredPilot.split(',').map(account => account.trim());
-      if (!accounts.every(account => /^[A-Za-z0-9_-]{1,128}$/.test(account))) {
-        throw new Error('Invalid Buddy progress email pilot accounts');
-      }
-      buddyEmailPilotAccounts = new Set(accounts);
-    }
+    buddyEmailPilotAccounts = progressPilotAccounts(process.env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS);
     if (buddyEmailOrigin?.protocol !== 'https:' || buddyEmailOrigin.username || buddyEmailOrigin.password ||
         buddyEmailOrigin.search || buddyEmailOrigin.hash) throw new Error('HTTPS origin required');
     buddyEmailTransport = createProgressEmailTransport({
@@ -2826,13 +2825,14 @@ const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
   destinationFor: buddyProgressEmailContacts.destinationFor,
   readState: readStateCached, readSummary: stateSummary,
-  enabled: buddyEmailEnabled, deliver: message => buddyEmailTransport(message),
+  enabled: buddyEmailEnabled, allowMonth: buddyFullProgressAllowed, deliver: message => buddyEmailTransport(message),
   onError: () => console.error('buddy: progress email delivery could not finish'),
 });
 if (buddyEmailEnabled()) setInterval(buddyProgressEmailDelivery.tick, 60_000).unref();
 const buddyProgressWhatsApp = createBuddyProgressWhatsApp({
   dataDir: DATA, secret: SECRET, origin: OAUTH_ORIGIN, json, readBody, readSession, userById,
   userIds: () => db.users.map(user => user.id), readState: readStateCached, readSummary: stateSummary,
+  allowMonth: buddyFullProgressAllowed,
   onError: () => console.error('buddy: progress WhatsApp operation could not finish'),
 });
 if (buddyProgressWhatsApp.enabled()) setInterval(buddyProgressWhatsApp.tick, 60_000).unref();
@@ -2877,10 +2877,7 @@ const personalBilling = createPersonalBilling({
 const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
   readTrainingState: readStateCached,
-  progressAnalysisAllowed: uid => {
-    try { return appAccessForPilot(uid)?.tier !== 'free'; }
-    catch { return false; }
-  },
+  progressAnalysisAllowed: buddyFullProgressAllowed,
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
   topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.sources(uid).includes('individual'),
   topupSourcesOffered: (req, uid) => cookieToken(req) ? buddyTopups.sources(uid) : [],
@@ -3029,7 +3026,7 @@ const routes = {
       ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
-      ...(buddyProgressWhatsApp.enabled() && uid ? { buddyProgressWhatsApp: true } : {}),
+      ...(buddyProgressWhatsApp.available(uid) ? { buddyProgressWhatsApp: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),

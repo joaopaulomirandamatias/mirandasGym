@@ -13,24 +13,35 @@ const webhook = base + '/webhook';
 const origin = 'https://budboost.test';
 const business = '+12025550100';
 const recipient = '+12025550112';
+const pilot = 'wa-user-a';
+const outside = 'wa-user-b';
 const wabaId = '100000001234';
 const numberId = '100000005678';
 const appSecret = 'a'.repeat(32);
 const verifyToken = 'b'.repeat(48);
 const sign = body => 'sha256=' + createHmac('sha256', appSecret).update(body).digest('hex');
 
-async function start(t, { enabled = true } = {}) {
+async function start(t, options = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-whatsapp-test-'));
   const secret = randomBytes(32).toString('hex');
   fs.writeFileSync(path.join(dataDir, 'secret'), secret, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({
-    users: [{ id: 'wa-user-a', name: 'A' }, { id: 'wa-user-b', name: 'B' }], creds: [], subs: [], invites: [],
+    users: [{ id: pilot, name: 'A' }, { id: outside, name: 'B' }], creds: [], subs: [], invites: [],
   }));
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: new URL('../', import.meta.url),
-    env: {
+  let child;
+  let url;
+  async function stop() {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const stopped = once(child, 'exit');
+      child.kill();
+      await stopped;
+    }
+  }
+  async function restart({ enabled = true, pilotAccounts } = {}) {
+    await stop();
+    const env = {
       ...process.env, DATA_DIR: dataDir, PORT: '0', ORIGIN: origin,
-      BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: '0',
+      BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_PUSH: '0',
       BUDDY_PROGRESS_WHATSAPP: enabled ? '1' : '0',
       BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER: business,
       BUDDY_PROGRESS_WHATSAPP_META_WABA_ID: wabaId,
@@ -41,21 +52,24 @@ async function start(t, { enabled = true } = {}) {
       BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE: 'budboost-fixture',
       BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY: 'fixture-only',
       BUDDY_PROGRESS_WHATSAPP_TEMPLATE: 'budboost_resumo',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let log = '';
-  child.stdout.on('data', part => log += String(part));
-  child.stderr.on('data', part => log += String(part));
+      BUDDY_PROGRESS_WHATSAPP_LANGUAGE: 'pt_BR',
+    };
+    delete env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS;
+    if (pilotAccounts !== undefined) env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS = pilotAccounts;
+    const blockExternalFetch = 'globalThis.fetch = async () => { throw new Error("Unexpected provider call from WhatsApp fixture"); };';
+    child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(blockExternalFetch), 'server.js'], {
+      cwd: new URL('../', import.meta.url), env, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let log = '';
+    child.stdout.on('data', part => log += String(part));
+    child.stderr.on('data', part => log += String(part));
+    url = 'http://127.0.0.1:' + await boundPort(child, () => log);
+  }
   t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const stopped = once(child, 'exit');
-      child.kill();
-      await stopped;
-    }
+    await stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
-  const url = 'http://127.0.0.1:' + await boundPort(child, () => log);
+  await restart(options);
   function session(uid) {
     const payload = uid + ':' + (Date.now() + 3_600_000) + ':0';
     return '__Host-gymsid=' + payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
@@ -75,7 +89,7 @@ async function start(t, { enabled = true } = {}) {
       ? await response.json() : await response.text();
     return { status: response.status, data };
   }
-  return { call, dataDir };
+  return { call, dataDir, restart };
 }
 
 function metaMessage(text, from = recipient.slice(1)) {
@@ -146,4 +160,63 @@ test('pausing outgoing notices preserves the configured Meta callback for opt-ou
   assert.equal((await call('GET', base, { uid })).status, 404);
   const optOut = metaMessage('SAIR');
   assert.deepEqual(await call('POST', webhook, { body: optOut, signature: sign(optOut) }), { status: 200, data: { ok: true } });
+});
+
+test('the pilot limits settings and enrollment while signed opt-out still revokes an excluded account', async t => {
+  const { call, dataDir, restart } = await start(t);
+  const issue = (uid, phone) => call('POST', base + '/verify/request', { uid, body: { phone } });
+  const sendFromWhatsApp = text => {
+    const body = metaMessage(text);
+    return call('POST', webhook, { body, signature: sign(body) });
+  };
+  const weekly = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
+  const issued = await issue(outside, recipient);
+  assert.equal(issued.status, 202);
+  const code = new URL(issued.data.challenge.url).searchParams.get('text');
+  assert.equal((await sendFromWhatsApp(code)).status, 200);
+  assert.equal((await call('PUT', base, { uid: outside, body: weekly })).data.cadence, 'weekly');
+  const saved = () => JSON.parse(fs.readFileSync(path.join(dataDir, 'buddy-progress-whatsapp-contacts.json'), 'utf8')).contacts;
+  assert.deepEqual(saved().map(([uid]) => uid), [outside]);
+
+  await restart({ pilotAccounts: ` ${pilot}, another-pilot ` });
+  const allowedConfig = await call('GET', '/api/config', { uid: pilot });
+  assert.equal(allowedConfig.data.buddyProgressWhatsApp, true);
+  const outsideConfig = await call('GET', '/api/config', { uid: outside });
+  assert.equal(outsideConfig.data.signed_in, true);
+  assert.equal(outsideConfig.data.buddyProgressWhatsApp, undefined);
+  assert.equal((await call('GET', base)).status, 401);
+  const denied = [
+    await call('GET', base, { uid: outside }),
+    await call('PUT', base, { uid: outside, body: weekly }),
+    await call('DELETE', base, { uid: outside }),
+    await issue(outside, '+12025550113'),
+  ];
+  for (const response of denied) {
+    assert.equal(response.status, 404);
+    assert.equal(response.data.code, 'buddy-progress-whatsapp-unavailable');
+  }
+  assert.equal((await issue(pilot, '+12025550113')).status, 202);
+  assert.deepEqual(saved().map(([uid]) => uid), [outside, pilot]);
+  assert.deepEqual(await sendFromWhatsApp('SAIR'), { status: 200, data: { ok: true } });
+  assert.deepEqual(saved().map(([uid]) => uid), [pilot]);
+  assert.equal((await call('GET', base, { uid: pilot })).data.verificationPending, true);
+});
+
+test('empty and malformed pilot lists disable WhatsApp scheduling and enrollment', async t => {
+  for (const [label, pilotAccounts] of [
+    ['empty list', ''],
+    ['missing segment', pilot + ','],
+    ['invalid ID', pilot + ', also invalid'],
+  ]) {
+    await t.test(label, async sub => {
+      const { call } = await start(sub, { pilotAccounts });
+      const config = await call('GET', '/api/config', { uid: pilot });
+      assert.equal(config.data.signed_in, true);
+      assert.equal(config.data.buddyProgressWhatsApp, undefined);
+      assert.equal((await call('GET', base, { uid: pilot })).status, 404);
+      assert.equal((await call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } })).status, 404);
+      const optOut = metaMessage('SAIR');
+      assert.deepEqual(await call('POST', webhook, { body: optOut, signature: sign(optOut) }), { status: 200, data: { ok: true } });
+    });
+  }
 });

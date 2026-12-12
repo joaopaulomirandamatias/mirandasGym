@@ -33,12 +33,14 @@ afterEach(() => {
   useStore.setState({ user: null })
 })
 
-const show = (userId, pt = true) => root.render(<MemoryRouter><BuddyProgressEmailSettings key={userId} userId={userId} pt={pt} /></MemoryRouter>)
-async function mount(pt = true) {
+const show = (userId, pt = true, monthlyAllowed) => root.render(<MemoryRouter>
+  <BuddyProgressEmailSettings key={userId} userId={userId} pt={pt} monthlyAllowed={monthlyAllowed} />
+</MemoryRouter>)
+async function mount(pt = true, monthlyAllowed) {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
-  await act(async () => show('user-a', pt))
+  await act(async () => show('user-a', pt, monthlyAllowed))
 }
 
 function find(text) {
@@ -111,6 +113,25 @@ describe('Buddy progress email preferences', () => {
     expect(writes()).toEqual([sent(ENDPOINT, 'DELETE')])
     expect(container.textContent).toContain('Confirmação pendente')
     expect(find('Ativar resumos por e-mail')).toBeUndefined()
+  })
+
+  it('keeps weekly and totals on while monthly is paused and allows immediate turn-off', async () => {
+    api.mockResolvedValueOnce({ ...ACTIVE_WITH_TOTALS, cadence: 'both' })
+    await mount(true, false)
+    expect(container.querySelector('[role="status"]').textContent).toContain('Semanal ativo · Mensal pausado no plano Grátis')
+    expect([...container.querySelectorAll('option')].map(option => option.value)).toEqual(['weekly'])
+    expect(totals().checked).toBe(true)
+    expect(writes()).toEqual([])
+
+    await act(async () => show('user-a', true, true))
+    expect(container.querySelector('select').value).toBe('both')
+    expect(container.querySelector('[role="status"]').textContent).toContain('Semanal e mensal')
+    expect(writes()).toEqual([])
+
+    await act(async () => show('user-a', true, false))
+    await click('Desativar e-mail')
+    expect(writes()).toEqual([sent(ENDPOINT, 'DELETE')])
+    expect(container.textContent).toContain('Confirmação pendente')
   })
 
   it('opens account settings when a login email is missing', async () => {

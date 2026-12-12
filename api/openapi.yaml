@@ -331,7 +331,7 @@ paths:
                   buddyProgressWhatsApp:
                     type: boolean
                     const: true
-                    description: Present for a signed-in caller when personal progress WhatsApp is configured and enabled.
+                    description: Present for an eligible signed-in account when personal progress WhatsApp is configured and enabled.
                   buddyProgressAnalysis:
                     type: boolean
                     const: true

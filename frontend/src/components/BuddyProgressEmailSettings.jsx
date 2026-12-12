@@ -39,7 +39,7 @@ function verificationExpiry(value, settings) {
   return !settings.verified && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15 ? value : null
 }
 
-export default function BuddyProgressEmailSettings({ userId, pt }) {
+export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed = true }) {
   const heading = useId()
   const field = useId()
   const totalsLabel = useId()
@@ -53,6 +53,14 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
   const session = useRef(null)
   const pending = useRef(null)
   const label = key => CADENCES[key][pt ? 0 : 1]
+  const statusLabel = cadence => {
+    if (!monthlyAllowed && cadence === 'monthly') return pt ? 'Mensal pausado no plano Grátis' : 'Monthly delivery paused on the Free plan'
+    if (!monthlyAllowed && cadence === 'both') return pt
+      ? 'Semanal ativo · Mensal pausado no plano Grátis'
+      : 'Weekly delivery on · Monthly delivery paused on the Free plan'
+    return label(cadence)
+  }
+  const selectedCadence = monthlyAllowed ? cadence : 'weekly'
   const change = patch => setView(previous => ({ ...previous, ...patch }))
 
   useEffect(() => {
@@ -156,13 +164,14 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
       <Link to="/settings/account" className="acc">{pt ? 'Abrir configurações da conta' : 'Open account settings'}</Link>
     </>}
     {settings?.emailMasked && <>
-      <p className="small" role="status"><bdi>{settings.emailMasked}</bdi> · {settings.verified ? label(settings.cadence)
+      <p className="small" role="status"><bdi>{settings.emailMasked}</bdi> · {settings.verified ? statusLabel(settings.cadence)
         : (pt ? 'Confirmação pendente' : 'Confirmation pending')}</p>
       {settings.verified ? <div className="buddy-progress-email-settings">
         <div className="buddy-progress-email-actions">
           <label htmlFor={field}>{pt ? 'Frequência' : 'Frequency'}</label>
-          <select id={field} value={cadence} onChange={event => change({ cadence: event.target.value })} disabled={busy}>
-            {CHOICES.map(item => <option key={item} value={item}>{label(item)}</option>)}
+          <select id={field} value={selectedCadence} onChange={event => change({ cadence: event.target.value })} disabled={busy}>
+            {CHOICES.filter(item => monthlyAllowed || item === 'weekly')
+              .map(item => <option key={item} value={item}>{label(item)}</option>)}
           </select>
         </div>
         {totalsSupported && <label className="buddy-progress-email-totals">
@@ -177,7 +186,7 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
         </label>}
         <div className="buddy-progress-email-actions">
           <Button type="button" size="sm" variant="tinted" disabled={busy}
-            onClick={() => save('update', 'PUT', ENDPOINT, { cadence, timeZone: localTZ(), ...(totalsSupported && { includeTotals }) })}>
+            onClick={() => save('update', 'PUT', ENDPOINT, { cadence: selectedCadence, timeZone: localTZ(), ...(totalsSupported && { includeTotals }) })}>
             {isOn ? (totalsSupported ? (pt ? 'Salvar preferências' : 'Save preferences') : (pt ? 'Salvar frequência' : 'Save frequency'))
               : (pt ? 'Ativar resumos por e-mail' : 'Turn on email summaries')}
           </Button>

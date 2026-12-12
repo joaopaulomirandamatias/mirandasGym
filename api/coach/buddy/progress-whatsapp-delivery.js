@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
 import { reminderAllowedAt } from '../../reminder-policy.js';
+import { allowedProgressDeliveryPeriods } from '../core/progress-delivery-access.js';
 import {
   cadenceCoversPeriod, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS,
   validProgressDay, validProgressEpoch, validProgressZone,
@@ -52,7 +53,7 @@ const advance = (previous, next) => STATUS_ORDER[next] > STATUS_ORDER[previous] 
 
 export function createBuddyProgressWhatsAppDelivery({
   dataDir, digestKey, userIds, destinationFor, readState, readSummary, deliver,
-  now = Date.now, enabled = () => false, onError = () => {},
+  now = Date.now, enabled = () => false, allowMonth = () => true, onError = () => {},
 }) {
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
     throw new TypeError('Buddy WhatsApp delivery digest key missing');
@@ -104,11 +105,14 @@ export function createBuddyProgressWhatsAppDelivery({
   }
 
   async function send(uid, destination, periods, previous, at) {
+    const current = currentDestination(uid);
+    const eligible = allowedProgressDeliveryPeriods(periods, uid, allowMonth);
+    if (!eligible.length || !sendPreferenceUnchanged(current, destination, eligible)) return false;
     const attemptedThrough = { ...(previous?.attemptedThrough ?? noAttempts()) };
-    for (const { period, through } of periods) attemptedThrough[period] = through;
+    for (const { period, through } of eligible) attemptedThrough[period] = through;
     // Consume these periods before the request. An interrupted process leaves an ambiguous
     // attempt behind, so a restart cannot send a possibly accepted summary again.
-    const attempt = { at, address: destination.address, message: null, status: 'ambiguous' };
+    const attempt = { at, address: current.address, message: null, status: 'ambiguous' };
     const attempts = [...(previous?.attempts ?? []), attempt].slice(-MAX_TRACKED_ATTEMPTS);
     commit(uid, { attemptedThrough, attempts });
 
@@ -116,14 +120,14 @@ export function createBuddyProgressWhatsAppDelivery({
     const flight = { uid, attempt, controller, early: new Map() };
     inFlight = flight;
     let result;
-    try { result = await deliver({ to: destination.to }, { signal: controller.signal }); }
+    try { result = await deliver({ to: current.to }, { signal: controller.signal }); }
     catch { onError('send'); }
     finally { if (inFlight === flight) inFlight = null; }
 
     try {
       const row = accounts().get(uid);
       if (controller.signal.aborted || !row?.attempts.includes(attempt) ||
-          !sendPreferenceUnchanged(currentDestination(uid), destination, periods)) return true;
+          !sendPreferenceUnchanged(currentDestination(uid), current, eligible)) return true;
 
       let receipt;
       if (result?.outcome === 'accepted' && validWhatsAppMessageId(result.messageId)) {
@@ -145,14 +149,12 @@ export function createBuddyProgressWhatsAppDelivery({
     const attemptedThrough = row?.attemptedThrough;
     const preference = { ...destination, attemptedThrough };
     const summary = (readSummary || readState)(uid);
-    if (!summary || !dueProgressPeriods(preference, summary, now()).length) return false;
+    if (!summary || !allowedProgressDeliveryPeriods(dueProgressPeriods(preference, summary, now()), uid, allowMonth).length) return false;
     const profile = readSummary ? readState(uid) : summary;
     const at = now();
     if (!profile || !reminderAllowedAt(profile, at, destination.timeZone)) return false;
     const periods = dueProgressPeriods(preference, profile, at).filter(period => hasProgressWorkout(profile, period));
-    const current = currentDestination(uid);
-    if (!periods.length || !sendPreferenceUnchanged(current, destination, periods)) return false;
-    return send(uid, current, periods, row, at);
+    return periods.length ? send(uid, destination, periods, row, at) : false;
   }
 
   function onStatus(event) {

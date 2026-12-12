@@ -9,6 +9,7 @@ import { workoutsLeft } from '../lib/week-left.js'
 import { getLang, t, useLang } from '../lib/i18n.js'
 import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import Buddy from '../components/Buddy.jsx'
 import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings.jsx'
 import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
@@ -63,7 +64,7 @@ export const weekTitle = () => getLang().startsWith('pt') ? 'Minha semana com Bu
 
 // An open summary rolls over at local midnight and when a reminder pause ends. Returning from
 // a suspended tab also refreshes the clock immediately.
-function useSummaryClock(pauseUntil) {
+function useSummaryClock(pauseUntil, expiresAt) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
     let timer
@@ -72,7 +73,9 @@ function useSummaryClock(pauseUntil) {
       setNow(instant)
       const midnight = new Date(instant)
       midnight.setHours(24, 0, 0, 0)
-      const changeAt = pauseUntil > instant ? Math.min(pauseUntil, midnight.getTime()) : midnight.getTime()
+      const changeAt = Math.min(midnight.getTime(),
+        pauseUntil > instant ? pauseUntil : Infinity,
+        expiresAt > instant ? expiresAt : Infinity)
       clearTimeout(timer)
       timer = setTimeout(refresh, changeAt - instant)
     }
@@ -82,7 +85,7 @@ function useSummaryClock(pauseUntil) {
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [pauseUntil])
+  }, [pauseUntil, expiresAt])
   return now
 }
 
@@ -134,6 +137,8 @@ function chooseNextStep(active, { next, restToday, hasPlan }, ready, today, pt) 
 
 export default function BudBoostWeek() {
   const S = useStore(state => state.S)
+  const appAccess = useStore(currentAppAccess)
+  const monthlyAllowed = appAccess?.tier !== 'free'
   const progressNoticeUser = useStore(state => state.config?.buddyProgressPush === true ? state.user?.id : null)
   const progressEmailUser = useStore(state => state.config?.buddyProgressEmail === true ? state.user?.id : null)
   const progressWhatsAppUser = useStore(state => state.config?.buddyProgressWhatsApp === true ? state.user?.id : null)
@@ -146,7 +151,7 @@ export default function BudBoostWeek() {
   const goalTextId = useId()
   const pauseUntil = S.reminderPolicy?.pauseUntil
   const validPause = Number.isSafeInteger(pauseUntil) && pauseUntil <= 8.64e15 ? pauseUntil : 0
-  const now = useSummaryClock(validPause)
+  const now = useSummaryClock(validPause, appAccess?.expiresAt)
   const today = isoOf(new Date(now))
   const summary = weekOverview(S, today)
   const { sessions, firstDay, lastDay, progress, restToday } = summary
@@ -194,9 +199,9 @@ export default function BudBoostWeek() {
     </section>
     <BuddyProgressReport key={`${noticePeriod}:${noticeStart}`} S={S} today={today} pt={pt}
       noticePeriod={noticePeriod} noticeStart={noticeStart} />
-    {progressNoticeUser && <BuddyProgressNotificationSettings key={'push:' + progressNoticeUser} userId={progressNoticeUser} pt={pt} />}
-    {progressEmailUser && <BuddyProgressEmailSettings key={'email:' + progressEmailUser} userId={progressEmailUser} pt={pt} />}
-    {progressWhatsAppUser && <BuddyProgressWhatsAppSettings key={'whatsapp:' + progressWhatsAppUser} userId={progressWhatsAppUser} pt={pt} />}
+    {progressNoticeUser && <BuddyProgressNotificationSettings key={'push:' + progressNoticeUser} userId={progressNoticeUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
+    {progressEmailUser && <BuddyProgressEmailSettings key={'email:' + progressEmailUser} userId={progressEmailUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
+    {progressWhatsAppUser && <BuddyProgressWhatsAppSettings key={'whatsapp:' + progressWhatsAppUser} userId={progressWhatsAppUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
         sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />

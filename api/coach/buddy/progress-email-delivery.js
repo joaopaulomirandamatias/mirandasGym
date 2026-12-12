@@ -4,6 +4,7 @@ import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
 import { normalizeEmail } from '../../password.js';
 import { reminderAllowedAt } from '../../reminder-policy.js';
+import { allowedProgressDeliveryPeriods } from '../core/progress-delivery-access.js';
 import {
   cadenceCoversPeriod, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS,
   validProgressDay, validProgressEpoch, validProgressZone,
@@ -104,7 +105,7 @@ function retryDelay(result, attempts) {
 // Optional counts are bound to the consent that existed when the first attempt was recorded.
 export function createBuddyProgressEmailDelivery({
   dataDir, origin, digestKey, userIds, destinationFor, readState, readSummary, deliver,
-  now = Date.now, enabled = () => true, onError = () => {},
+  now = Date.now, enabled = () => true, allowMonth = () => true, onError = () => {},
 }) {
   const base = canonicalOrigin(origin);
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
@@ -166,6 +167,10 @@ export function createBuddyProgressEmailDelivery({
     return job.attempts < MAX_ATTEMPTS && at < job.startedAt + IDEMPOTENCY_WINDOW;
   }
 
+  function jobAllowed(uid, job) {
+    return allowedProgressDeliveryPeriods(job.periods, uid, allowMonth).length === job.periods.length;
+  }
+
   function newJob(uid, destination, profile, periods, at) {
     const { address, timeZone, since } = destination;
     const totals = totalsFor(profile, periods[0], destination.totalsConsent);
@@ -181,20 +186,34 @@ export function createBuddyProgressEmailDelivery({
   }
 
   async function send(uid, job, attemptedThrough, profile, at) {
+    const current = currentDestination(uid);
+    const dispatchAt = now();
+    if (!matchingDestination(current, job) || dispatchAt >= job.startedAt + IDEMPOTENCY_WINDOW) {
+      if (job.attempts) invalidate(uid);
+      return false;
+    }
+    if (!reminderAllowedAt(profile, dispatchAt, job.timeZone)) return false;
+
+    const eligible = allowedProgressDeliveryPeriods(job.periods, uid, allowMonth);
+    if (eligible.length !== job.periods.length) {
+      // A previously submitted monthly or combined message must never change its content
+      // or release its claimed periods. A new combined message can still send just the week.
+      if (job.attempts) { invalidate(uid); return false; }
+      if (!eligible.length) return false;
+      job = newJob(uid, current, profile, eligible, at);
+    }
+
     // Persist the attempt first. A restart after an ambiguous response must keep the exact
     // same idempotency key and content, and must consume the attempt that may already be sent.
+    const marked = { ...attemptedThrough };
+    for (const { period, through } of job.periods) marked[period] = through;
     const claimed = {
       ...job,
       attempts: job.attempts + 1,
       nextAt: at + (RETRY_DELAYS[job.attempts] ?? IDEMPOTENCY_WINDOW),
     };
-    const record = { attemptedThrough, pending: claimed };
+    const record = { attemptedThrough: marked, pending: claimed };
     commit(uid, record);
-    const current = currentDestination(uid);
-    if (!matchingDestination(current, claimed)) { invalidate(uid); return false; }
-    const dispatchAt = now();
-    if (dispatchAt >= claimed.startedAt + IDEMPOTENCY_WINDOW) { invalidate(uid); return false; }
-    if (!reminderAllowedAt(profile, dispatchAt, claimed.timeZone)) return false;
 
     let response;
     try {
@@ -210,27 +229,32 @@ export function createBuddyProgressEmailDelivery({
       const delay = retryDelay(response, claimed.attempts);
       const nextAt = delay === null ? Infinity : now() + delay;
       const pending = nextAt < claimed.startedAt + IDEMPOTENCY_WINDOW &&
-        matchingDestination(currentDestination(uid), claimed) ? { ...claimed, nextAt } : null;
-      commit(uid, { attemptedThrough, pending });
+        matchingDestination(currentDestination(uid), claimed) && jobAllowed(uid, claimed) ? { ...claimed, nextAt } : null;
+      commit(uid, { attemptedThrough: marked, pending });
     } catch { onError('store'); }
     return true;
   }
 
   async function prepare(uid, at) {
     const record = accounts().get(uid);
-    const queued = record?.pending;
+    let queued = record?.pending;
     const destination = currentDestination(uid);
     if (!destination || (queued && (!matchingDestination(destination, queued) ||
         !withinRetryWindow(queued, at) || !canonicalJob(uid, queued)))) {
       if (queued) invalidate(uid);
       return false;
     }
+    if (queued && !jobAllowed(uid, queued)) {
+      invalidate(uid);
+      queued = null;
+    }
     // Leave the earlier attempt marks in place even when an address was changed or a queued
     // message cannot be sent. Re-enabling a channel never replays a possibly accepted period.
     const attemptedThrough = record?.attemptedThrough ?? noReceipts();
     const preference = queued ? destination : { ...destination, attemptedThrough };
     const summary = (readSummary || readState)(uid);
-    const periods = dueProgressPeriods(preference, summary, at);
+    const due = dueProgressPeriods(preference, summary, at);
+    const periods = queued ? due : allowedProgressDeliveryPeriods(due, uid, allowMonth);
     if (queued && !queued.periods.every(row => periods.some(period => period.period === row.period &&
         period.start === row.start && period.through === row.through))) {
       invalidate(uid);
@@ -246,9 +270,7 @@ export function createBuddyProgressEmailDelivery({
     }
     const activePeriods = periods.filter(period => hasProgressWorkout(profile, period));
     if (!activePeriods.length) return false;
-    const receipt = { ...attemptedThrough };
-    for (const { period, through } of activePeriods) receipt[period] = through;
-    return send(uid, newJob(uid, destination, profile, activePeriods, at), receipt, profile, at);
+    return send(uid, newJob(uid, destination, profile, activePeriods, at), attemptedThrough, profile, at);
   }
 
   async function tick() {

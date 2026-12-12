@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
 import { browserDeviceId, reminderAllowedAt, reminderQuietStartsWithin } from '../../reminder-policy.js';
+import { allowedProgressDeliveryPeriods } from '../core/progress-delivery-access.js';
 import {
   cadenceCoversPeriod as hasCadence, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS as PERIODS,
   validProgressDay as validDay, validProgressEpoch as validEpoch, validProgressZone,
@@ -67,10 +68,16 @@ function payloadFor({ period, start }) {
   };
 }
 
+function claimPeriods(preference, periods) {
+  const attemptedThrough = { ...preference.attemptedThrough };
+  for (const { period, through } of periods) attemptedThrough[period] = through;
+  return { ...preference, attemptedThrough };
+}
+
 /** Periodic private push. All persistence and transport are tied to the authenticated account. */
 export function createBuddyProgressNotices({
   dataDir, json, readBody, readSession, userById, readState, readSummary, browserTarget, sendPush,
-  now = Date.now, enabled = () => true, onError = () => {},
+  now = Date.now, enabled = () => true, allowMonth = () => true, onError = () => {},
 }) {
   const file = path.join(dataDir, 'buddy-progress-notices.json');
   let storage;
@@ -136,17 +143,12 @@ export function createBuddyProgressNotices({
     const { cadence, uid, timeZone } = preference;
     if (cadence === 'off' || !accountActive(uid) || !hasBrowser(preference)) return null;
     const summary = (readSummary || readState)(uid);
-    const due = dueProgressPeriods(preference, summary, at);
+    const due = allowedProgressDeliveryPeriods(dueProgressPeriods(preference, summary, at), uid, allowMonth);
     if (!due.length) return null;
     const profile = readSummary ? readState(uid) : summary;
     if (!Array.isArray(profile?.workouts) || !profile.workouts.length || !deliveryTtl(profile, at, timeZone)) return null;
-    const periods = due.filter(period => hasProgressWorkout(profile, period));
-    if (!periods.length) return null;
-
-    const attemptedThrough = { ...preference.attemptedThrough };
-    for (const period of periods) attemptedThrough[period.period] = period.through;
-    // If both periods close together, one push opens the week and consumes both attempts.
-    return { record: { ...preference, attemptedThrough }, payload: payloadFor(periods[0]) };
+    const periods = allowedProgressDeliveryPeriods(due.filter(period => hasProgressWorkout(profile, period)), uid, allowMonth);
+    return periods.length ? { preference, periods, record: claimPeriods(preference, periods) } : null;
   }
 
   async function tick() {
@@ -166,15 +168,22 @@ export function createBuddyProgressNotices({
         } catch { onError('prepare'); }
       }
       if (!deliveries.length) return;
-      // Write before transport. A timeout can hide a provider acceptance, so this service does
-      // not retry uncertain attempts after a restart. The summary stays available in the app.
+      // Claim the batch before calling the provider. A lost acknowledgement must never
+      // result in a repeat after restart.
       commit(next);
-      await Promise.allSettled(deliveries.map(async ({ record, payload }) => {
+      await Promise.allSettled(deliveries.map(async ({ preference, periods, record }) => {
         try {
-          const { uid, deviceId, timeZone } = record;
+          const { uid, deviceId, timeZone } = preference;
           if (!enabled() || accounts().get(uid) !== record || !accountActive(uid) || !hasBrowser(record)) return;
           const ttl = deliveryTtl(readState(uid), now(), timeZone);
-          if (ttl > 0) await sendPush(uid, payload, deviceId, ttl);
+          const eligible = allowedProgressDeliveryPeriods(periods, uid, allowMonth);
+          if (eligible.length !== periods.length) {
+            // The monthly request has not been sent. Keep only the eligible claim.
+            const corrected = new Map(accounts());
+            corrected.set(uid, claimPeriods(preference, eligible));
+            commit(corrected);
+          }
+          if (ttl > 0 && eligible.length) await sendPush(uid, payloadFor(eligible[0]), deviceId, ttl);
         } catch { onError('send'); }
       }));
     } catch { onError('store'); }

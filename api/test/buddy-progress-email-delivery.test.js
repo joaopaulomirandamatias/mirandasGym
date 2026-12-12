@@ -21,7 +21,7 @@ const noticeDestination = (overrides = {}) => ({
 });
 const workout = d => ({ d, name: 'private training record', weight: 85, entries: [{ notes: 'private medical note' }] });
 
-function fixture(t, { send = sent, summary } = {}) {
+function fixture(t, { send = sent, summary, allowMonth } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-queue-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-email-deliveries.json');
@@ -50,6 +50,7 @@ function fixture(t, { send = sent, summary } = {}) {
   };
   const dependencies = {
     dataDir, digestKey, now: () => at, enabled: () => active,
+    allowMonth,
     userIds: () => [...users],
     destinationFor: uid => users.has(uid) ? destinations.get(uid) : null,
     readState: uid => { reads++; return profiles.get(uid); },
@@ -121,6 +122,82 @@ test('a timeout retries with identical text, destination and idempotency key aft
   assert.equal(f.deliveries.length, 2);
   assert.deepEqual(f.deliveries[0], f.deliveries[1]);
   assert.equal(f.snapshot()[0][1].pending, null);
+});
+
+test('sends only the week while a monthly preference is restricted and leaves the month eligible for reactivation', async t => {
+  let monthly = false;
+  const f = fixture(t, { allowMonth: () => monthly });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
+  assert.match(f.deliveries[0].text, /period=week/);
+  assert.deepEqual(f.snapshot()[0][1].attemptedThrough, { week: '2026-05-31', month: null });
+
+  monthly = true;
+  f.restart();
+  await f.tick();
+  await f.tick();
+  assert.deepEqual(f.deliveries.map(message => /period=(week|month)/.exec(message.text)?.[1]), ['week', 'month']);
+  assert.deepEqual(f.snapshot()[0][1].attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+});
+
+test('cancels an immutable legacy combined retry on downgrade without discarding its attempt marks', async t => {
+  let monthly = true;
+  const f = fixture(t, { allowMonth: () => monthly, send: transient });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  const { pending: job } = f.snapshot()[0][1];
+  assert.deepEqual(job.periods.map(row => row.period), ['week', 'month']);
+  assert.equal(Object.hasOwn(job, 'totals'), false);
+
+  monthly = false;
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
+  assert.deepEqual(f.snapshot()[0][1], { attemptedThrough: { week: '2026-05-31', month: '2026-05-31' }, pending: null });
+  monthly = true;
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
+});
+
+test('continues an immutable weekly retry while monthly access is unavailable', async t => {
+  const f = fixture(t, { allowMonth: () => { throw new Error('plan lookup failed'); }, send: h => h.deliveries.length === 1 ? transient() : sent() });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  assert.deepEqual(f.snapshot()[0][1].pending.periods.map(row => row.period), ['week']);
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(f.deliveries.length, 2);
+  assert.deepEqual(f.deliveries[1], f.deliveries[0]);
+  assert.deepEqual(f.errors, []);
+});
+
+test('drops a monthly retry while sending an independently eligible week when a late workout syncs', async t => {
+  let monthly = true;
+  const f = fixture(t, { allowMonth: () => monthly, send: h => h.deliveries.length === 1 ? transient() : sent() });
+  f.destinations.set('ana', noticeDestination());
+  f.profiles.set('ana', { workouts: [workout('2026-05-10')] });
+  await f.tick();
+  assert.deepEqual(f.snapshot()[0][1].pending.periods.map(row => row.period), ['month']);
+
+  monthly = false;
+  f.profiles.get('ana').workouts.push(workout('2026-05-29'));
+  f.advance(MINUTE);
+  await f.tick();
+  assert.deepEqual(f.deliveries.map(message => /period=(week|month)/.exec(message.text)?.[1]), ['month', 'week']);
+  assert.deepEqual(f.snapshot()[0][1].attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+});
+
+test('rechecks monthly access before creating a claim for a combined first attempt', async t => {
+  let checks = 0;
+  const f = fixture(t, { allowMonth: () => ++checks === 1 });
+  f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
+  assert.match(f.deliveries[0].text, /period=week/);
+  assert.deepEqual(f.snapshot()[0][1].attemptedThrough, { week: '2026-05-31', month: null });
 });
 
 test('adds only active days and sessions from the linked period, even when weekly and monthly notices coincide', async t => {

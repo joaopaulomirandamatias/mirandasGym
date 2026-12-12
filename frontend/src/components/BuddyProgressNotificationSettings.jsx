@@ -25,7 +25,7 @@ function readSettings(value) {
   return value
 }
 
-export default function BuddyProgressNotificationSettings({ userId, pt }) {
+export default function BuddyProgressNotificationSettings({ userId, pt, monthlyAllowed = true }) {
   const heading = useId()
   const frequency = useId()
   const server = useStore(state => state.sync?.server)
@@ -39,6 +39,14 @@ export default function BuddyProgressNotificationSettings({ userId, pt }) {
   const session = useRef(null)
   const supported = pushSupported()
   const label = cadence => CADENCES[cadence][pt ? 0 : 1]
+  const statusLabel = cadence => {
+    if (!monthlyAllowed && cadence === 'monthly') return pt ? 'Mensal pausado no plano Grátis' : 'Monthly delivery paused on the Free plan'
+    if (!monthlyAllowed && cadence === 'both') return pt
+      ? 'Semanal ativo · Mensal pausado no plano Grátis'
+      : 'Weekly delivery on · Monthly delivery paused on the Free plan'
+    return label(cadence)
+  }
+  const selectedCadence = monthlyAllowed ? selected : 'weekly'
 
   useEffect(() => {
     let active = Boolean(userId)
@@ -83,6 +91,7 @@ export default function BuddyProgressNotificationSettings({ userId, pt }) {
       const preference = readSettings(await api(ENDPOINT, { method: 'PUT', body: JSON.stringify(body) }))
       if (!isCurrent()) return
       setSettings(preference)
+      if (preference.cadence !== 'off') setSelected(preference.cadence)
       if (browser) setBrowserId(browser)
     } catch (error) {
       if (isCurrent()) setProblem(verifying || error?.data?.code === 'buddy-progress-subscription-required' ? 'browser' : 'save')
@@ -105,17 +114,18 @@ export default function BuddyProgressNotificationSettings({ userId, pt }) {
       ? 'Escolha um navegador para receber os avisos. Os detalhes do treino ficam na Central.'
       : 'Choose one browser for the alerts. Open My progress to see your workout details.'}</p>
     {settings ? <>
-      <p role="status" className="small">{label(settings.cadence)}
+      <p role="status" className="small">{statusLabel(settings.cadence)}
         {isOn && (here
           ? (pt ? ' · Neste navegador' : ' · This browser')
           : (pt ? ' · Em outro navegador' : ' · Another browser'))}</p>
       <div className="buddy-progress-notification-actions">
         {supported && <>
           <label htmlFor={frequency}>{pt ? 'Frequência' : 'Frequency'}</label>
-          <select id={frequency} value={selected} onChange={event => setSelected(event.target.value)} disabled={busy}>
-            {CHOICES.map(cadence => <option key={cadence} value={cadence}>{label(cadence)}</option>)}
+          <select id={frequency} value={selectedCadence} onChange={event => setSelected(event.target.value)} disabled={busy}>
+            {CHOICES.filter(cadence => monthlyAllowed || cadence === 'weekly')
+              .map(cadence => <option key={cadence} value={cadence}>{label(cadence)}</option>)}
           </select>
-          <Button type="button" size="sm" variant="tinted" disabled={busy} onClick={() => save(selected)}>
+          <Button type="button" size="sm" variant="tinted" disabled={busy} onClick={() => save(selectedCadence)}>
             {here ? (pt ? 'Salvar frequência' : 'Save frequency') : (pt ? 'Receber neste navegador' : 'Receive in this browser')}
           </Button>
         </>}

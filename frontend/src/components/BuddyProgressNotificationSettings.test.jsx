@@ -41,11 +41,12 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-async function mount() {
+const show = monthlyAllowed => root.render(<BuddyProgressNotificationSettings userId="user-a" pt monthlyAllowed={monthlyAllowed} />)
+async function mount(monthlyAllowed) {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
-  await act(async () => root.render(<BuddyProgressNotificationSettings userId="user-a" pt />))
+  await act(async () => show(monthlyAllowed))
 }
 
 function findButton(text) {
@@ -91,6 +92,34 @@ describe('Buddy progress notification preferences', () => {
     expect(mocks.sync).toHaveBeenCalledWith(expect.any(Function))
     expect(mocks.enable).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Semanais · Neste navegador')
+  })
+
+  it('pauses a saved monthly choice on Free and replaces it only on an explicit weekly save', async () => {
+    const monthly = { ...active, deviceId: browser }
+    mocks.api.mockResolvedValueOnce(monthly)
+    await mount()
+    expect(container.querySelector('select').value).toBe('monthly')
+
+    await act(async () => show(false))
+    expect(container.querySelector('[role="status"]').textContent).toContain('Mensal pausado no plano Grátis')
+    expect([...container.querySelectorAll('option')].map(option => option.value)).toEqual(['weekly'])
+    expect(findButton('Desativar')).toBeDefined()
+    expect(mocks.api.mock.calls).toEqual([[ENDPOINT]])
+    expect(mocks.enable).not.toHaveBeenCalled()
+
+    await act(async () => show(true))
+    expect(container.querySelector('select').value).toBe('monthly')
+    expect(container.querySelector('[role="status"]').textContent).toContain('Mensais · Neste navegador')
+    expect([...container.querySelectorAll('option')].map(option => option.value)).toEqual(['weekly', 'monthly', 'both'])
+
+    await act(async () => show(false))
+    const weekly = { ...monthly, cadence: 'weekly' }
+    mocks.api.mockResolvedValueOnce(weekly)
+    await click('Salvar frequência')
+    expect(mocks.api.mock.calls).toEqual([[ENDPOINT], [ENDPOINT, { method: 'PUT', body: JSON.stringify(weekly) }]])
+    await act(async () => show(true))
+    expect(container.querySelector('select').value).toBe('weekly')
+    expect(container.querySelector('[role="status"]').textContent).toContain('Semanais · Neste navegador')
   })
 
   it('allows turning off the reminder from a different browser without push support', async () => {

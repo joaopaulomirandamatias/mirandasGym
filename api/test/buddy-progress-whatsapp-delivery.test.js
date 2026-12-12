@@ -67,6 +67,34 @@ test('closes the local calendar periods, coalesces coincident dates and persists
   assert.deepEqual(f.errors, []);
 });
 
+test('retains monthly cadence while plan access restricts the month and never repeats the week on reactivation', async t => {
+  let monthly = false;
+  const f = fixture(t, { allowMonth: () => monthly });
+  await f.queue.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.contacts.get('ana').cadence, 'both');
+  assert.deepEqual(f.row().attemptedThrough, { week: '2026-05-31', month: null });
+
+  monthly = true;
+  const restarted = f.make();
+  await restarted.tick();
+  await restarted.tick();
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.row().attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+});
+
+test('rechecks the verified plan after preparing the dates and claims only the allowed week', async t => {
+  let monthly = true;
+  const f = fixture(t, {
+    allowMonth: () => monthly,
+    readSummary: () => ({ weekStart: 1 }),
+    readState: () => { monthly = false; return profile(savedWorkout); },
+  });
+  await f.queue.tick();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.row().attemptedThrough, { week: '2026-05-31', month: null });
+});
+
 test('is disabled by default and skips new opt-ins, invalid contacts and periods without saved workouts', async t => {
   const f = fixture(t, { enabled: undefined });
   await f.queue.tick();

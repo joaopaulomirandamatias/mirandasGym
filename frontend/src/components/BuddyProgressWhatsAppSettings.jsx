@@ -43,7 +43,7 @@ function readChallenge(value) {
 
 const RECHECK = new Set(['buddy-progress-whatsapp-already-verified', 'buddy-progress-whatsapp-verification-required'])
 
-export default function BuddyProgressWhatsAppSettings({ userId, pt }) {
+export default function BuddyProgressWhatsAppSettings({ userId, pt, monthlyAllowed = true }) {
   const heading = useId()
   const field = useId()
   const help = useId()
@@ -57,6 +57,13 @@ export default function BuddyProgressWhatsAppSettings({ userId, pt }) {
   const { settings, cadence, phone, challenge, busy, problem, checked } = isOwner ? view : EMPTY
   const label = key => CADENCES[key][pt ? 0 : 1]
   const text = (portuguese, english) => pt ? portuguese : english
+  const statusLabel = cadence => {
+    if (!monthlyAllowed && cadence === 'monthly') return text('Mensal pausado no plano Grátis', 'Monthly delivery paused on the Free plan')
+    if (!monthlyAllowed && cadence === 'both') return text('Semanal ativo · Mensal pausado no plano Grátis',
+      'Weekly delivery on · Monthly delivery paused on the Free plan')
+    return label(cadence)
+  }
+  const selectedCadence = monthlyAllowed ? cadence : 'weekly'
   const change = patch => setView(previous => ({ ...previous, ...patch }))
 
   useEffect(() => {
@@ -163,14 +170,15 @@ export default function BuddyProgressWhatsAppSettings({ userId, pt }) {
       'Get a message when your summary is ready. Workout details stay in My progress.')}</p>
     {!settings && !problem && <p className="small" role="status">{text('Carregando preferência…', 'Loading preference…')}</p>}
     {settings?.verified && <>
-      <p className="small" role="status"><bdi>{settings.phoneMasked}</bdi> · {label(settings.cadence)}</p>
+      <p className="small" role="status"><bdi>{settings.phoneMasked}</bdi> · {statusLabel(settings.cadence)}</p>
       <div className="buddy-progress-whatsapp-actions">
         <label htmlFor={field}>{text('Frequência', 'Frequency')}</label>
-        <select id={field} value={cadence} onChange={event => change({ cadence: event.target.value })} disabled={busy}>
-          {CHOICES.map(item => <option key={item} value={item}>{label(item)}</option>)}
+        <select id={field} value={selectedCadence} onChange={event => change({ cadence: event.target.value })} disabled={busy}>
+          {CHOICES.filter(item => monthlyAllowed || item === 'weekly')
+            .map(item => <option key={item} value={item}>{label(item)}</option>)}
         </select>
         <Button type="button" size="sm" variant="tinted" disabled={busy}
-          onClick={() => operate('save', { method: 'PUT', body: JSON.stringify({ cadence, timeZone: localTZ() }) })}>
+          onClick={() => operate('save', { method: 'PUT', body: JSON.stringify({ cadence: selectedCadence, timeZone: localTZ() }) })}>
           {enabled ? text('Salvar frequência', 'Save frequency') : text('Ativar avisos no WhatsApp', 'Turn on WhatsApp alerts')}
         </Button>
         <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => operate('clear', { method: 'DELETE' })}>

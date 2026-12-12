@@ -3,12 +3,13 @@ import { createBuddyProgressWhatsAppContacts } from './progress-whatsapp-contact
 import { createBuddyProgressWhatsAppDelivery } from './progress-whatsapp-delivery.js';
 import { createProgressWhatsAppTransport } from './progress-whatsapp-transport.js';
 import { buddyWhatsAppWebhookConfig, createBuddyProgressWhatsAppWebhook } from './progress-whatsapp-webhook.js';
+import { progressPilotAccounts } from './progress-pilot-accounts.js';
 
 const PHONE = /^\+[1-9]\d{6,14}$/;
 
 export function createBuddyProgressWhatsApp({
   env = process.env, dataDir, secret, origin, json, readBody, readSession, userById,
-  userIds, readState, readSummary, onError = () => {},
+  userIds, readState, readSummary, allowMonth, onError = () => {},
 }) {
   const requested = /^(1|true|yes|on)$/i.test(env.BUDDY_PROGRESS_WHATSAPP || '');
   const businessNumber = env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER;
@@ -20,6 +21,7 @@ export function createBuddyProgressWhatsApp({
   };
   let webhookConfig;
   let transport;
+  let pilotAccounts = null;
   // A verified Meta callback can still process SAIR during a pause in outgoing delivery.
   if (Object.values(config).some(Boolean)) {
     try { webhookConfig = buddyWhatsAppWebhookConfig(config); }
@@ -27,6 +29,7 @@ export function createBuddyProgressWhatsApp({
   }
   if (requested) {
     try {
+      pilotAccounts = progressPilotAccounts(env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS);
       const site = URL.parse(origin);
       if (!webhookConfig || !PHONE.test(businessNumber || '') || site?.protocol !== 'https:' ||
           site.username || site.password || site.search || site.hash) throw new Error('WhatsApp configuration incomplete');
@@ -41,14 +44,15 @@ export function createBuddyProgressWhatsApp({
   }
 
   const enabled = () => !!transport;
+  const available = uid => enabled() && !!uid && (pilotAccounts === null || pilotAccounts.has(uid));
   const digestKey = createHmac('sha256', secret).update('budboost-progress-whatsapp-v1').digest();
   const contacts = createBuddyProgressWhatsAppContacts({
-    dataDir, json, readBody, readSession, userById, digestKey, enabled, onError,
+    dataDir, json, readBody, readSession, userById, digestKey, enabled: available, onError,
     businessNumber: PHONE.test(businessNumber || '') ? businessNumber : '+12025550100',
     onChange: uid => delivery.invalidate(uid),
   });
   const delivery = createBuddyProgressWhatsAppDelivery({
-    dataDir, digestKey, userIds, readState, readSummary, enabled, onError,
+    dataDir, digestKey, userIds: () => pilotAccounts ?? userIds(), readState, readSummary, enabled, allowMonth, onError,
     destinationFor: contacts.destinationFor,
     deliver: (message, options) => transport(message, options),
   });
@@ -58,6 +62,7 @@ export function createBuddyProgressWhatsApp({
 
   return {
     enabled,
+    available,
     tick: delivery.tick,
     routes: { ...contacts.routes, ...webhook },
     removeUser(uid) {
