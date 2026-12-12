@@ -1,0 +1,27 @@
+.buddy-exercise-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  margin-block-start: 8px;
+  padding: 8px 10px;
+  border-inline-start: 2px solid var(--acc-line);
+  border-radius: var(--r-sm);
+  background: var(--acc-soft);
+  font-size: var(--fs-footnote);
+  line-height: 1.4;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.buddy-exercise-summary b {
+  color: var(--acc-ink);
+}
+
+.buddy-exercise-summary-comparison {
+  flex-basis: 100%;
+}
+
+.wl-summary .buddy-exercise-summary {
+  margin-block-start: 4px;
+}

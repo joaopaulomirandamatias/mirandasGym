@@ -13,14 +13,14 @@ import { bestsFor, lastRowFor, oddValues } from '../lib/typo-check.js'
 import { usesBar } from '../lib/bar.js'
 import { loadKindFor, baseWeightFor, inventoryFor, rowLoad, sameLoad, plateDelta, dropGrid } from '../lib/plates.js'
 import { plateText } from '../lib/plate-text.js'
-import { effectiveRoutines, effectiveRoutineIds, lastEntryFor, bestWeightFor, bestWeightForEntry, freestyleConfig, pickedExerciseConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, warmupEffortOn, stepEffort, capEffort, cascadeWeight, liveReramp, insertWarmupRow, barFloor, makeWarmupAt, canBeWarmup, makeWorkAt, removeRowAt, removeLastSet, setSpanAt, copyRowAt, copySpanAt, insertRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf, sessionVolume } from '../lib/history.js'
+import { effectiveRoutines, effectiveRoutineIds, lastEntryFor, bestWeightFor, bestWeightForEntry, freestyleConfig, pickedExerciseConfig, setsDoneActive, setUnitsTotal, supersetUnits, unitOf, setLabel, modeOf, isBw, isPerSide, repStep, EFFORT, effortOf, warmupEffortOn, stepEffort, capEffort, cascadeWeight, liveReramp, insertWarmupRow, barFloor, makeWarmupAt, canBeWarmup, makeWorkAt, removeRowAt, removeLastSet, setSpanAt, copyRowAt, copySpanAt, insertRowAt, pairAdjacent, unpairSuperset, cleanupSg, applyIntensifierPlan, pinnedNoteFor, exNoteFor, setsRepsOf, sessionVolume, fmtMetres } from '../lib/history.js'
 import { cleanNum, fmtNum, fmtPlate, fmtVol, fmtWeight, exerciseNameText, fmtDate, fmtDaysAgo, todayISO, exCount, DAYN } from '../lib/format.js'
 import { speedUnitOf, toSpeed, fromSpeed } from '../lib/speed.js'
-import { byDistance, withCardioBy, distUnitOf, distLabel, toDist, fromDist, distanceKmOf, settleSpeed } from '../lib/distance.js'
+import { byDistance, withCardioBy, distUnitOf, distLabel, toDist, fromDist, distanceKmOf, settleSpeed, fmtDist } from '../lib/distance.js'
 import { clampIncline, inclineFrom, INCLINE_STEP, clampLevel, levelFrom, cardioCol } from '../lib/incline.js'
 import { beep, vibrate, unlock, prepareAudio } from '../lib/sound.js'
 import { pinState } from '../lib/queue.js'
-import { t, tn, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
+import { getLang, t, tn, exerciseNameFor, exerciseNameClass } from '../lib/i18n.js'
 import { nameIn, said } from '../lib/a11y-name.js'
 import { api, beacon } from '../lib/api.js'
 import { pyramidRestFor, maxRecordAt, isPyramid, pyramidLabel } from '../lib/pyramid.js'
@@ -40,7 +40,7 @@ import WorkoutThumb, { hasWorkoutMedia } from '../components/WorkoutThumb.jsx'
 import { workoutSettingsSheet } from '../components/WorkoutSettingsSheet.jsx'
 import { SessionMapButton } from '../components/SessionMuscles.jsx'
 import { durationSheet } from '../components/DurationWheel.jsx'
-import { REST_MAX, fmtRest, restWheelValue } from '../lib/duration.js'
+import { REST_MAX, fmtRest, restWheelValue, durationText } from '../lib/duration.js'
 import { youtubeSearchUrl } from '../lib/youtube.js'
 import { openExternal } from '../components/CustomMedia.jsx'
 import { startFlow, exercisePicker, exConfigSheet, exerciseDetailSheet, finishWorkout, exitWorkoutEdit, workoutCompleteSheet, confirmSheet, exerciseNoteSheet, sessionNoteSheet, renameWorkoutSheet, swapActiveWorkoutExercise, barWeightSheet, menuSheet, effortPickerSheet, exerciseHistorySheet, addRoutineToSessionSheet, finishWorkoutSheet, finishWorkoutNow, swapActiveWorkoutToBackup, setNoteSheet } from '../sheets.jsx'
@@ -98,6 +98,9 @@ import { tempoOf, normalizeTempo, guideReps } from '../lib/tempo.js'
 import { usesBands, setBandsOf, toggleSetBand } from '../lib/bands.js'
 import { BandChips } from '../components/Bands.jsx'
 import { isoDir } from '../lib/bidi.js'
+import { BUD_BRANDING } from '../lib/brand.js'
+import { buddyExerciseFeedback, recentBuddyExercise } from '../lib/buddy-exercise-feedback.js'
+import './buddy-exercise-feedback.css'
 
 // How long after a key starts a hold the same key is not yet its "Done" (#133). A USB button
 // that bounces, or a double press, sends two presses a moment apart: the first starts the hold,
@@ -213,7 +216,34 @@ function LadderNext ({ entry, next }) {
   </div>
 }
 
-function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, onToggleSide, onField, onAddSet, onRemoveSet, onAddWarmup, onKeepWarmups, onAskCoach, onRemoveSetAt, onCopySetAt, onStartTimed, onPairPrev, onPairNext, onSetRowRef, onProgressionSettings, onRest, onNoProg, routineUpdate, onSwap, onSwapBackup, onMoveUp, onMoveDown, canMoveUp, canMoveDown, onRemoveExercise, busy }) {
+function BuddyExerciseSummary({ state, entry, last, showExercise = false }) {
+  const summary = buddyExerciseFeedback(entry, setTrendOn(state) ? last : null, { formula: formulaOf(state) })
+  if (!summary) return null
+  const { sets, reps, seconds, minutes, km, metres, trend } = summary
+  const details = [tn('{0} set', '{0} sets', sets)]
+  if (reps) details.push(tn('{0} rep', '{0} reps', reps))
+  if (seconds) details.push(durationText(seconds))
+  if (minutes) details.push(t('{0} min', fmtNum(minutes)))
+  if (km) details.push(fmtDist(km, distUnitOf(state)))
+  if (metres) details.push(fmtMetres(metres))
+  return <span className="buddy-exercise-summary">
+    <b>{getLang().startsWith('pt') ? 'Resumo do Buddy' : 'Buddy exercise summary'}</b>
+    {showExercise && <span>{exerciseNameText(exOr(entry.id))}</span>}
+    <span>{details.join(' · ')}</span>
+    {trend && <span className="buddy-exercise-summary-comparison">{t('Set {0}', 1)} · {trendLabel(trend, state.unit)}</span>}
+  </span>
+}
+
+function BuddyExerciseSummaryFor({ state, index, showExercise }) {
+  const source = state.active?.entries[index]
+  if (!source) return null
+  const view = exView(sessionGymView(state), source.id)
+  const entry = view.active.entries[index]
+  const last = lastEntryFor(sessionHistory(view), entry.id, entry.rid)
+  return <BuddyExerciseSummary state={view} entry={entry} last={last} showExercise={showExercise} />
+}
+
+function ExerciseBlock({ entryIdx, compact, listed, dense, editing, showBuddyFeedback, onToggle, onToggleSide, onField, onAddSet, onRemoveSet, onAddWarmup, onKeepWarmups, onAskCoach, onRemoveSetAt, onCopySetAt, onStartTimed, onPairPrev, onPairNext, onSetRowRef, onProgressionSettings, onRest, onNoProg, routineUpdate, onSwap, onSwapBackup, onMoveUp, onMoveDown, canMoveUp, canMoveDown, onRemoveExercise, busy }) {
   // The block reads the state as its exercise sees it (lib/ex-unit.js): in the exercise's own
   // weight unit when it has one (#657), so its rows, steppers, plates, owned weights, "last time"
   // and records all speak that unit. Every change goes through inEntryUnit or the parent's
@@ -1143,6 +1173,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, onToggle, on
         <Button className="wk-add" size="sm" icon="plus" aria-label={several ? inEx(t('Add set')) : undefined} onClick={onAddSet}>{t('Add set')}</Button>
       </div> : <Button className="wk-add" size="sm" icon="plus" aria-label={several ? inEx(t('Add set')) : undefined} onClick={onAddSet}>{t('Add set')}</Button>}
     </div>
+    {showBuddyFeedback && <BuddyExerciseSummary state={S} entry={entry} last={last} />}
   </>
 }
 
@@ -1349,6 +1380,8 @@ function ActiveWorkout() {
   const listMode = workoutView === 'list' || workoutView === 'compact'
   const focusMode = workoutView === 'focus'
   const dense = workoutView === 'compact'
+  const buddyFeedbackOn = BUD_BRANDING && !editing && !A.backfill
+  const recentBuddyIndex = buddyFeedbackOn && !listMode ? recentBuddyExercise(A.entries, cur) : -1
   // A superset's heading: its own name and rest between rounds when it has them (#292).
   const ssTitle = u => {
     const m = supersetMeta(A.entries, u, { onTarget: true })
@@ -1841,6 +1874,7 @@ function ActiveWorkout() {
   }
   const blockProps = idx => ({
     editing,
+    showBuddyFeedback: buddyFeedbackOn && listMode,
     onSwap: () => swapExercise(idx),
     onSwapBackup: id => {
       if (focusMode) focusPointerEpoch.current++
@@ -2891,9 +2925,12 @@ function ActiveWorkout() {
                 to fix a number, without making it the current exercise. */}
             {isCollapsed ? <button type="button" className="wl-summary" aria-expanded="false" title={t('Show the sets')}
               onClick={() => setUnitOpen(u.join('-'), true)}>
-              {u.map(idx => <span key={idx} className="row between" style={{ gap: 8 }}>
-                <span className={exerciseNameClass(exOr(A.entries[idx].id))} style={{ fontWeight: 600 }}>{exerciseNameFor(exOr(A.entries[idx].id))}</span>
-                <span className="tag acc nocap"><Icon name="check" />{t('{0} sets', A.entries[idx].sets.length)}</span>
+              {u.map(idx => <span key={idx}>
+                <span className="row between" style={{ gap: 8 }}>
+                  <span className={exerciseNameClass(exOr(A.entries[idx].id))} style={{ fontWeight: 600 }}>{exerciseNameFor(exOr(A.entries[idx].id))}</span>
+                  <span className="tag acc nocap"><Icon name="check" />{!buddyFeedbackOn && t('{0} sets', A.entries[idx].sets.length)}</span>
+                </span>
+                {buddyFeedbackOn && <BuddyExerciseSummaryFor state={S} index={idx} />}
               </span>)}
             </button> : multi ? (
               <div className="ss-card">
@@ -2977,6 +3014,7 @@ function ActiveWorkout() {
         <ExerciseBlock entryIdx={cur} onPairPrev={onPairPrev} onPairNext={onPairNext} {...blockProps(cur)} />
       )}
       </SwipeCards>
+      {recentBuddyIndex >= 0 && <BuddyExerciseSummaryFor state={S} index={recentBuddyIndex} showExercise />}
     </>) : <div className="empty"><div className="ico"><Icon name="shuffle" /></div>{t('Freestyle workout. Add your first exercise and off you go.')}</div>}
 
     <div style={{ height: 12 }} />

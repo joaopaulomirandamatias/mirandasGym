@@ -92,6 +92,10 @@ No **Resumo semanal** e em **Avisos**, use **Boa!** para incentivar um colega ou
 
 **Aceite do MVP.** A pessoa conversa quando o plano e o saldo permitem, entende o motivo de um bloqueio e consegue acompanhar o consumo. Uma resposta com erro não reduz o saldo de forma definitiva.
 
+#### Evolução do Buddy no acompanhamento de treino
+
+Depois do piloto atual, adicionar feedback por exercício e ao finalizar o treino, análise semanal e mensal do histórico e avisos opcionais por push, e-mail e WhatsApp. A primeira etapa reaproveita a Central Semanal e a comparação de séries. Os resumos descritivos usam os registros do BudBoost. A interpretação com IA é solicitada pela pessoa e segue os créditos do chat. A proposta para o WhatsApp é reaproveitar a Evolution API após homologar a instância e o canal. [Fases, métricas e critérios de aceite](BUDDY_ACOMPANHAMENTO.md)
+
 ### 3. Central de metas e lembretes
 
 - O resumo semanal do Buddy separa o total de treinos registrados do progresso da meta e sugere o próximo passo sem gastar créditos. A pessoa pode abrir a sessão pendente, retomar um treino ou revisar o plano. Os incentivos permanecem vinculados à preferência de lembretes.
@@ -145,6 +149,14 @@ O piloto de repasse do Personal tem checkout, conciliação e extrato. O servido
 Os arquivos de imagem e animação do catálogo original têm condições próprias. Uma versão comercial que mantenha essas mídias depende da licença da Gym Visual. A opção de compilação `VITE_BUDBOOST_CATALOGUE_MEDIA=0` omite os arquivos do catálogo no pacote de distribuição. As instruções de exercício e as mídias do próprio usuário seguem disponíveis nessa opção. [Aviso do catálogo original](https://github.com/DuarteSantos8/openGym/blob/main/NOTICE.md) · [Condições da Gym Visual](https://gymvisual.com/content/3-terms-and-conditions-of-use)
 
 Para o piloto sem custo de licenciamento, usar uma seleção do wger com autoria e licença verificadas por vídeo. A pesquisa de animações 3D, incluindo a referência do Doutor Treino, está em [Mídias dos exercícios](BUDBOOST_MIDIAS.md).
+
+#### Acesso ao app por plano
+
+**Proposta para o piloto.** No Grátis, oferecer uma seleção de exercícios básicos para casa e academia e permitir registrar até dois exercícios distintos por data de treino na conta. Séries e repetições do mesmo exercício ocupam uma única vaga no limite diário. A consulta ao histórico no app começa com uma janela proposta de 30 dias. No Essencial, a R$ 19,90 por mês na proposta comercial, liberar o catálogo disponível, o histórico completo e o registro sem limite diário comercial. O Plus e o Max incluem o mesmo acesso, com franquias maiores do Buddy.
+
+Treinos manuais, histórico e sincronização funcionam de forma independente do chat e do saldo de IA. O Essencial inclui 60 créditos do Buddy por mês, de uso opcional. Ao voltar ao Grátis, preservar os treinos salvos e manter a exportação completa. O acesso do plano acompanha a conta na troca de dispositivo.
+
+**Aceite proposto.** Informar as opções do catálogo e o saldo diário antes do registro. Com a mesma conta gratuita no navegador e no celular, registrar dois exercícios diferentes e consultar a contagem compartilhada. O terceiro é sinalizado, sem descartar o que já foi registrado. Conferir repetição do mesmo exercício, edição e troca de data, retorno da conexão e uso simultâneo nos dois aparelhos. Exercitar também o registro manual com zero créditos de IA, a volta ao Grátis e a reativação do Essencial, com recuperação do histórico completo.
 
 ### 6. Página pública do BudBoost
 

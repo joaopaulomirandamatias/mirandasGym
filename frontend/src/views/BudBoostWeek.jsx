@@ -10,6 +10,7 @@ import { getLang, t, useLang } from '../lib/i18n.js'
 import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
 import Buddy from '../components/Buddy.jsx'
+import BuddyProgressReport from '../components/BuddyProgressReport.jsx'
 import CardHead from '../components/CardHead.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
@@ -182,6 +183,7 @@ export default function BudBoostWeek() {
         nav('/adapt-workout' + (id ? '?routineId=' + encodeURIComponent(id) : ''))
       }}>{pt ? 'Adaptar treino ao meu dia' : 'Fit a workout into my day'}</Button>}
     </section>
+    <BuddyProgressReport S={S} today={today} pt={pt} />
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
         sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />

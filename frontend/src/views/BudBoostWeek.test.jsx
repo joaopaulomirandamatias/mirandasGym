@@ -110,6 +110,37 @@ describe('next step on the weekly screen', () => {
     expect(actions.preview).not.toHaveBeenCalled()
   })
 
+  it('updates the progress calendar by period and keeps days, sessions and recorded time separate', async () => {
+    const workout = (id, d, minutes) => ({
+      id, d, start: Date.parse(d + 'T12:00:00Z'), end: Date.parse(d + 'T12:00:00Z') + minutes * 60_000,
+      entries: [{ id: '0025', sets: [{ done: true, w: 40 + minutes, r: 8 }] }],
+    })
+    const workouts = [
+      workout('old', '2026-11-30', 25),
+      workout('w1', today, 35),
+      workout('w2', today, 20),
+    ]
+    await render(plan({ workouts, unit: 'kg' }))
+    const report = host.querySelector('.buddy-progress')
+    const value = label => [...report.querySelectorAll('dt')].find(element => element.textContent === label).nextElementSibling.textContent
+    expect(value('Dias ativos')).toBe('2')
+    expect(value('Sessões')).toBe('3')
+    await click('Mês')
+    expect(value('Dias ativos')).toBe('1')
+    expect(value('Sessões')).toBe('2')
+    expect(value('Tempo registrado')).toBe('55 min')
+    expect(report.querySelector('select').value).toBe('0025')
+    const day = report.querySelector('button[aria-label*="2 sessões"]')
+    await act(async () => day.click())
+    expect(report.querySelector('.buddy-progress-day-detail').textContent).toContain('2 sessões · 55 min')
+    await click('Anterior')
+    expect(value('Sessões')).toBe('1')
+    expect(value('Tempo registrado')).toBe('25 min')
+    await act(async () => useStore.setState({ S: plan({ workouts: workouts.slice(1) }) }))
+    expect(value('Sessões')).toBe('0')
+    expect(value('Tempo registrado')).toBe('–')
+  })
+
   it('resumes an active workout ahead of any other recommendation', async () => {
     await render(plan({ active: { name: 'Treino de pernas' } }))
     expect(host.textContent).toContain('Treino de pernas')

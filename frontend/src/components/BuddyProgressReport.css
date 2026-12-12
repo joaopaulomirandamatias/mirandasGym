@@ -1,0 +1,90 @@
+.buddy-progress {
+  display: grid;
+  gap: 12px;
+}
+
+.buddy-progress h2,
+.buddy-progress p,
+.buddy-progress dl,
+.buddy-progress dd {
+  margin: 0;
+}
+
+.buddy-progress h2 {
+  font-size: var(--fs-title3);
+  line-height: var(--lh-title);
+}
+
+.buddy-progress-totals {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.buddy-progress-totals > div {
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.buddy-progress-totals dt {
+  color: var(--label-2);
+  font-size: var(--fs-caption);
+}
+
+.buddy-progress-totals dd {
+  margin-top: 3px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.buddy-progress-calendar {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+  text-align: center;
+  font-size: var(--fs-caption);
+  color: var(--label-2);
+}
+
+.buddy-progress-day {
+  min-height: 32px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--label);
+  font: inherit;
+}
+
+.buddy-progress-day.is-active {
+  background: var(--acc-soft);
+  color: var(--acc-ink);
+  font-weight: 700;
+}
+
+.buddy-progress-day[aria-pressed="true"] {
+  border-color: currentColor;
+}
+
+.buddy-progress-exercise {
+  display: grid;
+  gap: 8px;
+}
+
+.buddy-progress-exercise label {
+  display: grid;
+  gap: 5px;
+  font-size: var(--fs-subhead);
+}
+
+.buddy-progress-exercise select {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--label);
+  font: inherit;
+}

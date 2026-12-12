@@ -1,0 +1,22 @@
+.buddy-session-recap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 10px;
+  padding: 6px 10px;
+  border-radius: var(--r);
+  background: var(--bg-el);
+  color: var(--label-2);
+  font-size: var(--fs-footnote);
+  text-align: start;
+}
+
+.buddy-session-recap img {
+  flex: none;
+  display: block;
+  object-fit: contain;
+}
+
+.buddy-session-recap strong {
+  color: var(--label);
+}

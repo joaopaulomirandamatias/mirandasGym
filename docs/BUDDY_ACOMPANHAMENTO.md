@@ -1,0 +1,56 @@
+# Acompanhamento de treino com o Buddy
+
+Proposta de evolução · 12 de dezembro de 2026
+
+O Buddy acompanha a pessoa durante o treino, resume o progresso e ajuda a escolher o próximo passo. A experiência começa dentro do BudBoost. E-mail e WhatsApp levam um aviso ou resumo breve a quem escolher recebê-lo.
+
+## O que o BudBoost já tem
+
+- O treino ativo registra séries e compara séries equivalentes à última execução. A finalização usa as séries concluídas para montar o registro. [Comparação de séries](../frontend/src/lib/set-trend.js) · [Registro da sessão](../frontend/src/lib/finish-workout.js)
+- A Central Semanal mostra os treinos, o andamento da meta e o próximo passo. O chat do Buddy já pode ler a contagem da semana e a meta numérica com autorização específica. [Central Semanal](../frontend/src/views/BudBoostWeek.jsx) · [Progresso no chat](../api/coach/buddy/progress.js)
+- Os lembretes já têm preferências e horário silencioso. O resumo semanal dos Desafios tem envio por push, com regras próprias de participação. O resumo pessoal usa apenas o histórico da própria conta. [Lembretes](../api/reminder-policy.js) · [Avisos de desafios](../api/challenges/alerts.js)
+
+## Entregas propostas
+
+| Ordem | Entrega | O que a pessoa recebe | Como testar |
+| --- | --- | --- | --- |
+| 1 | Feedback por exercício e por treino | Ao concluir um exercício, um cartão discreto no próprio treino mostra séries, repetições e, quando houver registro comparável, a diferença em relação à última vez. Cardio usa tempo e distância quando disponíveis. Ao salvar o treino, o Buddy reúne duração, exercícios feitos e destaques. | Treino em andamento segue sem interrupção. Desmarcar e refazer uma série atualiza o cartão. Primeiro registro, mudança de equipamento, séries de aquecimento, exercícios combinados e registros incompletos recebem o tratamento adequado. |
+| 2 | Resumo semanal e mensal | Em **Meu progresso**, a pessoa vê dias com treino registrado, sessões, minutos registrados, andamento da meta e períodos anteriores. O mensal mostra a distribuição dos dias e a evolução de exercícios selecionados. | Dois treinos no mesmo dia contam como um dia ativo e duas sessões. Edição, exclusão, sincronização tardia, mudança de fuso e viradas de semana ou mês atualizam a tela. |
+| 3 | E-mail e push pessoal | Aviso com o período e um botão para abrir o resumo. No e-mail, quem escolher pode receber também os totais de dias e sessões. | Preferências e horários são respeitados após reinício. E-mail confirmado, cancelamento de envios, endereço inválido, tentativas duplicadas e abertura em outra conta passam em teste. |
+| 4 | WhatsApp com Evolution API | Um número do BudBoost envia o resumo breve, ou um aviso com link autenticado, na frequência escolhida. A proposta é reutilizar a instância que a equipe informou já ter no servidor, após conferir versão e conexão com a WhatsApp Cloud API. | Testar primeiro com números autorizados. Validar modelo aprovado, entrega, pedido de saída, troca de número, atraso e retorno de status do provedor. O resumo continua disponível no app se o canal estiver indisponível. |
+| 5 | Conversa sobre o progresso | A ação **Entender meu progresso** abre o chat no contexto do período escolhido. O Buddy pode explicar um padrão ou sugerir como encaixar a rotina na semana seguinte. | A pessoa vê o custo antes de pedir a análise, pode recusar o uso dos dados e pode revisar uma sugestão antes de alterar o plano. A resposta usa os totais calculados pelo BudBoost e uma tentativa repetida preserva o saldo. |
+
+Exemplo de fechamento semanal no app. “Você registrou 4 treinos em 3 dias e alcançou sua meta de 3 dias ativos. Foram 2h15 de treino. Quer abrir o próximo treino do seu plano?”
+
+Dias ativos contam datas distintas com treino registrado. Sessões contam treinos salvos. A meta usa a unidade escolhida na configuração, como sessões ou dias ativos, e o texto identifica essa unidade. A semana segue a preferência da conta. O mensal usa o mês civil no fuso da pessoa. Identificar períodos em andamento e comparar intervalos equivalentes. Na evolução de um exercício, identificar a variante, a unidade e o período. Onde faltarem dados comparáveis, o Buddy confirma o que foi registrado e deixa a tendência em aberto.
+
+## Ideias para depois do piloto
+
+- **Revisão da rotina.** Comparar a rotina planejada com o que foi feito. Se um treino costuma ficar pendente, sugerir outro dia ou oferecer a adaptação ao tempo e aos equipamentos já disponível no BudBoost. A pessoa confirma qualquer mudança.
+- **Volta ao treino.** Depois de uma pausa, oferecer uma maneira de retomar a rotina e rever a meta, com frequência controlada pela pessoa.
+- **Calendário e marcos pessoais.** Exibir constância, duração e evolução dos exercícios escolhidos, com metas como quatro semanas ativas ou dez horas acumuladas. Horas e repetição de dias aparecem como métricas diferentes.
+- **Acompanhamento do personal.** Organizar a revisão semanal por aluno, com metas e treinos autorizados para compartilhamento. As conversas com o Buddy e os contatos pessoais continuam privados.
+- **Resumo a pedido pelo WhatsApp.** Depois de validar os envios, avaliar comandos como “Minha semana” e “Meu próximo treino”. Vincular o número à conta e abrir detalhes no aplicativo.
+
+## Dados, envio e custo
+
+```mermaid
+flowchart LR
+    Treinos["Treinos registrados"] --> Resumo["Cálculo do resumo"]
+    Resumo --> App["Resumo no app"]
+    Resumo --> Fila["Fila de avisos autorizados"]
+    Fila --> Canais["Push, e-mail e WhatsApp"]
+    Resumo --> Contexto["Dados escolhidos pela pessoa"]
+    Contexto --> Analise["Análise sob demanda do Buddy"]
+```
+
+- **Cálculo.** Usar os registros existentes como fonte. O cartão por exercício pode funcionar no aparelho enquanto a pessoa treina offline. O servidor monta os períodos com o histórico sincronizado e atualiza a consulta após correções. Tratar a data da sessão e os minutos registrados como dados distintos do horário do check-in ou de uma visita presencial.
+- **Notificações.** Preferências independentes de canal e frequência, contato confirmado, fuso, horário silencioso e opção de cancelar. Na primeira ativação, sugerir semanal ou mensal. Quando ambos coincidirem, combinar os avisos para evitar duas mensagens no mesmo dia. Em períodos sem treino, manter o resumo no app e pular o envio externo por padrão.
+- **Entrega.** Reaproveitar o agendamento do backend para preparar uma fila persistente de avisos. Identificar cada entrega por conta, período e canal. Revalidar o consentimento e o destino antes de enviar, conciliar o retorno do provedor e resolver envios de resultado incerto antes de reenviar. Mudanças tardias atualizam o app, com a opção de a pessoa consultar o novo resultado.
+- **E-mail e WhatsApp.** Homologar remetente do BudBoost, confirmação do destinatário e cancelamento por canal. A Evolution API oferece conexão com a Cloud API oficial. A Meta exige permissão do destinatário e um modelo aprovado para iniciar o envio programado. Confirmar esses recursos na instância existente, a categoria e o custo aprovados pela Meta. [Evolution API](https://github.com/evolution-foundation/evolution-api) · [Política do WhatsApp Business](https://whatsappbusiness.com/pt-br/policy/) · [Preços da Meta](https://whatsappbusiness.com/pt-br/products/platform-pricing/)
+- **Privacidade.** Usar no canal externo um aviso com link que exige login. Oferecer totais agregados como opção explícita, conforme o canal e o modelo aprovado. Fotos, peso corporal, anotações e histórico detalhado ficam no app. Revogação, troca de contato e exclusão de conta invalidam envios pendentes. O personal só recebe a visão que o aluno autorizou.
+- **Planos.** Cartões e resumos descritivos no app são calculados sem IA e sem débito de créditos. No Grátis, a proposta inclui o resumo semanal e o histórico conforme a janela do plano. No Essencial e acima, inclui a visão mensal e a comparação completa. Incluir e-mail no piloto. Decidir a disponibilidade do WhatsApp por plano depois de medir custo por entrega e adesão. A análise com IA é opcional e segue o saldo e o custo exibidos no chat.
+
+## Validação do piloto
+
+Primeiro verificar os cálculos com históricos de treino fictícios e comparar os totais com o app. Testar no navegador e no celular com conta sem créditos e conta com histórico sincronizado. Após homologar os canais com destinatários de teste, medir visualização dos resumos, uso do atalho para o próximo treino, continuidade do registro na semana seguinte, cancelamentos, duplicidades e custo por entrega. Esses dados ajudam a decidir quais canais e análises entram em cada plano.

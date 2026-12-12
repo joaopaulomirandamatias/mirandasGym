@@ -16,6 +16,7 @@ import { activeGym, gymsOf, gymLabel, copyInventory, gymHasStack, workoutGymLabe
 import { autoGymHere } from './lib/gym-auto.js'
 import { withDayApart } from './lib/day-sessions.js'
 import { isoRun } from './lib/bidi.js'
+import { BUD_BRANDING } from './lib/brand.js'
 import { workoutKcal } from './lib/active-energy.js'
 import { fmtDate, fmtClock, fmtDateRange, fmtNum, fmtPlate, exerciseNameText, fmtVol, fmtWeight, fmtDur, durPart, todayISO, isoOf, uid, exCount, routineCount, setsWorkCount, DAYN, DAYS, weekOrder, weekStartOf, weekKey, weekDayOffset, MONTHS_LONG, ACCENTS } from './lib/format.js'
 import { fmtSec, lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, effectiveRoutineIds, workoutDay, workoutVolume, sessionVolume, countsWarmups, setsDone, setsDoneActive, setUnitsTotal, lastBW, sessionSections, setLabel, defaultConfig, pickedExerciseConfig, cleanupSg, modeOf, effortOf, EFFORT, capEffort, stepEffort, isBw, isPerSide, sideReps, workSetsDone, applyIntensifierPlan, MAX_PLANNED_WARMUPS, NOTE_MAX, exLine } from './lib/history.js'
@@ -143,6 +144,7 @@ import { isOn } from './lib/modules.js'
 import { checkinMode, withForm, readForm, goLighter, canGoLighter, LIGHTER_KINDS } from './lib/daily-form.js'
 import { sleepHoursOn } from './lib/vitals.js'
 import DailyCheckin from './components/DailyCheckin.jsx'
+import './buddy-session.css'
 
 const S = () => useStore.getState().S
 const update = (...a) => useStore.getState().update(...a)
@@ -4784,6 +4786,23 @@ function KeepInRoutine({ additions }) {
   </div>
 }
 
+function countRecordedExercises(workout) {
+  const recorded = (workout.entries || []).filter(entry =>
+    entry.sets?.some(set => !isWarmupRow(set) && hasCompletedWork(set)))
+  return new Set(recorded.map(entry => entry.id)).size
+}
+
+function BuddySessionRecap({ exerciseCount, setCount }) {
+  if (!exerciseCount) return null
+  return <div className="buddy-session-recap" data-buddy-session-recap>
+    <img src={import.meta.env.BASE_URL + 'buddy.webp'} width="36" height="36" alt="" />
+    <div>
+      <strong>Buddy</strong>
+      <div>{exCount(exerciseCount)}{setCount == null ? '' : ` · ${setCount}`}</div>
+    </div>
+  </div>
+}
+
 function FinishSummary({ w, prs, e1prs = [], additions = [], close }) {
   const st = useStore(s => s.S)
   const trained = loadOfWorkouts([w])
@@ -4793,6 +4812,7 @@ function FinishSummary({ w, prs, e1prs = [], additions = [], close }) {
     <div style={{ fontSize: '2.75rem', display: 'flex', justifyContent: 'center', color: 'var(--acc-ink)', position: 'relative' }}><Icon name="trophy" /><SeasonDeco spot="finish" workout /></div>
     <h3 style={{ margin: '8px 0' }}>{t('Workout complete!')}</h3>
     <AutoEndedNote w={w} />
+    {BUD_BRANDING && <BuddySessionRecap exerciseCount={countRecordedExercises(w)} />}
     <div className="tiles fin" style={{ textAlign: 'start' }}>
       <div className="tile"><div className="l">{t('Duration')}</div><div className="v v-sm">{fmtDur(w.end - w.start)}</div></div>
       <div className="tile"><div className="l">{t('Volume')}</div><div className="v v-sm">{fmtVol(sessionVolume(w, st), st.unit)}</div></div>
@@ -4838,21 +4858,32 @@ export function finishWorkout() {
 // Discard. It says what finishWorkout's confirm would have said about sets still unchecked, so
 // the save needs no second question. `onDiscard` is the screen's own discard, with its confirm.
 // The editor of a saved workout still saves at once.
+function FinishWorkoutMenu({ activeId, close, onDiscard }) {
+  const active = useStore(s => s.S.active)
+  if (!active || active.id !== activeId) return null
+  const done = setsDoneActive(active)
+  const total = setUnitsTotal(active.entries)
+  const title = !done ? t('Nothing logged yet') : done < total ? t('Finish early?') : t('Finish workout?')
+  const warning = !done ? t('You haven’t checked off any sets. Finish the workout anyway?')
+    : done < total ? tn('{0} set still unchecked. Finish the workout now?', '{0} sets still unchecked. Finish the workout now?', total - done) : null
+  const exerciseCount = BUD_BRANDING ? countRecordedExercises(active) : 0
+  const subtitle = exerciseCount ? <>
+    {warning && <div>{warning}</div>}
+    <BuddySessionRecap exerciseCount={exerciseCount} setCount={setsWorkCount(done, workSetsDone(active))} />
+  </> : warning
+  return <MenuSheet title={title} subtitle={subtitle} close={close} sections={[
+    { items: [{ icon: 'flag', accent: true, label: t('Finish and save'), onClick: () => {
+      if (S().active?.id === activeId) doFinishWorkout()
+    } }] },
+    { items: [onDiscard && { icon: 'trash', danger: true, label: t('Discard workout'), onClick: onDiscard }] },
+  ]} />
+}
+
 export function finishWorkoutSheet({ onDiscard } = {}) {
   if (S().active?.editingWorkoutId) { saveWorkoutEdits(); return }
-  const A = S().active
-  if (!A) return
-  const done = setsDoneActive(A)
-  const total = setUnitsTotal(A.entries)
-  menuSheet({
-    title: !done ? t('Nothing logged yet') : done < total ? t('Finish early?') : t('Finish workout?'),
-    subtitle: !done ? t('You haven’t checked off any sets. Finish the workout anyway?')
-      : done < total ? tn('{0} set still unchecked. Finish the workout now?', '{0} sets still unchecked. Finish the workout now?', total - done) : null,
-    sections: [
-      { items: [{ icon: 'flag', accent: true, label: t('Finish and save'), onClick: doFinishWorkout }] },
-      { items: [onDiscard && { icon: 'trash', danger: true, label: t('Discard workout'), onClick: onDiscard }] },
-    ],
-  })
+  const active = S().active
+  if (!active) return
+  ui().openSheet(close => <FinishWorkoutMenu activeId={active.id} close={close} onDiscard={onDiscard} />)
 }
 // Finish and save without a question: the Apple Watch's Finish (lib/watch-sync.js) runs exactly
 // what the phone's Finish and save runs.
