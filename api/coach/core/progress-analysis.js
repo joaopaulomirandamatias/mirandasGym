@@ -1,5 +1,5 @@
 import { dayIn } from '../../integrations/calendar.js';
-import { validProgressDay, validProgressEpoch, validProgressZone } from '../buddy/progress-periods.js';
+import { validProgressDay, validProgressEpoch, validProgressZone } from './progress-periods.js';
 import { progressReportPeriods } from './progress-report-periods.js';
 
 const MINUTE_MS = 60_000;

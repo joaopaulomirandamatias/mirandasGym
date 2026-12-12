@@ -1,4 +1,4 @@
-import { weekKeyOf, weekStartOf } from '../core/streak.js';
+import { weekKeyOf, weekStartOf } from './streak.js';
 
 export const PROGRESS_PERIODS = ['week', 'month'];
 const CADENCE = { week: 'weekly', month: 'monthly' };

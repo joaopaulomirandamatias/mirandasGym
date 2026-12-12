@@ -7,7 +7,7 @@ import { reminderAllowedAt } from '../../reminder-policy.js';
 import {
   cadenceCoversPeriod, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS,
   validProgressDay, validProgressEpoch, validProgressZone,
-} from './progress-periods.js';
+} from '../core/progress-periods.js';
 
 const MINUTE = 60_000;
 const IDEMPOTENCY_WINDOW = 24 * 60 * MINUTE;

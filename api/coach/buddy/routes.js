@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createWindow } from '../../rate-limit.js';
 import { answerBuddy, MAX_QUESTION_CHARS, PROGRESS_ANALYSIS_QUESTION } from './index.js';
 import { progressAnalysisFacts } from '../core/progress-analysis.js';
-import { validProgressDay, validProgressZone } from './progress-periods.js';
+import { validProgressDay, validProgressZone } from '../core/progress-periods.js';
 import { summarizeTrainingProgress } from './progress.js';
 import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js';
 import { createSponsorStore } from './sponsor-store.js';

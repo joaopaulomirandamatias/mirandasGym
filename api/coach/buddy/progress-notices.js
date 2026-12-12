@@ -5,7 +5,7 @@ import { browserDeviceId, reminderAllowedAt, reminderQuietStartsWithin } from '.
 import {
   cadenceCoversPeriod as hasCadence, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS as PERIODS,
   validProgressDay as validDay, validProgressEpoch as validEpoch, validProgressZone,
-} from './progress-periods.js';
+} from '../core/progress-periods.js';
 
 const CADENCES = new Set(['off', 'weekly', 'monthly', 'both']);
 const OFF = { cadence: 'off', deviceId: null, timeZone: null };
