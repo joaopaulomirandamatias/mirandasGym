@@ -5,16 +5,16 @@
   "equipment": "body weight",
   "target": "abs",
   "secondaryMuscles": [
-    "hip flexors"
+    "obliques"
   ],
   "category": "calisthenics",
-  "description": "A basic floor crunch. You curl the shoulders off the ground to work the upper abs.",
+  "description": "A short, controlled curl of the upper torso with body weight. It works the rectus abdominis, with help from the obliques.",
   "instructions": [
-    "Lie flat on your back with your knees bent and feet flat on the ground.",
-    "Place your hands behind your head with your elbows pointing outwards.",
-    "Engage your abs and lift your shoulders off the ground, curling forward towards your knees.",
-    "Pause for a moment at the top, then slowly lower your shoulders back down to the starting position.",
-    "Repeat for the desired number of repetitions."
+    "Lie on your back with bent knees and feet flat on the floor.",
+    "Lightly support your head with your hands and keep your elbows open.",
+    "Breathe out and curl your torso until your shoulder blades lift.",
+    "Pause briefly with your lower back and feet on the floor.",
+    "Breathe in and lower slowly. Keep your neck relaxed and avoid pulling your head."
   ],
-  "textSource": "exercisedb"
+  "textSource": "opengym"
 }

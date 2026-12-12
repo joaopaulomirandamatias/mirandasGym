@@ -89,6 +89,7 @@ test('hooks up authenticated confirmation, explicit opt-in, and revocation when 
   const initial = await (await request(ENDPOINT)).json();
   assert.equal(initial.cadence, 'off');
   assert.equal(initial.verified, false);
+  assert.equal(initial.includeTotals, false);
   assert.notEqual(initial.emailMasked, 'aluno@example.test');
 
   assert.equal((await request(ENDPOINT, { method: 'PUT', body: WEEKLY })).status, 409);
@@ -102,14 +103,22 @@ test('hooks up authenticated confirmation, explicit opt-in, and revocation when 
   const confirmed = await (await request(ENDPOINT + '/verify/confirm', { body: { code } })).json();
   assert.equal(confirmed.verified, true);
   assert.equal(confirmed.cadence, 'off');
+  assert.equal(confirmed.includeTotals, false);
   const optedIn = await (await request(ENDPOINT, { method: 'PUT', body: WEEKLY })).json();
   assert.equal(optedIn.cadence, 'weekly');
+  assert.equal(optedIn.includeTotals, false);
+  const detailed = await (await request(ENDPOINT, { method: 'PUT', body: { ...WEEKLY, includeTotals: true } })).json();
+  assert.equal(detailed.includeTotals, true);
+  assert.equal(Object.hasOwn(detailed, 'totalsConsent'), false);
+  const savedByOldClient = await (await request(ENDPOINT, { method: 'PUT', body: WEEKLY })).json();
+  assert.equal(savedByOldClient.includeTotals, true);
 
   for (const email of ['novo@example.test', 'aluno@example.test']) {
     assert.equal((await request('/api/account/email', { body: { email, current: PASSWORD } })).status, 200);
     const changed = await (await request(ENDPOINT)).json();
     assert.equal(changed.verified, false);
     assert.equal(changed.cadence, 'off');
+    assert.equal(changed.includeTotals, false);
   }
   assert.equal((await request(ENDPOINT + '/verify/confirm', { body: { code } })).status, 400);
 });
@@ -156,6 +165,12 @@ test('only accounts explicitly in the email pilot can see, verify, or change the
   const consented = await request(ENDPOINT, { method: 'PUT', body: WEEKLY });
   assert.equal(consented.status, 200);
   assert.equal((await consented.json()).cadence, 'weekly');
+  const details = await request(ENDPOINT, { method: 'PUT', body: { ...WEEKLY, includeTotals: true } });
+  assert.equal(details.status, 200);
+  assert.equal((await details.json()).includeTotals, true);
+  const revoked = await request(ENDPOINT, { method: 'DELETE' });
+  assert.equal(revoked.status, 200);
+  assert.equal((await revoked.json()).includeTotals, false);
 });
 
 test('a configured but invalid email pilot list disables the channel for all accounts', async t => {

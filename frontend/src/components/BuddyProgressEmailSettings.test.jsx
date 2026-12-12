@@ -16,6 +16,8 @@ const CODE = 'mock_Test_Code-Ab123xy'
 const OFF = { emailMasked: MASK, verified: false, cadence: 'off', timeZone: null }
 const VERIFIED = { ...OFF, verified: true }
 const ACTIVE = { ...VERIFIED, cadence: 'weekly', timeZone: 'America/Belem' }
+const VERIFIED_WITH_TOTALS = { ...VERIFIED, includeTotals: false }
+const ACTIVE_WITH_TOTALS = { ...ACTIVE, includeTotals: true }
 let root, container
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -31,12 +33,12 @@ afterEach(() => {
   useStore.setState({ user: null })
 })
 
-const show = userId => root.render(<MemoryRouter><BuddyProgressEmailSettings key={userId} userId={userId} pt /></MemoryRouter>)
-async function mount() {
+const show = (userId, pt = true) => root.render(<MemoryRouter><BuddyProgressEmailSettings key={userId} userId={userId} pt={pt} /></MemoryRouter>)
+async function mount(pt = true) {
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
-  await act(async () => show('user-a'))
+  await act(async () => show('user-a', pt))
 }
 
 function find(text) {
@@ -45,6 +47,7 @@ function find(text) {
 const click = text => act(async () => { find(text).click() })
 const writes = () => api.mock.calls.filter(([, options]) => options?.method)
 const sent = (path, method, body) => [path, { method, ...(body ? { body: JSON.stringify(body) } : {}) }]
+const totals = () => container.querySelector('input[type="checkbox"]')
 
 function typeCode(value = CODE) {
   act(() => {
@@ -83,6 +86,7 @@ describe('Buddy progress email preferences', () => {
     expect(writes()).toHaveLength(2)
     expect(writes()[1]).toEqual(sent(ENDPOINT + '/verify/confirm', 'POST', { code: CODE }))
     expect(container.querySelector('input')).toBeNull()
+    expect(totals()).toBeNull()
     expect(container.textContent).toContain('Envio desativado')
 
     chooseFrequency('both')
@@ -190,5 +194,111 @@ describe('Buddy progress email preferences', () => {
     expect(writes()).toHaveLength(1)
     expect(container.textContent).toContain('Confirmação pendente')
     expect(find('Salvar frequência')).toBeUndefined()
+  })
+
+  it('offers the totals only after verification and sends explicit consent on activation', async () => {
+    api.mockResolvedValueOnce({ ...OFF, includeTotals: false })
+    await mount()
+    expect(totals()).toBeNull()
+
+    api.mockResolvedValueOnce(VERIFIED_WITH_TOTALS)
+    typeCode()
+    await click('Confirmar código')
+    const checkbox = totals()
+    expect(checkbox.checked).toBe(false)
+    expect(checkbox.closest('label').previousElementSibling.querySelector('select')).not.toBeNull()
+    expect(document.getElementById(checkbox.getAttribute('aria-labelledby')).textContent).toBe('Incluir totais no e-mail')
+    expect(document.getElementById(checkbox.getAttribute('aria-describedby')).textContent).toContain('dias ativos e o total de sessões')
+    expect(writes()).toEqual([sent(ENDPOINT + '/verify/confirm', 'POST', { code: CODE })])
+
+    chooseFrequency('both')
+    act(() => checkbox.click())
+    expect(writes()).toHaveLength(1)
+    api.mockResolvedValueOnce({ ...ACTIVE_WITH_TOTALS, cadence: 'both' })
+    await click('Ativar resumos por e-mail')
+    expect(writes()[1]).toEqual(sent(ENDPOINT, 'PUT', { cadence: 'both', timeZone: 'America/Belem', includeTotals: true }))
+    expect(totals().checked).toBe(true)
+  })
+
+  it('shows the saved preference and sends explicit false to revoke only the totals', async () => {
+    api.mockResolvedValueOnce(ACTIVE_WITH_TOTALS)
+    await mount(false)
+    expect(totals().checked).toBe(true)
+    expect(container.textContent).toContain('Include totals in the email')
+    act(() => totals().click())
+    api.mockResolvedValueOnce({ ...ACTIVE_WITH_TOTALS, includeTotals: false })
+    await click('Save preferences')
+    expect(writes()).toEqual([sent(ENDPOINT, 'PUT', { cadence: 'weekly', timeZone: 'America/Belem', includeTotals: false })])
+    expect(totals().checked).toBe(false)
+    expect(container.textContent).toContain('Weekly')
+    expect(find('Turn off email')).toBeDefined()
+  })
+
+  it('requires a new choice after deleting verification and confirming the address again', async () => {
+    api.mockResolvedValueOnce(ACTIVE_WITH_TOTALS)
+    await mount()
+    api.mockResolvedValueOnce({ ...OFF, includeTotals: false })
+    await click('Desativar e-mail')
+    expect(totals()).toBeNull()
+    expect(writes()).toEqual([sent(ENDPOINT, 'DELETE')])
+
+    // An opt-in belongs to an active preference, never to verification alone.
+    api.mockResolvedValueOnce({ ...VERIFIED_WITH_TOTALS, includeTotals: true })
+    typeCode()
+    await click('Confirmar código')
+    expect(totals().checked).toBe(false)
+    api.mockResolvedValueOnce({ ...ACTIVE, includeTotals: false })
+    await click('Ativar resumos por e-mail')
+    expect(writes().at(-1)).toEqual(sent(ENDPOINT, 'PUT', { cadence: 'weekly', timeZone: 'America/Belem', includeTotals: false }))
+  })
+
+  it('drops a draft opt-in after an address change even when its new mask is identical', async () => {
+    api.mockResolvedValueOnce(VERIFIED_WITH_TOTALS)
+    await mount()
+    act(() => totals().click())
+    api.mockRejectedValueOnce({ status: 409, data: { code: 'buddy-progress-email-changed' } })
+      .mockResolvedValueOnce({ ...OFF, includeTotals: false })
+    await click('Ativar resumos por e-mail')
+    expect(totals()).toBeNull()
+    expect(container.textContent).toContain(MASK)
+    expect(container.textContent).toContain('Confirmação pendente')
+
+    api.mockResolvedValueOnce(VERIFIED_WITH_TOTALS)
+    typeCode()
+    await click('Confirmar código')
+    expect(totals().checked).toBe(false)
+  })
+
+  it('reloads the totals on a server switch with the same account ID and drops an old response', async () => {
+    const originalSync = useStore.getState().sync
+    api.mockResolvedValueOnce(VERIFIED_WITH_TOTALS)
+    await mount()
+    act(() => totals().click())
+    let finish
+    api.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    await click('Ativar resumos por e-mail')
+    expect(totals().disabled).toBe(true)
+
+    api.mockResolvedValueOnce(VERIFIED_WITH_TOTALS)
+    await act(async () => useStore.setState({ sync: { ...originalSync, server: 'https://example.test' } }))
+    await act(async () => finish(ACTIVE_WITH_TOTALS))
+    expect(api.mock.calls.at(-1)).toEqual([ENDPOINT])
+    expect(totals().checked).toBe(false)
+    expect(writes()).toHaveLength(1)
+    await act(async () => useStore.setState({ sync: originalSync }))
+  })
+
+  it('resets a draft on sign-out and omits the option for a server that does not advertise a boolean', async () => {
+    api.mockResolvedValueOnce(VERIFIED_WITH_TOTALS)
+    await mount()
+    act(() => totals().click())
+    api.mockResolvedValueOnce({ ...VERIFIED, includeTotals: 'true' })
+    await act(async () => {
+      useStore.setState({ user: null })
+      useStore.setState({ user: { id: 'user-a' } })
+    })
+    expect(totals()).toBeNull()
+    await click('Ativar resumos por e-mail')
+    expect(writes()).toEqual([sent(ENDPOINT, 'PUT', { cadence: 'weekly', timeZone: 'America/Belem' })])
   })
 })

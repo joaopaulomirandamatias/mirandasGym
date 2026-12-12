@@ -37,6 +37,34 @@
   font: inherit;
 }
 
+.buddy-progress-email-settings {
+  display: grid;
+  gap: 12px;
+}
+
+.buddy-progress-email-totals {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.buddy-progress-email-totals input {
+  inline-size: 18px;
+  block-size: 18px;
+  margin: 2px 0 0;
+  accent-color: var(--acc);
+}
+
+.buddy-progress-email-totals .small {
+  display: block;
+  margin-top: 3px;
+}
+
 .buddy-progress-email-code {
   display: grid;
   gap: 8px;

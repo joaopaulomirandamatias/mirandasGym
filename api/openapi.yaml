@@ -6481,7 +6481,7 @@ paths:
     put:
       tags: [coach]
       operationId: putBuddyProgressEmail
-      summary: Opt in at the confirmed login address or turn off progress email
+      summary: Choose what to receive at the confirmed login address or turn off progress email
       requestBody:
         required: true
         content:
@@ -6493,12 +6493,16 @@ paths:
                   additionalProperties: false
                   properties:
                     cadence: { type: string, const: 'off' }
+                    includeTotals: { type: boolean, const: false }
                 - type: object
                   required: [cadence, timeZone]
                   additionalProperties: false
                   properties:
                     cadence: { type: string, enum: [weekly, monthly, both] }
                     timeZone: { type: string, maxLength: 128, example: America/Sao_Paulo }
+                    includeTotals:
+                      type: boolean
+                      description: Include the number of active days and sessions. If omitted, keep the existing preference. New preferences start with totals disabled.
       responses:
         '200':
           description: Saved settings.
@@ -9654,12 +9658,15 @@ components:
 
     BuddyProgressEmailSettings:
       type: object
-      required: [emailMasked, verified, cadence, timeZone]
+      required: [emailMasked, verified, cadence, timeZone, includeTotals]
       properties:
         emailMasked: { type: [string, 'null'] }
         verified: { type: boolean }
         cadence: { type: string, enum: ['off', weekly, monthly, both] }
         timeZone: { type: [string, 'null'] }
+        includeTotals:
+          type: boolean
+          description: Whether the account explicitly chose to include active days and sessions in its progress emails.
 
     BuddyProgressNotificationSettings:
       type: object

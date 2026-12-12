@@ -49,6 +49,7 @@ const catalogueMediaMode = {
   },
   writeBundle(options) {
     if (!wgerMediaEnabled && options.dir) rmSync(join(options.dir, 'budboost-wger'), { recursive: true, force: true })
+    if (mediaFlag === '0' && options.dir) rmSync(join(options.dir, 'budboost-exercises'), { recursive: true, force: true })
   },
 }
 

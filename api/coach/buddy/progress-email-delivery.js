@@ -8,14 +8,17 @@ import {
   cadenceCoversPeriod, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS,
   validProgressDay, validProgressEpoch, validProgressZone,
 } from '../core/progress-periods.js';
+import { progressReportPeriods } from '../core/progress-report-periods.js';
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const IDEMPOTENCY_WINDOW = 24 * 60 * MINUTE;
 const RETRY_DELAYS = [MINUTE, 5 * MINUTE, 30 * MINUTE];
 const MAX_ATTEMPTS = RETRY_DELAYS.length + 1;
 const MAX_PER_TICK = 3;
 const RETRYABLE = new Set(['transient', 'rate-limited', 'invalid-response']);
 const HMAC = /^[0-9a-f]{64}$/;
+const CONSENT_TOKEN = /^[A-Za-z0-9_-]{22}$/;
 const SUBJECT = 'Seu resumo do Buddy está disponível';
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const noReceipts = () => ({ week: null, month: null });
@@ -29,13 +32,34 @@ function canonicalOrigin(origin) {
   return base.href;
 }
 
-function messageOf(origin, { period, start }) {
+function messageOf(origin, { period, start }, totals) {
   const url = new URL(origin);
   url.hash = '/central?' + new URLSearchParams({ period, start });
+  const details = totals ? `\n\nSeus registros somam ${totals.activeDays} ${totals.activeDays === 1 ? 'dia ativo' : 'dias ativos'} e ${totals.sessions} ${totals.sessions === 1 ? 'sessão' : 'sessões'}.` : '';
   return {
     subject: SUBJECT,
-    text: `Seu resumo do Buddy já está disponível no BudBoost.\n\nAbra Minha semana com Buddy\n${url.href}\n\nVocê pode desligar estes e-mails nas preferências do resumo.`,
+    text: `Seu resumo do Buddy já está disponível no BudBoost.${details}\n\nAbra Minha semana com Buddy\n${url.href}\n\nVocê pode desligar estes e-mails nas preferências do resumo.`,
   };
+}
+
+function validTotals(totals, { start, through, period }) {
+  if (!totals || typeof totals !== 'object' || Array.isArray(totals) || Object.keys(totals).length !== 3) return false;
+  const { activeDays, sessions, consent } = totals;
+  const elapsedDays = (Date.parse(through) - Date.parse(start)) / DAY + 1;
+  return typeof consent === 'string' && HMAC.test(consent) && Number.isInteger(elapsedDays) &&
+    elapsedDays >= 1 && elapsedDays <= (period === 'week' ? 7 : 31) &&
+    Number.isSafeInteger(activeDays) && activeDays >= 1 && activeDays <= elapsedDays &&
+    Number.isSafeInteger(sessions) && sessions >= activeDays;
+}
+
+function totalsFor(profile, primary, consent) {
+  if (!consent) return null;
+  const { period, start, through } = primary;
+  const report = progressReportPeriods(profile, { period, anchor: start, today: through });
+  if (report?.range.from !== start || report.range.through !== through || report.range.to !== through) return null;
+  const { activeDays, sessions } = report.totals;
+  const totals = { activeDays, sessions, consent };
+  return validTotals(totals, primary) ? totals : null;
 }
 
 function validJob(job) {
@@ -48,7 +72,8 @@ function validJob(job) {
     Array.isArray(job.periods) && job.periods.length > 0 && job.periods.length <= PROGRESS_PERIODS.length &&
     job.periods.every(row => row && PROGRESS_PERIODS.includes(row.period) && validProgressEpoch(row.since) &&
       validProgressDay(row.start) && validProgressDay(row.through) && row.start <= row.through) &&
-    new Set(job.periods.map(row => row.period)).size === job.periods.length;
+    new Set(job.periods.map(row => row.period)).size === job.periods.length &&
+    (!Object.hasOwn(job, 'totals') || validTotals(job.totals, job.periods[0]));
 }
 
 function load(file) {
@@ -75,8 +100,8 @@ function retryDelay(result, attempts) {
   return Math.max(RETRY_DELAYS[attempts - 1], providerDelay);
 }
 
-// The queue stores attempted periods, a keyed destination fingerprint, and generic immutable
-// copy. Verified recipients are resolved again immediately before each outbound request.
+// The queue stores attempted periods, a keyed destination fingerprint, and immutable copy.
+// Optional counts are bound to the consent that existed when the first attempt was recorded.
 export function createBuddyProgressEmailDelivery({
   dataDir, origin, digestKey, userIds, destinationFor, readState, readSummary, deliver,
   now = Date.now, enabled = () => true, onError = () => {},
@@ -115,20 +140,25 @@ export function createBuddyProgressEmailDelivery({
     const rawEmail = destination?.email;
     const email = typeof rawEmail === 'string' && !CONTROL.test(rawEmail) ? normalizeEmail(rawEmail) : null;
     if (!email || !validProgressZone(destination.timeZone)) return null;
-    return { ...destination, email, address: digest('address', email) };
+    const consent = destination.totalsConsent;
+    const totalsConsent = typeof consent === 'string' && CONSENT_TOKEN.test(consent) ? digest('totals-consent', uid, consent) : null;
+    return { ...destination, email, address: digest('address', email), totalsConsent };
   }
 
   function matchingDestination(destination, job) {
     return destination?.address === job.address && destination.timeZone === job.timeZone &&
+      (!job.totals || destination.totalsConsent === job.totals.consent) &&
       job.periods.every(({ period, since }) => cadenceCoversPeriod(destination.cadence, period) && destination.since?.[period] === since);
   }
 
   function deliveryKey(uid, job) {
-    return digest('idempotency', uid, job.address, job.startedAt, job.timeZone, job.periods, job.subject, job.text);
+    const totals = job.totals;
+    const details = totals ? [totals.activeDays, totals.sessions, totals.consent] : [];
+    return digest('idempotency', uid, job.address, job.startedAt, job.timeZone, job.periods, job.subject, job.text, ...details);
   }
 
   function canonicalJob(uid, job) {
-    const { subject, text } = messageOf(base, job.periods[0]);
+    const { subject, text } = messageOf(base, job.periods[0], job.totals);
     return job.subject === subject && job.text === text && job.idempotencyKey === deliveryKey(uid, job);
   }
 
@@ -136,12 +166,14 @@ export function createBuddyProgressEmailDelivery({
     return job.attempts < MAX_ATTEMPTS && at < job.startedAt + IDEMPOTENCY_WINDOW;
   }
 
-  function newJob(uid, destination, periods, at) {
+  function newJob(uid, destination, profile, periods, at) {
     const { address, timeZone, since } = destination;
+    const totals = totalsFor(profile, periods[0], destination.totalsConsent);
     const job = {
       address, timeZone, startedAt: at,
       periods: periods.map(({ period, start, through }) => ({ period, start, through, since: since[period] })),
-      ...messageOf(base, periods[0]),
+      ...(totals ? { totals } : {}),
+      ...messageOf(base, periods[0], totals),
       attempts: 0,
       nextAt: at,
     };
@@ -216,7 +248,7 @@ export function createBuddyProgressEmailDelivery({
     if (!activePeriods.length) return false;
     const receipt = { ...attemptedThrough };
     for (const { period, through } of activePeriods) receipt[period] = through;
-    return send(uid, newJob(uid, destination, activePeriods, at), receipt, profile, at);
+    return send(uid, newJob(uid, destination, profile, activePeriods, at), receipt, profile, at);
   }
 
   async function tick() {

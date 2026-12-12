@@ -12,7 +12,7 @@ const OTHER = 'outra@example.test';
 const HOUR = 3_600_000;
 const START = Date.parse('2026-12-06T16:00:00Z');
 const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
-const OFF_STATUS = { emailMasked: 'a…@e…', verified: false, cadence: 'off', timeZone: null };
+const OFF_STATUS = { emailMasked: 'a…@e…', verified: false, cadence: 'off', timeZone: null, includeTotals: false };
 
 function fixture(t, { send, accountAllowed } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-contacts-'));
@@ -142,6 +142,72 @@ test('proof is one-time across restarts and cadence requires a separate explicit
   assert.equal((await put(f, { ...WEEKLY, cadence: 'both' })).status, 200);
   f.restart();
   assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, cadence: 'both', since: { week: START, month: START + 6_000 } });
+});
+
+test('counts require explicit consent on a verified active channel and keep v1 preferences private', async t => {
+  const f = fixture(t);
+  for (const includeTotals of [null, 'true', 1, []]) {
+    const result = await put(f, { ...WEEKLY, includeTotals });
+    assert.equal(result.status, 400);
+    assert.equal(result.body.code, 'buddy-progress-email-preference-invalid');
+  }
+  assert.equal((await put(f, { cadence: 'off', includeTotals: true })).status, 400);
+  assert.equal((await put(f, { ...WEEKLY, totalsConsent: 'caller-token' })).status, 400);
+  assert.equal((await put(f, { ...WEEKLY, includeTotals: true })).status, 409);
+  await start(f);
+  const verified = await confirm(f, lastCode(f));
+  assert.deepEqual(verified.body, { ...OFF_STATUS, verified: true });
+
+  // The original v1 configuration allowed periodic mail without any totals permission.
+  assert.equal((await put(f)).body.includeTotals, false);
+  const legacy = JSON.parse(f.read());
+  assert.equal(legacy.version, 1);
+  assert.deepEqual(legacy.contacts[0][1].preference, { ...WEEKLY, since: { week: START, month: null } });
+  f.restart();
+  assert.equal((await f.call()).body.includeTotals, false);
+  assert.equal(Object.hasOwn(f.destination(), 'totalsConsent'), false);
+
+  const accepted = await put(f, { ...WEEKLY, includeTotals: true });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.body.includeTotals, true);
+  assert.equal(Object.hasOwn(accepted.body, 'totalsConsent'), false);
+  const first = f.destination().totalsConsent;
+  assert.match(first, /^[A-Za-z0-9_-]{22}$/);
+  assert.equal(Buffer.from(first, 'base64url').length, 16);
+  assert.equal(JSON.parse(f.read()).contacts[0][1].preference.totalsConsent, first);
+  f.restart();
+  const read = (await f.call()).body;
+  assert.equal(read.includeTotals, true);
+  assert.equal(Object.hasOwn(read, 'totalsConsent'), false);
+  assert.equal((await put(f, { ...WEEKLY, cadence: 'both', timeZone: 'Etc/UTC' })).body.includeTotals, true);
+  assert.equal((await put(f, { ...WEEKLY, includeTotals: true })).body.includeTotals, true);
+  assert.equal(f.destination().totalsConsent, first);
+
+  const withdrawn = await put(f, { ...WEEKLY, includeTotals: false });
+  assert.equal(withdrawn.body.includeTotals, false);
+  assert.equal(withdrawn.body.cadence, 'weekly');
+  assert.equal(Object.hasOwn(f.destination(), 'totalsConsent'), false);
+  assert.equal(f.read().includes(first), false);
+  assert.equal((await put(f)).body.includeTotals, false);
+  assert.equal((await put(f, { ...WEEKLY, includeTotals: true })).body.includeTotals, true);
+  const renewed = f.destination().totalsConsent;
+  assert.notEqual(renewed, first);
+  assert.deepEqual((await put(f, { cadence: 'off', includeTotals: false })).body, OFF_STATUS);
+  assert.equal(f.destination(), null);
+  assert.equal(f.read().includes(renewed), false);
+});
+
+test('a malformed stored totals token cannot authorize detailed email', async t => {
+  const f = fixture(t);
+  await start(f);
+  await confirm(f, lastCode(f));
+  await put(f, { ...WEEKLY, includeTotals: true });
+  const snapshot = JSON.parse(f.read());
+  snapshot.contacts[0][1].preference.totalsConsent = 'a'.repeat(22);
+  fs.writeFileSync(f.file, JSON.stringify(snapshot));
+  f.restart();
+  assert.equal(f.destination(), null);
+  assert.equal((await f.call()).status, 503);
 });
 
 test('restricting the pilot withdraws previously consented destinations and rechecks the gate before sending proof', async t => {

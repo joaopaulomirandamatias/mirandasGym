@@ -32,6 +32,7 @@ import { nav, closeThenNav, navToWorkout } from './lib/nav.js'
 import { buildStarterPlan, starterPlanDays, starterPlanOptions, AWAY_PLANS } from './lib/starter.js'
 import OwnExerciseMedia from './components/OwnExerciseMedia.jsx'
 import Media, { Thumb } from './components/Media.jsx'
+import BudBoostExerciseTutorial from './components/BudBoostExerciseTutorial.jsx'
 import CustomMediaField from './components/CustomMediaField.jsx'
 import WorkoutMediaSection, { workoutMediaCount } from './components/WorkoutMedia.jsx'
 import { FormVideosSection } from './components/SetVideo.jsx'
@@ -1598,7 +1599,9 @@ function ExerciseDetail({ ex, close }) {
       <h3 className={'exdetail-name ' + exerciseNameClass(ex)}>{exerciseNameFor(ex)}</h3>
       <FavButton id={ex.id} />
     </div>
-    <Media ex={ex} />
+    <BudBoostExerciseTutorial exId={!ex.missing && !isCustomEx(ex) ? ex.id : null}>
+      <Media ex={ex} />
+    </BudBoostExerciseTutorial>
     <div className="row" style={{ gap: 6, flexWrap: 'wrap', margin: '10px 0' }}>
       {detailTags(ex).map(tg => {
         if (tg.other) {

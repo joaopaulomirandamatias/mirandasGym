@@ -11,6 +11,7 @@ const SEND_WINDOW = 60 * MINUTE;
 const MAX_SENDS = 4;
 const MAX_ATTEMPTS = 5;
 const CODE = /^[A-Za-z0-9_-]{22}$/;
+const TOTALS_CONSENT = /^[A-Za-z0-9_-]{21}[AQgw]$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
@@ -30,10 +31,12 @@ function validZone(value) {
 }
 
 function requestedSettings(body) {
-  if (!isObject(body) || Object.keys(body).some(key => !Object.hasOwn(OFF, key))) return null;
-  if (body.cadence === 'off') return OFF;
-  if (!CADENCES.has(body.cadence) || !validZone(body.timeZone)) return null;
-  return { cadence: body.cadence, timeZone: body.timeZone };
+  if (!isObject(body) || Object.keys(body).some(key => !Object.hasOwn(OFF, key) && key !== 'includeTotals')) return null;
+  const { cadence, timeZone, includeTotals } = body;
+  if (Object.hasOwn(body, 'includeTotals') && typeof includeTotals !== 'boolean') return null;
+  if (cadence === 'off') return includeTotals === true ? null : OFF;
+  if (!CADENCES.has(cadence) || !validZone(timeZone)) return null;
+  return { cadence, timeZone, includeTotals };
 }
 
 const empty = () => ({ contacts: new Map(), rates: new Map() });
@@ -49,6 +52,8 @@ function validContact(contact) {
       !Number.isInteger(pending?.attempts) || pending.attempts < 0 || pending.attempts >= MAX_ATTEMPTS)) return false;
   if (verifiedAt === null) return preference === null && pending !== null;
   return pending === null && (preference === null || (CADENCES.has(preference?.cadence) && validZone(preference.timeZone) &&
+    (!Object.hasOwn(preference, 'totalsConsent') ||
+      (typeof preference.totalsConsent === 'string' && TOTALS_CONSENT.test(preference.totalsConsent))) &&
     PERIODS.every(period => covers(preference.cadence, period) ? validEpoch(preference.since?.[period]) : preference.since?.[period] === null)));
 }
 
@@ -88,7 +93,7 @@ function contactStatus({ email }, record) {
   const verified = validEpoch(record?.verifiedAt);
   const preference = verified ? record.preference : null;
   const { cadence, timeZone } = preference || OFF;
-  return { emailMasked: email ? maskEmail(email) : null, verified, cadence, timeZone };
+  return { emailMasked: email ? maskEmail(email) : null, verified, cadence, timeZone, includeTotals: !!preference?.totalsConsent };
 }
 
 /** The login address identifies a destination. Only a completed inbox challenge verifies it. */
@@ -177,8 +182,8 @@ export function createBuddyProgressEmailContacts({
     try {
       const contact = currentContact(context, store());
       if (!validEpoch(contact?.verifiedAt) || !contact.preference) return null;
-      const { cadence, timeZone, since } = contact.preference;
-      return { email: context.email, cadence, timeZone, since: { ...since } };
+      const { cadence, timeZone, since, totalsConsent } = contact.preference;
+      return { email: context.email, cadence, timeZone, since: { ...since }, ...(totalsConsent ? { totalsConsent } : {}) };
     } catch { onError('store'); return null; }
   }
 
@@ -197,16 +202,21 @@ export function createBuddyProgressEmailContacts({
       if (!settings) return json(res, 400, { code: 'buddy-progress-email-preference-invalid' });
       try {
         const contact = currentContact(context, store());
-        if (settings.cadence === 'off') {
+        const { cadence, timeZone, includeTotals } = settings;
+        if (cadence === 'off') {
           invalidate(context.uid);
           return json(res, 200, contactStatus(context, null));
         }
         if (!validEpoch(contact?.verifiedAt)) return json(res, 409, { code: 'buddy-progress-email-verification-required' });
         const at = now();
         const since = Object.fromEntries(PERIODS.map(period => [
-          period, covers(settings.cadence, period) ? contact.preference?.since[period] ?? at : null,
+          period, covers(cadence, period) ? contact.preference?.since[period] ?? at : null,
         ]));
-        const preference = { ...settings, since };
+        // The queue uses this token to reject a claimed message from an earlier opt-in.
+        let totalsConsent = contact.preference?.totalsConsent;
+        if (includeTotals === false) totalsConsent = undefined;
+        if (includeTotals === true && !totalsConsent) totalsConsent = randomBytes(16).toString('base64url');
+        const preference = { cadence, timeZone, since, ...(totalsConsent ? { totalsConsent } : {}) };
         if (JSON.stringify(preference) !== JSON.stringify(contact.preference)) {
           updateContact(context.uid, { ...contact, preference }, at);
         }

@@ -16,7 +16,7 @@ const CADENCES = {
 }
 const CODE = /^[A-Za-z0-9_-]{22}$/
 const MASKED = /^.…@.…$/u
-const EMPTY = { settings: null, cadence: 'weekly', code: '', expiresAt: null, busy: false, problem: '' }
+const EMPTY = { settings: null, cadence: 'weekly', includeTotals: false, code: '', expiresAt: null, busy: false, problem: '' }
 const REBIND_ERRORS = new Set([
   'buddy-progress-email-required', 'buddy-progress-email-changed', 'buddy-progress-email-verification-required',
 ])
@@ -28,8 +28,11 @@ function readSettings(value) {
       (value.cadence === 'off' ? value.timeZone !== null : !value.verified || typeof value.timeZone !== 'string' || !value.timeZone)) {
     throw new Error('Invalid progress email settings')
   }
-  const { emailMasked, verified, cadence, timeZone } = value
-  return { emailMasked, verified, cadence, timeZone }
+  const { emailMasked, verified, cadence, timeZone, includeTotals } = value
+  return {
+    emailMasked, verified, cadence, timeZone,
+    ...(typeof includeTotals === 'boolean' && { includeTotals: verified && cadence !== 'off' && includeTotals }),
+  }
 }
 
 function verificationExpiry(value, settings) {
@@ -39,10 +42,14 @@ function verificationExpiry(value, settings) {
 export default function BuddyProgressEmailSettings({ userId, pt }) {
   const heading = useId()
   const field = useId()
+  const totalsLabel = useId()
+  const totalsHelp = useId()
   const server = useStore(state => state.sync?.server)
+  const account = useStore(state => state.user?.id)
   const [revision, reload] = useState(0)
   const [view, setView] = useState(EMPTY)
-  const { settings, cadence, code, expiresAt, busy, problem } = view
+  const ownsView = Boolean(userId) && account === userId && view.userId === userId && view.server === server
+  const { settings, cadence, includeTotals, code, expiresAt, busy, problem } = ownsView ? view : EMPTY
   const session = useRef(null)
   const pending = useRef(null)
   const label = key => CADENCES[key][pt ? 0 : 1]
@@ -63,10 +70,14 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
       }
     })
     session.current = isCurrent
-    setView(EMPTY)
+    const initial = { ...EMPTY, userId, server }
+    setView(initial)
     if (isCurrent()) api(ENDPOINT).then(readSettings).then(result => {
-      if (isCurrent()) setView({ ...EMPTY, settings: result, cadence: result.cadence === 'off' ? 'weekly' : result.cadence })
-    }).catch(() => { if (isCurrent()) setView({ ...EMPTY, problem: 'load' }) })
+      if (isCurrent()) setView({
+        ...initial, settings: result, cadence: result.cadence === 'off' ? 'weekly' : result.cadence,
+        includeTotals: result.includeTotals === true,
+      })
+    }).catch(() => { if (isCurrent()) setView({ ...initial, problem: 'load' }) })
     return () => { active = false; unsubscribe() }
   }, [userId, server, revision])
 
@@ -82,6 +93,7 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
       change({
         settings: result,
         cadence: result.cadence === 'off' ? cadence : result.cadence,
+        includeTotals: result.includeTotals === true,
         code: '',
         expiresAt: action === 'request' ? verificationExpiry(response.expiresAt, result) : null,
       })
@@ -89,19 +101,22 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
       if (!isCurrent()) return
       const reason = error?.data?.code
       if (REBIND_ERRORS.has(reason)) {
-        change({ code: '', expiresAt: null })
+        change({ settings: null, includeTotals: false, code: '', expiresAt: null })
         try {
           const result = readSettings(await api(ENDPOINT))
           if (isCurrent()) change({
             settings: result,
             cadence: result.cadence === 'off' ? 'weekly' : result.cadence,
+            includeTotals: result.includeTotals === true,
             problem: result.emailMasked ? 'rebind' : '',
           })
         } catch { if (isCurrent()) change({ settings: null, problem: 'load' }) }
+      } else if (error?.status === 401) {
+        change({ settings: null, includeTotals: false, code: '', expiresAt: null, problem: 'sign-in' })
       } else {
         change({ problem: error?.status === 429 ? 'throttle'
           : reason === 'buddy-progress-email-code-invalid' ? 'code'
-          : error?.status === 401 ? 'sign-in' : action })
+          : action })
       }
     } finally {
       if (pending.current === isCurrent) pending.current = null
@@ -122,6 +137,7 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
   }
   const canConfirm = CODE.test(code.trim())
   const isOn = settings?.cadence && settings.cadence !== 'off'
+  const totalsSupported = typeof settings?.includeTotals === 'boolean'
   const expiryLabel = expiresAt && new Intl.DateTimeFormat(pt ? 'pt-BR' : 'en', { hour: 'numeric', minute: '2-digit' }).format(expiresAt)
 
   function confirm(event) {
@@ -134,7 +150,7 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
     <p className="small muted">{pt
       ? 'Receba um aviso no e-mail da sua conta quando um resumo estiver pronto.'
       : 'Get a message at your account email when a training summary is ready.'}</p>
-    {!settings && problem !== 'load' && <p className="small" role="status">{pt ? 'Carregando preferência…' : 'Loading preference…'}</p>}
+    {!settings && !problem && !busy && <p className="small" role="status">{pt ? 'Carregando preferência…' : 'Loading preference…'}</p>}
     {settings && !settings.emailMasked && <>
       <p className="small">{pt ? 'Adicione um e-mail à sua conta para receber os resumos.' : 'Add an email to your account to receive summaries.'}</p>
       <Link to="/settings/account" className="acc">{pt ? 'Abrir configurações da conta' : 'Open account settings'}</Link>
@@ -142,18 +158,33 @@ export default function BuddyProgressEmailSettings({ userId, pt }) {
     {settings?.emailMasked && <>
       <p className="small" role="status"><bdi>{settings.emailMasked}</bdi> · {settings.verified ? label(settings.cadence)
         : (pt ? 'Confirmação pendente' : 'Confirmation pending')}</p>
-      {settings.verified ? <div className="buddy-progress-email-actions">
-        <label htmlFor={field}>{pt ? 'Frequência' : 'Frequency'}</label>
-        <select id={field} value={cadence} onChange={event => change({ cadence: event.target.value })} disabled={busy}>
-          {CHOICES.map(item => <option key={item} value={item}>{label(item)}</option>)}
-        </select>
-        <Button type="button" size="sm" variant="tinted" disabled={busy}
-          onClick={() => save('update', 'PUT', ENDPOINT, { cadence, timeZone: localTZ() })}>
-          {isOn ? (pt ? 'Salvar frequência' : 'Save frequency') : (pt ? 'Ativar resumos por e-mail' : 'Turn on email summaries')}
-        </Button>
-        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => save('clear', 'DELETE')}>
-          {isOn ? (pt ? 'Desativar e-mail' : 'Turn off email') : (pt ? 'Remover confirmação' : 'Remove verification')}
-        </Button>
+      {settings.verified ? <div className="buddy-progress-email-settings">
+        <div className="buddy-progress-email-actions">
+          <label htmlFor={field}>{pt ? 'Frequência' : 'Frequency'}</label>
+          <select id={field} value={cadence} onChange={event => change({ cadence: event.target.value })} disabled={busy}>
+            {CHOICES.map(item => <option key={item} value={item}>{label(item)}</option>)}
+          </select>
+        </div>
+        {totalsSupported && <label className="buddy-progress-email-totals">
+          <input type="checkbox" checked={includeTotals} onChange={event => change({ includeTotals: event.target.checked })}
+            disabled={busy} aria-labelledby={totalsLabel} aria-describedby={totalsHelp} />
+          <span>
+            <span id={totalsLabel}>{pt ? 'Incluir totais no e-mail' : 'Include totals in the email'}</span>
+            <span id={totalsHelp} className="small muted">{pt
+              ? 'Inclui apenas o total de dias ativos e o total de sessões no e-mail. Os detalhes do treino ficam na Central.'
+              : 'Adds only the active-day and session counts to the email. Workout details stay in My progress.'}</span>
+          </span>
+        </label>}
+        <div className="buddy-progress-email-actions">
+          <Button type="button" size="sm" variant="tinted" disabled={busy}
+            onClick={() => save('update', 'PUT', ENDPOINT, { cadence, timeZone: localTZ(), ...(totalsSupported && { includeTotals }) })}>
+            {isOn ? (totalsSupported ? (pt ? 'Salvar preferências' : 'Save preferences') : (pt ? 'Salvar frequência' : 'Save frequency'))
+              : (pt ? 'Ativar resumos por e-mail' : 'Turn on email summaries')}
+          </Button>
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => save('clear', 'DELETE')}>
+            {isOn ? (pt ? 'Desativar e-mail' : 'Turn off email') : (pt ? 'Remover confirmação' : 'Remove verification')}
+          </Button>
+        </div>
       </div> : <>
         {expiryLabel && <p className="small" role="status">{pt
           ? `Código enviado. Válido até ${expiryLabel}.`

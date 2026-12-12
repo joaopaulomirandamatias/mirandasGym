@@ -1,0 +1,22 @@
+.budboost-exercise-tutorial {
+  margin-block: 12px;
+}
+
+.budboost-exercise-tutorial-player {
+  margin-top: 10px;
+}
+
+.budboost-exercise-tutorial-player video {
+  display: block;
+  inline-size: min(100%, 19rem, 38dvh);
+  block-size: auto;
+  margin-inline: auto;
+  aspect-ratio: 9 / 16;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+}
+
+.budboost-exercise-tutorial-player p {
+  margin: 8px 0 0;
+  text-align: center;
+}

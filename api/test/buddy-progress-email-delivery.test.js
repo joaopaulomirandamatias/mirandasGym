@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,6 +12,8 @@ const EMAIL = 'ana@account.example';
 const OTHER = 'outra@account.example';
 const OPEN = '2026-06-01T18:00:00Z';
 const BEFORE = Date.parse('2026-05-30T12:00:00Z');
+const CONSENT = Buffer.alloc(16, 19).toString('base64url');
+const NEW_CONSENT = Buffer.alloc(16, 11).toString('base64url');
 const sent = () => ({ outcome: 'sent', messageId: 'id' });
 const transient = () => ({ outcome: 'transient', code: 'timeout' });
 const noticeDestination = (overrides = {}) => ({
@@ -34,7 +36,7 @@ function fixture(t, { send = sent, summary } = {}) {
   let reads = 0;
   let worker;
   const h = {
-    file, users, destinations, profiles, deliveries, errors,
+    file, digestKey, users, destinations, profiles, deliveries, errors,
     snapshot: () => JSON.parse(fs.readFileSync(file, 'utf8')).accounts,
     raw: () => fs.readFileSync(file, 'utf8'),
     at: iso => { at = Date.parse(iso); },
@@ -118,6 +120,119 @@ test('a timeout retries with identical text, destination and idempotency key aft
   await f.tick();
   assert.equal(f.deliveries.length, 2);
   assert.deepEqual(f.deliveries[0], f.deliveries[1]);
+  assert.equal(f.snapshot()[0][1].pending, null);
+});
+
+test('adds only active days and sessions from the linked period, even when weekly and monthly notices coincide', async t => {
+  const f = fixture(t, { send: transient });
+  f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+  f.profiles.set('ana', { workouts: [
+    workout('2026-05-31'), workout('2026-05-31'), workout('2026-05-27'), workout('2026-05-01'), workout('2026-06-01'),
+  ] });
+  await f.tick();
+  const [{ text }] = f.deliveries;
+  assert.match(text, /Seus registros somam 2 dias ativos e 3 sessões\./);
+  assert.match(text, /period=week&start=2026-05-25/);
+  assert.doesNotMatch(text, /private|85|account\.example|2026-05-01|duração|comparação/i);
+  const queue = JSON.parse(f.raw());
+  assert.equal(queue.version, 1);
+  const pending = queue.accounts[0][1].pending;
+  assert.deepEqual(pending.totals, { activeDays: 2, sessions: 3, consent: pending.totals.consent });
+  assert.match(pending.totals.consent, /^[a-f0-9]{64}$/);
+  assert.equal(f.raw().includes(CONSENT), false);
+  assert.doesNotMatch(f.raw(), /ana@|private|account\.example|2026-06-01/);
+});
+
+test('an opted-in monthly retry uses the stored content and key even after the training profile was edited', async t => {
+  const f = fixture(t, { send: h => h.deliveries.length === 1 ? transient() : sent() });
+  f.destinations.set('ana', noticeDestination({ cadence: 'monthly', totalsConsent: CONSENT }));
+  await f.tick();
+  assert.match(f.deliveries[0].text, /1 dia ativo e 1 sessão\./);
+  assert.match(f.deliveries[0].text, /period=month&start=2026-05-01/);
+  f.profiles.set('ana', { workouts: [workout('2026-05-14'), workout('2026-05-18'), workout('2026-05-31')] });
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(f.deliveries.length, 2);
+  assert.deepEqual(f.deliveries[1], f.deliveries[0]);
+  assert.equal(f.snapshot()[0][1].pending, null);
+});
+
+test('changing or revoking consent cancels a detailed retry without replaying the claimed periods', async t => {
+  for (const totalsConsent of [undefined, NEW_CONSENT]) {
+    const f = fixture(t, { send: transient });
+    f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+    await f.tick();
+    assert.match(f.deliveries[0].text, /1 dia ativo e 1 sessão/);
+    f.destinations.set('ana', noticeDestination({ totalsConsent }));
+    f.restart();
+    f.advance(MINUTE);
+    await f.tick();
+    const row = f.snapshot()[0][1];
+    assert.equal(row.pending, null);
+    assert.deepEqual(row.attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+    assert.equal(f.deliveries.length, 1);
+    f.destinations.set('ana', noticeDestination({ totalsConsent: NEW_CONSENT }));
+    f.restart();
+    f.advance(MINUTE);
+    await f.tick();
+    assert.equal(f.deliveries.length, 1);
+    assert.deepEqual(f.errors, []);
+  }
+});
+
+test('an invalid consent stays link-only and the legacy v1 payload can be retried after activation', async t => {
+  const f = fixture(t, { send: h => h.deliveries.length === 1 ? transient() : sent() });
+  f.destinations.set('ana', noticeDestination({ totalsConsent: 'unexpected value' }));
+  await f.tick();
+  const { pending: job } = f.snapshot()[0][1];
+  assert.equal(Object.hasOwn(job, 'totals'), false);
+  assert.doesNotMatch(job.text, /dias? ativos?|sess(?:ão|ões)/);
+  const legacyDigest = createHmac('sha256', f.digestKey).update(JSON.stringify([
+    'buddy-progress-email-delivery', 'idempotency', 'ana', job.address, job.startedAt, job.timeZone,
+    job.periods, job.subject, job.text,
+  ])).digest('hex');
+  assert.equal(job.idempotencyKey, legacyDigest);
+  f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(f.deliveries.length, 2);
+  assert.deepEqual(f.deliveries[1], f.deliveries[0]);
+});
+
+test('checks detailed retry shape and rebuilds the exact canonical copy before delivery', async t => {
+  for (const tamper of [
+    totals => { totals.activeDays = 8; }, totals => { totals.sessions = 0; },
+    totals => { totals.sessions = 1.5; }, totals => { totals.consent = CONSENT; },
+    totals => { totals.medicalNote = 'private'; },
+  ]) {
+    const f = fixture(t, { send: transient });
+    f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+    await f.tick();
+    const persisted = JSON.parse(f.raw());
+    tamper(persisted.accounts[0][1].pending.totals);
+    fs.writeFileSync(f.file, JSON.stringify(persisted));
+    f.restart();
+    f.advance(MINUTE);
+    await f.tick();
+    assert.equal(f.deliveries.length, 1);
+    assert.deepEqual(f.errors, [['store']]);
+  }
+
+  const f = fixture(t, { send: transient });
+  f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+  await f.tick();
+  const persisted = JSON.parse(f.raw());
+  // Changing both the stored numbers and their description must still invalidate the original key.
+  const job = persisted.accounts[0][1].pending;
+  job.totals.sessions = 2;
+  job.text = job.text.replace('1 sessão.', '2 sessões.');
+  fs.writeFileSync(f.file, JSON.stringify(persisted));
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
   assert.equal(f.snapshot()[0][1].pending, null);
 });
 
