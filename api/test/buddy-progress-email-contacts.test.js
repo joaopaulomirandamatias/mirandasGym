@@ -1,0 +1,274 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createBuddyProgressEmailContacts } from '../coach/buddy/progress-email-contacts.js';
+
+const PATH = '/api/buddy/progress/email';
+const EMAIL = 'ana@example.test';
+const OTHER = 'outra@example.test';
+const HOUR = 3_600_000;
+const START = Date.parse('2026-12-06T16:00:00Z');
+const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
+const OFF_STATUS = { emailMasked: 'a…@e…', verified: false, cadence: 'off', timeZone: null };
+
+function fixture(t, { send } = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-contacts-'));
+  t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
+  const file = path.join(dataDir, 'buddy-progress-email-contacts.json');
+  const key = randomBytes(32);
+  const users = new Map([['ana', { id: 'ana' }], ['bia', { id: 'bia' }]]);
+  const emails = new Map([['ana', EMAIL], ['bia', 'bia@example.test']]);
+  const deliveries = [];
+  const errors = [];
+  let at = START;
+  let active = true;
+  let service;
+  const h = {
+    file, users, emails, deliveries, errors,
+    read: () => fs.readFileSync(file, 'utf8'),
+    advance: ms => { at += ms; },
+    flag: value => { active = value; },
+    restart: () => { service = createBuddyProgressEmailContacts(dependencies); },
+    invalidate: uid => service.invalidate(uid),
+    remove: uid => service.removeUser(uid),
+    destination: (uid = 'ana') => service.destinationFor(uid),
+    async call(route = 'GET ' + PATH, { uid = 'ana', body = {}, duringRead } = {}) {
+      const req = { uid, body };
+      const headers = {};
+      const res = { headers, setHeader: (name, value) => { headers[name] = value; } };
+      req.duringRead = duringRead ? () => duringRead(h, req) : undefined;
+      await service.routes[route](req, res);
+      return { status: res.status, body: res.body, headers };
+    },
+  };
+  const dependencies = {
+    dataDir, digestKey: key, now: () => at, enabled: () => active,
+    userById: uid => users.get(uid),
+    emailFor: uid => emails.get(uid),
+    readSession: req => users.get(req.uid),
+    readBody: async (req, options) => {
+      assert.ok(options.limit <= 1024);
+      req.duringRead?.();
+      return req.body;
+    },
+    json: (res, status, body) => { res.status = status; res.body = body; },
+    sendVerification: async delivery => {
+      deliveries.push(delivery);
+      return send?.(h, delivery);
+    },
+    onError: (...args) => errors.push(args),
+  };
+  h.restart();
+  return h;
+}
+
+const start = (f, options) => f.call('POST ' + PATH + '/verify/request', options);
+const confirm = (f, code, options) => f.call('POST ' + PATH + '/verify/confirm', { ...options, body: { code } });
+const put = (f, body = WEEKLY, options) => f.call('PUT ' + PATH, { ...options, body });
+const off = (f, options) => f.call('DELETE ' + PATH, options);
+const lastCode = f => f.deliveries.at(-1).code;
+
+test('GET requires owner, sends nothing and defaults to off with no on-disk record', async t => {
+  const f = fixture(t);
+  assert.equal((await f.call(undefined, { uid: null })).status, 401);
+  assert.deepEqual((await f.call()).body, OFF_STATUS);
+  assert.deepEqual(f.deliveries, []);
+  assert.equal(fs.existsSync(f.file), false);
+  assert.equal(f.destination(), null);
+  f.flag(false);
+  assert.equal((await f.call()).status, 404);
+  assert.equal((await start(f)).status, 404);
+});
+
+test('requests can only use the normalized current login mailbox', async t => {
+  const f = fixture(t);
+  f.emails.set('ana', '  ANA@EXAMPLE.TEST  ');
+  assert.equal((await start(f, { body: { email: OTHER } })).status, 400);
+  assert.equal((await start(f, { duringRead: (_f, req) => { req.uid = 'bia'; } })).status, 401);
+  assert.equal((await start(f, { duringRead: h => { h.emails.set('ana', OTHER); } })).status, 409);
+  f.emails.set('ana', 'invalid');
+  assert.equal((await start(f)).status, 409);
+  f.emails.set('ana', '\u0000ana@example.test');
+  assert.equal((await start(f)).status, 409);
+  assert.deepEqual(f.deliveries, []);
+  f.emails.set('ana', '  ANA@EXAMPLE.TEST  ');
+  assert.equal((await start(f)).status, 202);
+  assert.deepEqual(f.deliveries.map(({ email }) => email), [EMAIL]);
+});
+
+test('persists code digest and limits before calling sender and omits plaintext from status', async t => {
+  const f = fixture(t, {
+    send(h, delivery) {
+      assert.match(delivery.code, /^[A-Za-z0-9_-]{22}$/);
+      assert.match(delivery.idempotencyKey, /^[a-f0-9]{64}$/);
+      const proof = JSON.parse(h.read()).contacts[0][1].pending;
+      assert.equal(proof.expiresAt, START + 15 * 60_000);
+      assert.match(proof.digest, /^[a-f0-9]{64}$/);
+      assert.equal(proof.attempts, 0);
+      assert.equal(h.read().includes(delivery.code), false);
+      assert.equal(h.read().includes(EMAIL), false);
+      assert.equal(fs.statSync(h.file).mode & 0o777, 0o600);
+    },
+  });
+  const result = await start(f);
+  assert.equal(result.status, 202);
+  assert.deepEqual(result.body, { ...OFF_STATUS, expiresAt: START + 15 * 60_000 });
+  assert.deepEqual((await f.call()).body, OFF_STATUS);
+});
+
+test('proof is one-time across restarts and cadence requires a separate explicit opt-in', async t => {
+  const f = fixture(t);
+  assert.equal((await put(f)).status, 409);
+  await start(f);
+  const code = lastCode(f);
+  f.restart();
+  assert.equal((await confirm(f, code, { uid: 'bia' })).status, 400);
+  assert.equal((await confirm(f, '12345678')).status, 400);
+  const proof = await confirm(f, code);
+  assert.deepEqual(proof.body, { ...OFF_STATUS, verified: true });
+  assert.equal(f.destination(), null);
+  assert.equal((await confirm(f, code)).status, 400);
+  assert.equal((await start(f)).status, 200);
+  assert.equal(f.deliveries.length, 1);
+  assert.equal((await put(f, { ...WEEKLY, timeZone: 'Fake/Invalid' })).status, 400);
+  assert.equal((await put(f, { ...WEEKLY, email: OTHER })).status, 400);
+
+  assert.equal((await put(f)).status, 200);
+  assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, since: { week: START, month: null } });
+  f.advance(6_000);
+  assert.equal((await put(f, { ...WEEKLY, cadence: 'both' })).status, 200);
+  f.restart();
+  assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, cadence: 'both', since: { week: START, month: START + 6_000 } });
+});
+
+test('rejects expired and superseded codes', async t => {
+  const f = fixture(t);
+  await start(f);
+  const original = lastCode(f);
+  f.advance(60_000);
+  await start(f);
+  const replacement = lastCode(f);
+  assert.notEqual(replacement, original);
+  assert.equal((await confirm(f, original)).status, 400);
+  f.advance(15 * 60_000);
+  assert.equal((await confirm(f, replacement)).status, 400);
+  assert.equal(f.destination(), null);
+});
+
+test('repeated wrong guesses terminate the challenge across restarts', async t => {
+  const f = fixture(t);
+  await start(f);
+  const code = lastCode(f);
+  const wrong = randomBytes(16).toString('base64url');
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const answer = await confirm(f, wrong);
+    assert.equal(answer.status, 400);
+    f.restart();
+  }
+  assert.equal((await confirm(f, code)).status, 400);
+  assert.equal((await f.call()).body.verified, false);
+});
+
+test('cooldown and rolling quota survive restarts, account and address transitions', async t => {
+  const f = fixture(t);
+  await start(f);
+  f.restart();
+  const cooldown = await start(f);
+  assert.equal(cooldown.status, 429);
+  assert.equal(cooldown.headers['Retry-After'], 60);
+  f.emails.set('ana', OTHER);
+  assert.equal((await start(f)).status, 429, 'same account using another inbox');
+  f.emails.set('bia', EMAIL);
+  assert.equal((await start(f, { uid: 'bia' })).status, 429, 'same inbox from another account');
+  for (let i = 0; i < 3; i++) {
+    f.advance(60_000);
+    assert.equal((await start(f)).status, 202);
+  }
+  f.advance(60_000);
+  assert.equal((await start(f)).status, 429);
+  assert.equal(f.deliveries.length, 4);
+  f.advance(HOUR);
+  assert.equal((await start(f)).status, 202);
+});
+
+test('opt-out, disablement, and changed login mailbox invalidate the effective destination', async t => {
+  const f = fixture(t);
+  await start(f);
+  await confirm(f, lastCode(f));
+  await put(f);
+  f.users.get('ana').disabled = true;
+  assert.equal(f.destination(), null);
+  assert.equal((await put(f)).status, 401);
+  f.users.get('ana').disabled = false;
+
+  f.emails.set('ana', OTHER);
+  assert.equal(f.destination(), null);
+  assert.equal((await put(f)).status, 409);
+  f.invalidate('ana'); // Login address mutation calls this in the server integration.
+  f.emails.set('ana', EMAIL);
+  f.restart();
+  assert.equal(f.destination(), null);
+  assert.equal((await put(f)).status, 409);
+
+  f.advance(60_000);
+  await start(f);
+  const code = lastCode(f);
+  assert.deepEqual((await put(f, { cadence: 'off' })).body, OFF_STATUS);
+  assert.equal((await confirm(f, code)).status, 400);
+  f.advance(60_000);
+  await start(f);
+  await confirm(f, lastCode(f));
+  await put(f);
+  assert.equal(f.destination()?.email, EMAIL);
+  assert.deepEqual((await off(f)).body, OFF_STATUS);
+  assert.equal(f.destination(), null);
+});
+
+test('removeUser cancels pending proof and removes the account record but keeps the limited inbox throttle', async t => {
+  const f = fixture(t);
+  await start(f);
+  const code = lastCode(f);
+  f.users.delete('ana');
+  f.remove('ana');
+  f.restart();
+  assert.equal(f.read().includes('ana'), false);
+  assert.equal((await confirm(f, code)).status, 401);
+  f.emails.set('bia', EMAIL);
+  assert.equal((await start(f, { uid: 'bia' })).status, 429);
+  f.advance(60_000);
+  assert.equal((await start(f, { uid: 'bia' })).status, 202);
+  assert.equal((await confirm(f, code, { uid: 'bia' })).status, 400);
+});
+
+test('failed send is sanitized and consumes its cooldown without unsolicited retry', async t => {
+  const f = fixture(t, { send: (_h, delivery) => { throw new Error(`${delivery.email} · ${delivery.code}`); } });
+  assert.equal((await start(f)).status, 503);
+  assert.deepEqual(f.errors, [['send']]);
+  f.restart();
+  assert.equal((await start(f)).status, 429);
+  assert.equal(f.deliveries.length, 1);
+  assert.deepEqual((await f.call()).body, OFF_STATUS);
+});
+
+test('an opt-out racing with the sender leaves no valid challenge', async t => {
+  const f = fixture(t, { send: h => off(h) });
+  assert.equal((await start(f)).status, 200);
+  assert.equal(f.deliveries.length, 1);
+  assert.equal((await confirm(f, lastCode(f))).status, 400);
+  assert.equal(f.destination(), null);
+});
+
+test('corrupted persistence fails closed and does not reset the throttle or the proof', async t => {
+  const f = fixture(t);
+  await start(f);
+  fs.writeFileSync(f.file, '{');
+  f.restart();
+  assert.equal((await f.call()).status, 503);
+  assert.equal((await start(f)).status, 503);
+  assert.equal(f.destination(), null);
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.read(), '{');
+});

@@ -2,61 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
 import { browserDeviceId, reminderAllowedAt, reminderQuietStartsWithin } from '../../reminder-policy.js';
-import { weekKeyOf, weekStartOf } from '../core/streak.js';
+import {
+  cadenceCoversPeriod as hasCadence, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS as PERIODS,
+  validProgressDay as validDay, validProgressEpoch as validEpoch, validProgressZone,
+} from './progress-periods.js';
 
 const CADENCES = new Set(['off', 'weekly', 'monthly', 'both']);
-const FREQUENCY = { week: 'weekly', month: 'monthly' };
-const PERIODS = ['week', 'month'];
 const OFF = { cadence: 'off', deviceId: null, timeZone: null };
 const FIELDS = new Set(Object.keys(OFF));
-const DAY_MS = 86_400_000;
-const DELIVERY_HOUR = 18;
 const MAX_PER_TICK = 20;
 const MAX_TTL = 300;
-const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
-const IANA_ZONE = /^[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
-
-const hasCadence = (cadence, period) => cadence === FREQUENCY[period] || cadence === 'both';
-const iso = ms => new Date(ms).toISOString().slice(0, 10);
-const utc = day => Date.parse(`${day}T00:00:00Z`);
-const addDays = (day, count) => iso(utc(day) + count * DAY_MS);
-const validDay = day => typeof day === 'string' && ISO_DAY.test(day) &&
-  Number.isFinite(utc(day)) && iso(utc(day)) === day;
-
-const formatters = new Map();
-function formatterFor(timeZone) {
-  if (typeof timeZone !== 'string' || timeZone.length > 128 || !IANA_ZONE.test(timeZone)) return null;
-  if (!formatters.has(timeZone)) {
-    let formatter;
-    try {
-      formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
-      });
-    } catch { return null; }
-    if (formatters.size >= 64) formatters.delete(formatters.keys().next().value);
-    formatters.set(timeZone, formatter);
-  }
-  return formatters.get(timeZone);
-}
-
-function localTime(formatter, at) {
-  const parts = Object.fromEntries(formatter.formatToParts(at).map(part => [part.type, part.value]));
-  return { day: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
-}
-
-function closedPeriod(period, day, profile) {
-  const closedOn = period === 'week' ? weekKeyOf(day, weekStartOf(profile)) : day.slice(0, 7) + '-01';
-  const month = new Date(utc(closedOn));
-  const start = period === 'week' ? addDays(closedOn, -7) : iso(month.setUTCMonth(month.getUTCMonth() - 1));
-  return { period, closedOn, start, through: addDays(closedOn, -1) };
-}
-
-function eligiblePeriod({ period, closedOn, start }, local, prefs, formatter) {
-  if (!hasCadence(prefs.cadence, period)) return false;
-  if (local.day > addDays(closedOn, 1) || (local.day === closedOn && local.hour < DELIVERY_HOUR)) return false;
-  if (localTime(formatter, prefs.since[period]).day >= closedOn) return false;
-  return !prefs.attemptedThrough[period] || prefs.attemptedThrough[period] < start;
-}
 
 function settingsOf(record = OFF) {
   const { cadence, deviceId, timeZone } = record;
@@ -67,11 +22,9 @@ function requestedSettings(body) {
   if (!body || Array.isArray(body) || !CADENCES.has(body.cadence) || Object.keys(body).some(field => !FIELDS.has(field))) return null;
   if (body.cadence === 'off') return OFF;
   const { cadence, deviceId, timeZone } = body;
-  if (!browserDeviceId(deviceId) || !formatterFor(timeZone)) return null;
+  if (!browserDeviceId(deviceId) || !validProgressZone(timeZone)) return null;
   return { cadence, deviceId, timeZone };
 }
-
-const validEpoch = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15;
 
 function load(file) {
   let raw;
@@ -182,16 +135,12 @@ export function createBuddyProgressNotices({
   function prepare(preference, at) {
     const { cadence, uid, timeZone } = preference;
     if (cadence === 'off' || !accountActive(uid) || !hasBrowser(preference)) return null;
-    const formatter = formatterFor(timeZone);
-    const local = localTime(formatter, at);
     const summary = (readSummary || readState)(uid);
-    const due = PERIODS.map(period => closedPeriod(period, local.day, summary))
-      .filter(period => eligiblePeriod(period, local, preference, formatter));
+    const due = dueProgressPeriods(preference, summary, at);
     if (!due.length) return null;
     const profile = readSummary ? readState(uid) : summary;
     if (!Array.isArray(profile?.workouts) || !profile.workouts.length || !deliveryTtl(profile, at, timeZone)) return null;
-    const periods = due.filter(({ start, through }) =>
-      profile.workouts.some(workout => validDay(workout?.d) && workout.d >= start && workout.d <= through));
+    const periods = due.filter(period => hasProgressWorkout(profile, period));
     if (!periods.length) return null;
 
     const attemptedThrough = { ...preference.attemptedThrough };

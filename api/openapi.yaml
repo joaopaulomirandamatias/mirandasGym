@@ -324,6 +324,10 @@ paths:
                     type: boolean
                     const: true
                     description: Present for a signed-in caller when personal progress Web Push is enabled.
+                  buddyProgressEmail:
+                    type: boolean
+                    const: true
+                    description: Present for a signed-in caller when personal progress email is configured.
                   billing:
                     type: object
                     properties:
@@ -1755,11 +1759,12 @@ paths:
       summary: Set, change or remove the e-mail this profile may sign in with
       description: |
         An e-mail address to type at `POST /api/login/password` instead of the profile
-        name. No mail is ever sent to it (there is no verification and no reset mail;
-        resets stay the admin's one-time code), so it is only an identifier. Stored
-        trimmed, NFKC-normalised and lower-cased; at most 254 characters; unique across
-        every profile, and never another password-holding profile's name. An empty or null
-        `email` removes it (as `DELETE` does).
+        name. Changing the login address revokes any prior opt-in to Buddy progress
+        emails. A separate confirmation flow is available in the Buddy preferences when
+        that channel is configured. Password resets use the admin's one-time code.
+        Addresses are trimmed, NFKC-normalised and lower-cased; at most 254 characters;
+        unique across every profile, and never another password-holding profile's name.
+        An empty or null `email` removes it (as `DELETE` does).
 
         The body carries the same proof as setting a password (see OwnerProof): a session
         alone is never enough. Saving the address the profile already has answers 200 with
@@ -1815,7 +1820,7 @@ paths:
       description: >-
         The profile then signs in by its name only. Takes the same proof as setting one
         (OwnerProof); a profile without an e-mail gets 200 with none asked. Audited as
-        `auth.email.remove`.
+        `auth.email.remove`. Also revokes any opt-in to Buddy progress emails.
       requestBody:
         required: true
         content:
@@ -6425,6 +6430,123 @@ paths:
         '413': { description: The request body exceeds 1 KiB. }
         '503': { description: Settings storage is unavailable. }
 
+  /api/buddy/progress/email:
+    get:
+      tags: [coach]
+      operationId: getBuddyProgressEmail
+      summary: Read the account's personal progress email settings
+      responses:
+        '200':
+          description: Masked login address, verification status and current consent.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressEmailSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress email is unavailable on this server. }
+        '503': { description: Settings storage is unavailable. }
+    put:
+      tags: [coach]
+      operationId: putBuddyProgressEmail
+      summary: Opt in at the confirmed login address or turn off progress email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [cadence]
+                  additionalProperties: false
+                  properties:
+                    cadence: { type: string, const: 'off' }
+                - type: object
+                  required: [cadence, timeZone]
+                  additionalProperties: false
+                  properties:
+                    cadence: { type: string, enum: [weekly, monthly, both] }
+                    timeZone: { type: string, maxLength: 128, example: America/Sao_Paulo }
+      responses:
+        '200':
+          description: Saved settings.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressEmailSettings' }
+        '400': { description: Invalid settings. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress email is unavailable on this server. }
+        '409': { description: The current login email needs verification or changed during the request. }
+        '503': { description: Settings storage is unavailable. }
+    delete:
+      tags: [coach]
+      operationId: deleteBuddyProgressEmail
+      summary: Withdraw email consent and clear contact verification
+      responses:
+        '200':
+          description: Channel turned off with the address masked, if present.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressEmailSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress email is unavailable on this server. }
+        '503': { description: Settings storage is unavailable. }
+
+  /api/buddy/progress/email/verify/request:
+    post:
+      tags: [coach]
+      operationId: requestBuddyProgressEmailVerification
+      summary: Request a one-time confirmation for the address already saved in the account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200': { description: The address is already verified or the pending request was superseded. }
+        '202':
+          description: The provider accepted the confirmation email.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BuddyProgressEmailSettings'
+                  - type: object
+                    required: [expiresAt]
+                    properties:
+                      expiresAt: { type: integer, description: Expiration as Unix milliseconds. }
+        '400': { description: Invalid request body. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress email is unavailable on this server. }
+        '409': { description: The account has no eligible email address or the address changed. }
+        '429': { description: Please wait before requesting another code. }
+        '503': { description: Email verification is temporarily unavailable. }
+
+  /api/buddy/progress/email/verify/confirm:
+    post:
+      tags: [coach]
+      operationId: confirmBuddyProgressEmail
+      summary: Prove access to the address without opting in to future messages yet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              additionalProperties: false
+              properties:
+                code: { type: string, minLength: 22, maxLength: 22 }
+      responses:
+        '200':
+          description: Confirmed address. The caller can now choose a frequency.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressEmailSettings' }
+        '400': { description: The confirmation code is invalid, expired, or used. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress email is unavailable on this server. }
+        '409': { description: The login address changed during verification. }
+        '503': { description: Settings storage is unavailable. }
+
   /api/buddy/personal-credits:
     get:
       tags: [coach]
@@ -9302,6 +9424,15 @@ components:
                   required: [memberIds]
                   properties:
                     memberIds: { type: array, items: { type: string } }
+
+    BuddyProgressEmailSettings:
+      type: object
+      required: [emailMasked, verified, cadence, timeZone]
+      properties:
+        emailMasked: { type: [string, 'null'] }
+        verified: { type: boolean }
+        cadence: { type: string, enum: ['off', weekly, monthly, both] }
+        timeZone: { type: [string, 'null'] }
 
     BuddyProgressNotificationSettings:
       type: object

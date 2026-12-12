@@ -1,0 +1,49 @@
+.buddy-progress-email {
+  display: grid;
+  gap: 8px;
+}
+
+.buddy-progress-email h2,
+.buddy-progress-email p {
+  margin: 0;
+}
+
+.buddy-progress-email h2 {
+  font-size: var(--fs-title3);
+}
+
+.buddy-progress-email > .btn {
+  justify-self: start;
+}
+
+.buddy-progress-email-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.buddy-progress-email label {
+  font-size: var(--fs-subhead);
+}
+
+.buddy-progress-email-actions select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--label);
+  font: inherit;
+}
+
+.buddy-progress-email-code {
+  display: grid;
+  gap: 8px;
+}
+
+.buddy-progress-email-code input {
+  width: 100%;
+  max-width: 26rem;
+  margin: 0;
+}

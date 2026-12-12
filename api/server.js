@@ -17,6 +17,9 @@ import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
 import { createBuddyRoutes } from './coach/buddy/routes.js';
 import { createBuddyProgressNotices } from './coach/buddy/progress-notices.js';
+import { createBuddyProgressEmailContacts } from './coach/buddy/progress-email-contacts.js';
+import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-delivery.js';
+import { createProgressEmailTransport } from './coach/buddy/progress-email-transport.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
@@ -123,6 +126,7 @@ const PASSWORD_LOGIN = /^(1|true|yes|on)$/i.test(process.env.PASSWORD_LOGIN || '
 const TRAINERS = /^(1|true|yes|on)$/i.test(process.env.TRAINERS || '');
 const BUDDY_ENABLED = /^(1|true|yes|on)$/i.test(process.env.BUDDY_ENABLED || '') && !!process.env.OPENAI_API_KEY?.trim();
 const BUDDY_PROGRESS_PUSH = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_PUSH || '');
+const BUDDY_PROGRESS_EMAIL = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_EMAIL || '');
 const GROUP_CHALLENGES = /^(1|true|yes|on)$/i.test(process.env.GROUP_CHALLENGES || '');
 // How a gym lead gets to see a member: 'row' (own consent row, default), 'mirror' or 'none'
 // (api/trainers/scopes.js LEAD_MODES).
@@ -1695,10 +1699,23 @@ async function removeEmail(req, res, user, body) {
   const proof = await proveOwner(req, res, user, body, 'email-remove');
   if (!proof) return;
   if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+  if (!invalidateBuddyEmailDestination(user.id, res)) return;
   delete user.email;
   saveDb();
   audit(req, 'auth.email.remove', { user, msg: proof });
   json(res, 200, { ok: true, email: null });
+}
+
+function invalidateBuddyEmailDestination(uid, res) {
+  try {
+    buddyProgressEmailContacts.invalidate(uid);
+    buddyProgressEmailDelivery.invalidate(uid);
+    return true;
+  } catch {
+    console.error('buddy: could not invalidate email destination');
+    json(res, 503, { code: 'buddy-progress-email-unavailable' });
+    return false;
+  }
 }
 
 // Everything of an account, gone for good: the user record, their passkeys, push subscriptions,
@@ -1721,6 +1738,8 @@ function removeAccount(u) {
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
   try { buddyProgressNotices.removeUser(u.id); } catch { console.error('buddy: could not remove progress notifications'); }
+  try { buddyProgressEmailContacts.removeUser(u.id); } catch { console.error('buddy: could not remove progress email contact'); }
+  try { buddyProgressEmailDelivery.removeUser(u.id); } catch { console.error('buddy: could not remove progress email deliveries'); }
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
@@ -1952,6 +1971,7 @@ const passwordRoutes = {
       return json(res, 409, EMAIL_ERRORS.taken);
     }
     const first = !user.email;
+    if (!invalidateBuddyEmailDestination(user.id, res)) return;
     user.email = email;
     saveDb();
     audit(req, first ? 'auth.email.set' : 'auth.email.change', { user, msg: proof + ' · ' + maskEmail(email) });
@@ -2710,6 +2730,42 @@ const buddyProgressNotices = createBuddyProgressNotices({
   onError: () => console.error('buddy: could not dispatch progress notifications'),
 });
 if (BUDDY_PROGRESS_PUSH) setInterval(buddyProgressNotices.tick, REMINDER_TICK_MS).unref();
+const buddyEmailOrigin = URL.parse(OAUTH_ORIGIN);
+let buddyEmailTransport;
+if (BUDDY_PROGRESS_EMAIL) {
+  try {
+    if (buddyEmailOrigin?.protocol !== 'https:' || buddyEmailOrigin.username || buddyEmailOrigin.password ||
+        buddyEmailOrigin.search || buddyEmailOrigin.hash) throw new Error('HTTPS origin required');
+    buddyEmailTransport = createProgressEmailTransport({
+      apiKey: process.env.RESEND_API_KEY, from: process.env.BUDDY_PROGRESS_EMAIL_FROM,
+    });
+  } catch { console.warn('buddy: progress email is enabled but its configuration is incomplete'); }
+}
+const buddyEmailEnabled = () => !!buddyEmailTransport;
+const buddyEmailDigestKey = crypto.createHmac('sha256', SECRET).update('budboost-progress-email-v1').digest();
+const buddyEmailVerificationBudget = createWindow({ max: 30, windowMs: 60_000 });
+const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
+  dataDir: DATA, json, readBody, readSession, userById, emailFor: uid => userById(uid)?.email,
+  digestKey: buddyEmailDigestKey, enabled: buddyEmailEnabled,
+  async sendVerification({ email, code, idempotencyKey }) {
+    if (buddyEmailVerificationBudget.take('verification')) throw new Error('Verification budget exhausted');
+    const result = await buddyEmailTransport({
+      to: email, subject: 'Confirme seu e-mail no BudBoost', idempotencyKey,
+      text: `Código de confirmação do BudBoost: ${code}\n\nInforme este código em Minha semana com Buddy. Ele expira em 15 minutos.\n\nSe você não pediu a confirmação, pode ignorar este e-mail.`,
+    });
+    if (result.outcome !== 'sent') throw new Error('Email was not confirmed by the provider');
+  },
+  onError: () => console.error('buddy: progress email contact operation could not finish'),
+});
+const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
+  dataDir: DATA, origin: buddyEmailEnabled() ? buddyEmailOrigin.href : 'https://localhost/',
+  digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id),
+  destinationFor: buddyProgressEmailContacts.destinationFor,
+  readState: readStateCached, readSummary: stateSummary,
+  enabled: buddyEmailEnabled, deliver: message => buddyEmailTransport(message),
+  onError: () => console.error('buddy: progress email delivery could not finish'),
+});
+if (buddyEmailEnabled()) setInterval(buddyProgressEmailDelivery.tick, 60_000).unref();
 let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
@@ -2890,6 +2946,7 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
+      ...(buddyEmailEnabled() && readSession(req) ? { buddyProgressEmail: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
@@ -3944,6 +4001,7 @@ const routes = {
   ...coachRoutes({ json, readBody, readSession, requireAdmin }),
   ...buddyApi.routes,
   ...buddyProgressNotices.routes,
+  ...buddyProgressEmailContacts.routes,
   'GET /api/community-rules': communityRules.get,
   'POST /api/community-rules': communityRules.accept,
   ...groupChallenges.routes,

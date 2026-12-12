@@ -1,0 +1,238 @@
+import { createHmac } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { atomicWrite } from '../../durable.js';
+import { normalizeEmail } from '../../password.js';
+import { reminderAllowedAt } from '../../reminder-policy.js';
+import {
+  cadenceCoversPeriod, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS,
+  validProgressDay, validProgressEpoch, validProgressZone,
+} from './progress-periods.js';
+
+const MINUTE = 60_000;
+const IDEMPOTENCY_WINDOW = 24 * 60 * MINUTE;
+const RETRY_DELAYS = [MINUTE, 5 * MINUTE, 30 * MINUTE];
+const MAX_ATTEMPTS = RETRY_DELAYS.length + 1;
+const MAX_PER_TICK = 3;
+const RETRYABLE = new Set(['transient', 'rate-limited', 'invalid-response']);
+const HMAC = /^[0-9a-f]{64}$/;
+const SUBJECT = 'Seu resumo do Buddy está disponível';
+const CONTROL = /[\u0000-\u001f\u007f]/;
+const noReceipts = () => ({ week: null, month: null });
+
+function canonicalOrigin(origin) {
+  const base = URL.parse(origin);
+  if (base?.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
+    throw new TypeError('HTTPS BudBoost email origin required');
+  }
+  if (!base.pathname.endsWith('/')) base.pathname += '/';
+  return base.href;
+}
+
+function messageOf(origin, { period, start }) {
+  const url = new URL(origin);
+  url.hash = '/central?' + new URLSearchParams({ period, start });
+  return {
+    subject: SUBJECT,
+    text: `Seu resumo do Buddy já está disponível no BudBoost.\n\nAbra Minha semana com Buddy\n${url.href}\n\nVocê pode desligar estes e-mails nas preferências do resumo.`,
+  };
+}
+
+function validJob(job) {
+  return job && typeof job.address === 'string' && HMAC.test(job.address) &&
+    typeof job.idempotencyKey === 'string' && HMAC.test(job.idempotencyKey) &&
+    typeof job.subject === 'string' && job.subject.length <= 256 &&
+    typeof job.text === 'string' && job.text.length <= 2048 &&
+    validProgressZone(job.timeZone) && validProgressEpoch(job.startedAt) && validProgressEpoch(job.nextAt) &&
+    job.nextAt >= job.startedAt && Number.isInteger(job.attempts) && job.attempts >= 1 && job.attempts <= MAX_ATTEMPTS &&
+    Array.isArray(job.periods) && job.periods.length > 0 && job.periods.length <= PROGRESS_PERIODS.length &&
+    job.periods.every(row => row && PROGRESS_PERIODS.includes(row.period) && validProgressEpoch(row.since) &&
+      validProgressDay(row.start) && validProgressDay(row.through) && row.start <= row.through) &&
+    new Set(job.periods.map(row => row.period)).size === job.periods.length;
+}
+
+function load(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return new Map(); throw error; }
+  const store = JSON.parse(raw);
+  if (store?.version !== 1 || !Array.isArray(store.accounts)) throw new Error('Invalid Buddy progress email delivery store');
+  const accounts = new Map(store.accounts);
+  if (accounts.size !== store.accounts.length || [...accounts].some(([uid, row]) =>
+    typeof uid !== 'string' || !uid || !row || !PROGRESS_PERIODS.every(period =>
+      row.attemptedThrough?.[period] === null || validProgressDay(row.attemptedThrough?.[period])) ||
+    (row.pending !== null && (!validJob(row.pending) || row.pending.periods.some(period =>
+      row.attemptedThrough[period.period] !== period.through))))) {
+    throw new Error('Invalid Buddy progress email delivery records');
+  }
+  return accounts;
+}
+
+function retryDelay(result, attempts) {
+  if (!RETRYABLE.has(result?.outcome) || attempts >= MAX_ATTEMPTS || result.code === 'monthly-quota') return null;
+  const providerDelay = Number.isSafeInteger(result.retryAfterMs) && result.retryAfterMs > 0 ? result.retryAfterMs : 0;
+  if (result.code === 'daily-quota' && !providerDelay) return null;
+  return Math.max(RETRY_DELAYS[attempts - 1], providerDelay);
+}
+
+// The queue stores attempted periods, a keyed destination fingerprint, and generic immutable
+// copy. Verified recipients are resolved again immediately before each outbound request.
+export function createBuddyProgressEmailDelivery({
+  dataDir, origin, digestKey, userIds, destinationFor, readState, readSummary, deliver,
+  now = Date.now, enabled = () => true, onError = () => {},
+}) {
+  const base = canonicalOrigin(origin);
+  if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
+    throw new TypeError('Buddy progress email delivery digest key missing');
+  }
+  const file = path.join(dataDir, 'buddy-progress-email-deliveries.json');
+  let state;
+  let dispatching = false;
+  const accounts = () => state ??= load(file);
+  const digest = (purpose, ...parts) => createHmac('sha256', digestKey)
+    .update(JSON.stringify(['buddy-progress-email-delivery', purpose, ...parts])).digest('hex');
+
+  function commit(uid, row) {
+    const next = new Map(accounts());
+    if (row) next.set(uid, row);
+    else if (!next.delete(uid)) return;
+    atomicWrite(file, JSON.stringify({ version: 1, accounts: [...next] }), 0o600);
+    state = next;
+  }
+
+  function invalidate(uid) {
+    const row = accounts().get(uid);
+    if (row?.pending) commit(uid, { ...row, pending: null });
+  }
+
+  function removeUser(uid) {
+    commit(uid, null);
+  }
+
+  function currentDestination(uid) {
+    if (!enabled()) return null;
+    const destination = destinationFor(uid);
+    const rawEmail = destination?.email;
+    const email = typeof rawEmail === 'string' && !CONTROL.test(rawEmail) ? normalizeEmail(rawEmail) : null;
+    if (!email || !validProgressZone(destination.timeZone)) return null;
+    return { ...destination, email, address: digest('address', email) };
+  }
+
+  function matchingDestination(destination, job) {
+    return destination?.address === job.address && destination.timeZone === job.timeZone &&
+      job.periods.every(({ period, since }) => cadenceCoversPeriod(destination.cadence, period) && destination.since?.[period] === since);
+  }
+
+  function deliveryKey(uid, job) {
+    return digest('idempotency', uid, job.address, job.startedAt, job.timeZone, job.periods, job.subject, job.text);
+  }
+
+  function canonicalJob(uid, job) {
+    const { subject, text } = messageOf(base, job.periods[0]);
+    return job.subject === subject && job.text === text && job.idempotencyKey === deliveryKey(uid, job);
+  }
+
+  function withinRetryWindow(job, at) {
+    return job.attempts < MAX_ATTEMPTS && at < job.startedAt + IDEMPOTENCY_WINDOW;
+  }
+
+  function newJob(uid, destination, periods, at) {
+    const { address, timeZone, since } = destination;
+    const job = {
+      address, timeZone, startedAt: at,
+      periods: periods.map(({ period, start, through }) => ({ period, start, through, since: since[period] })),
+      ...messageOf(base, periods[0]),
+      attempts: 0,
+      nextAt: at,
+    };
+    return { ...job, idempotencyKey: deliveryKey(uid, job) };
+  }
+
+  async function send(uid, job, attemptedThrough, profile, at) {
+    // Persist the attempt first. A restart after an ambiguous response must keep the exact
+    // same idempotency key and content, and must consume the attempt that may already be sent.
+    const claimed = {
+      ...job,
+      attempts: job.attempts + 1,
+      nextAt: at + (RETRY_DELAYS[job.attempts] ?? IDEMPOTENCY_WINDOW),
+    };
+    const record = { attemptedThrough, pending: claimed };
+    commit(uid, record);
+    const current = currentDestination(uid);
+    if (!matchingDestination(current, claimed)) { invalidate(uid); return false; }
+    const dispatchAt = now();
+    if (dispatchAt >= claimed.startedAt + IDEMPOTENCY_WINDOW) { invalidate(uid); return false; }
+    if (!reminderAllowedAt(profile, dispatchAt, claimed.timeZone)) return false;
+
+    let response;
+    try {
+      const { subject, text, idempotencyKey } = claimed;
+      response = await deliver({ to: current.email, subject, text, idempotencyKey });
+    } catch {
+      onError('send');
+      response = { outcome: 'transient' };
+    }
+    // An opt-out or account removal during the request wins over its result.
+    if (accounts().get(uid) !== record) return true;
+    try {
+      const delay = retryDelay(response, claimed.attempts);
+      const nextAt = delay === null ? Infinity : now() + delay;
+      const pending = nextAt < claimed.startedAt + IDEMPOTENCY_WINDOW &&
+        matchingDestination(currentDestination(uid), claimed) ? { ...claimed, nextAt } : null;
+      commit(uid, { attemptedThrough, pending });
+    } catch { onError('store'); }
+    return true;
+  }
+
+  async function prepare(uid, at) {
+    const record = accounts().get(uid);
+    const queued = record?.pending;
+    const destination = currentDestination(uid);
+    if (!destination || (queued && (!matchingDestination(destination, queued) ||
+        !withinRetryWindow(queued, at) || !canonicalJob(uid, queued)))) {
+      if (queued) invalidate(uid);
+      return false;
+    }
+    // Leave the earlier attempt marks in place even when an address was changed or a queued
+    // message cannot be sent. Re-enabling a channel never replays a possibly accepted period.
+    const attemptedThrough = record?.attemptedThrough ?? noReceipts();
+    const preference = queued ? destination : { ...destination, attemptedThrough };
+    const summary = (readSummary || readState)(uid);
+    const periods = dueProgressPeriods(preference, summary, at);
+    if (queued && !queued.periods.every(row => periods.some(period => period.period === row.period &&
+        period.start === row.start && period.through === row.through))) {
+      invalidate(uid);
+      return false;
+    }
+    if (!periods.length || (queued && queued.nextAt > at)) return false;
+    const profile = readSummary ? readState(uid) : summary;
+    if (!profile || !reminderAllowedAt(profile, at, destination.timeZone)) return false;
+
+    if (queued) {
+      if (!queued.periods.every(period => hasProgressWorkout(profile, period))) { invalidate(uid); return false; }
+      return send(uid, queued, attemptedThrough, profile, at);
+    }
+    const activePeriods = periods.filter(period => hasProgressWorkout(profile, period));
+    if (!activePeriods.length) return false;
+    const receipt = { ...attemptedThrough };
+    for (const { period, through } of activePeriods) receipt[period] = through;
+    return send(uid, newJob(uid, destination, activePeriods, at), receipt, profile, at);
+  }
+
+  async function tick() {
+    if (!enabled() || dispatching) return;
+    dispatching = true;
+    try {
+      accounts(); // Fail before walking every account if the queue cannot be read.
+      let attempts = 0;
+      for (const uid of userIds()) {
+        if (attempts >= MAX_PER_TICK || !enabled()) break;
+        try { if (await prepare(uid, now())) attempts++; }
+        catch { onError('store'); }
+      }
+    } catch { onError('store'); }
+    finally { dispatching = false; }
+  }
+
+  return { tick, invalidate, removeUser };
+}

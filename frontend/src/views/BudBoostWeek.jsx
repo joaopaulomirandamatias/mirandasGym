@@ -10,6 +10,7 @@ import { getLang, t, useLang } from '../lib/i18n.js'
 import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
 import Buddy from '../components/Buddy.jsx'
+import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings.jsx'
 import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
 import BuddyProgressReport from '../components/BuddyProgressReport.jsx'
 import CardHead from '../components/CardHead.jsx'
@@ -133,6 +134,7 @@ function chooseNextStep(active, { next, restToday, hasPlan }, ready, today, pt) 
 export default function BudBoostWeek() {
   const S = useStore(state => state.S)
   const progressNoticeUser = useStore(state => state.config?.buddyProgressPush === true ? state.user?.id : null)
+  const progressEmailUser = useStore(state => state.config?.buddyProgressEmail === true ? state.user?.id : null)
   const nav = useNavigate()
   const [params] = useSearchParams()
   const noticePeriod = params.get('period')
@@ -190,7 +192,8 @@ export default function BudBoostWeek() {
     </section>
     <BuddyProgressReport key={`${noticePeriod}:${noticeStart}`} S={S} today={today} pt={pt}
       noticePeriod={noticePeriod} noticeStart={noticeStart} />
-    {progressNoticeUser && <BuddyProgressNotificationSettings key={progressNoticeUser} userId={progressNoticeUser} pt={pt} />}
+    {progressNoticeUser && <BuddyProgressNotificationSettings key={'push:' + progressNoticeUser} userId={progressNoticeUser} pt={pt} />}
+    {progressEmailUser && <BuddyProgressEmailSettings key={'email:' + progressEmailUser} userId={progressEmailUser} pt={pt} />}
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
         sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />
