@@ -12,6 +12,7 @@ import { queueOf } from '../lib/queue.js'
 import Buddy from '../components/Buddy.jsx'
 import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings.jsx'
 import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
+import BuddyProgressWhatsAppSettings from '../components/BuddyProgressWhatsAppSettings.jsx'
 import BuddyProgressReport from '../components/BuddyProgressReport.jsx'
 import CardHead from '../components/CardHead.jsx'
 import Icon from '../components/Icon.jsx'
@@ -135,6 +136,7 @@ export default function BudBoostWeek() {
   const S = useStore(state => state.S)
   const progressNoticeUser = useStore(state => state.config?.buddyProgressPush === true ? state.user?.id : null)
   const progressEmailUser = useStore(state => state.config?.buddyProgressEmail === true ? state.user?.id : null)
+  const progressWhatsAppUser = useStore(state => state.config?.buddyProgressWhatsApp === true ? state.user?.id : null)
   const nav = useNavigate()
   const [params] = useSearchParams()
   const noticePeriod = params.get('period')
@@ -194,6 +196,7 @@ export default function BudBoostWeek() {
       noticePeriod={noticePeriod} noticeStart={noticeStart} />
     {progressNoticeUser && <BuddyProgressNotificationSettings key={'push:' + progressNoticeUser} userId={progressNoticeUser} pt={pt} />}
     {progressEmailUser && <BuddyProgressEmailSettings key={'email:' + progressEmailUser} userId={progressEmailUser} pt={pt} />}
+    {progressWhatsAppUser && <BuddyProgressWhatsAppSettings key={'whatsapp:' + progressWhatsAppUser} userId={progressWhatsAppUser} pt={pt} />}
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
         sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />

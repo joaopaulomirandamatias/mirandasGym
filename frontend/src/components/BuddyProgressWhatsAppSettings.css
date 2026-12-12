@@ -1,0 +1,49 @@
+.buddy-progress-whatsapp,
+.buddy-progress-whatsapp-form {
+  display: grid;
+  gap: 8px;
+}
+
+.buddy-progress-whatsapp h2,
+.buddy-progress-whatsapp p {
+  margin: 0;
+}
+
+.buddy-progress-whatsapp h2 {
+  font-size: var(--fs-title3);
+}
+
+.buddy-progress-whatsapp label {
+  font-size: var(--fs-subhead);
+}
+
+.buddy-progress-whatsapp > .btn,
+.buddy-progress-whatsapp-form .btn {
+  justify-self: start;
+}
+
+.buddy-progress-whatsapp-form input {
+  width: 100%;
+  max-width: 26rem;
+}
+
+.buddy-progress-whatsapp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.buddy-progress-whatsapp-actions a {
+  text-decoration: none;
+}
+
+.buddy-progress-whatsapp-actions select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--sep);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--label);
+  font: inherit;
+}

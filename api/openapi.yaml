@@ -328,6 +328,10 @@ paths:
                     type: boolean
                     const: true
                     description: Present for a signed-in caller when personal progress email is configured.
+                  buddyProgressWhatsApp:
+                    type: boolean
+                    const: true
+                    description: Present for a signed-in caller when personal progress WhatsApp is configured and enabled.
                   buddyProgressAnalysis:
                     type: boolean
                     const: true
@@ -6577,6 +6581,147 @@ paths:
         '409': { description: The login address changed during verification. }
         '503': { description: Settings storage is unavailable. }
 
+  /api/buddy/progress/whatsapp:
+    get:
+      tags: [coach]
+      operationId: getBuddyProgressWhatsApp
+      summary: Read the account's WhatsApp confirmation and delivery preferences
+      responses:
+        '200':
+          description: Current settings. The number is masked after confirmation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressWhatsAppSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress WhatsApp is unavailable. }
+        '503': { description: Settings storage is unavailable. }
+    put:
+      tags: [coach]
+      operationId: setBuddyProgressWhatsApp
+      summary: Explicitly opt in to WhatsApp notices at a chosen frequency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [cadence]
+              additionalProperties: false
+              properties:
+                cadence: { type: string, enum: [off, weekly, monthly, both], description: Off also removes the confirmed destination. }
+                timeZone: { type: string, description: IANA time zone required for an active frequency. }
+      responses:
+        '200':
+          description: Saved preferences.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressWhatsAppSettings' }
+        '400': { description: Invalid preferences. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress WhatsApp is unavailable. }
+        '409': { description: The number needs confirmation first. }
+        '503': { description: Settings storage is unavailable. }
+    delete:
+      tags: [coach]
+      operationId: revokeBuddyProgressWhatsApp
+      summary: Disable notices and unlink the WhatsApp number
+      responses:
+        '200':
+          description: Delivery disabled and any confirmation removed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BuddyProgressWhatsAppSettings' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress WhatsApp is unavailable. }
+        '503': { description: Settings storage is unavailable. }
+
+  /api/buddy/progress/whatsapp/verify/request:
+    post:
+      tags: [coach]
+      operationId: requestBuddyProgressWhatsAppVerification
+      summary: Create a link the caller can use to send a one-time confirmation message
+      description: Opening the link prepares the text. The caller sends it from the number stated here. Confirmation leaves notices turned off.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              additionalProperties: false
+              properties:
+                phone: { type: string, pattern: '^\+[1-9][0-9]{6,14}$', description: The caller's WhatsApp number in E.164 format. }
+      responses:
+        '202':
+          description: Awaiting confirmation from the specified number.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/BuddyProgressWhatsAppSettings'
+                  - type: object
+                    required: [challenge]
+                    properties:
+                      challenge:
+                        type: object
+                        required: [url, expiresAt]
+                        properties:
+                          url: { type: string, format: uri, description: The one-time WhatsApp deep link. }
+                          expiresAt: { type: integer, description: Expiration as Unix milliseconds. }
+        '400': { description: Invalid phone number. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Progress WhatsApp is unavailable. }
+        '409': { description: This account already has a confirmed number. }
+        '429': { description: Too many recent confirmation requests. }
+        '503': { description: Confirmation storage is unavailable. }
+
+  /api/buddy/progress/whatsapp/webhook:
+    get:
+      tags: [coach]
+      operationId: verifyBuddyProgressWhatsAppWebhook
+      summary: Confirm the WhatsApp Business Cloud webhook registration
+      security: []
+      parameters:
+        - { in: query, name: hub.mode, required: true, schema: { type: string, const: subscribe } }
+        - { in: query, name: hub.verify_token, required: true, schema: { type: string } }
+        - { in: query, name: hub.challenge, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: The supplied challenge returned as plain text.
+          content:
+            text/plain:
+              schema: { type: string }
+        '403': { description: Callback registration verification failed. }
+        '404': { description: A Meta callback has not been configured. }
+    post:
+      tags: [coach]
+      operationId: processBuddyProgressWhatsAppWebhook
+      summary: Process signed Meta messages and delivery receipts
+      description: >-
+        Only original Cloud API events for the configured business and number are acted on.
+        A confirmation command proves control of its sender number and SAIR revokes the channel.
+        Delivery receipts apply only to recorded send attempts.
+      security: []
+      parameters:
+        - in: header
+          name: X-Hub-Signature-256
+          required: true
+          schema: { type: string }
+          description: Meta's SHA-256 HMAC over the exact uncompressed request bytes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Event acknowledged. Unrelated signed events are ignored. }
+        '400': { description: The signed payload is not a valid JSON object. }
+        '401': { description: Missing or invalid Meta signature. }
+        '404': { description: A Meta callback has not been configured. }
+        '413': { description: The callback body exceeds 5 MiB. }
+        '415': { description: A callback needs uncompressed application/json. }
+        '503': { description: The verified event could not be applied. }
+
   /api/buddy/personal-credits:
     get:
       tags: [coach]
@@ -9496,6 +9641,16 @@ components:
                   required: [memberIds]
                   properties:
                     memberIds: { type: array, items: { type: string } }
+
+    BuddyProgressWhatsAppSettings:
+      type: object
+      required: [cadence, timeZone, verified, phoneMasked, verificationPending]
+      properties:
+        cadence: { type: string, enum: [off, weekly, monthly, both] }
+        timeZone: { type: [string, 'null'] }
+        verified: { type: boolean }
+        phoneMasked: { type: [string, 'null'], description: Only the last four digits of a confirmed number. }
+        verificationPending: { type: boolean }
 
     BuddyProgressEmailSettings:
       type: object

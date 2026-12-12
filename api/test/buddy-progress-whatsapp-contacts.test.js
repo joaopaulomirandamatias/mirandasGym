@@ -1,0 +1,292 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { createBuddyProgressWhatsAppContacts } from '../coach/buddy/progress-whatsapp-contacts.js';
+
+const MINUTE = 60_000;
+const PHONE = '+15550100001';
+const OTHER_PHONE = '+15550100002';
+const BUSINESS = '+15550100003';
+const ZONE = 'America/Sao_Paulo';
+const BASE = '/api/buddy/progress/whatsapp';
+const REQUEST = BASE + '/verify/request';
+const OFF = { cadence: 'off', timeZone: null, verified: false, phoneMasked: null, verificationPending: false };
+const VERIFIED = { ...OFF, verified: true, phoneMasked: '•••• 0001' };
+const PENDING = { ...OFF, verificationPending: true };
+
+function setup(t) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-wa-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  let at = Date.UTC(2026, 11, 12, 15);
+  const users = new Map(['ana', 'bia', 'caio'].map(id => [id, { id }]));
+  const allowed = new Set(users.keys());
+  const issues = [];
+  const options = {
+    dataDir, businessNumber: BUSINESS, digestKey: 'whatsapp-contact-fixture-not-a-production-key',
+    json: (response, status, body) => Object.assign(response, { status, body }),
+    readBody: async request => request.beforeBody ? request.beforeBody(request) : request.body,
+    readSession: request => users.get(request.uid),
+    userById: uid => users.get(uid),
+    enabled: uid => allowed.has(uid),
+    now: () => at,
+    onError: label => issues.push(label),
+  };
+  let api = createBuddyProgressWhatsAppContacts(options);
+  const reload = overrides => (api = createBuddyProgressWhatsAppContacts({ ...options, ...overrides }));
+  async function call(method, route = BASE, uid = 'ana', body, beforeBody) {
+    const headers = new Map();
+    const res = { setHeader: (name, value) => headers.set(name, value) };
+    await api.routes[method + ' ' + route]({ uid, body, beforeBody }, res);
+    return { status: res.status, body: res.body, headers };
+  }
+  const request = (uid = 'ana', phone = PHONE) => call('POST', REQUEST, uid, { phone });
+  const codeOf = result => {
+    assert.equal(result.status, 202);
+    const url = new URL(result.body.challenge.url);
+    assert.equal(url.origin, 'https://wa.me');
+    assert.equal(url.pathname, '/' + BUSINESS.slice(1));
+    assert.deepEqual([...url.searchParams.keys()], ['text']);
+    const match = /^BUDBOOST ([A-Za-z0-9_-]{22})$/.exec(url.searchParams.get('text'));
+    assert.ok(match);
+    return match[1];
+  };
+  const verify = (from, code) => api.acceptVerification({ from, code });
+  const save = (cadence, uid = 'ana', timeZone = ZONE) => call('PUT', BASE, uid, { cadence, timeZone });
+  const destination = uid => api.destinationFor(uid);
+  const optOut = (phone, options) => api.optOut(phone, options);
+  return {
+    call, request, codeOf, verify, save, destination, optOut, reload,
+    remove: uid => api.removeUser(uid), get: uid => call('GET', BASE, uid), reset: uid => call('DELETE', BASE, uid),
+    users, allowed, issues, now: options.now, advance: elapsed => { at += elapsed; },
+    file: path.join(dataDir, 'buddy-progress-whatsapp-contacts.json'),
+  };
+}
+
+test('verification uses the authenticated WhatsApp sender and consent is a separate action', async t => {
+  const h = setup(t);
+  assert.deepEqual((await h.get()).body, OFF);
+  assert.equal((await h.save('weekly')).status, 409);
+  const pending = await h.request();
+  const code = h.codeOf(pending);
+  assert.equal(pending.headers.get('Cache-Control'), 'no-store');
+  assert.deepEqual(pending.body, { ...PENDING, challenge: { ...pending.body.challenge, expiresAt: h.now() + 15 * MINUTE } });
+  assert.equal(h.verify(OTHER_PHONE, code), false);
+  assert.equal(h.verify(PHONE, 'bad'), false);
+  assert.deepEqual((await h.get()).body, PENDING);
+  assert.deepEqual((await h.get('bia')).body, OFF);
+  assert.equal(h.destination('ana'), null);
+  const pendingStore = fs.readFileSync(h.file, 'utf8');
+  assert.ok(!pendingStore.includes(PHONE));
+  assert.ok(!pendingStore.includes(code));
+
+  assert.equal(h.verify(PHONE, code), true);
+  assert.equal(h.verify(PHONE, code), false);
+  assert.deepEqual((await h.get()).body, VERIFIED);
+  assert.equal(h.destination('ana'), null);
+  assert.equal((await h.request('ana', OTHER_PHONE)).body.code, 'buddy-progress-whatsapp-already-verified');
+
+  const week = h.now();
+  assert.deepEqual((await h.save('weekly')).body, { ...VERIFIED, cadence: 'weekly', timeZone: ZONE });
+  assert.deepEqual(h.destination('ana'), { to: PHONE, cadence: 'weekly', timeZone: ZONE, since: { week, month: null } });
+  assert.equal(h.destination('bia'), null);
+  h.advance(MINUTE);
+  const month = h.now();
+  assert.equal((await h.save('both')).status, 200);
+  assert.deepEqual(h.destination('ana').since, { week, month });
+  h.advance(MINUTE);
+  assert.equal((await h.save('monthly', 'ana', 'UTC')).status, 200);
+  assert.deepEqual(h.destination('ana'), { to: PHONE, cadence: 'monthly', timeZone: 'UTC', since: { week: null, month } });
+  assert.equal((await h.save('both')).status, 200);
+  assert.deepEqual(h.destination('ana').since, { week: h.now(), month });
+
+  const stored = fs.readFileSync(h.file, 'utf8');
+  assert.ok(!stored.includes(PHONE));
+  assert.ok(!stored.includes(code));
+  assert.equal(fs.statSync(h.file).mode & 0o777, 0o600);
+  h.reload();
+  assert.equal(h.destination('ana').to, PHONE);
+  const copy = h.destination('ana');
+  copy.since.week = 0;
+  assert.equal(h.destination('ana').since.week, h.now());
+  assert.deepEqual((await h.call('PUT', BASE, 'ana', { cadence: 'off' })).body, OFF);
+  assert.equal(h.destination('ana'), null);
+  assert.equal(h.verify(PHONE, code), false);
+});
+
+test('invalid, disabled, deleted and changed sessions cannot start or update another account', async t => {
+  const h = setup(t);
+  assert.equal((await h.get('guest')).status, 401);
+  assert.equal((await h.call('DELETE', BASE, 'guest')).status, 401);
+  for (const body of [{}, { phone: PHONE, userId: 'bia' }, { phone: '5550100001' }, { phone: BUSINESS }]) {
+    assert.equal((await h.call('POST', REQUEST, 'ana', body)).body.code, 'buddy-progress-whatsapp-request-invalid');
+  }
+  for (const body of [{ cadence: 'off', timeZone: 'UTC' }, { cadence: 'daily', timeZone: ZONE },
+    { cadence: 'weekly', timeZone: '+03:00' }, { cadence: 'weekly', timeZone: 'Custom/Bad' },
+    { cadence: 'weekly', timeZone: ZONE, phone: PHONE }]) {
+    assert.equal((await h.call('PUT', BASE, 'ana', body)).body.code, 'buddy-progress-whatsapp-preference-invalid');
+  }
+  const switched = await h.call('POST', REQUEST, 'ana', undefined, req => {
+    req.uid = 'bia';
+    return { phone: PHONE };
+  });
+  assert.equal(switched.status, 401);
+  assert.equal(fs.existsSync(h.file), false);
+  const code = h.codeOf(await h.request());
+  h.allowed.delete('ana');
+  assert.equal((await h.get()).status, 404);
+  assert.equal(h.verify(PHONE, code), false);
+  h.allowed.add('ana');
+  h.users.get('ana').disabled = true;
+  assert.equal((await h.get()).status, 401);
+  assert.equal(h.verify(PHONE, code), false);
+  h.users.delete('ana');
+  h.remove('ana');
+  h.reload();
+  assert.equal(h.verify(PHONE, code), false);
+  assert.equal(h.destination('ana'), null);
+  const persisted = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  assert.deepEqual(persisted.contacts, []);
+  assert.equal(persisted.rates.filter(([key]) => key === 'account:ana').length, 0);
+  assert.equal(persisted.rates.filter(([key]) => key.startsWith('number:')).length, 1);
+});
+
+test('challenge expiry, replacement, deletion and SAIR invalidate pending proofs', async t => {
+  const h = setup(t);
+  const expired = h.codeOf(await h.request());
+  h.reload();
+  h.advance(15 * MINUTE);
+  assert.equal(h.verify(PHONE, expired), false);
+  assert.deepEqual((await h.get()).body, OFF);
+  const original = h.codeOf(await h.request());
+  h.advance(MINUTE);
+  const replacement = h.codeOf(await h.request('ana', OTHER_PHONE));
+  assert.equal(h.verify(PHONE, original), false);
+  assert.equal(h.verify(OTHER_PHONE, expired), false);
+  assert.deepEqual((await h.reset()).body, OFF);
+  assert.equal(h.verify(OTHER_PHONE, replacement), false);
+  h.advance(MINUTE);
+  const first = h.codeOf(await h.request('ana'));
+  h.advance(MINUTE);
+  const second = h.codeOf(await h.request('bia'));
+  assert.equal(h.optOut(PHONE), true);
+  assert.equal(h.optOut(PHONE), false);
+  assert.equal(h.verify(PHONE, first), false);
+  assert.equal(h.verify(PHONE, second), false);
+  assert.deepEqual((await h.get('ana')).body, OFF);
+  assert.deepEqual((await h.get('bia')).body, OFF);
+});
+
+test('another account receives the same challenge response without moving an existing number', async t => {
+  const h = setup(t);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.equal((await h.save('both')).status, 200);
+  h.advance(MINUTE);
+  const duplicate = await h.request('bia');
+  const code = h.codeOf(duplicate);
+  assert.deepEqual(duplicate.body, { ...PENDING, challenge: duplicate.body.challenge });
+  assert.equal(h.verify(PHONE, code), false);
+  assert.deepEqual((await h.get('bia')).body, OFF);
+  assert.equal(h.destination('ana').to, PHONE);
+  assert.equal((await h.save('weekly', 'bia')).status, 409);
+
+  h.allowed.delete('ana');
+  assert.equal(h.destination('ana'), null);
+  assert.equal(h.optOut(PHONE), true);
+  h.allowed.add('ana');
+  assert.deepEqual((await h.get('ana')).body, OFF);
+  assert.equal(h.verify(PHONE, code), false);
+  h.advance(MINUTE);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request('bia'))), true);
+  assert.equal((await h.save('weekly', 'bia')).status, 200);
+  assert.equal(h.destination('ana'), null);
+  assert.equal(h.destination('bia').to, PHONE);
+});
+
+test('verification issuance is rate-limited durably by account and number', async t => {
+  const h = setup(t);
+  h.codeOf(await h.request());
+  const accountLimited = await h.request('ana', OTHER_PHONE);
+  const numberLimited = await h.request('bia');
+  for (const limited of [accountLimited, numberLimited]) {
+    assert.equal(limited.status, 429);
+    assert.deepEqual(limited.body, { code: 'rate-limited' });
+    assert.equal(limited.headers.get('Retry-After'), 60);
+  }
+  for (let n = 1; n < 4; n++) {
+    h.advance(MINUTE);
+    h.codeOf(await h.request());
+  }
+  h.reload();
+  h.advance(MINUTE);
+  assert.equal((await h.request()).headers.get('Retry-After'), 56 * 60);
+  assert.equal((await h.request('bia')).status, 429);
+  h.advance(56 * MINUTE);
+  h.codeOf(await h.request());
+});
+
+test('tampered ciphertext and unreadable stores fail closed using bounded errors', async t => {
+  const h = setup(t);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  await h.save('weekly');
+  const data = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  const secret = '+15550999999';
+  data.contacts[0][1].phone.value = '0'.repeat(data.contacts[0][1].phone.value.length);
+  data.contacts[0][1].secret = secret;
+  fs.writeFileSync(h.file, JSON.stringify(data));
+  h.reload();
+  assert.equal(h.destination('ana'), null);
+  assert.deepEqual((await h.get()).body, { code: 'buddy-progress-whatsapp-unavailable' });
+  assert.equal((await h.save('monthly')).status, 503);
+  fs.writeFileSync(h.file, '{broken store with a sensitive detail}');
+  h.reload();
+  const result = await h.get();
+  assert.equal(result.status, 503);
+  assert.deepEqual(result.body, { code: 'buddy-progress-whatsapp-unavailable' });
+  assert.throws(() => h.optOut(PHONE), { message: 'Buddy WhatsApp contact persistence unavailable' });
+  assert.throws(() => h.verify(PHONE, 'A'.repeat(22)), { message: 'Buddy WhatsApp contact persistence unavailable' });
+  assert.ok(h.issues.every(issue => issue === 'store'));
+});
+
+test('authentic delayed SAIR revokes its own generation and cannot revoke a new one', async t => {
+  const h = setup(t);
+  h.advance(525);
+  const first = h.codeOf(await h.request());
+  const signedSecond = Math.floor(h.now() / 1000) * 1000;
+  assert.equal(h.optOut(PHONE, { at: signedSecond }), true);
+  assert.equal(h.verify(PHONE, first), false);
+
+  h.advance(MINUTE);
+  const next = h.codeOf(await h.request());
+  assert.equal(h.optOut(PHONE, { at: signedSecond }), false);
+  assert.equal(h.verify(PHONE, next), true);
+  assert.equal((await h.save('both')).status, 200);
+  h.reload();
+  assert.equal(h.optOut(PHONE, { at: signedSecond }), false);
+  assert.equal(h.destination('ana').to, PHONE);
+  assert.equal(h.optOut(PHONE, { at: h.now() }), true);
+  assert.equal(h.destination('ana'), null);
+});
+
+test('invalidation sees committed preferences, and its failure never rolls back consent', async t => {
+  const h = setup(t);
+  const observed = [];
+  h.reload({
+    onChange(uid) {
+      observed.push([uid, h.destination(uid)?.cadence ?? null]);
+      if (observed.length === 1) throw new Error('private error from queue');
+      if (observed.length === 2) return Promise.reject(new Error('private rejected promise from queue'));
+    },
+  });
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.deepEqual(observed, []);
+  assert.equal((await h.save('weekly')).status, 200);
+  assert.equal((await h.save('weekly')).status, 200);
+  assert.equal((await h.save('monthly')).status, 200);
+  assert.equal(h.destination('ana').cadence, 'monthly');
+  assert.equal(h.optOut(PHONE), true);
+  assert.deepEqual(observed, [['ana', 'weekly'], ['ana', 'monthly'], ['ana', null]]);
+  assert.deepEqual(h.issues, ['invalidate', 'invalidate']);
+  assert.equal(h.destination('ana'), null);
+});

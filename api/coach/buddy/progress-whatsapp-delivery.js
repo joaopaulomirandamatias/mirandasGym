@@ -1,0 +1,211 @@
+import { createHmac } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { atomicWrite } from '../../durable.js';
+import { reminderAllowedAt } from '../../reminder-policy.js';
+import {
+  cadenceCoversPeriod, dueProgressPeriods, hasProgressWorkout, PROGRESS_PERIODS,
+  validProgressDay, validProgressEpoch, validProgressZone,
+} from '../core/progress-periods.js';
+import { validWhatsAppMessageId, validWhatsAppRecipient } from './progress-whatsapp-transport.js';
+
+const MAX_PER_TICK = 3;
+const MAX_TRACKED_ATTEMPTS = 8;
+const MAX_EARLY_STATUSES = 4;
+const DIGEST = /^[0-9a-f]{64}$/;
+const ACCOUNT = /^[A-Za-z0-9_-]{1,64}$/;
+const STATUS_ORDER = { accepted: 0, sent: 1, failed: 2, delivered: 3, read: 4 };
+const noAttempts = () => ({ week: null, month: null });
+const isDigest = value => typeof value === 'string' && DIGEST.test(value);
+
+function validAttempt(attempt) {
+  if (!attempt || !validProgressEpoch(attempt.at) || !isDigest(attempt.address)) return false;
+  if (attempt.message === null) return attempt.status === 'ambiguous' || attempt.status === 'rejected';
+  return isDigest(attempt.message) && Object.hasOwn(STATUS_ORDER, attempt.status);
+}
+
+function load(file) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return new Map(); throw error; }
+  const saved = JSON.parse(raw);
+  if (saved?.version !== 1 || !Array.isArray(saved.accounts)) throw new Error('Invalid Buddy WhatsApp delivery store');
+  const accounts = new Map(saved.accounts);
+  if (accounts.size !== saved.accounts.length || [...accounts].some(([uid, row]) =>
+    typeof uid !== 'string' || !ACCOUNT.test(uid) || !row ||
+    !PROGRESS_PERIODS.every(period => row.attemptedThrough?.[period] === null || validProgressDay(row.attemptedThrough?.[period])) ||
+    !Array.isArray(row.attempts) || row.attempts.length > MAX_TRACKED_ATTEMPTS || !row.attempts.every(validAttempt))) {
+    throw new Error('Invalid Buddy WhatsApp delivery records');
+  }
+  return accounts;
+}
+
+function statusOf(value) {
+  if (typeof value !== 'string') return null;
+  const status = value.toLowerCase();
+  if (status === 'rejected') return 'failed';
+  return status !== 'accepted' && Object.hasOwn(STATUS_ORDER, status) ? status : null;
+}
+
+// Delivery proof outranks failure, while a delayed sent receipt cannot undo either.
+const advance = (previous, next) => STATUS_ORDER[next] > STATUS_ORDER[previous] ? next : previous;
+
+export function createBuddyProgressWhatsAppDelivery({
+  dataDir, digestKey, userIds, destinationFor, readState, readSummary, deliver,
+  now = Date.now, enabled = () => false, onError = () => {},
+}) {
+  if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
+    throw new TypeError('Buddy WhatsApp delivery digest key missing');
+  }
+  const file = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
+  const digest = (purpose, value) => createHmac('sha256', digestKey)
+    .update(JSON.stringify(['buddy-progress-whatsapp-delivery', purpose, value])).digest('hex');
+  let state;
+  let dispatching = false;
+  let inFlight;
+  const accounts = () => state ??= load(file);
+
+  function commit(uid, row) {
+    const next = new Map(accounts());
+    if (row) next.set(uid, row);
+    else if (!next.delete(uid)) return;
+    atomicWrite(file, JSON.stringify({ version: 1, accounts: [...next] }), 0o600);
+    state = next;
+  }
+
+  function stopFlight(uid) {
+    if (!inFlight || inFlight.uid !== uid) return;
+    const { controller } = inFlight;
+    inFlight = null;
+    controller.abort();
+  }
+
+  function invalidate(uid) {
+    stopFlight(uid);
+    const row = accounts().get(uid);
+    if (row?.attempts.length) commit(uid, { ...row, attempts: [] });
+  }
+
+  function removeUser(uid) {
+    stopFlight(uid);
+    commit(uid, null);
+  }
+
+  function currentDestination(uid) {
+    if (!enabled()) return null;
+    const destination = destinationFor(uid);
+    return validWhatsAppRecipient(destination?.to) && validProgressZone(destination.timeZone)
+      ? { ...destination, address: digest('destination', destination.to) } : null;
+  }
+
+  function sendPreferenceUnchanged(current, previous, periods) {
+    return current?.address === previous.address && current.timeZone === previous.timeZone && periods.every(({ period }) =>
+      cadenceCoversPeriod(current.cadence, period) && current.since?.[period] === previous.since?.[period]);
+  }
+
+  async function send(uid, destination, periods, previous, at) {
+    const attemptedThrough = { ...(previous?.attemptedThrough ?? noAttempts()) };
+    for (const { period, through } of periods) attemptedThrough[period] = through;
+    // Consume these periods before the request. An interrupted process leaves an ambiguous
+    // attempt behind, so a restart cannot send a possibly accepted summary again.
+    const attempt = { at, address: destination.address, message: null, status: 'ambiguous' };
+    const attempts = [...(previous?.attempts ?? []), attempt].slice(-MAX_TRACKED_ATTEMPTS);
+    commit(uid, { attemptedThrough, attempts });
+
+    const controller = new AbortController();
+    const flight = { uid, attempt, controller, early: new Map() };
+    inFlight = flight;
+    let result;
+    try { result = await deliver({ to: destination.to }, { signal: controller.signal }); }
+    catch { onError('send'); }
+    finally { if (inFlight === flight) inFlight = null; }
+
+    try {
+      const row = accounts().get(uid);
+      if (controller.signal.aborted || !row?.attempts.includes(attempt) ||
+          !sendPreferenceUnchanged(currentDestination(uid), destination, periods)) return true;
+
+      let receipt;
+      if (result?.outcome === 'accepted' && validWhatsAppMessageId(result.messageId)) {
+        const message = digest('message', result.messageId);
+        receipt = { ...attempt, message, status: flight.early.get(message) ?? 'accepted' };
+      } else if (result?.outcome === 'rejected') {
+        receipt = { ...attempt, status: 'rejected' };
+      }
+      if (receipt) commit(uid, { ...row, attempts: row.attempts.map(item => item === attempt ? receipt : item) });
+    } catch { onError('store'); }
+    return true;
+  }
+
+  function prepare(uid) {
+    if (typeof uid !== 'string' || !ACCOUNT.test(uid)) return false;
+    const destination = currentDestination(uid);
+    if (!destination) return false;
+    const row = accounts().get(uid);
+    const attemptedThrough = row?.attemptedThrough;
+    const preference = { ...destination, attemptedThrough };
+    const summary = (readSummary || readState)(uid);
+    if (!summary || !dueProgressPeriods(preference, summary, now()).length) return false;
+    const profile = readSummary ? readState(uid) : summary;
+    const at = now();
+    if (!profile || !reminderAllowedAt(profile, at, destination.timeZone)) return false;
+    const periods = dueProgressPeriods(preference, profile, at).filter(period => hasProgressWorkout(profile, period));
+    const current = currentDestination(uid);
+    if (!periods.length || !sendPreferenceUnchanged(current, destination, periods)) return false;
+    return send(uid, current, periods, row, at);
+  }
+
+  function onStatus(event) {
+    const { messageId, status, from } = event || {};
+    if (!enabled() || !validWhatsAppMessageId(messageId) || (from !== undefined && !validWhatsAppRecipient(from))) return false;
+    const update = statusOf(status);
+    if (!update) return false;
+    const message = digest('message', messageId);
+    const address = from === undefined ? null : digest('destination', from);
+    try {
+      let found = false;
+      let target;
+      for (const [uid, row] of accounts()) {
+        const attempt = row.attempts.find(item => item.message === message);
+        if (!attempt) continue;
+        found = true;
+        if (address && address !== attempt.address) continue;
+        if (target) return false;
+        target = { uid, row, attempt };
+      }
+      if (target) {
+        const { uid, row, attempt } = target;
+        if (currentDestination(uid)?.address !== attempt.address) return false;
+        const status = advance(attempt.status, update);
+        if (status !== attempt.status) commit(uid, {
+          ...row, attempts: row.attempts.map(item => item === attempt ? { ...attempt, status } : item),
+        });
+        return true;
+      }
+
+      // A provider callback can beat its HTTP acknowledgement. Hold only a few candidate
+      // IDs in memory for the phone being sent to, then retain only the acknowledged ID.
+      if (found || !address || address !== inFlight?.attempt.address ||
+          (inFlight.early.size >= MAX_EARLY_STATUSES && !inFlight.early.has(message))) return false;
+      inFlight.early.set(message, advance(inFlight.early.get(message) ?? 'accepted', update));
+      return true;
+    } catch { throw new Error('Buddy WhatsApp receipt storage unavailable'); }
+  }
+
+  async function tick() {
+    if (!enabled() || dispatching) return;
+    dispatching = true;
+    try {
+      accounts();
+      let sent = 0;
+      for (const uid of userIds()) {
+        if (sent >= MAX_PER_TICK || !enabled()) break;
+        try { if (await prepare(uid)) sent++; }
+        catch { onError('store'); }
+      }
+    } catch { onError('store'); }
+    finally { dispatching = false; }
+  }
+
+  return { tick, onStatus, invalidate, removeUser };
+}

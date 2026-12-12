@@ -20,6 +20,7 @@ import { createBuddyProgressNotices } from './coach/buddy/progress-notices.js';
 import { createBuddyProgressEmailContacts } from './coach/buddy/progress-email-contacts.js';
 import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-delivery.js';
 import { createProgressEmailTransport } from './coach/buddy/progress-email-transport.js';
+import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
@@ -996,6 +997,8 @@ CSRF_EXEMPT.add('POST /api/billing/asaas/webhook');
 // Play RTDN authenticates the configured Google Pub/Sub identity and never reads a browser session.
 CSRF_EXEMPT.add('POST /api/billing/store/google-play/rtdn');
 CSRF_EXEMPT.add('POST /api/billing/store/apple/notifications');
+// Meta authenticates the original bytes using the app secret. This route never reads cookies.
+CSRF_EXEMPT.add('POST /api/buddy/progress/whatsapp/webhook');
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
 // credential that acts there, so none buys the shortcut below: any valid token would do, the
 // attacker's own included.
@@ -1153,7 +1156,7 @@ const gunzipBody = raw => {
     throw new HttpError(400, 'invalid gzip');
   }
 };
-function readBody(req, { gzip = false, limit = MAX_BODY } = {}) {
+function readBody(req, { gzip = false, bytes = false, limit = MAX_BODY } = {}) {
   return new Promise((resolve, reject) => {
     let size = 0, over = false; const chunks = [];
     req.on('data', d => {
@@ -1177,7 +1180,7 @@ function readBody(req, { gzip = false, limit = MAX_BODY } = {}) {
     });
     req.on('end', () => {
       if (over) return;
-      if (!chunks.length) return resolve({});
+      if (!chunks.length) return resolve(bytes ? Buffer.alloc(0) : {});
       // A body has to say it is JSON. The three types a form can send, and the ones a no-cors
       // fetch can send, are exactly the ones that need no CORS preflight; parsing them anyway
       // let another site's form reach any route that reads a body, and on the passkey sign-in
@@ -1187,6 +1190,7 @@ function readBody(req, { gzip = false, limit = MAX_BODY } = {}) {
         return reject(new HttpError(415, 'content-type must be application/json'));
       }
       let raw = Buffer.concat(chunks);
+      if (bytes) return resolve(raw);
       if (gzip) {
         const enc = String(req.headers['content-encoding'] || '').trim().toLowerCase();
         if (enc === 'gzip') {
@@ -1789,6 +1793,7 @@ function removeAccount(u) {
   try { buddyProgressNotices.removeUser(u.id); } catch { console.error('buddy: could not remove progress notifications'); }
   try { buddyProgressEmailContacts.removeUser(u.id); } catch { console.error('buddy: could not remove progress email contact'); }
   try { buddyProgressEmailDelivery.removeUser(u.id); } catch { console.error('buddy: could not remove progress email deliveries'); }
+  buddyProgressWhatsApp.removeUser(u.id);
   try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
   try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
   try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
@@ -2815,6 +2820,12 @@ const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   onError: () => console.error('buddy: progress email delivery could not finish'),
 });
 if (buddyEmailEnabled()) setInterval(buddyProgressEmailDelivery.tick, 60_000).unref();
+const buddyProgressWhatsApp = createBuddyProgressWhatsApp({
+  dataDir: DATA, secret: SECRET, origin: OAUTH_ORIGIN, json, readBody, readSession, userById,
+  userIds: () => db.users.map(user => user.id), readState: readStateCached, readSummary: stateSummary,
+  onError: () => console.error('buddy: progress WhatsApp operation could not finish'),
+});
+if (buddyProgressWhatsApp.enabled()) setInterval(buddyProgressWhatsApp.tick, 60_000).unref();
 let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
@@ -3008,6 +3019,7 @@ const routes = {
       ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && readSession(req) ? { buddyProgressEmail: true } : {}),
+      ...(buddyProgressWhatsApp.enabled() && uid ? { buddyProgressWhatsApp: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
@@ -4063,6 +4075,7 @@ const routes = {
   ...buddyApi.routes,
   ...buddyProgressNotices.routes,
   ...buddyProgressEmailContacts.routes,
+  ...buddyProgressWhatsApp.routes,
   'GET /api/community-rules': communityRules.get,
   'POST /api/community-rules': communityRules.accept,
   ...groupChallenges.routes,
