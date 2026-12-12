@@ -4,6 +4,7 @@ const SEND_URL = 'https://api.resend.com/emails';
 const MAX_RESPONSE_BYTES = 8 * 1024;
 const MESSAGE_ID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const IDEMPOTENCY_KEY = /^[!-~]{1,256}$/;
+const RECEIPT_KEY = /^[0-9a-f]{64}$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 function validSender(from) {
@@ -96,10 +97,11 @@ export function createProgressEmailTransport({ apiKey, from, fetchImpl = globalT
     }
   }
 
-  return async function deliver({ to, subject, text, idempotencyKey } = {}) {
+  return async function deliver({ to, subject, text, idempotencyKey, trackReceipt = false } = {}) {
     const recipient = normalizeEmail(to);
     if (!recipient || CONTROL.test(to) || typeof subject !== 'string' || subject.length > 256 ||
         !subject.trim() || CONTROL.test(subject) || typeof text !== 'string' || text.length > 8192 || !text.trim() ||
+        (trackReceipt && (typeof idempotencyKey !== 'string' || !RECEIPT_KEY.test(idempotencyKey))) ||
         (idempotencyKey !== undefined && (typeof idempotencyKey !== 'string' || !IDEMPOTENCY_KEY.test(idempotencyKey)))) {
       return { outcome: 'permanent', code: 'invalid-message' };
     }
@@ -107,6 +109,8 @@ export function createProgressEmailTransport({ apiKey, from, fetchImpl = globalT
       authorization: `Bearer ${apiKey}`, 'content-type': 'application/json', accept: 'application/json', 'user-agent': 'BudBoost'
     };
     if (idempotencyKey !== undefined) headers['idempotency-key'] = idempotencyKey;
+    const body = { from, to: [recipient], subject, text };
+    if (trackReceipt) body.tags = [{ name: 'buddy_progress_job', value: idempotencyKey }];
 
     const controller = new AbortController();
     let timer;
@@ -118,7 +122,7 @@ export function createProgressEmailTransport({ apiKey, from, fetchImpl = globalT
     });
     try {
       return await Promise.race([deadline, send({
-        method: 'POST', headers, redirect: 'manual', body: JSON.stringify({ from, to: [recipient], subject, text })
+        method: 'POST', headers, redirect: 'manual', body: JSON.stringify(body)
       }, controller.signal)]);
     } finally {
       clearTimeout(timer);

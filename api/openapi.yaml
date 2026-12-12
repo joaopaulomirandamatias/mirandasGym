@@ -6585,6 +6585,32 @@ paths:
         '409': { description: The login address changed during verification. }
         '503': { description: Settings storage is unavailable. }
 
+  /api/buddy/progress/email/webhook:
+    post:
+      tags: [coach]
+      operationId: processBuddyProgressEmailWebhook
+      summary: Reconcile signed Resend delivery receipts for Buddy summaries
+      description: >-
+        The Svix signature authenticates the exact uncompressed request body. Delivery receipts
+        update recorded send attempts and never initiate a send.
+      security: []
+      parameters:
+        - { in: header, name: Svix-Id, required: true, schema: { type: string } }
+        - { in: header, name: Svix-Timestamp, required: true, schema: { type: string } }
+        - { in: header, name: Svix-Signature, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200': { description: Event acknowledged. Unrelated signed events are ignored. }
+        '400': { description: Invalid signature, timestamp, or event payload. }
+        '404': { description: A Resend callback has not been configured. }
+        '413': { description: The callback body exceeds 64 KiB. }
+        '415': { description: The callback requires uncompressed application/json. }
+        '503': { description: A verified receipt could not be applied and may be retried. }
+
   /api/buddy/progress/whatsapp:
     get:
       tags: [coach]

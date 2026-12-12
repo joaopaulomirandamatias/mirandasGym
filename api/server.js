@@ -20,6 +20,7 @@ import { createBuddyProgressNotices } from './coach/buddy/progress-notices.js';
 import { createBuddyProgressEmailContacts } from './coach/buddy/progress-email-contacts.js';
 import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-delivery.js';
 import { createProgressEmailTransport } from './coach/buddy/progress-email-transport.js';
+import { createBuddyProgressEmailWebhook } from './coach/buddy/progress-email-webhook.js';
 import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
 import { progressPilotAccounts } from './coach/buddy/progress-pilot-accounts.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
@@ -1003,6 +1004,8 @@ CSRF_EXEMPT.add('POST /api/billing/asaas/webhook');
 // Play RTDN authenticates the configured Google Pub/Sub identity and never reads a browser session.
 CSRF_EXEMPT.add('POST /api/billing/store/google-play/rtdn');
 CSRF_EXEMPT.add('POST /api/billing/store/apple/notifications');
+// Resend authenticates the original bytes with a separate signing secret.
+CSRF_EXEMPT.add('POST /api/buddy/progress/email/webhook');
 // Meta authenticates the original bytes using the app secret. This route never reads cookies.
 CSRF_EXEMPT.add('POST /api/buddy/progress/whatsapp/webhook');
 // The routes that answer to the credential in the body and never to a Bearer. No Bearer is the
@@ -2791,13 +2794,15 @@ const buddyProgressNotices = createBuddyProgressNotices({
 });
 if (BUDDY_PROGRESS_PUSH) setInterval(buddyProgressNotices.tick, REMINDER_TICK_MS).unref();
 const buddyEmailOrigin = URL.parse(OAUTH_ORIGIN);
+const buddyEmailOriginValid = buddyEmailOrigin?.protocol === 'https:' && !buddyEmailOrigin.username &&
+  !buddyEmailOrigin.password && !buddyEmailOrigin.search && !buddyEmailOrigin.hash;
 let buddyEmailTransport;
+let buddyEmailWebhook;
 let buddyEmailPilotAccounts = null;
 if (BUDDY_PROGRESS_EMAIL) {
   try {
     buddyEmailPilotAccounts = progressPilotAccounts(process.env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS);
-    if (buddyEmailOrigin?.protocol !== 'https:' || buddyEmailOrigin.username || buddyEmailOrigin.password ||
-        buddyEmailOrigin.search || buddyEmailOrigin.hash) throw new Error('HTTPS origin required');
+    if (!buddyEmailOriginValid) throw new Error('HTTPS origin required');
     buddyEmailTransport = createProgressEmailTransport({
       apiKey: process.env.RESEND_API_KEY, from: process.env.BUDDY_PROGRESS_EMAIL_FROM,
     });
@@ -2821,13 +2826,23 @@ const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
   onError: () => console.error('buddy: progress email contact operation could not finish'),
 });
 const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
-  dataDir: DATA, origin: buddyEmailEnabled() ? buddyEmailOrigin.href : 'https://localhost/',
+  dataDir: DATA, origin: buddyEmailOriginValid ? buddyEmailOrigin.href : 'https://localhost/',
   digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
   destinationFor: buddyProgressEmailContacts.destinationFor,
   readState: readStateCached, readSummary: stateSummary,
   enabled: buddyEmailEnabled, allowMonth: buddyFullProgressAllowed, deliver: message => buddyEmailTransport(message),
+  receiptsEnabled: () => !!buddyEmailWebhook,
   onError: () => console.error('buddy: progress email delivery could not finish'),
 });
+if (process.env.BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET) {
+  try {
+    buddyEmailWebhook = createBuddyProgressEmailWebhook({
+      secret: process.env.BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET,
+      readBody, json, onStatus: buddyProgressEmailDelivery.onStatus,
+      onError: () => console.error('buddy: progress email receipt could not be saved'),
+    });
+  } catch { console.warn('buddy: progress email webhook signing secret is invalid'); }
+}
 if (buddyEmailEnabled()) setInterval(buddyProgressEmailDelivery.tick, 60_000).unref();
 const buddyProgressWhatsApp = createBuddyProgressWhatsApp({
   dataDir: DATA, secret: SECRET, origin: OAUTH_ORIGIN, json, readBody, readSession, userById,
@@ -4082,6 +4097,8 @@ const routes = {
   ...buddyApi.routes,
   ...buddyProgressNotices.routes,
   ...buddyProgressEmailContacts.routes,
+  'POST /api/buddy/progress/email/webhook': buddyEmailWebhook ?? ((_req, res) =>
+    json(res, 404, { code: 'buddy-progress-email-webhook-unavailable' })),
   ...buddyProgressWhatsApp.routes,
   'GET /api/community-rules': communityRules.get,
   'POST /api/community-rules': communityRules.accept,

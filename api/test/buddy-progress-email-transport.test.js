@@ -44,6 +44,24 @@ test('omits the key when absent and allows the documented maximum length', async
   assert.deepEqual(keys, [null, 'a'.repeat(256)]);
 });
 
+test('uses the same opaque key in a tracked summary body and header on every attempt', async () => {
+  const options = [];
+  const send = transport(async (_url, request) => {
+    options.push(request);
+    return json({ id }, 200);
+  });
+  const idempotencyKey = 'ab'.repeat(32);
+  const tracked = { ...message, idempotencyKey, trackReceipt: true };
+  await send(tracked);
+  await send(tracked);
+  assert.equal(options[0].headers['idempotency-key'], idempotencyKey);
+  assert.deepEqual(JSON.parse(options[0].body).tags, [{ name: 'buddy_progress_job', value: idempotencyKey }]);
+  assert.equal(options[0].body, options[1].body);
+  assert.deepEqual(await send({ ...message, trackReceipt: true }), { outcome: 'permanent', code: 'invalid-message' });
+  assert.deepEqual(await send({ ...tracked, idempotencyKey: 'ordinary-key' }), { outcome: 'permanent', code: 'invalid-message' });
+  assert.equal(options.length, 2);
+});
+
 test('rejects invalid configuration and malformed messages without calling the provider', async () => {
   let calls = 0;
   const fetchImpl = async () => { calls++; return json({ id }, 200); };

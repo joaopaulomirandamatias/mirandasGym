@@ -12,6 +12,7 @@ import { boundPort } from './helpers.mjs';
 const API = path.dirname(fileURLToPath(new URL('../server.js', import.meta.url)));
 const ORIGIN = 'https://budboost.example.test';
 const ENDPOINT = '/api/buddy/progress/email';
+const RECEIPT_ENDPOINT = ENDPOINT + '/webhook';
 const PASSWORD = 'Fixture-Training-6849';
 const PILOT = { id: 'email-pilot', name: 'Pilot', email: 'pilot@example.test' };
 const OUTSIDE = { id: 'email-outside', name: 'Outside', email: 'outside@example.test' };
@@ -22,17 +23,20 @@ const intercept = `globalThis.fetch = async function(url, options) {
   return Response.json({ id: 'edd6d09c-e289-4059-b353-db02f9120129' });
 };`;
 
-async function startServer(t, { configured = true, pilotAccounts } = {}) {
+async function startServer(t, { configured = true, pilotAccounts, outgoing = true, receiptSecret, seedDelivery } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-email-'));
+  const deliveryFile = path.join(dir, 'buddy-progress-email-deliveries.json');
   const env = {
     ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN, RP_ID: 'budboost.example.test',
     PASSWORD_LOGIN: '1', ALLOW_GUEST: '0', INVITE_ONLY: '',
-    BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: '1', BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0',
+    BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: outgoing ? '1' : '0', BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0',
     BUDDY_PROGRESS_EMAIL_FROM: configured ? 'BudBoost <buddy@example.test>' : '',
+    BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET: receiptSecret ?? '',
     RESEND_API_KEY: configured ? 'fixture-transport-credential' : '',
   };
   delete env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS;
   const secret = randomBytes(32).toString('hex');
+  if (seedDelivery) fs.writeFileSync(deliveryFile, JSON.stringify(seedDelivery(secret)), { mode: 0o600 });
   if (pilotAccounts !== undefined) {
     env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS = pilotAccounts;
     fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
@@ -70,6 +74,11 @@ async function startServer(t, { configured = true, pilotAccounts } = {}) {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     }, ...(body ? { body: JSON.stringify(body) } : {}) });
   }
+  function callback(body, headers = {}) {
+    return fetch(`http://127.0.0.1:${port}${RECEIPT_ENDPOINT}`, {
+      method: 'POST', body, headers: { 'content-type': 'application/json', ...headers },
+    });
+  }
   if (pilotAccounts === undefined) {
     const registration = await request('/api/register/password', {
       body: { name: 'Buddy Email Fixture', password: PASSWORD, email: 'aluno@example.test' }, session: false,
@@ -78,7 +87,7 @@ async function startServer(t, { configured = true, pilotAccounts } = {}) {
     cookie = registration.headers.get('set-cookie')?.split(';')[0];
     assert.ok(cookie);
   }
-  return { request, messages, message: () => once(child, 'message').then(([mail]) => mail) };
+  return { request, callback, deliveryFile, messages, message: () => once(child, 'message').then(([mail]) => mail) };
 }
 
 test('hooks up authenticated confirmation, explicit opt-in, and revocation when the login address changes', async t => {
@@ -98,6 +107,7 @@ test('hooks up authenticated confirmation, explicit opt-in, and revocation when 
   assert.equal(requested.status, 202);
   const mail = await pendingMail;
   assert.deepEqual(mail.to, ['aluno@example.test']);
+  assert.equal(Object.hasOwn(mail, 'tags'), false);
   const code = /[A-Za-z0-9_-]{22}/.exec(mail.text)?.[0];
   assert.ok(code);
   const confirmed = await (await request(ENDPOINT + '/verify/confirm', { body: { code } })).json();
@@ -124,9 +134,61 @@ test('hooks up authenticated confirmation, explicit opt-in, and revocation when 
 });
 
 test('hide the email channel when the sender configuration is incomplete', async t => {
-  const { request } = await startServer(t, { configured: false });
+  const { request, callback } = await startServer(t, { configured: false });
   assert.equal((await (await request('/api/config')).json()).buddyProgressEmail, undefined);
   assert.equal((await request(ENDPOINT)).status, 404);
+  assert.equal((await callback('{}')).status, 404);
+});
+
+test('reconciles a signed HTTP receipt when outgoing email is paused, without exposing callback details', async t => {
+  const key = randomBytes(32);
+  const messageId = 'edd6d09c-e289-4059-b353-db02f9120129';
+  const now = Date.now();
+  const attemptedThrough = { week: '2026-11-29', month: null };
+  const summaryUrl = `${ORIGIN}/#/central?period=week&start=2026-11-23`;
+  const pending = {
+    address: '45'.repeat(32), trackReceipt: true,
+    subject: 'Seu resumo do Buddy está disponível', timeZone: 'America/Sao_Paulo',
+    text: `Seu resumo do Buddy já está disponível no BudBoost.\n\nAbra Minha semana com Buddy\n${summaryUrl}\n\nVocê pode desligar estes e-mails nas preferências do resumo.`,
+    startedAt: now - 1000, nextAt: now + 59_000, attempts: 1,
+    periods: [{ period: 'week', start: '2026-11-23', through: attemptedThrough.week, since: now - 86_400_000 }],
+  };
+  function seedDelivery(secret) {
+    const digestKey = createHmac('sha256', secret).update('budboost-progress-email-v1').digest();
+    const { address, startedAt, timeZone, periods, subject, text } = pending;
+    const idempotencyKey = createHmac('sha256', digestKey).update(JSON.stringify([
+      'buddy-progress-email-delivery', 'idempotency', PILOT.id, address, startedAt, timeZone, periods, subject, text, 'track-receipt',
+    ])).digest('hex');
+    return { version: 1, accounts: [[PILOT.id, { attemptedThrough, pending: { ...pending, idempotencyKey } }]] };
+  }
+  const { callback, deliveryFile, messages } = await startServer(t, {
+    outgoing: false, pilotAccounts: PILOT.id, receiptSecret: `whsec_${key.toString('base64')}`, seedDelivery,
+  });
+  const deliveryState = JSON.parse(fs.readFileSync(deliveryFile, 'utf8'));
+  const jobKey = deliveryState.accounts[0][1].pending.idempotencyKey;
+  const body = JSON.stringify({
+    type: 'email.delivered', created_at: new Date(now).toISOString(),
+    data: { email_id: messageId, tags: { buddy_progress_job: jobKey }, to: ['private@example.test'], subject: 'Private subject' },
+  }, null, 2);
+  const id = 'msg_signed_fixture';
+  const timestamp = String(Math.floor(now / 1000));
+  const signature = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64');
+  const headers = { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
+  assert.equal((await callback(body + '\n', headers)).status, 400);
+  assert.deepEqual(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')), deliveryState);
+
+  const valid = await callback(body, headers);
+  assert.equal(valid.status, 200);
+  assert.deepEqual(await valid.json(), { ok: true });
+  const saved = fs.readFileSync(deliveryFile, 'utf8');
+  const [, account] = JSON.parse(saved).accounts[0];
+  assert.equal(account.pending, null);
+  assert.deepEqual(account.attemptedThrough, attemptedThrough);
+  assert.equal(account.receipts[0].status, 'delivered');
+  for (const value of [messageId, 'private@example.test', 'Private subject', signature]) assert.ok(!saved.includes(value));
+  assert.equal((await callback(body, headers)).status, 200);
+  assert.equal(fs.readFileSync(deliveryFile, 'utf8'), saved);
+  assert.deepEqual(messages, []);
 });
 
 test('only accounts explicitly in the email pilot can see, verify, or change the channel', async t => {

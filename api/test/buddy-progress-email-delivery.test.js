@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { createBuddyProgressEmailDelivery } from '../coach/buddy/progress-email-delivery.js';
 
 const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
 const ORIGIN = 'https://budboost.example/treino';
 const EMAIL = 'ana@account.example';
 const OTHER = 'outra@account.example';
@@ -14,6 +15,10 @@ const OPEN = '2026-06-01T18:00:00Z';
 const BEFORE = Date.parse('2026-05-30T12:00:00Z');
 const CONSENT = Buffer.alloc(16, 19).toString('base64url');
 const NEW_CONSENT = Buffer.alloc(16, 11).toString('base64url');
+const messageId = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
+const deliveryEvent = (delivery, options = {}) => ({
+  jobKey: delivery.idempotencyKey, messageId: messageId(1), status: 'delivered', occurredAt: Date.parse(OPEN), ...options,
+});
 const sent = () => ({ outcome: 'sent', messageId: 'id' });
 const transient = () => ({ outcome: 'transient', code: 'timeout' });
 const noticeDestination = (overrides = {}) => ({
@@ -21,7 +26,7 @@ const noticeDestination = (overrides = {}) => ({
 });
 const workout = d => ({ d, name: 'private training record', weight: 85, entries: [{ notes: 'private medical note' }] });
 
-function fixture(t, { send = sent, summary, allowMonth } = {}) {
+function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-queue-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-email-deliveries.json');
@@ -43,6 +48,7 @@ function fixture(t, { send = sent, summary, allowMonth } = {}) {
     advance: ms => { at += ms; },
     flag: value => { active = value; },
     tick: () => worker.tick(),
+    onStatus: event => worker.onStatus(event),
     invalidate: uid => worker.invalidate(uid),
     remove: uid => worker.removeUser(uid),
     reads: () => reads,
@@ -50,7 +56,7 @@ function fixture(t, { send = sent, summary, allowMonth } = {}) {
   };
   const dependencies = {
     dataDir, digestKey, now: () => at, enabled: () => active,
-    allowMonth,
+    allowMonth, receiptsEnabled,
     userIds: () => [...users],
     destinationFor: uid => users.has(uid) ? destinations.get(uid) : null,
     readState: uid => { reads++; return profiles.get(uid); },
@@ -499,4 +505,183 @@ test('corrupted queue fails closed instead of creating generic duplicates', asyn
   assert.equal(f.raw(), '{');
   assert.deepEqual(f.deliveries, []);
   assert.deepEqual(f.errors, [['store']]);
+});
+
+test('leaves a legacy v1 pending send unchanged when receipt tracking is enabled later', async t => {
+  let tracking = false;
+  const f = fixture(t, { send: h => h.deliveries.length === 1 ? transient() : sent(), receiptsEnabled: () => tracking });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  const [first] = f.deliveries;
+  const row = f.snapshot()[0][1];
+  assert.equal(Object.hasOwn(first, 'trackReceipt'), false);
+  assert.equal(Object.hasOwn(row.pending, 'trackReceipt'), false);
+  assert.equal(Object.hasOwn(row, 'receipts'), false);
+  assert.equal(f.onStatus(deliveryEvent(first)), false);
+  tracking = true;
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.deepEqual(f.deliveries, [first, first]);
+  assert.equal(f.onStatus(deliveryEvent(first)), false);
+});
+
+test('pins the delivery tag to the first attempt and preserves the body and key after the flag is turned off', async t => {
+  let tracking = true;
+  const f = fixture(t, { receiptsEnabled: () => tracking, send: h => h.deliveries.length === 1 ? transient()
+    : { outcome: 'sent', messageId: messageId(1) } });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  const [first] = f.deliveries;
+  const job = f.snapshot()[0][1].pending;
+  assert.equal(job.trackReceipt, true);
+  assert.equal(first.trackReceipt, true);
+  const legacy = createHmac('sha256', f.digestKey).update(JSON.stringify([
+    'buddy-progress-email-delivery', 'idempotency', 'ana', job.address, job.startedAt, job.timeZone,
+    job.periods, job.subject, job.text,
+  ])).digest('hex');
+  assert.notEqual(first.idempotencyKey, legacy);
+  tracking = false;
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.deepEqual(f.deliveries, [first, first]);
+  const row = f.snapshot()[0][1];
+  assert.equal(row.pending, null);
+  assert.equal(row.receipts[0].status, 'accepted');
+  assert.equal(row.receipts[0].occurredAt, null);
+  assert.equal(f.onStatus(deliveryEvent(first)), true);
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+});
+
+test('a signed receipt during an uncertain response closes the pending attempt before transport responds', async t => {
+  let finish;
+  const f = fixture(t, { receiptsEnabled: () => true, send: () => new Promise(resolve => { finish = resolve; }) });
+  f.destinations.set('ana', noticeDestination());
+  const tick = f.tick();
+  const [first] = f.deliveries;
+  assert.equal(f.snapshot()[0][1].pending.idempotencyKey, first.idempotencyKey);
+  assert.equal(f.onStatus(deliveryEvent(first, { status: 'suppressed', raw: 'private webhook body', to: EMAIL })), true);
+  assert.equal(f.snapshot()[0][1].pending, null);
+  finish(transient());
+  await tick;
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  const row = f.snapshot()[0][1];
+  assert.equal(row.receipts[0].status, 'suppressed');
+  assert.deepEqual(row.attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+  assert.equal(f.deliveries.length, 1);
+  assert.match(row.receipts[0].messageHash, /^[a-f0-9]{64}$/);
+  assert.equal(f.raw().includes(messageId(1)), false);
+  assert.doesNotMatch(f.raw(), /private|account\.example|@|subject|text/);
+});
+
+test('recovers a tagged pending attempt from disk when the provider receipt comes before the retry', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: transient });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  const [first] = f.deliveries;
+  f.restart();
+  assert.equal(f.onStatus(deliveryEvent(first)), true);
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
+  assert.equal(f.snapshot()[0][1].pending, null);
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+});
+
+test('compares correlated receipt order and reports duplicates without a durable rewrite', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: () => ({ outcome: 'sent', messageId: messageId(1) }) });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  const [first] = f.deliveries;
+  const delivered = deliveryEvent(first, { occurredAt: Date.parse(OPEN) + MINUTE });
+  assert.equal(f.onStatus(delivered), true);
+  const inode = fs.statSync(f.file).ino;
+  assert.equal(f.onStatus(delivered), true);
+  assert.equal(f.onStatus({ ...delivered, occurredAt: Date.parse(OPEN), status: 'bounced' }), true);
+  assert.equal(f.onStatus({ ...delivered, messageId: messageId(2), status: 'suppressed' }), false);
+  assert.equal(f.onStatus({ ...delivered, jobKey: 'a'.repeat(64) }), false);
+  assert.equal(f.onStatus({ ...delivered, messageId: 'not-a-uuid' }), false);
+  assert.equal(f.onStatus({ ...delivered, occurredAt: -1 }), false);
+  assert.equal(f.onStatus({ ...delivered, status: 'accepted' }), false);
+  assert.equal(fs.statSync(f.file).ino, inode);
+  assert.equal(f.onStatus({ ...delivered, status: 'bounced' }), true);
+  assert.equal(f.onStatus(delivered), true);
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'bounced');
+});
+
+test('keeps earlier receipt updates made while a later job is in flight', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: h => {
+    const deliveryNumber = h.deliveries.length;
+    if (deliveryNumber === 2) assert.equal(h.onStatus(deliveryEvent(h.deliveries[0], { status: 'bounced' })), true);
+    return { outcome: 'sent', messageId: messageId(deliveryNumber) };
+  } });
+  f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+  await f.tick();
+  f.at('2026-06-08T18:00:00Z');
+  f.profiles.get('ana').workouts.push(workout('2026-06-07'));
+  await f.tick();
+  const row = f.snapshot()[0][1];
+  assert.equal(row.pending, null);
+  assert.deepEqual(row.receipts.map(receipt => receipt.status), ['bounced', 'accepted']);
+});
+
+test('invalidation keeps earlier receipts but cannot revive a cancelled pending attempt or a removed account', async t => {
+  let finish;
+  const f = fixture(t, { receiptsEnabled: () => true, send: h => h.deliveries.length === 1
+    ? { outcome: 'sent', messageId: messageId(1) } : new Promise(resolve => { finish = resolve; }) });
+  f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+  await f.tick();
+  f.at('2026-06-08T18:00:00Z');
+  f.profiles.get('ana').workouts.push(workout('2026-06-07'));
+  const tick = f.tick();
+  const [first, second] = f.deliveries;
+  f.destinations.delete('ana');
+  f.invalidate('ana');
+  assert.equal(f.onStatus(deliveryEvent(second, { messageId: messageId(2) })), false);
+  finish({ outcome: 'sent', messageId: messageId(2) });
+  await tick;
+  const row = f.snapshot()[0][1];
+  assert.equal(row.pending, null);
+  assert.equal(row.attemptedThrough.week, '2026-06-07');
+  assert.deepEqual(row.receipts.map(receipt => receipt.jobKey), [first.idempotencyKey]);
+  f.remove('ana');
+  f.restart();
+  assert.equal(f.onStatus(deliveryEvent(first)), false);
+  assert.equal(f.onStatus(deliveryEvent(second, { messageId: messageId(2) })), false);
+  assert.deepEqual(f.snapshot(), []);
+});
+
+test('retains only the four most recent receipt associations per account', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: h => ({ outcome: 'sent', messageId: messageId(h.deliveries.length) }) });
+  f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+  for (let week = 0; week < 5; week++) {
+    const start = Date.parse(OPEN) + week * 7 * DAY;
+    f.at(new Date(start).toISOString());
+    f.profiles.get('ana').workouts.push(workout(new Date(start - DAY).toISOString().slice(0, 10)));
+    await f.tick();
+  }
+  assert.equal(f.deliveries.length, 5);
+  const row = f.snapshot()[0][1];
+  assert.deepEqual(row.receipts.map(receipt => receipt.jobKey), f.deliveries.slice(1).map(delivery => delivery.idempotencyKey));
+  f.restart();
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), false);
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[1], { messageId: messageId(2) })), true);
+});
+
+test('lets a receipt persistence failure surface so the webhook can be retried', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: transient });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  const event = deliveryEvent(f.deliveries[0]);
+  const staging = f.file + '.tmp';
+  fs.mkdirSync(staging);
+  assert.throws(() => f.onStatus(event), { code: 'EISDIR' });
+  assert.equal(f.snapshot()[0][1].pending.idempotencyKey, event.jobKey);
+  fs.rmdirSync(staging);
+  assert.equal(f.onStatus(event), true);
+  assert.equal(f.snapshot()[0][1].pending, null);
 });
