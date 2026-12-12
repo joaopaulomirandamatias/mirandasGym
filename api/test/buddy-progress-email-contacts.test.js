@@ -14,7 +14,7 @@ const START = Date.parse('2026-12-06T16:00:00Z');
 const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
 const OFF_STATUS = { emailMasked: 'a…@e…', verified: false, cadence: 'off', timeZone: null };
 
-function fixture(t, { send } = {}) {
+function fixture(t, { send, accountAllowed } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-contacts-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-email-contacts.json');
@@ -45,7 +45,7 @@ function fixture(t, { send } = {}) {
     },
   };
   const dependencies = {
-    dataDir, digestKey: key, now: () => at, enabled: () => active,
+    dataDir, digestKey: key, now: () => at, enabled: () => active, accountAllowed,
     userById: uid => users.get(uid),
     emailFor: uid => emails.get(uid),
     readSession: req => users.get(req.uid),
@@ -142,6 +142,29 @@ test('proof is one-time across restarts and cadence requires a separate explicit
   assert.equal((await put(f, { ...WEEKLY, cadence: 'both' })).status, 200);
   f.restart();
   assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, cadence: 'both', since: { week: START, month: START + 6_000 } });
+});
+
+test('restricting the pilot withdraws previously consented destinations and rechecks the gate before sending proof', async t => {
+  const allowed = new Set(['ana', 'bia']);
+  const f = fixture(t, { accountAllowed: uid => allowed.has(uid) });
+  for (const uid of allowed) {
+    assert.equal((await start(f, { uid })).status, 202);
+    assert.equal((await confirm(f, lastCode(f), { uid })).status, 200);
+    assert.equal((await put(f, WEEKLY, { uid })).status, 200);
+    assert.equal(f.destination(uid)?.email, f.emails.get(uid));
+  }
+  allowed.delete('bia');
+  f.restart();
+  assert.equal(f.destination('bia'), null);
+  assert.equal((await f.call(undefined, { uid: 'bia' })).status, 404);
+  assert.equal(f.destination('ana')?.email, EMAIL);
+
+  await off(f);
+  f.advance(60_000);
+  const refused = await start(f, { duringRead: () => { allowed.delete('ana'); } });
+  assert.equal(refused.status, 404);
+  assert.equal(f.destination('ana'), null);
+  assert.equal(f.deliveries.length, 2);
 });
 
 test('rejects expired and superseded codes', async t => {

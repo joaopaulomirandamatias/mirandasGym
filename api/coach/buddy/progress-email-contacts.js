@@ -94,7 +94,7 @@ function contactStatus({ email }, record) {
 /** The login address identifies a destination. Only a completed inbox challenge verifies it. */
 export function createBuddyProgressEmailContacts({
   dataDir, json, readBody, readSession, userById, emailFor, sendVerification, digestKey,
-  now = Date.now, enabled = () => true, onError = () => {},
+  now = Date.now, enabled = () => true, accountAllowed = () => true, onError = () => {},
 }) {
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
     throw new TypeError('Buddy progress email digest key missing');
@@ -126,7 +126,9 @@ export function createBuddyProgressEmailContacts({
 
   function owner(req, res) {
     if (!enabled()) { json(res, 404, { code: 'buddy-progress-email-unavailable' }); return null; }
-    const context = contextFor(readSession(req)?.id);
+    const uid = readSession(req)?.id;
+    if (uid && !accountAllowed(uid)) { json(res, 404, { code: 'buddy-progress-email-unavailable' }); return null; }
+    const context = contextFor(uid);
     if (!context) { json(res, 401, { error: 'not signed in' }); return null; }
     return context;
   }
@@ -169,7 +171,7 @@ export function createBuddyProgressEmailContacts({
   }
 
   function destinationFor(uid) {
-    if (!enabled()) return null;
+    if (!enabled() || !accountAllowed(uid)) return null;
     const context = contextFor(uid);
     if (!context?.email) return null;
     try {

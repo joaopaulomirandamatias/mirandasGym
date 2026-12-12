@@ -2786,8 +2786,17 @@ const buddyProgressNotices = createBuddyProgressNotices({
 if (BUDDY_PROGRESS_PUSH) setInterval(buddyProgressNotices.tick, REMINDER_TICK_MS).unref();
 const buddyEmailOrigin = URL.parse(OAUTH_ORIGIN);
 let buddyEmailTransport;
+let buddyEmailPilotAccounts;
 if (BUDDY_PROGRESS_EMAIL) {
   try {
+    const configuredPilot = process.env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS;
+    if (configuredPilot !== undefined) {
+      const accounts = configuredPilot.split(',').map(account => account.trim());
+      if (!accounts.every(account => /^[A-Za-z0-9_-]{1,128}$/.test(account))) {
+        throw new Error('Invalid Buddy progress email pilot accounts');
+      }
+      buddyEmailPilotAccounts = new Set(accounts);
+    }
     if (buddyEmailOrigin?.protocol !== 'https:' || buddyEmailOrigin.username || buddyEmailOrigin.password ||
         buddyEmailOrigin.search || buddyEmailOrigin.hash) throw new Error('HTTPS origin required');
     buddyEmailTransport = createProgressEmailTransport({
@@ -2796,11 +2805,12 @@ if (BUDDY_PROGRESS_EMAIL) {
   } catch { console.warn('buddy: progress email is enabled but its configuration is incomplete'); }
 }
 const buddyEmailEnabled = () => !!buddyEmailTransport;
+const buddyEmailAccountAllowed = uid => !!uid && (!buddyEmailPilotAccounts || buddyEmailPilotAccounts.has(uid));
 const buddyEmailDigestKey = crypto.createHmac('sha256', SECRET).update('budboost-progress-email-v1').digest();
 const buddyEmailVerificationBudget = createWindow({ max: 30, windowMs: 60_000 });
 const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
   dataDir: DATA, json, readBody, readSession, userById, emailFor: uid => userById(uid)?.email,
-  digestKey: buddyEmailDigestKey, enabled: buddyEmailEnabled,
+  digestKey: buddyEmailDigestKey, enabled: buddyEmailEnabled, accountAllowed: buddyEmailAccountAllowed,
   async sendVerification({ email, code, idempotencyKey }) {
     if (buddyEmailVerificationBudget.take('verification')) throw new Error('Verification budget exhausted');
     const result = await buddyEmailTransport({
@@ -2813,7 +2823,7 @@ const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
 });
 const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   dataDir: DATA, origin: buddyEmailEnabled() ? buddyEmailOrigin.href : 'https://localhost/',
-  digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id),
+  digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
   destinationFor: buddyProgressEmailContacts.destinationFor,
   readState: readStateCached, readSummary: stateSummary,
   enabled: buddyEmailEnabled, deliver: message => buddyEmailTransport(message),
@@ -3018,7 +3028,7 @@ const routes = {
       ...(BUDDY_ENABLED && uid && appAccess?.tier !== 'free' ? { buddyProgressAnalysis: true } : {}),
       ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
-      ...(buddyEmailEnabled() && readSession(req) ? { buddyProgressEmail: true } : {}),
+      ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
       ...(buddyProgressWhatsApp.enabled() && uid ? { buddyProgressWhatsApp: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
