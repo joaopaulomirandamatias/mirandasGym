@@ -31,7 +31,7 @@ const DISCLOSURE = {
 const PROGRESS_DISCLOSURE = {
   version: 1,
   provider: DISCLOSURE.provider,
-  text: 'Se você ativar, o BudBoost pode enviar à OpenAI a contagem de treinos registrados na semana e sua meta semanal em número de treinos, quando definida. O resumo vem da sua conta sincronizada. Você pode desativar o uso do progresso a qualquer momento e seguir conversando. As respostas anteriores ficam no histórico até você apagar.'
+  text: 'Se você ativar, o BudBoost pode enviar à OpenAI a contagem de treinos registrados na semana e a meta numérica da sua rotação ativa, quando definida. O resumo vem da sua conta sincronizada. Você pode desativar o uso do progresso a qualquer momento e seguir conversando. As respostas anteriores ficam no histórico até você apagar.'
 };
 const PROGRESS_REPORT_DISCLOSURE = {
   version: 1,

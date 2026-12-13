@@ -7,7 +7,7 @@ O Buddy acompanha a pessoa durante o treino, resume o progresso e ajuda a escolh
 ## O que o BudBoost já tem
 
 - O treino ativo registra séries e compara séries equivalentes à última execução. A finalização usa as séries concluídas para montar o registro. [Comparação de séries](../frontend/src/lib/set-trend.js) · [Registro da sessão](../frontend/src/lib/finish-workout.js)
-- A Central Semanal mostra os treinos, o andamento da meta e o próximo passo. O chat do Buddy já pode ler a contagem da semana e a meta numérica com autorização específica. [Central Semanal](../frontend/src/views/BudBoostWeek.jsx) · [Progresso no chat](../api/coach/buddy/progress.js)
+- A Central Semanal mostra os treinos, o andamento da meta e o próximo passo. Com autorização específica, o chat do Buddy usa a contagem de treinos registrados na semana até hoje. A meta numérica acompanha a contagem quando há uma rotação própria ativa. [Central Semanal](../frontend/src/views/BudBoostWeek.jsx) · [Progresso no chat](../api/coach/buddy/progress.js)
 - Os lembretes já têm preferências e horário silencioso. O resumo semanal dos Desafios tem envio por push, com regras próprias de participação. O resumo pessoal usa apenas o histórico da própria conta. [Lembretes](../api/reminder-policy.js) · [Avisos de desafios](../api/challenges/alerts.js)
 
 ## Entregas propostas

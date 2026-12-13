@@ -8,10 +8,11 @@
  * `levels` is permissions.js levelsFor(): { metrics: 'view', workouts: 'off', ... }. A category at
  * 'off' is simply absent from the answer, so nothing here can leak what was not granted. Media
  * references, photo hashes and notes are stripped from workouts unless their own category is on. */
-import { effectiveRoutineId, queueOf } from '../queue.js';
+import { effectiveRoutineId } from '../queue.js';
 import { excusedOn } from '../nudge.js';
 import { validProgressDay } from '../coach/core/progress-periods.js';
 import { streakWalk, weekStartOf } from '../coach/core/streak.js';
+import { weekGoalMode } from '../coach/core/week-goal-mode.js';
 import { weekTargetOf } from '../coach/core/week-target.js';
 
 const DAY = 86400000;
@@ -101,18 +102,12 @@ function weeklyReview(workouts, today) {
 export const weeklyReviewOf = (S, today) => weeklyReview(dated(S), today);
 
 function calendarWeekTarget(S, today) {
-  const routines = records(S.routines);
-  let queue;
-  try { queue = queueOf({ ...S, routines }); } catch { return null; }
-  if (queue && !validProgressDay(queue.startsOn)) return null;
-  const rotationId = S.rotation?.id;
-  const managed = queue && typeof rotationId === 'string' && rotationId && S.queue.rotationId === rotationId;
-  if (managed || (!queue && S.scheduleMode === 'rotation')) return weekTargetOf(S);
-  // A coach's floating pass may span calendar weeks, so its sessions have no calendar target.
-  if (queue && queue.startsOn <= today) return null;
+  const mode = weekGoalMode(S, today);
+  if (mode === 'rotation') return weekTargetOf(S);
+  if (!mode) return null;
 
   // The Central's fixed-week target counts scheduled weekdays with a valid routine, once per day.
-  const known = new Set(routines.map(r => r.id).filter(id => id != null));
+  const known = new Set(records(S.routines).map(r => r.id).filter(id => id != null));
   return [0, 1, 2, 3, 4, 5, 6].filter(day => [].concat(S.week?.[day] || []).some(id => known.has(id))).length || null;
 }
 

@@ -98,6 +98,26 @@ test('the projection counts calendar sessions within the configured week up to t
   assert.equal(summarizeTrainingProgress(null, date), null);
 });
 
+test('personalization keeps only a valid numeric target of the active rotation', () => {
+  const now = Date.parse('2025-06-15T12:00:00Z');
+  const saved = { workouts: [{ d: '2025-06-15' }], weekTarget: 4, routines: [null, { id: 'push' }], rotation: { id: 'loop' } };
+  const queue = { ids: ['push'], since: Date.parse('2025-06-14T18:00:00Z'), rotationId: 'loop' };
+  const summary = state => summarizeTrainingProgress({ ...saved, ...state }, now);
+  const expected = { sessionsThisWeek: 1, weeklyGoal: 4 };
+  assert.deepEqual(summary({ queue, scheduleMode: 'week' }), expected, 'a legacy managed queue determines the active schedule');
+  assert.deepEqual(summary({ scheduleMode: 'rotation', weekTarget: '3.6' }), expected, 'an explicit rotation retains its normalized saved target');
+  assert.deepEqual(summary({ scheduleMode: 'rotation', queue: { ...queue, ids: ['deleted'] } }), expected, 'a discarded queue allows the explicit rotation fallback');
+
+  const external = { ...queue, rotationId: 'coach' };
+  for (const state of [{}, { scheduleMode: 'week' }, { scheduleMode: 'rotation', queue: external },
+    { scheduleMode: 'rotation', queue: { ...external, startsOn: '2025-06-16' } },
+    { scheduleMode: 'rotation', queue: { ...queue, startsOn: '2025-02-30' } },
+    { scheduleMode: 'rotation', queue: { ...queue, since: 9e15 } },
+    { scheduleMode: 'rotation', weekTarget: true }, { scheduleMode: 'rotation', weekTarget: 8 }]) {
+    assert.deepEqual(summary(state), { sessionsThisWeek: 1 });
+  }
+});
+
 test('Buddy uses the existing OpenAI adapter with a bounded structured request', async () => {
   const reply = await answerBuddy({ question: 'Qual é a recomendação geral de cardio?' }, {
     env: { OPENAI_API_KEY: 'test-key' },

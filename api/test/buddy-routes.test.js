@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { answerBuddy } from '../coach/buddy/index.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -374,7 +375,7 @@ test('consent revocation cancels in-flight replies even if the provider ignores 
   let signalStarted;
   const started = new Promise(resolve => { signalStarted = resolve; });
   const s = setup(t, {
-    routes: { readTrainingState: () => ({ workouts: [], weekTarget: 3 }) },
+    routes: { readTrainingState: () => ({ workouts: [], scheduleMode: 'rotation', weekTarget: 3 }) },
     answer: (input, args) => { signalStarted(args.signal); return new Promise(resolve => { provide = resolve; }); }
   });
   await s.provision();
@@ -401,7 +402,7 @@ test('progress consent is off for existing chats, requires its own version and s
   const reads = [];
   const profiles = {
     ana: {
-      firstName: 'Nome privado', weekStart: 1, weekTarget: 4, weight: 70, reminder: { tz: 'America/Belem' },
+      firstName: 'Nome privado', weekStart: 1, scheduleMode: 'rotation', weekTarget: 4, weight: 70, reminder: { tz: 'America/Belem' },
       workouts: [null, { d: '2025-06-08' }, { d: '2025-06-11', notes: 'Nota privada' },
         { d: '2025-06-15', name: 'Rotina privada', images: ['foto-privada.png'] },
         { d: '2025-06-16' }, { d: '2025-06-15-extra' }, { d: '2025-06-15', duration: 3600 }]
@@ -452,6 +453,40 @@ test('progress consent is off for existing chats, requires its own version and s
   assert.deepEqual(s.calls[3].conversation, [{ role: 'user', text: question }, { role: 'assistant', text: answer.answer }]);
   assert.equal(s.calls[3].trainingProgress, undefined);
   assert.deepEqual(reads, ['ana']);
+});
+
+test('the authorized chat sends the active rotation target to the adapter and drops an earlier goal on plan changes', async t => {
+  const sent = [];
+  const profile = {
+    workouts: [{ d: '2025-06-15', note: 'Treino privado' }], routines: [{ id: 'push' }], rotation: { id: 'loop' },
+    weekTarget: '3.6', scheduleMode: 'week', queue: { ids: ['push'], since: 0, startsOn: '2025-06-14', rotationId: 'loop' },
+  };
+  const s = setup(t, {
+    routes: { readTrainingState: () => profile },
+    answer: input => answerBuddy(input, { adapter: { async invoke({ prompt, system }) {
+      sent.push(JSON.parse(prompt).trainingProgress);
+      assert.doesNotMatch(prompt, /Treino privado/);
+      assert.match(system, /meta semanal de treinos que constar no resumo atual/);
+      return { code: 0, text: '{"answer":"Confira seu próximo treino.","sourceIds":[]}' };
+    } } }),
+  });
+  s.advance(Date.parse('2025-06-15T12:00:00Z') - s.now());
+  await s.provision();
+  await s.consent();
+  const consent = await s.call('POST /api/buddy/personalization', 'ana', { accepted: true, version: 1 });
+  assert.equal(consent.body.personalization.enabled, true);
+  assert.match(consent.body.personalization.disclosure.text, /meta numérica da sua rotação ativa/);
+  assert.equal((await s.chat()).status, 200);
+
+  profile.queue = { ...profile.queue, rotationId: 'coach' };
+  profile.scheduleMode = 'rotation';
+  assert.equal((await s.chat()).status, 200);
+
+  profile.queue = null;
+  profile.scheduleMode = 'week';
+  assert.equal((await s.chat()).status, 200);
+  assert.deepEqual(sent, [{ sessionsThisWeek: 1, weeklyGoal: 4 }, { sessionsThisWeek: 1 }, { sessionsThisWeek: 1 }]);
+  assert.equal((await s.status()).spentCredits, 3);
 });
 
 test('progress revocation cancels its pending generation, and an absent profile sends an ordinary turn', async t => {

@@ -1,8 +1,10 @@
 import { dayIn } from '../../integrations/calendar.js';
+import { weekGoalMode } from '../core/week-goal-mode.js';
+import { WEEK_TARGET_MAX, weekTargetOf } from '../core/week-target.js';
 
 const MAX_WEEKLY_COUNT = 99;
 const DAY_MS = 24 * 60 * 60 * 1000;
-const isWeeklyGoal = value => Number.isInteger(value) && value >= 1 && value <= 7;
+const isWeeklyGoal = value => Number.isInteger(value) && value >= 1 && value <= WEEK_TARGET_MAX;
 
 // Project only the two numeric fields in the separate disclosure, even at the provider boundary.
 export function boundedTrainingProgress(progress) {
@@ -24,7 +26,6 @@ export function summarizeTrainingProgress(profile, now) {
   for (const workout of profile.workouts) {
     if (dates.has(workout?.d) && ++sessionsThisWeek === MAX_WEEKLY_COUNT) break;
   }
-  // Fixed week keeps the previous rotation settings for a later restart. That saved target is inactive.
-  const weeklyGoal = profile.scheduleMode === 'week' ? undefined : profile.weekTarget;
+  const weeklyGoal = weekGoalMode(profile, today) === 'rotation' ? weekTargetOf(profile) : undefined;
   return boundedTrainingProgress({ sessionsThisWeek, weeklyGoal });
 }
