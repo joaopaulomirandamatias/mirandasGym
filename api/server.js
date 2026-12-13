@@ -38,6 +38,7 @@ import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaC
 import { createTrainingMetrics } from './training-metrics.js';
 import { createRegistrationMetrics } from './registration-metrics.js';
 import { createSyncMetrics } from './sync-metrics.js';
+import { confirmedRecoveries, recoveryCandidates } from './recovery-metrics.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/personal-split-config.js';
@@ -3141,7 +3142,7 @@ const routes = {
     // were not signed in when you asked", and would re-ask on every sign-in on every instance
     // that has no Coach. The key's absence is that answer.
     json(res, 200, {
-      invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST, sync_timing: true,
+      invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST, sync_timing: true, sync_recovery: true,
       // Whether this request came with a session GET /api/me would accept (the same check). The
       // cookie is HttpOnly, so the app cannot look for itself: a guest's every start asked
       // /api/me only to be told 401, which browsers print in the console as an error. With a
@@ -3861,9 +3862,15 @@ const routes = {
         (body.baseRev != null && typeof body.baseWid === 'string' && cur?._wid && body.baseWid !== cur._wid)) {
       return json(res, 409, { error: 'conflict', rev: curRev, state: forClient(cur) });
     }
+    const candidates = recoveryCandidates(body.recovery, body.state);
     const done = commitState(user.id, cur, body.state, { overRead: body.baseRev != null && body.baseRev === curRev, stamped: body.stamped === true });
     if (done.status === 200) confirm();
     json(res, done.status, done.body);
+    // The document is already durable. Optional measurements cannot change the sync result.
+    if (done.status === 200 && candidates) {
+      try { syncMetrics.recordRecoveries(user.id, confirmedRecoveries(cur, body.state, candidates)); }
+      catch { console.error('Could not measure recovered workouts'); }
+    }
   },
 
   'POST /api/data/sync-metrics': async (req, res) => {
@@ -4029,7 +4036,8 @@ const routes = {
     const metrics = await trainingMetrics();
     if (!requireOwner(req, res)) return;
     json(res, 200, { ...metrics, partial: metrics.partial || registrationMetrics.storageFailed() || syncMetrics.storageFailed(),
-      registration: registrationMetrics.report(metrics.generatedAt), sync: syncMetrics.report(metrics.generatedAt) });
+      registration: registrationMetrics.report(metrics.generatedAt), sync: syncMetrics.report(metrics.generatedAt),
+      recovery: syncMetrics.recoveryReport(metrics.generatedAt) });
   },
 
   'GET /api/admin/buddy-metrics': async (req, res) => {

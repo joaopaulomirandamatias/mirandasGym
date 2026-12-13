@@ -53,6 +53,7 @@ const render = () => act(async () => { root.render(<Admin />) })
 const section = () => [...host.querySelectorAll('section')].find(el => el.querySelector('h2')?.textContent === 'Como medir')
 const registration = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Sucesso no cadastro')
 const syncSection = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Tempo de sincronização')
+const recoverySection = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Registros recuperados')
 const consult = () => act(async () => { section().querySelector('button').click() })
 
 beforeEach(() => {
@@ -88,6 +89,7 @@ it('consults only on request and displays percentages, suppressed samples and tr
   expect(section().textContent).toContain('75% · 3 de 4 contas')
   expect(registration()).toBeUndefined()
   expect(syncSection()).toBeUndefined()
+  expect(recoverySection()).toBeUndefined()
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('90 dias')
   expect(section().textContent).toContain('28º e o 34º dia após o cadastro')
@@ -211,6 +213,44 @@ it('suppresses invalid synchronization data without replacing the registration a
   await consult()
   expect([...syncSection().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(Array(4).fill('Amostra insuficiente'))
   expect(syncSection().querySelectorAll('dl')).toHaveLength(0)
+})
+
+it('shows saved recoveries by origin in the UTC window and distinguishes zero from a suppressed sample', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, recovery: {
+    ...registrationBounds,
+    offline: { operations: 4, added: 12, updated: 0 },
+    backup: null,
+    serverCopy: { operations: 3, added: 0, updated: 6 },
+  } })
+  await render()
+  await consult()
+  const block = recoverySection()
+  expect(block.textContent).toContain('30 dias fechados')
+  expect(block.textContent).toContain('gravados no servidor após uma recuperação identificada pelo app')
+  expect(block.textContent).toContain('espelho de emergência do app nativo')
+  expect(block.textContent).toContain('o mesmo treino pode aparecer em mais de uma operação')
+  expect([...block.querySelectorAll('time')].map(node => node.dateTime)).toEqual(['2026-11-14T01:00:00.000Z', '2026-12-14T01:00:00.000Z'])
+  expect(block.querySelector('table').getAttribute('aria-label')).toBe('Registros recuperados por origem')
+  expect([...block.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => cell.textContent))).toEqual([
+    ['Após voltar a conexão', '4', '12', '0'], ['Cópia de segurança', 'Amostra insuficiente'],
+    ['Cópia anterior do servidor', '3', '0', '6'],
+  ])
+})
+
+it('handles all suppressed origins and keeps other indicators when the recovery payload is invalid', async () => {
+  const unavailable = { ...registrationBounds, offline: null, backup: null, serverCopy: null }
+  mocks.load.mockResolvedValueOnce({ ...report, recovery: unavailable })
+    .mockResolvedValueOnce({ ...report, recovery: { ...unavailable, backup: { operations: 6, added: 0, updated: 1 } } })
+  await render()
+  await consult()
+  expect([...recoverySection().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(Array(3).fill('Amostra insuficiente'))
+  expect(recoverySection().textContent).not.toContain('Dados de recuperação indisponíveis')
+
+  await consult()
+  expect(recoverySection().textContent).toContain('Dados de recuperação indisponíveis.')
+  expect(recoverySection().querySelector('table')).toBeNull()
+  expect(section().textContent).toContain('75% · 3 de 4 contas')
+  expect(section().querySelector('[role=alert]')).toBeNull()
 })
 
 it('hides the card without BudBoost branding or when the admin loses ownership', async () => {

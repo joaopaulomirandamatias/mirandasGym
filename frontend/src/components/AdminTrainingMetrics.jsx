@@ -17,6 +17,9 @@ const syncOutcomes = [
   ['completed', 'Concluídas'], ['conflicts', 'Conflitos de revisão'], ['rejected', 'Rejeitadas'],
   ['unavailable', 'Indisponíveis'], ['interrupted', 'Interrompidas'],
 ]
+const recoverySources = [
+  ['offline', 'Após voltar a conexão'], ['backup', 'Cópia de segurança'], ['serverCopy', 'Cópia anterior do servidor'],
+]
 
 function validRate(rate, result) {
   return rate === null || (count(rate?.eligible) && rate.eligible >= 3 && count(rate[result]) && rate[result] <= rate.eligible)
@@ -141,6 +144,42 @@ function Synchronization({ report, generatedAt }) {
   </section>
 }
 
+function validRecoveryCounts(row) {
+  return row === null || (count(row?.operations) && count(row.added) && count(row.updated) &&
+    (row.operations === 0 ? row.added === 0 && row.updated === 0 : row.operations <= row.added + row.updated))
+}
+
+function Recovery({ report, generatedAt }) {
+  const heading = useId()
+  const available = validWindow(report, generatedAt) && recoverySources.every(([source]) => validRecoveryCounts(report[source]))
+  return <section aria-labelledby={heading} style={{ marginBottom: 16 }}>
+    <h3 id={heading} style={{ margin: '0 0 4px' }}>Registros recuperados</h3>
+    {available ? <>
+      <UtcWindow from={report.from} through={report.through} />
+      <p className="adm-lead">Os últimos 30 dias fechados incluem treinos novos e alterações de conteúdo gravados no servidor após uma recuperação identificada pelo app.</p>
+      <table className="reptable" aria-label="Registros recuperados por origem" style={{ tableLayout: 'fixed', overflowWrap: 'anywhere' }}>
+        <thead><tr>
+          <th scope="col" style={{ width: '36%' }}>Origem</th>
+          <th scope="col" aria-label="Operações de recuperação">Envios</th>
+          <th scope="col" aria-label="Treinos novos">Novos</th>
+          <th scope="col" aria-label="Treinos atualizados" style={{ textAlign: 'end' }}>Edições</th>
+        </tr></thead>
+        <tbody>{recoverySources.map(([source, label]) => {
+          const row = report[source]
+          return <tr key={source}>
+            <th scope="row" style={{ width: 'auto' }}>{label}</th>
+            {row === null ? <td colSpan={3} style={{ whiteSpace: 'normal' }}>{SMALL_SAMPLE}</td> : <>
+              <td>{fmtNum(row.operations)}</td><td>{fmtNum(row.added)}</td>
+              <td style={{ whiteSpace: 'normal' }}>{fmtNum(row.updated)}</td>
+            </>}
+          </tr>
+        })}</tbody>
+      </table>
+      <p className="adm-hint" style={{ marginBottom: 0 }}>A cópia de segurança inclui o espelho de emergência do app nativo. Uma operação pode recuperar vários treinos, e o mesmo treino pode aparecer em mais de uma operação.</p>
+    </> : <p className="small muted">Dados de recuperação indisponíveis.</p>}
+  </section>
+}
+
 function Rate({ title, explanation, value, result }) {
   return <div>
     <h3 style={{ margin: '0 0 4px' }}>{title}</h3>
@@ -159,6 +198,7 @@ function Results({ report }) {
     {report.partial && <p className="adm-result">Dados parciais. Alguns registros ficaram fora da consulta.</p>}
     {report.registration !== undefined && <Registration report={report.registration} generatedAt={report.generatedAt} />}
     {report.sync !== undefined && <Synchronization report={report.sync} generatedAt={report.generatedAt} />}
+    {report.recovery !== undefined && <Recovery report={report.recovery} generatedAt={report.generatedAt} />}
     <Rate title="Ativação em 7 dias" value={report.activation} result="completed"
       explanation="Dos cadastros dos últimos 90 dias com sete dias completos de acompanhamento, quantos registraram o primeiro treino nesse prazo." />
     <Rate title="Retorno após 4 semanas" value={report.retention} result="returned"

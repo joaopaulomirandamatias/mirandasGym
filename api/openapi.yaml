@@ -380,6 +380,7 @@ paths:
                       PASSWORD_LOGIN=1; the client then offers name-and-password
                       sign-in next to passkeys.
                   sync_timing: { type: boolean, const: true, description: Accepts device timing for full profile synchronization. }
+                  sync_recovery: { type: boolean, const: true, description: Accepts optional workout recovery attribution on a profile upload. }
                   oidc:
                     type: object
                     description: >-
@@ -2418,6 +2419,8 @@ paths:
                     True when the client stamps its own changes in `deleted`, `edited` and
                     each entry's `_ts`/`_f`, as the app does. Omit it to have the server
                     stamp what changed against the stored document.
+                recovery:
+                  $ref: '#/components/schemas/RecoveryAttribution'
       responses:
         '200':
           description: Saved.
@@ -3905,7 +3908,7 @@ paths:
     get:
       tags: [admin]
       operationId: adminTrainingMetrics
-      summary: 'Owner: aggregate training, registration and synchronization metrics'
+      summary: 'Owner: aggregate training, registration, synchronization and recovery metrics'
       description: >-
         Reports activation during the first seven days after registration, return during days
         28 through 34 among activated accounts, and active account-days across four completed
@@ -3917,8 +3920,9 @@ paths:
         started in the last 30 days of complete UTC hours with a full 15-minute completion window.
         Provider attempts require explicit registration intent and exclude existing accounts.
         Synchronization measures confirmed full-document uploads and downloads, using
-        30 days of complete UTC hours with the device receipt window closed. The server
-        can reuse a snapshot for up to five minutes.
+        30 days of complete UTC hours with the device receipt window closed. Recovery measures
+        workouts actually added or updated by an upload that carries recovery attribution.
+        The server can reuse a snapshot for up to five minutes.
       responses:
         '200':
           description: Aggregate snapshot for the current instance.
@@ -3926,7 +3930,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, partial, activation, retention, weeklyActivity, registration, sync]
+                required: [generatedAt, partial, activation, retention, weeklyActivity, registration, sync, recovery]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: Snapshot generation time in epoch milliseconds. }
                   partial: { type: boolean, description: Profile, registration or synchronization records were partly unavailable. }
@@ -3985,6 +3989,24 @@ paths:
                       through: { type: integer, minimum: 0, description: Exclusive end of the observation in epoch milliseconds. }
                       upload: { $ref: '#/components/schemas/SyncDirectionMetrics' }
                       download: { $ref: '#/components/schemas/SyncDirectionMetrics' }
+                  recovery:
+                    type: object
+                    required: [from, through, offline, backup, serverCopy]
+                    properties:
+                      from: { type: integer, minimum: 0, description: Inclusive start of the observation in epoch milliseconds. }
+                      through: { type: integer, minimum: 0, description: Exclusive end of the observation in epoch milliseconds. }
+                      offline:
+                        oneOf:
+                          - $ref: '#/components/schemas/RecoveryCounts'
+                          - type: 'null'
+                      backup:
+                        oneOf:
+                          - $ref: '#/components/schemas/RecoveryCounts'
+                          - type: 'null'
+                      serverCopy:
+                        oneOf:
+                          - $ref: '#/components/schemas/RecoveryCounts'
+                          - type: 'null'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -9716,6 +9738,34 @@ components:
           example: { error: "that code is wrong, used or expired", code: "link-invalid" }
 
   schemas:
+    RecoveryAttribution:
+      type: object
+      additionalProperties: false
+      description: >-
+        IDs of candidate workouts by recovery source. Up to 4096 IDs in all, with each
+        ID used once. A malformed attribution is ignored without changing the upload.
+        Counts use changes actually saved. The server does not keep the IDs in metrics.
+      properties:
+        offline: { $ref: '#/components/schemas/RecoveryWorkoutIds' }
+        backup: { $ref: '#/components/schemas/RecoveryWorkoutIds' }
+        serverCopy: { $ref: '#/components/schemas/RecoveryWorkoutIds' }
+    RecoveryWorkoutIds:
+      type: array
+      maxItems: 4096
+      items:
+        oneOf:
+          - type: string
+            pattern: '^[A-Za-z0-9_.:|+-]{1,128}$'
+          - type: integer
+            minimum: -9007199254740991
+            maximum: 9007199254740991
+    RecoveryCounts:
+      type: object
+      required: [operations, added, updated]
+      properties:
+        operations: { type: integer, minimum: 3, description: Writes that recovered at least one workout for this source. }
+        added: { type: integer, minimum: 0, description: New workout entries saved. }
+        updated: { type: integer, minimum: 0, description: Existing workout entries saved with changes to their content. }
     SyncDirectionMetrics:
       type: object
       required: [server, device, outcomes]

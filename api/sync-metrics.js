@@ -1,6 +1,7 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { atomicWrite } from './durable.js';
+import { RECOVERY_SOURCES } from './recovery-metrics.js';
 
 const HOUR_MS = 3_600_000;
 const WINDOW_MS = 30 * 24 * HOUR_MS;
@@ -12,6 +13,7 @@ const BOUNDS = [5, 10, 25, 50, 100, 250, 500, 1000, 2000, 5000, 10000, 20000, 30
 const DIRECTIONS = ['upload', 'download'];
 const OUTCOMES = ['completed', 'conflicts', 'rejected', 'unavailable', 'interrupted'];
 const SIGNALS = ['server', 'device', ...OUTCOMES.slice(1)];
+const RECOVERY_COUNTS = ['operations', 'added', 'updated'];
 const hour = at => Math.floor(at / HOUR_MS) * HOUR_MS;
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -54,6 +56,28 @@ function directionReport(rows) {
   return { server: timingReport(rows.server), device: timingReport(rows.device),
     outcomes: show ? Object.fromEntries(Object.entries(outcomes).map(([key, row]) => [key, row.samples])) : null };
 }
+
+function observationWindow(buckets, at, keys) {
+  const through = hour(at - RECEIPT_MS);
+  const from = through - WINDOW_MS;
+  const rows = Object.fromEntries(keys.map(([key, timing]) => [key, empty(timing)]));
+  for (const [key, bucket] of Object.entries(buckets)) {
+    const start = Number(key);
+    if (!Number.isSafeInteger(start) || start % HOUR_MS || start < from || start >= through) continue;
+    for (const [name, timing] of keys) {
+      const row = bucket?.[name];
+      if (!validRow(row, timing)) continue;
+      const total = rows[name];
+      total.samples += row.samples;
+      addAccounts(total, row.accounts);
+      if (timing) row.bins.forEach((count, index) => { total.bins[index] += count; });
+    }
+  }
+  return { from, through, rows };
+}
+
+const syncFields = DIRECTIONS.flatMap(direction => SIGNALS.map(signal => [`${direction}:${signal}`, timed(signal)]));
+const recoveryFields = RECOVERY_SOURCES.flatMap(source => RECOVERY_COUNTS.map(count => [`recovery:${source}:${count}`, false]));
 
 export function createSyncMetrics({ file, secret, now = Date.now, onError = () => {} }) {
   let storageFailed = false;
@@ -102,17 +126,15 @@ export function createSyncMetrics({ file, secret, now = Date.now, onError = () =
     timer.unref();
   }
 
-  function record(direction, signal, uid, at, ms) {
+  function record(key, uid, at, { ms, timing = false, count = 1 } = {}) {
     prune(now());
     const start = hour(at);
     if (start < prunedFrom) return;
     const bucket = isObject(buckets[start]) ? buckets[start] : (buckets[start] = {});
-    const key = `${direction}:${signal}`;
-    const timing = timed(signal);
     const row = validRow(bucket[key], timing) ? bucket[key] : (bucket[key] = empty(timing));
-    if (row.samples >= Number.MAX_SAFE_INTEGER) return;
+    if (!isCount(row.samples + count) || count <= 0) return;
     if (timing && (!Number.isFinite(ms) || ms < 0)) return;
-    row.samples++;
+    row.samples += count;
     if (row.accounts !== true) {
       const account = createHmac('sha256', secret).update('budboost-sync-metrics:v1\0').update(uid).digest('base64url');
       addAccounts(row, [account]);
@@ -126,7 +148,8 @@ export function createSyncMetrics({ file, secret, now = Date.now, onError = () =
 
   function observe(direction, uid, outcome, ms) {
     if (!DIRECTIONS.includes(direction) || !OUTCOMES.includes(outcome)) return;
-    record(direction, outcome === 'completed' ? 'server' : outcome, uid, now(), ms);
+    const timing = outcome === 'completed';
+    record(`${direction}:${timing ? 'server' : outcome}`, uid, now(), { timing, ms });
   }
 
   function issue(direction, uid) {
@@ -147,30 +170,37 @@ export function createSyncMetrics({ file, secret, now = Date.now, onError = () =
     const elapsed = issued ? now() - issued.at : Infinity;
     if (!issued || issued.uid !== uid || elapsed < 0 || elapsed >= RECEIPT_MS) return false;
     receipts.delete(receipt);
-    record(issued.direction, 'device', uid, issued.at, ms);
+    record(`${issued.direction}:device`, uid, issued.at, { timing: true, ms });
     return true;
   }
 
   function report(at = now()) {
-    const through = hour(at - RECEIPT_MS);
-    const from = through - WINDOW_MS;
-    const totals = Object.fromEntries(DIRECTIONS.map(direction => [direction, Object.fromEntries(
-      SIGNALS.map(signal => [signal, empty(timed(signal))]))]));
-    for (const [key, bucket] of Object.entries(buckets)) {
-      const start = Number(key);
-      if (!Number.isSafeInteger(start) || start % HOUR_MS || start < from || start >= through) continue;
-      for (const direction of DIRECTIONS) for (const signal of SIGNALS) {
-        const row = bucket?.[`${direction}:${signal}`];
-        const timing = timed(signal);
-        if (!validRow(row, timing)) continue;
-        const total = totals[direction][signal];
-        total.samples += row.samples;
-        addAccounts(total, row.accounts);
-        if (timing) row.bins.forEach((count, index) => { total.bins[index] += count; });
-      }
-    }
-    return { from, through, upload: directionReport(totals.upload), download: directionReport(totals.download) };
+    const { from, through, rows } = observationWindow(buckets, at, syncFields);
+    const directions = DIRECTIONS.map(direction => [direction, directionReport(Object.fromEntries(
+      SIGNALS.map(signal => [signal, rows[`${direction}:${signal}`]])))]);
+    return { from, through, ...Object.fromEntries(directions) };
   }
 
-  return { observe, issue, receive, report, storageFailed: () => storageFailed };
+  function recordRecoveries(uid, recoveries) {
+    const at = now();
+    for (const { source, added, updated } of recoveries) {
+      if (!RECOVERY_SOURCES.includes(source) || !isCount(added) || !isCount(updated) || added + updated === 0) continue;
+      record(`recovery:${source}:operations`, uid, at);
+      if (added) record(`recovery:${source}:added`, uid, at, { count: added });
+      if (updated) record(`recovery:${source}:updated`, uid, at, { count: updated });
+    }
+  }
+
+  function recoveryReport(at = now()) {
+    const { from, through, rows } = observationWindow(buckets, at, recoveryFields);
+    const sources = RECOVERY_SOURCES.map(source => {
+      const fields = RECOVERY_COUNTS.map(count => [count, rows[`recovery:${source}:${count}`]]);
+      const visible = rows[`recovery:${source}:operations`].samples >= MIN_ACCOUNTS && fields
+        .every(([, row]) => isCount(row.samples) && (row.samples === 0 || row.accounts === true));
+      return [source, visible ? Object.fromEntries(fields.map(([count, row]) => [count, row.samples])) : null];
+    });
+    return { from, through, ...Object.fromEntries(sources) };
+  }
+
+  return { observe, issue, receive, report, recordRecoveries, recoveryReport, storageFailed: () => storageFailed };
 }

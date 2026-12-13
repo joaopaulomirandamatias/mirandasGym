@@ -21,6 +21,7 @@ import { pendingRefCount, settleMedia, loadPending } from '../lib/media-owed.js'
 import { keptHashes } from '../lib/media-refs.js'
 import { mediaStore, mediaStoreInUse } from '../lib/media-store.js'
 import { countChanges, syncFingerprint } from '../lib/sync-changes.js'
+import { changedRecoveryWorkouts, createSyncRecovery, earlierServerCopy, pendingRecoveryWorkouts, recoveryRequestBody, recoveryWorkoutIds } from '../lib/sync-recovery.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
 import { planWorkoutQuotaConflicts, workoutAccessIssue, workoutAccessSnapshot, workoutLimitMessage } from '../lib/plan-workout-access.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
@@ -438,6 +439,7 @@ const workoutShape = a => a ? JSON.stringify([a.id, a.start, a.cur, a.pausedAt, 
   (e.sets || []).map(x => [!!x.done, !!x.sides?.L?.done, !!x.sides?.R?.done])])]) : null
 
 export const useStore = create((set, get) => {
+  const syncRecovery = createSyncRecovery(() => localStorage)
   let pushTm = null
   let saveTm = null
   let toldTooLarge = false
@@ -584,7 +586,10 @@ export const useStore = create((set, get) => {
   // Cloudflare Access saying no is not the server refusing this device: the pairing is fine (#1529).
   const refused = e => (e?.status === 401 && e?.code !== 'cf-access') || e?.code === 'not-paired'
   // The server answered: whatever was wrong with the connection is over.
-  const reached = (extra = {}) => setSync({ offline: false, auth: false, lastError: null, ...extra })
+  const reached = (extra = {}) => {
+    syncRecovery.connected(recoveryScope())
+    setSync({ offline: false, auth: false, lastError: null, ...extra })
+  }
   // What a failed request says about the connection. A refused token and a phone without a
   // pairing are the same thing to the person holding it — the device has to be paired or signed
   // in again, and nothing on it is lost meanwhile.
@@ -598,7 +603,13 @@ export const useStore = create((set, get) => {
       setSync({ auth: true, offline: false, lastError, ...extra })
     }
     else if (isNetworkError(e)) {
-      if (extra.pending || owesOwn()) offlineChanges = true
+      const pending = extra.pending || owesOwn()
+      if (pending) offlineChanges = true
+      const scope = recoveryScope()
+      if (scope.uid && scope.server && !adoptHold) {
+        const workouts = pending ? pendingRecoveryWorkouts(get().S, readFingerprint()) : []
+        syncRecovery.disconnected(scope, workouts)
+      }
       setSync({ offline: true, lastError, ...extra })
     }
     else setSync({ offline: false, lastError, ...extra })
@@ -623,6 +634,7 @@ export const useStore = create((set, get) => {
     if (MOBILE) return pairedBase
     try { return location.origin && location.origin !== 'null' ? location.origin + appBase().replace(/\/$/, '') : null } catch { return null }
   }
+  const recoveryScope = () => ({ uid: get()?.user?.id, server: serverBase() })
 
   /* GHSA-656w-p99j-x8hf. A request to the server belongs to the account and the server it was
      made for. One started for account A and answered after this device moved on (another
@@ -804,7 +816,7 @@ export const useStore = create((set, get) => {
     if (hasData(S)) keepAside(S, t('This device, before signing in'), staleUid).catch(() => {})
     return true
   }
-  const persist = (S, push = true, stamp = true) => {
+  const persist = (S, push = true, stamp = true, recovery) => {
     if (sandbox) { set({ S }); return }
     if (refuseStale(S)) return
     const { base, owed } = metaOf()   // the copy being replaced; the new one stands where it stood
@@ -851,6 +863,9 @@ export const useStore = create((set, get) => {
     // Save workout progress to the native file immediately. A WebView can be killed before
     // localStorage reaches disk or before the file debounce fires in the background (#1089).
     const previous = get()?.S
+    const scope = recoveryScope()
+    if (push && scope.uid && scope.server && !adoptHold) syncRecovery.edit(scope, changedRecoveryWorkouts(S, previous))
+    if (recovery) syncRecovery.mark(recovery.scope ?? scope, recovery.kind, recovery.ids)
     const workoutMoved = MOBILE && workoutShape(previous?.active) !== workoutShape(S.active)
     const reminderDestinationMoved = MOBILE && preferredReminderBrowser(previous) !== preferredReminderBrowser(S)
     set({ S })
@@ -932,7 +947,8 @@ export const useStore = create((set, get) => {
   // real change this device now holds — while `ts` in the base stays old, so a pull that
   // happens before the push lands still sees it as unsent.
   const mergeInto = (local, remote, rev) => {
-    const ts = metaOf().base?.ts || 0
+    const { base } = metaOf()
+    const ts = base?.ts || 0
     // The first merge of an older app's owed copy: what that app changed besides its lists is
     // stamped so the merge keeps it (lib/sync-legacy.js). When that cannot be told, the copy as
     // it was is kept aside before the merge, to be saved from Settings, so nothing is lost.
@@ -949,7 +965,9 @@ export const useStore = create((set, get) => {
     // it, or one copy's refill lost to the other's older queue) starts its next pass here, as the
     // finish that completed it would have (lib/rotation.js).
     if (refillIfComplete(merged)) merged.edited = { ...(merged.edited || {}), queue: Math.max(Date.now(), highestStamp(merged) + 1) }
-    persist(merged, false)
+    const recovery = earlierServerCopy(base, remote, rev)
+      ? { kind: 'serverCopy', ids: changedRecoveryWorkouts(merged, remote) } : undefined
+    persist(merged, false, true, recovery)
     if (rev == null) dropSync()
     else writeSync(rev, ts, remote?._wid)
   }
@@ -985,22 +1003,26 @@ export const useStore = create((set, get) => {
     if (asReplace != null) { body.baseRev = asReplace.rev; if (asReplace.wid) body.baseWid = asReplace.wid }
     else if (!force && base) { body.baseRev = base.rev; if (base.wid) body.baseWid = base.wid }
     try {
+      const provenance = syncRecovery.capture(tok, S)
+      const payload = recoveryRequestBody(body, get().config?.sync_recovery === true ? provenance?.recovery : undefined)
       // Gzipped only to a server that said it takes it (#1489). One that refuses the gzipped body
       // anyway (a proxy that mangles it, a config read from a server this phone has since left)
       // gets the same push plain right away, and plain for the rest of the run.
       const gzip = !noGzip && !!get().config?.gzip_body
       let r
-      try { r = await api('/api/data', { method: 'PUT', body: JSON.stringify(body), gzip }) }
+      try { r = await api('/api/data', { method: 'PUT', body: payload, gzip }) }
       catch (e) {
         // An older server reads the gzip bytes as JSON and says `invalid json`; a proxy that
         // broke them on the way gets `invalid gzip`; 415 is an encoding it does not take.
         const refusedGzip = e?.status === 415 || (e?.status === 400 && /^invalid (json|gzip)$/.test(e?.data?.error || ''))
         if (!gzip || !refusedGzip) throw e
+        if (!isCurrent(tok)) return
         noGzip = true
-        r = await api('/api/data', { method: 'PUT', body: JSON.stringify(body) })
+        r = await api('/api/data', { method: 'PUT', body: get().config?.sync_recovery === true ? payload : JSON.stringify(body) })
       }
       // Answered for an account or a server this device has left: none of it is this copy's.
       if (!isCurrent(tok)) return
+      if (r.ok === true && Number.isSafeInteger(r.rev) && r.rev >= 0) syncRecovery.acknowledge(tok, provenance)
       // A server from before revisions answers without one — then there is nothing to hold the
       // next push to, and the marker must not pretend otherwise.
       if (r.rev == null) dropSync()
@@ -1250,6 +1272,7 @@ export const useStore = create((set, get) => {
   const clearLocalSession = () => {
     const hadMedia = keptHashes(get().S).size > 0
     const unpaired = BUDBOOST_SERVER ? forgetRemote() : null
+    syncRecovery.forget(recoveryScope())
     get().setUser(null)
     localStorage.removeItem('gym_guest')
     forgetSync()
@@ -1641,7 +1664,10 @@ export const useStore = create((set, get) => {
     if (get().S !== initial || (saved._ts || 0) <= (get().S._ts || 0)) return
     try { if (!owner) localStorage.setItem('gym_owner', who) } catch { /* setUser writes it again */ }
     seenOwner = readOwner()
-    persist(sanitizeAccent(Object.assign(clone(DEF), saved)), false, false)
+    const restored = sanitizeAccent(Object.assign(clone(DEF), saved))
+    const recovery = session.server && binding.server === session.server
+      ? { kind: 'backup', ids: changedRecoveryWorkouts(restored, initial), scope: { uid: who, server: session.server } } : undefined
+    persist(restored, false, false, recovery)
     if (!isCurrent(session)) return
     dropSync()
     markOwed(true)
@@ -1862,6 +1888,7 @@ export const useStore = create((set, get) => {
       const server = read?.state || null
       const now = Math.max(Date.now(), highestStamp(cur) + 1, highestStamp(server) + 1, highestStamp(backup) + 1)
       const next = sanitizeAccent(Object.assign(clone(DEF), backup))
+      const recovery = uid ? { kind: 'backup', ids: recoveryWorkoutIds(backup) } : undefined
       // A workout running here lives on this device only: no backup and no server copy holds it,
       // so the import keeps it (in the backup's unit). Only with none running does a backup taken
       // mid-workout bring its own session back. Both the replace and "Merge them in" dropped it.
@@ -1883,7 +1910,7 @@ export const useStore = create((set, get) => {
         next._ts = now
         next.active = running
         const at = read?.rev != null ? { rev: read.rev, wid: read.state?._wid } : metaOf().base
-        get().replaceState(next, !!uid, { baseRev: at?.rev ?? null, baseWid: at?.wid })
+        get().replaceState(next, !!uid, { baseRev: at?.rev ?? null, baseWid: at?.wid, recovery })
         return
       }
       const others = mergeWith.local ? mergeStates(cur, mergeWith.state) : mergeWith.state
@@ -1893,16 +1920,16 @@ export const useStore = create((set, get) => {
       stampRestore(merged, [cur, mergeWith.state, next], now)
       merged._ts = now
       merged.active = carryActive({ unit: next.unit, active: running }, merged)
-      persist(merged, true)
+      persist(merged, true, true, recovery)
       if (mergeWith.rev != null) writeSync(mergeWith.rev, 0, mergeWith.state?._wid)
     },
     // A replace that is meant to reach the server (backup import, reset) is a deliberate
     // overwrite, not a change to merge: the push it arms goes without a baseRev — or, given one
     // (an import), against that revision, so a 409 merges what another device wrote since. It
     // never takes the reset stamp back (keepReset).
-    replaceState(S, push = false, { baseRev = null, baseWid } = {}) {
+    replaceState(S, push = false, { baseRev = null, baseWid, recovery } = {}) {
       if (push) { if (baseRev != null) replaceRev = { rev: baseRev, wid: baseWid }; else forceNext = true }
-      persist(keepReset(get().S, clone(S)), push)
+      persist(keepReset(get().S, clone(S)), push, true, recovery)
     },
 
     // Fires after the moments where losing local data would actually hurt — a workout just
@@ -2106,7 +2133,12 @@ export const useStore = create((set, get) => {
           const descends = !base.wid || !wid || wid === base.wid || (Array.isArray(state?._wids) && state._wids.includes(base.wid))
           const changed = dirty || localChanged(S)
           if (!serverMoved) { if (changed) await get().pushState(); else confirmed(S); return }
-          if (!state) { writeSync(rev, 0); if (hasData(S)) await get().pushState(); return }
+          if (!state) {
+            if (earlierServerCopy(base, state, rev)) syncRecovery.mark(tok, 'serverCopy', recoveryWorkoutIds(S))
+            writeSync(rev, 0)
+            if (hasData(S)) await get().pushState()
+            return
+          }
           if (!descends) { mergeInto(S, state, rev); pushPending = false; await get().pushState(); return }
           if (!changed) { const next = sanitizeAccent(Object.assign(clone(DEF), state)); next.active = carryActive(S, next); adopt(next, rev); confirmed(get().S); return }
           mergeInto(S, state, rev)
