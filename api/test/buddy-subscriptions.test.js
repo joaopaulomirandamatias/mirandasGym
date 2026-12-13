@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
-import { buddySubscriptionConfig } from '../billing/buddy-subscriptions-config.js';
+import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from '../billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from '../billing/buddy-subscriptions-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
 
@@ -71,9 +71,9 @@ function setup(t, overrides = {}) {
     paidGroupLocked: (uid, groupId) => subs.groupLocked(uid, groupId),
     answer: overrides.answer || (async () => ({ ok: true, answer: 'Resposta de teste.', sources: [] }))
   });
-  function initialize() {
+  function initialize(accounts = cfg.accounts) {
     subs?.stop();
-    subs = createBuddySubscriptions({ cfg, file: path.join(dir, 'subscriptions.json'), json, readBody, readSession, provider, now,
+    subs = createBuddySubscriptions({ cfg: { ...cfg, accounts }, file: path.join(dir, 'subscriptions.json'), json, readBody, readSession, provider, now,
       groupTarget: overrides.groupTarget || buddy.groupSubscriptionTarget, ownsGroup: overrides.ownsGroup || buddy.ownsGroupSubscription });
   }
   initialize();
@@ -155,6 +155,22 @@ test('an unconfirmed checkout cancellation stays pending until an authorized ret
   assert.equal((await s.start()).status, 201);
 });
 
+test('removing an account from the pilot hides its existing payment link and preserves checkout cancellation', async t => {
+  const s = setup(t);
+  const { subscriptions } = (await s.start()).body;
+  assert.ok(subscriptions.individual.checkoutUrl);
+  s.initialize(new Set(['caio']));
+  const retained = await s.get();
+  assert.deepEqual(retained.plans, []);
+  assert.equal(retained.subscriptions.individual.checkoutUrl, undefined);
+  assert.equal(retained.subscriptions.individual.canCancelCheckout, true);
+  assert.equal((await s.start()).status, 404);
+  assert.equal((await s.cancel('individual', subscriptions.individual.revision, 'caio', 'checkout')).status, 409);
+  assert.equal((await s.cancel('individual', subscriptions.individual.revision, 'ana', 'checkout')).body.subscriptions.individual.status,
+    'checkout-cancelled');
+  assert.deepEqual(s.cancelledCheckouts, [s.created[0].id]);
+});
+
 test('a checkout paid during cancellation preserves the verified subscription and its credits', async t => {
   const response = Promise.withResolvers();
   const started = Promise.withResolvers();
@@ -212,6 +228,16 @@ test('recurring Sandbox is opt-in and validates account allowlist and plan entri
   assert.throws(() => buddySubscriptionConfig({ ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: '' }, 'https://budboost.test'));
   const plans = kind => ({ ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([{ ...catalog[0], kind }]) });
   assert.throws(() => buddySubscriptionConfig(plans('unknown'), 'https://budboost.test'));
+});
+
+test('subscription recovery requires valid sandbox credentials and no new checkout configuration', () => {
+  const env = { ...sandbox, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: '{' };
+  assert.equal(buddySubscriptionConfig(env, 'https://budboost.test'), null);
+  assert.deepEqual(buddySubscriptionRecoveryConfig(env), {
+    apiKey: sandbox.ASAAS_SANDBOX_API_KEY, webhookToken: sandbox.ASAAS_SANDBOX_WEBHOOK_TOKEN,
+  });
+  assert.equal(buddySubscriptionRecoveryConfig({ ...env, ASAAS_SANDBOX_API_KEY: '$aact_prod_fixture' }), null);
+  assert.equal(buddySubscriptionRecoveryConfig({ ...env, ASAAS_SANDBOX_WEBHOOK_TOKEN: '' }), null);
 });
 
 test('included AI credits can be zero only on the individual Essencial SKU', () => {
@@ -448,7 +474,7 @@ test('payment on an unrecognized date is sent to review without issuing credits 
   assert.equal((await s.account()).access, false);
 });
 
-test('group renewals fund the one anchored group, preserve recorded usage on cancel, and expire on schedule', async t => {
+test('group renewals preserve the anchored balance and cancellation after the owner leaves the checkout pilot', async t => {
   const s = setup(t);
   const group = (await s.setGroup()).body.group;
   assert.equal((await s.start(catalog[1].id, 'caio')).body.code, 'billing-plan-invalid');
@@ -458,6 +484,9 @@ test('group renewals fund the one anchored group, preserve recorded usage on can
   const first = s.canonical({ reference: null });
   // Asaas may omit the external reference on the payment. The existing checkout binding is sufficient.
   await s.checkoutHook();
+  s.initialize(new Set(['caio']));
+  assert.deepEqual((await s.get()).plans, []);
+  assert.equal((await s.start(catalog[1].id)).status, 404);
   const send = async () => s.chat('caio', { funding: 'group', fundingKey: (await s.account('caio')).fundingKey });
   assert.equal((await s.account('caio')).credits, 5);
   assert.equal((await send()).body.credits, 4);

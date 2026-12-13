@@ -70,3 +70,169 @@ test('the recurring-only pilot exposes the catalog to eligible web sessions and 
   assert.equal((await call(webhook, { method: 'POST', body: event, headers: { 'asaas-access-token': token } })).status, 200);
   assert.equal((await call(subscriptions, { headers: web('ana') })).body.subscriptions.group.status, 'none');
 });
+
+test('an existing subscription survives allowlist changes and a sandbox checkout pause across restarts', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-recurring-continuity-'));
+  const secret = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex');
+  const origin = 'https://budboost.test';
+  const plan = { id: 'plus', kind: 'individual', label: 'Plus', credits: 20, amountCents: 2300 };
+  const users = ['ana', 'caio', 'dora'].map(id => ({ id, name: id }));
+  fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+
+  const providerFixture = path.join(dir, 'provider.mjs');
+  const checkoutFile = path.join(dir, 'provider-checkout.json');
+  const paymentFile = path.join(dir, 'provider-payment.json');
+  const cancellations = path.join(dir, 'provider-cancellations');
+  const checkoutId = 'checkout_subscription_fixture';
+  const subscriptionId = 'sub_subscription_fixture';
+  fs.writeFileSync(providerFixture, `
+    import assert from 'node:assert/strict';
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    const [checkoutFile, paymentFile, cancellations, checkoutId, subscriptionId] =
+      ${JSON.stringify([checkoutFile, paymentFile, cancellations, checkoutId, subscriptionId])};
+    Date.now = () => Date.parse(process.env.FIXTURE_DATE + 'T12:00:00Z');
+    globalThis.fetch = async (input, options) => {
+      const url = new URL(input);
+      assert.equal(url.origin, 'https://api-sandbox.asaas.com');
+      if (options.method === 'POST' && url.pathname === '/v3/checkouts') {
+        const checkout = JSON.parse(options.body);
+        assert.deepEqual(checkout.chargeTypes, ['RECURRENT']);
+        assert.equal(checkout.subscription.cycle, 'MONTHLY');
+        assert.equal(checkout.items[0].value, ${plan.amountCents / 100});
+        writeFileSync(checkoutFile, JSON.stringify(checkout), { flag: 'wx' });
+        return Response.json({ id: checkoutId });
+      }
+      if (options.method === 'GET' && url.pathname.startsWith('/v3/payments/')) {
+        const payment = JSON.parse(readFileSync(paymentFile, 'utf8'));
+        assert.equal(url.pathname, '/v3/payments/' + payment.id);
+        return Response.json(payment);
+      }
+      if (options.method === 'GET' && url.pathname === '/v3/subscriptions/' + subscriptionId) {
+        const checkout = JSON.parse(readFileSync(checkoutFile, 'utf8'));
+        return Response.json({ id: subscriptionId, status: 'ACTIVE', cycle: 'MONTHLY',
+          billingType: 'CREDIT_CARD', value: checkout.items[0].value, externalReference: checkout.externalReference });
+      }
+      if (options.method === 'DELETE' && url.pathname === '/v3/subscriptions/' + subscriptionId) {
+        appendFileSync(cancellations, subscriptionId + '\\n');
+        return Response.json({ id: subscriptionId, deleted: true });
+      }
+      throw new Error('Unexpected fetch in the local provider fixture.');
+    };
+  `);
+  let child, closed, address;
+  async function stop() {
+    if (!child) return;
+    child.kill();
+    await closed;
+    child = null;
+  }
+  t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  async function start(fixtureDate, accounts, enabled = '1') {
+    await stop();
+    child = spawn(process.execPath, ['--import', providerFixture, 'server.js'], {
+      cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'], env: {
+        PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', FIXTURE_DATE: fixtureDate,
+        BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-fixture-key',
+        BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'ana,caio',
+        ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: enabled, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: accounts,
+        ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([plan]), ASAAS_SANDBOX_API_KEY: 'synthetic-fixture-key',
+        ASAAS_SANDBOX_WEBHOOK_TOKEN: token,
+      },
+    });
+    closed = once(child, 'close');
+    let logs = '';
+    child.stdout.on('data', data => { logs += data; });
+    child.stderr.on('data', data => { logs += data; });
+    address = `http://127.0.0.1:${await boundPort(child, () => logs)}`;
+  }
+  const credential = uid => {
+    const data = `${uid}:${Date.UTC(2027, 2, 1)}:0`;
+    return data + '.' + createHmac('sha256', secret).update(data).digest('base64url');
+  };
+  const web = uid => ({ Cookie: `__Host-gymsid=${credential(uid)}` });
+  const owner = web('ana');
+  const bearer = { Authorization: `Bearer ${credential('ana')}` };
+  async function call(endpoint, headers = {}, body) {
+    const response = await fetch(address + endpoint, { method: body ? 'POST' : 'GET',
+      headers: { Origin: origin, 'Content-Type': 'application/json', ...headers },
+      body: body && JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  }
+  const subscriptions = '/api/billing/buddy/subscriptions';
+  const cancellation = subscriptions + '/cancel';
+  const config = '/api/config';
+  const get = headers => call(subscriptions, headers);
+  const access = async headers => (await call(config, headers)).body.appAccess;
+  const credits = async () => (await call('/api/buddy', owner)).body.credits;
+  async function pay(dueDate, { first = false, awaitingCheckoutLink = false } = {}) {
+    const checkout = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
+    const payment = { id: `pay_${dueDate}`, subscription: subscriptionId, externalReference: checkout.externalReference,
+      value: checkout.items[0].value, status: 'CONFIRMED', billingType: 'CREDIT_CARD', dueDate, paymentDate: dueDate,
+      ...(first ? { checkoutSession: checkoutId } : {}) };
+    fs.writeFileSync(paymentFile, JSON.stringify(awaitingCheckoutLink ? { ...payment, checkoutSession: null } : payment));
+    return call('/api/billing/asaas/webhook', { 'asaas-access-token': token },
+      { id: `evt_${payment.id}`, event: 'PAYMENT_CONFIRMED', dateCreated: dueDate + 'T12:00:00', payment });
+  }
+
+  await start('2026-12-05', 'ana');
+  assert.equal((await call(subscriptions, owner, { planId: plan.id })).status, 201);
+  assert.equal((await access(owner)).tier, 'free');
+  const unlinked = await pay('2026-12-05', { first: true, awaitingCheckoutLink: true });
+  assert.equal(unlinked.status, 503);
+  assert.equal(unlinked.body.code, 'billing-retry-event');
+  assert.equal((await access(owner)).tier, 'free');
+  assert.equal(await credits(), 0);
+  assert.equal((await pay('2026-12-05', { first: true })).status, 200);
+  const initial = (await get(owner)).body.subscriptions.individual;
+  assert.equal(initial.status, 'active');
+  assert.equal((await access(owner)).expiresAt, initial.expiresAt);
+  assert.equal(await credits(), plan.credits);
+
+  await start('2026-12-05', 'caio');
+  const retained = await get(owner);
+  assert.equal(retained.status, 200);
+  assert.deepEqual(retained.body.plans, []);
+  assert.deepEqual(retained.body.subscriptions.individual, initial);
+  assert.deepEqual((await call(config, owner)).body.billing, { buddySubscriptionsSandbox: true });
+  assert.equal((await access(bearer)).tier, 'essential');
+  assert.equal((await call(config, bearer)).body.billing, undefined);
+  assert.equal((await get(bearer)).status, 404);
+  assert.equal((await get(web('dora'))).status, 404);
+  assert.equal(await credits(), plan.credits);
+  assert.equal((await call(subscriptions, owner, { planId: plan.id })).status, 404);
+  const other = (await get(web('caio'))).body;
+  assert.deepEqual(other.plans, [plan]);
+  assert.deepEqual(other.subscriptions.individual, { status: 'none', canStartCheckout: true, canCancel: false, revision: null });
+  assert.equal((await call(cancellation, web('caio'), { kind: 'individual', revision: initial.revision })).status, 409);
+  assert.equal(fs.existsSync(cancellations), false);
+
+  await start('2027-01-05', 'caio', '0');
+  assert.equal((await access(owner)).tier, 'free');
+  assert.equal((await get(web('caio'))).status, 404);
+  assert.equal((await call(subscriptions, owner, { planId: plan.id })).status, 404);
+  assert.equal((await pay('2027-01-05')).status, 200);
+  const renewed = (await get(owner)).body.subscriptions.individual;
+  assert.equal(renewed.status, 'active');
+  assert.ok(renewed.expiresAt > initial.expiresAt);
+  assert.equal((await access(owner)).expiresAt, renewed.expiresAt);
+  assert.equal(await credits(), plan.credits);
+
+  const request = { kind: 'individual', revision: renewed.revision };
+  assert.equal((await call(cancellation, bearer, request)).status, 404);
+  const cancelled = await call(cancellation, owner, request);
+  assert.equal(cancelled.status, 200);
+  assert.equal(cancelled.body.subscriptions.individual.status, 'cancelled');
+  assert.equal(cancelled.body.subscriptions.individual.expiresAt, renewed.expiresAt);
+  assert.equal((await call(cancellation, owner, request)).status, 200);
+  assert.equal(fs.readFileSync(cancellations, 'utf8'), subscriptionId + '\n');
+  assert.equal((await access(owner)).tier, 'essential');
+  assert.equal(await credits(), plan.credits);
+
+  await start('2027-02-05', 'caio', '0');
+  assert.equal((await pay('2027-02-05')).status, 200);
+  assert.equal((await get(owner)).body.subscriptions.individual.status, 'expired');
+  assert.equal((await access(owner)).tier, 'free');
+  assert.equal(await credits(), 0);
+});

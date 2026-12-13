@@ -3,7 +3,8 @@ import { createBudgets } from '../budgets.js';
 import { createAsaasSandbox } from './asaas.js';
 import { appAccessForCycle } from './app-access.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
-import { ADVERSE_PAYMENT, currentPaidCycle, datesForPayment, FINAL_REFUNDS, observePayment, SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
+import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, datesForPayment, FINAL_REFUNDS, observePayment,
+  SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
 import { billingDay, createBillingStore } from './store.js';
 
 const PREFIX = 'buddy_subscription_';
@@ -24,28 +25,34 @@ const checkoutMatches = (order, id, resource) => !!id && !resource.invalidRefere
   (!order.checkoutId || order.checkoutId === id) && (resource.reference ? resource.reference === order.id : order.checkoutId === id);
 
 /** The shared Asaas webhook authenticates and normalizes events before dispatching here. */
-export function createBuddySubscriptions({ cfg, file, readSession, readBody, json, groupTarget = () => null,
+export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, groupTarget = () => null,
   ownsGroup = () => false, canCheckout = () => true, now = Date.now, provider, onError = () => {} }) {
-  if (!cfg) return { routes: {}, available: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
+  if (!recoveryCfg) return { routes: {}, canManage: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
     async handleWebhook() { return false; }, removeUser() {}, stop() {} };
 
-  const asaas = provider || createAsaasSandbox(cfg);
+  const asaas = provider || createAsaasSandbox(recoveryCfg);
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { edit: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
   const cancellations = new Map();
   const checkoutCancellations = new Map();
   let processingEvent = false;
-  const available = uid => cfg.accounts.has(uid);
-  const actor = req => {
+  const available = uid => cfg?.accounts.has(uid) ?? false;
+  function canManage(uid) {
+    if (!uid) return false;
+    if (available(uid)) return true;
+    try { return store.read().orders.some(order => order.userId === uid); }
+    catch { return false; }
+  }
+  const actor = (req, allowed) => {
     const user = readSession(req);
-    return user && available(user.id) ? user : null;
+    return user && allowed(user.id) ? user : null;
   };
   const ordersOf = (uid, kind) => store.read().orders.filter(order => order.userId === uid && order.plan.kind === kind);
   const visibleCheckout = order => !order.checkoutCancelRequested && order.checkoutStatus === 'ready' && order.checkoutUntil > now();
   const fail = (res, status, code) => json(res, status, { code, error: code });
 
   function cycle(uid, kind, groupId) {
-    if (!available(uid)) return null;
+    if (!canManage(uid)) return null;
     const orders = ordersOf(uid, kind).filter(order => kind !== 'group' || order.groupId === groupId);
     const paid = currentPaidCycle(orders, now());
     if (!paid) return null;
@@ -55,7 +62,7 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
 
   function appAccess(uid) {
     const at = now();
-    const paid = available(uid) ? currentPaidCycle(ordersOf(uid, 'individual'), at) : null;
+    const paid = canManage(uid) ? currentPaidCycle(ordersOf(uid, 'individual'), at) : null;
     return appAccessForCycle(paid, at);
   }
 
@@ -87,12 +94,12 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
     return { status, canStartCheckout, canCancel: subscriptionOpen(order), revision: order.revision, planId: order.plan.id,
       ...(canCancelCheckout(order) ? { canCancelCheckout: true } : {}),
       ...(paid || lastExpiry ? { expiresAt: paid?.payment.expiresAt || lastExpiry } : {}),
-      ...(status === 'ready' && visibleCheckout(order) && groupMatches ? { checkoutUrl: order.checkoutUrl } : {}) };
+      ...(offered && status === 'ready' && visibleCheckout(order) && groupMatches ? { checkoutUrl: order.checkoutUrl } : {}) };
   }
 
   function snapshot(uid) {
     const target = groupTarget(uid);
-    const plans = cfg.catalog.filter(plan => plan.kind === 'individual' || !!target);
+    const plans = available(uid) ? cfg.catalog.filter(plan => plan.kind === 'individual' || !!target) : [];
     const subscriptions = Object.fromEntries(BUDDY_SUBSCRIPTION_KINDS.map(kind =>
       [kind, publicPlan(uid, kind, target, plans.some(plan => plan.kind === kind))]));
     return { mode: 'sandbox', plans, subscriptions };
@@ -184,11 +191,17 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
         payment = { id: paymentId, deleted: true, subscriptionId: order.subscriptionId };
       } else throw lookupError || retry();
     }
-    if (!payment.subscriptionId || (order.subscriptionId && order.subscriptionId !== payment.subscriptionId) ||
-        payment.invalidReference || (payment.reference && payment.reference !== order.id) ||
-        (!order.subscriptionId && !checkoutMatches(order, payment.checkoutId, payment)) ||
-        (checkoutId && payment.checkoutId !== checkoutId) ||
-        (payment.checkoutId && order.checkoutId && payment.checkoutId !== order.checkoutId)) return;
+    if (payment.invalidReference || (payment.reference && payment.reference !== order.id) ||
+        (order.subscriptionId && payment.subscriptionId && order.subscriptionId !== payment.subscriptionId) ||
+        (payment.checkoutId && ((checkoutId && payment.checkoutId !== checkoutId) ||
+          (order.checkoutId && payment.checkoutId !== order.checkoutId)))) return;
+    if (!payment.subscriptionId || (!payment.checkoutId && (!order.subscriptionId || checkoutId))) {
+      const matchesOrder = payment.reference === order.id || (order.checkoutId && payment.checkoutId === order.checkoutId);
+      // A confirmation can arrive before the first payment's checkout and subscription links are visible.
+      if (!order.subscriptionId && matchesOrder && (CONFIRM_PAYMENT.has(event.type) || event.type === 'CHECKOUT_PAID')) throw retry();
+      return;
+    }
+    if (!order.subscriptionId && !checkoutMatches(order, payment.checkoutId, payment)) return;
     const markReview = () => update(order.id, draft => {
       if (!draft.subscriptionId) draft.checkoutStatus = 'review';
       delete draft.checkoutPaymentPending;
@@ -327,14 +340,14 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
 
   const routes = {
     'GET /api/billing/buddy/subscriptions': (req, res) => {
-      const user = actor(req);
+      const user = actor(req, canManage);
       return user ? json(res, 200, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
     },
     'POST /api/billing/buddy/subscriptions': async (req, res) => {
-      const user = actor(req);
+      const user = actor(req, available);
       if (!user) return fail(res, 404, 'billing-unavailable');
       const { planId } = await readBody(req, { limit: 8192 }) || {};
-      if (actor(req)?.id !== user.id || !canCheckout()) return fail(res, 404, 'billing-unavailable');
+      if (actor(req, available)?.id !== user.id || !canCheckout()) return fail(res, 404, 'billing-unavailable');
       const plan = cfg.catalog.find(item => item.id === planId);
       const target = plan?.kind === 'group' ? groupTarget(user.id) : null;
       if (!plan || (plan.kind === 'group' && !target)) return fail(res, 400, 'billing-plan-invalid');
@@ -375,13 +388,13 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
         }
         return fail(res, 503, 'billing-provider-unavailable');
       }
-      return actor(req)?.id === user.id ? json(res, 201, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
+      return actor(req, available)?.id === user.id ? json(res, 201, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
     },
     'POST /api/billing/buddy/subscriptions/cancel': async (req, res) => {
-      const user = actor(req);
+      const user = actor(req, canManage);
       if (!user) return fail(res, 404, 'billing-unavailable');
       const { kind, revision, action = 'renewal' } = await readBody(req, { limit: 8192 }) || {};
-      if (actor(req)?.id !== user.id) return fail(res, 404, 'billing-unavailable');
+      if (actor(req, canManage)?.id !== user.id) return fail(res, 404, 'billing-unavailable');
       if (!BUDDY_SUBSCRIPTION_KINDS.includes(kind) || !['checkout', 'renewal'].includes(action) ||
           typeof revision !== 'string' || revision.length > 64) return fail(res, 400, 'billing-cancel-invalid');
       const orders = ordersOf(user.id, kind);
@@ -400,7 +413,7 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
         });
         try { await cancelCheckoutWithProvider(order.id); }
         catch { return fail(res, 503, 'billing-provider-unavailable'); }
-        return actor(req)?.id === user.id ? json(res, 200, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
+        return actor(req, canManage)?.id === user.id ? json(res, 200, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
       }
       if (!order || (order.revision !== revision && order.cancelRevision !== revision)) return fail(res, 409, 'billing-subscription-changed');
       if (order.cancelledAt) return json(res, 200, snapshot(user.id));
@@ -412,7 +425,7 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
       });
       try { await cancelWithProvider(order.id); }
       catch { return fail(res, 503, 'billing-provider-unavailable'); }
-      return actor(req)?.id === user.id ? json(res, 200, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
+      return actor(req, canManage)?.id === user.id ? json(res, 200, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
     }
   };
 
@@ -459,6 +472,6 @@ export function createBuddySubscriptions({ cfg, file, readSession, readBody, jso
   const sweep = setInterval(() => { void retryCancellations(); }, 5 * 60_000);
   sweep.unref?.();
 
-  return { routes, available, cycle, appAccess, groupLocked, handleWebhook, removeUser, retryCancellations,
+  return { routes, canManage, cycle, appAccess, groupLocked, handleWebhook, removeUser, retryCancellations,
     stop() { clearInterval(sweep); budgets.stop(); } };
 }

@@ -348,7 +348,7 @@ paths:
                       personalSandbox: { type: boolean, const: true }
                       personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a Personal renewal it owns and can still cancel. }
                       personalCheckout: { type: boolean, const: true, description: Present for a signed-in browser account with a pending Personal checkout it owns and can still cancel. }
-                      buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for eligible pilot browser accounts. }
+                      buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for browser accounts that can start a Sandbox checkout or manage their own existing orders. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
                       appleStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the App Store Sandbox pilot. }
@@ -8682,15 +8682,15 @@ paths:
     get:
       tags: [coach]
       operationId: sandboxBuddySubscriptions
-      summary: Read eligible monthly Buddy plans and billing status for the signed-in web account
+      summary: Read monthly Buddy offers and the signed-in web account's own orders
       security: [{ cookieAuth: [] }]
       responses:
         '200':
-          description: Sandbox catalog, checkout and subscription states. Group plans require an eligible group owned by this account.
+          description: Sandbox offers and the account's own checkout and subscription states. Group offers require a group owned by this account. Existing orders remain visible after new checkouts are paused while Sandbox recovery is configured.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
-        '404': { description: Sandbox disabled or web account lacks access (`billing-unavailable`). }
+        '404': { description: Sandbox billing and recovery are unavailable or the web account lacks access (`billing-unavailable`). }
     post:
       tags: [coach]
       operationId: sandboxStartBuddySubscription
@@ -8717,7 +8717,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
         '400': { description: The plan is unknown or unavailable to this account (`billing-plan-invalid`). }
-        '404': { description: Sandbox disabled, Buddy unavailable or account lacks web access (`billing-unavailable`). }
+        '404': { description: New Sandbox checkouts are disabled, Buddy is unavailable or the web account is ineligible (`billing-unavailable`). }
         '409': { description: A checkout is pending or an existing subscription or paid cycle prevents another (`billing-checkout-pending` or `billing-active-subscription`). }
         '429': { description: Checkout request budget reached (`rate-limited`). }
         '503': { description: Provider temporarily unavailable (`billing-provider-unavailable`). }
@@ -8727,7 +8727,7 @@ paths:
       tags: [coach]
       operationId: sandboxCancelBuddySubscription
       summary: Cancel an open checkout or future monthly renewal for the authenticated subscriber
-      description: Select checkout to end the hosted payment session. A confirmed payment still goes through reconciliation. When cancelling a renewal, a confirmed, unrefunded period continues until its original expiry and existing credit debits remain recorded.
+      description: Select checkout to end the hosted payment session. A confirmed payment still goes through reconciliation. A confirmed, unrefunded period continues until its original expiry after renewal cancellation. Existing credit debits remain recorded. The web account may cancel its own order after new checkouts are paused while Sandbox recovery is configured.
       security: [{ cookieAuth: [] }]
       requestBody:
         required: true
@@ -8747,7 +8747,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
         '400': { description: Invalid request (`billing-cancel-invalid`). }
-        '404': { description: Sandbox disabled or account lacks web access (`billing-unavailable`). }
+        '404': { description: Sandbox billing and recovery are unavailable or the web account lacks access (`billing-unavailable`). }
         '409': { description: The subscription changed since the account status was loaded (`billing-subscription-changed`). }
         '503': { description: Provider cancellation is unconfirmed (`billing-provider-unavailable`). }
 
@@ -9526,6 +9526,7 @@ components:
         mode: { type: string, const: sandbox }
         plans:
           type: array
+          description: New offers for this web account. Empty when the account can only manage its existing orders.
           items:
             type: object
             required: [id, label, kind, credits, amountCents]
@@ -9551,7 +9552,7 @@ components:
         canCancel: { type: boolean }
         canCancelCheckout: { type: boolean, description: The caller may request cancellation of the current hosted checkout. }
         revision: { type: [string, 'null'] }
-        checkoutUrl: { type: string, format: uri, description: Hosted Asaas Sandbox checkout only while resumable. }
+        checkoutUrl: { type: string, format: uri, description: Hosted Asaas Sandbox link while checkout is resumable and the account is eligible for new offers. }
         planId: { type: string }
         expiresAt: { type: integer, description: UTC milliseconds for the current or last verified period, when available. }
 

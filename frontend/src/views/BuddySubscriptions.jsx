@@ -39,7 +39,9 @@ function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }
   const id = useId()
   const plan = plans.find(offer => offer.id === subscription.planId)
   const link = subscription.status === 'ready' && asaasSandboxLink(subscription.checkoutUrl)
-  const status = Object.hasOwn(statuses, subscription.status) ? statuses[subscription.status] : null
+  const status = subscription.status === 'ready' && !plans.length
+    ? 'Checkout em andamento.'
+    : Object.hasOwn(statuses, subscription.status) ? statuses[subscription.status] : null
   const expires = Number.isFinite(subscription.expiresAt) && new Date(subscription.expiresAt)
   return <section className="card buddy-subscription" aria-labelledby={id}>
     <div>
@@ -130,7 +132,7 @@ export default function BuddySubscriptions() {
     confirmSheet({
       title: isCheckout ? 'Cancelar o checkout?' : 'Cancelar a renovação?',
       message: isCheckout ? 'Se o pagamento já tiver sido confirmado, o BudBoost mantém a compra.' :
-        'Se houver um ciclo pago em vigor, os créditos restantes ficam disponíveis até o vencimento.',
+        'Se houver um ciclo pago em vigor, o acesso e os créditos desse ciclo ficam disponíveis até o vencimento.',
       confirmText: isCheckout ? 'Cancelar checkout' : 'Cancelar renovação',
       danger: true,
       onConfirm: () => request('/cancel', { kind, revision, ...(isCheckout ? { action } : {}) }),
@@ -144,13 +146,14 @@ export default function BuddySubscriptions() {
     </header>
     <section className="card buddy-subscription">
       <p>Use apenas dados de teste no Asaas Sandbox. Os créditos são liberados após a confirmação da cobrança.</p>
+      {data && !data.plans.length && <p>Novas assinaturas estão indisponíveis para esta conta. Você pode consultar e cancelar as existentes.</p>}
       {error && <p role="alert">{error}</p>}
       <Button type="button" disabled={busy} onClick={() => request()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
     </section>
     {data && Object.keys(kinds).map(kind => {
       const subscription = data.subscriptions[kind]
       const plans = data.plans.filter(plan => plan.kind === kind)
-      if (!subscription || kind === 'group' && !plans.length && subscription.status === 'none') return null
+      if (!subscription || !plans.length && subscription.status === 'none') return null
       return <SubscriptionCard key={kind} kind={kind} subscription={subscription} plans={plans} busy={busy}
         onStart={planId => request('', { planId })} onCancel={cancel} />
     })}

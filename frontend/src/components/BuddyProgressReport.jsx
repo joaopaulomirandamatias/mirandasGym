@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { buddyProgressReport, progressAnalysisLink } from '../lib/buddy-progress-report.js'
 import { exerciseHistory } from '../lib/exercise-history.js'
@@ -105,6 +105,8 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const [params] = useSearchParams()
   const fromAnalysis = params.get('analysis') === '1'
   const analysisEnabled = useStore(state => Boolean(state.user && state.config?.buddyProgressAnalysis === true))
+  const syncUser = useStore(state => state.ready && !state.sync?.held ? state.user?.id : null)
+  const pullState = useStore(state => state.pullState)
   const appAccess = useStore(currentAppAccess)
   const monthlyAllowed = appAccess?.tier !== 'free'
   const historyWindow = useMemo(() => planHistoryWindow(appAccess, today), [appAccess, today])
@@ -112,8 +114,8 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const initialNotice = useMemo(() => {
     if ((noticePeriod !== 'week' && noticePeriod !== 'month') || !noticeStart) return null
     if (noticePeriod === 'month' && !monthlyAllowed) return null
-    // The week start in a saved analysis is the first day of that week, even if the setting changed later.
-    const profile = fromAnalysis && noticePeriod === 'week'
+    // The link preserves the week it was built for, even if the profile's week start changed.
+    const profile = noticePeriod === 'week'
       ? { ...visibleState, weekStart: new Date(noticeStart + 'T12:00:00').getDay() } : visibleState
     const report = buddyProgressReport(profile, { period: noticePeriod, today, anchor: noticeStart })
     return report?.range.from === noticeStart && (fromAnalysis || report.range.status === 'closed') ? report : null
@@ -124,6 +126,11 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const weekStart = weekStartOf(S)
   const firstDay = period === 'week' ? weekKey(today, weekStart) : today.slice(0, 7) + '-01'
   const fromNotice = period === initialNotice?.period && selection === 'notice'
+  const noticeToRefresh = fromNotice && !fromAnalysis ? initialNotice.range.from : null
+  useEffect(() => {
+    // Following a link back to an open app may not trigger a foreground or online check.
+    if (syncUser && noticeToRefresh) void pullState()
+  }, [syncUser, noticeToRefresh, period, pullState])
   const anchor = selection === 'previous' ? precedingDay(firstDay) : today
   const report = useMemo(() => fromNotice ? initialNotice : buddyProgressReport(visibleState, { period, today, anchor }),
     [fromNotice, initialNotice, visibleState, period, today, anchor])
@@ -138,7 +145,7 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const canCompare = !visibleFrom || comparison.previous.from >= visibleFrom
   const matchesWeekStart = period !== 'week' || weekKey(range.from, weekStart) === range.from
   const canAnalyze = analysisEnabled && appAccess?.tier !== 'free' && matchesWeekStart && totals.sessions > 0
-  const calendarWeekStart = fromNotice && fromAnalysis && period === 'week' ? new Date(range.from + 'T12:00:00').getDay() : weekStart
+  const calendarWeekStart = fromNotice && period === 'week' ? new Date(range.from + 'T12:00:00').getDay() : weekStart
   return <section className="card buddy-progress" aria-labelledby={heading}>
     <h2 id={heading}>{pt ? 'Meu progresso' : 'My progress'}</h2>
     {monthlyAllowed ? <Segmented value={period} onChange={value => { setPeriod(value); setSelection('current') }} options={[

@@ -8,11 +8,11 @@ import { setLang } from '../lib/i18n.js'
 import { useStore } from '../store/useStore.js'
 import BudBoostWeek, { weekOverview } from './BudBoostWeek.jsx'
 
-const actions = vi.hoisted(() => ({ preview: vi.fn(), start: vi.fn() }))
+const actions = vi.hoisted(() => ({ preview: vi.fn(), start: vi.fn(), pull: vi.fn() }))
 vi.mock('../components/StartSheets.jsx', () => ({ previewSheet: actions.preview, startOrPreview: actions.start }))
 vi.mock('../store/useStore.js', async () => {
   const { create } = await import('zustand')
-  return { useStore: create(() => ({ S: {} })) }
+  return { useStore: create(() => ({ S: {}, pullState: actions.pull })) }
 })
 
 const routines = [
@@ -73,6 +73,7 @@ describe('next step on the weekly screen', () => {
     vi.setSystemTime(new Date(2026, 11, 4, 10, 0))
     actions.preview.mockClear()
     actions.start.mockClear()
+    actions.pull.mockReset().mockResolvedValue(undefined)
     await setLang('pt-BR')
     host = document.createElement('div')
     document.body.append(host)
@@ -86,7 +87,7 @@ describe('next step on the weekly screen', () => {
   })
 
   function render(S, query = '', config = null) {
-    useStore.setState({ S, user: config ? { id: 'ana' } : null, config })
+    useStore.setState({ S, user: config ? { id: 'ana' } : null, config, ready: true })
     return act(async () => root.render(<MemoryRouter initialEntries={['/central' + query]}>
       <Routes>
         <Route path="/central" element={<BudBoostWeek />} />
@@ -159,6 +160,21 @@ describe('next step on the weekly screen', () => {
     expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('1')
     await click('Anterior')
     expect(report.querySelector('.buddy-progress-totals dd').textContent).toBe('2')
+  })
+
+  it('refreshes a linked week and keeps its original start when the profile settings change', async () => {
+    const initial = plan({ weekStart: 0 })
+    const workouts = [{ id: 'a', d: '2026-11-29' }, { id: 'b', d: '2026-11-29' }]
+    actions.pull.mockImplementationOnce(async () => useStore.setState({ S: { ...initial, workouts } }))
+
+    await render(initial, '?period=week&start=2026-11-23', {})
+
+    const report = host.querySelector('.buddy-progress')
+    expect(byButton('Do aviso').getAttribute('aria-pressed')).toBe('true')
+    expect([...report.querySelectorAll('.buddy-progress-totals dd')].slice(0, 2).map(node => node.textContent)).toEqual(['1', '2'])
+    expect(actions.pull).toHaveBeenCalledOnce()
+    await click('Atual')
+    expect(actions.pull).toHaveBeenCalledOnce()
   })
 
   it('opens the exact selected month and device time zone without sending anything', async () => {

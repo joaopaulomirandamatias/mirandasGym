@@ -28,7 +28,7 @@ import { personalBillingConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
 import { buddyTopupConfig, buddyTopupRecoveryConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
-import { buddySubscriptionConfig } from './billing/buddy-subscriptions-config.js';
+import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
 import { appAccessPilotAccounts } from './billing/app-access.js';
 import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
@@ -2862,6 +2862,9 @@ const topupsRecoveryConfig = topupsConfig || (fs.existsSync(topupsFile) ? buddyT
 let subscriptionConfig;
 try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy subscription sandbox configuration is invalid'); }
+const subscriptionFile = path.join(DATA, 'billing', 'buddy-subscriptions-sandbox.json');
+const subscriptionRecoveryConfig = subscriptionConfig ||
+  (fs.existsSync(subscriptionFile) ? buddySubscriptionRecoveryConfig(process.env) : null);
 let splitConfig;
 try { splitConfig = personalSplitConfig(process.env, ORIGIN); }
 catch { console.warn('Personal split sandbox configuration is invalid'); }
@@ -2881,7 +2884,7 @@ const personalSplit = createPersonalSplitRoutes({
 });
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
-  webhookCfg: billingConfig || topupsRecoveryConfig || subscriptionConfig || splitConfig,
+  webhookCfg: billingConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitConfig,
   handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
     await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {
@@ -2912,7 +2915,7 @@ const buddyTopups = createBuddyTopups({
   readBody, json, wallet: buddyApi.wallet
 });
 const buddySubscriptions = createBuddySubscriptions({
-  cfg: subscriptionConfig, file: path.join(DATA, 'billing', 'buddy-subscriptions-sandbox.json'), readBody, json,
+  cfg: subscriptionConfig, recoveryCfg: subscriptionRecoveryConfig, file: subscriptionFile, readBody, json,
   readSession: req => cookieToken(req) ? readSession(req) : null,
   groupTarget: buddyApi.groupSubscriptionTarget, ownsGroup: buddyApi.ownsGroupSubscription,
   canCheckout: () => BUDDY_ENABLED,
@@ -2993,7 +2996,7 @@ const routes = {
     const personalSandbox = personalBilling.available(uid);
     const personalRenewal = !!cookieToken(req) && personalBilling.ownsRenewal(uid);
     const personalCheckout = !!cookieToken(req) && personalBilling.ownsCheckout(uid);
-    const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.available(uid);
+    const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.canManage(uid);
     const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
     const storeUser = readStoreSession(req);
     const googlePlayStorePilot = googlePlayStore.available(storeUser?.id);

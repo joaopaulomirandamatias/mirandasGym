@@ -71,6 +71,20 @@ it('requires cancellation confirmation and sends the current revision', async ()
   expect(card('Grupo de amigos').querySelector('time')?.dateTime).toBe(new Date(active.expiresAt).toISOString())
 })
 
+it('keeps the existing subscription and cancellation visible when new offers are unavailable', async () => {
+  api.mockResolvedValueOnce(payload({ individual: { ...none, canStartCheckout: false }, group: active }, []))
+    .mockResolvedValueOnce(payload({ group: { ...active, status: 'cancelled', canCancel: false } }, []))
+  await render()
+  expect(host.textContent).toContain('Novas assinaturas estão indisponíveis para esta conta')
+  expect(host.textContent).not.toContain('Criar checkout de teste')
+  expect(card('Individual')).toBeUndefined()
+  expect(card('Grupo de amigos').querySelector('time')?.dateTime).toBe(new Date(active.expiresAt).toISOString())
+  await act(async () => card('Grupo de amigos').querySelector('button').click())
+  await act(async () => confirmSheet.mock.calls[0][0].onConfirm())
+  expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({ kind: 'group', revision: 'current-cycle' })
+  expect(card('Grupo de amigos').textContent).toContain('Renovação cancelada')
+})
+
 it('cancels the checkout without asking to cancel a renewal', async () => {
   api.mockResolvedValueOnce(payload({ individual: {
     status: 'ready', canCancelCheckout: true, revision: 'checkout-version',
