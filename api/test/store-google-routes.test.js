@@ -61,7 +61,8 @@ function fixture(t, options = {}) {
       grants.set(input.orderId, input);
     }
   };
-  const construct = () => createGooglePlayBilling({ cfg, file, secret: SECRET, provider: options.provider ?? provider,
+  const construct = (sales = cfg) => createGooglePlayBilling({ cfg: sales, recoveryPackageName: PACKAGE,
+    file, secret: SECRET, provider: options.provider ?? provider,
     now: () => time, wallet: options.wallet || wallet,
     readSession: req => users.has(req.uid) ? { id: req.uid } : null, readBody: async req => req.body,
     accountExists: uid => users.has(uid), pushSubscription: PACKAGE_SUBSCRIPTION, verifyPushToken: async token => token === 'fake.google.jwt',
@@ -91,7 +92,7 @@ function fixture(t, options = {}) {
   const voided = (purchaseToken, orderId, opts) => rtdn({ voidedPurchaseNotification: { purchaseToken, orderId, productType: 2, refundType: 1 } }, opts);
   const total = uid => [...grants.values()].filter(data => data.userId === (uid || 'ana') && data.active).reduce((sum, row) => sum + row.credits, 0);
   return { catalog, submit, receipt, verified, rtdn, voided, total, lookupCalls, consumeCalls, effects, file, cfg, users, enabled,
-    construct, restart: () => { current = construct(); }, retry: () => current.retryUnfinished(), remove: uid => current.removeUser(uid),
+    construct, restart: sales => { current = construct(sales); }, retry: () => current.retryUnfinished(), remove: uid => current.removeUser(uid),
     advanceTime: ms => { time += ms; },
     saved: () => JSON.parse(open(deriveKey(`budboost-play-checkout:${SECRET}`), fs.readFileSync(file, 'utf8'),
       `budboost-play-checkout:v1:${PACKAGE}`)),
@@ -103,6 +104,31 @@ test('feature-off registers no routes and the pilot requires an authenticated no
   const f = fixture(t);
   assert.throws(() => createGooglePlayBilling({ cfg: f.cfg, secret: 'mock-journal-secret-long',
     provider: { packageName: PACKAGE, lookupPurchase() {}, consumePurchase() {} } }), /revocation channel/);
+});
+
+test('the paused startup sweep can revoke a recorded purchase without granting or consuming it first', async t => {
+  const f = fixture(t);
+  const token = 'receipt-paused-settlement';
+  const paid = await f.receipt(token);
+  f.setWalletFailure(true);
+  assert.equal((await f.submit(token)).status, 503);
+  assert.equal(f.saved().purchases[0].status, 'settling');
+
+  f.setWalletFailure(false);
+  f.restart(null);
+  assert.equal((await f.submit(token)).status, 404);
+  await f.retry();
+  assert.equal(f.total(), 0);
+  assert.equal(f.saved().purchases[0].status, 'settling');
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.consumeCalls, []);
+
+  f.verified.set(token, { ...paid, purchaseStateContext: { purchaseState: 'CANCELLED' } });
+  await f.retry();
+  assert.equal(f.saved().purchases[0].status, 'revoked');
+  assert.equal(f.total(), 0);
+  assert.deepEqual(f.effects.map(effect => effect.active), [false]);
+  assert.deepEqual(f.consumeCalls, []);
 });
 
 test('a single verified test pack binds the Play purchase to the signed-in BudBoost account', async t => {

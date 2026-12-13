@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { PLAY_PACKAGE, googlePlayStoreConfig } from './store-google-config.js';
+import { PLAY_PACKAGE, googlePlayStoreConfig, googlePlayStorePackageName } from './store-google-config.js';
 import { createGooglePurchaseJournal } from './store-google-journal.js';
 import { createGooglePlayPublisher, createGooglePublisherTokenProvider } from './store-google-provider.js';
 import { createGooglePlayPushVerifier } from './store-google-push-auth.js';
@@ -12,20 +12,23 @@ export function createGooglePlayStoreRuntime({ env, dataDir, origin, secret, wal
   const fileOf = packageName => path.join(folder, `${packageName}.enc`);
   let billing = createGooglePlayBilling({ cfg: null });
   let activePackage;
+  let cfg;
+  try { cfg = googlePlayStoreConfig(env); }
+  catch { onConfigurationError?.(); }
   try {
-    const cfg = googlePlayStoreConfig(env);
-    if (cfg) {
+    const packageName = cfg?.packageName ?? googlePlayStorePackageName(env);
+    if (packageName && (cfg || fs.existsSync(fileOf(packageName)))) {
       const site = new URL(origin);
       if (site.protocol !== 'https:' || site.username || site.password) throw new Error('Google Play requires HTTPS');
       const getAccessToken = createGooglePublisherTokenProvider({ clientEmail: env.GOOGLE_PLAY_STORE_SERVICE_ACCOUNT_EMAIL,
         privateKey: env.GOOGLE_PLAY_STORE_SERVICE_ACCOUNT_PRIVATE_KEY?.replace(/\\n/g, '\n') });
-      const provider = createGooglePlayPublisher({ packageName: cfg.packageName, getAccessToken });
+      const provider = createGooglePlayPublisher({ packageName, getAccessToken });
       const verifyPushToken = createGooglePlayPushVerifier({ audience: env.GOOGLE_PLAY_STORE_PUSH_AUDIENCE,
         serviceAccountEmail: env.GOOGLE_PLAY_STORE_PUSH_SERVICE_ACCOUNT_EMAIL,
         serviceAccountSubject: env.GOOGLE_PLAY_STORE_PUSH_SERVICE_ACCOUNT_SUBJECT });
-      billing = createGooglePlayBilling({ cfg, file: fileOf(cfg.packageName), secret, wallet, readSession, accountExists, readBody, json,
+      billing = createGooglePlayBilling({ cfg, recoveryPackageName: packageName, file: fileOf(packageName), secret, wallet, readSession, accountExists, readBody, json,
         provider, verifyPushToken, pushSubscription: env.GOOGLE_PLAY_STORE_PUSH_SUBSCRIPTION });
-      activePackage = cfg.packageName;
+      activePackage = packageName;
     }
   } catch { onConfigurationError?.(); }
 

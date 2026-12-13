@@ -8,7 +8,7 @@ Use o bundle iOS registrado no App Store Connect. A configuração do projeto us
 
 | Variável | Valor |
 | --- | --- |
-| `APPLE_STORE_PILOT` | `1` habilita o piloto em origem HTTPS. |
+| `APPLE_STORE_PILOT` | `1` habilita novas compras de teste em origem HTTPS. |
 | `APPLE_STORE_BUNDLE_ID` | Identificador do bundle iOS. |
 | `APPLE_STORE_ACCOUNTS` | IDs das contas de teste BudBoost, separados por vírgula. |
 | `APPLE_STORE_PRODUCTS` | Array JSON com `{ "productId": "buddy.credits.exemplo", "credits": 24 }`. O identificador e a quantidade são ilustrativos. |
@@ -16,7 +16,9 @@ Use o bundle iOS registrado no App Store Connect. A configuração do projeto us
 
 Os certificados raiz públicos do piloto acompanham a API em `api/billing/apple-certs/`. O SDK oficial verifica a cadeia e consulta o estado dos certificados via OCSP. Revise as raízes locais quando a Apple atualizar a cadeia de assinatura. O app usa a mesma origem HTTPS que recebe notificações V2 no App Store Connect. [Apple PKI](https://www.apple.com/certificateauthority/) · [SignedDataVerifier](https://apple.github.io/app-store-server-library-node/classes/SignedDataVerifier.html)
 
-A API usa a sessão Bearer pareada nas rotas do aplicativo e limita o indicador `billing.appleStorePilot` a contas elegíveis. A conciliação roda na inicialização da API e a cada minuto. A exclusão de conta remove o vínculo do diário, inclusive quando o piloto estiver desativado. O diário criptografado usa `DATA_DIR/billing/apple-store/<bundle>.enc` e uma chave derivada do segredo persistente da API. Preserve os dois juntos no backup e use um único processo escritor para o diário e a carteira.
+A API usa a sessão Bearer pareada nas rotas do aplicativo. O indicador `billing.appleStorePilot` aparece para uma conta que pode comprar ou verificar uma recarga própria já registrada. A conciliação roda na inicialização da API e a cada minuto. A exclusão de conta remove o vínculo do diário, inclusive quando o piloto estiver desativado. O diário criptografado usa `DATA_DIR/billing/apple-store/<bundle>.enc` e uma chave derivada do segredo persistente da API. Preserve os dois juntos no backup e use um único processo escritor para o diário e a carteira.
+
+Para pausar compras novas, use `APPLE_STORE_PILOT=0` e preserve o bundle configurado e o diário com as transações existentes. A API continua verificando notificações assinadas para conciliar essas recargas. Uma conta pareada com uma recarga própria pode verificar a pendência. O catálogo da conta retorna os IDs recuperáveis com a lista de novas ofertas vazia durante a pausa. Se a configuração de histórico estiver incompleta, o recebimento de avisos assinados continua disponível para o diário existente. A recuperação de avisos perdidos precisa das três credenciais.
 
 Com as credenciais da App Store Server API, a recuperação roda na inicialização e a cada cinco minutos. Ela consulta as notificações V2 já enviadas no Sandbox, valida novamente os avisos assinados e retoma páginas interrompidas pelo cursor criptografado `DATA_DIR/billing/apple-history/<bundle>.enc`. O cursor guarda as janelas ainda pendentes e os totais de falhas. Recibos e chaves ficam fora do cursor e dos logs. A Apple mantém o histórico do Sandbox por 30 dias. Lacunas fora desse prazo e casos que exigem revisão devem ser tratados antes de considerar a conciliação completa. [Histórico de notificações](https://developer.apple.com/documentation/appstoreserverapi/get-notification-history)
 
@@ -24,7 +26,7 @@ Com as credenciais da App Store Server API, a recuperação roda na inicializaç
 
 | Chamada | Entrada e resultado |
 | --- | --- |
-| `GET /api/billing/store/apple/products` | Bearer da conta BudBoost autorizada. Retorna `{ mode: "sandbox", appAccountToken, products: [{ productId, credits }], recoveryProductIds }`. |
+| `GET /api/billing/store/apple/products` | Bearer da conta BudBoost autorizada a comprar ou recuperar recargas próprias. Retorna `{ mode: "sandbox", appAccountToken, products: [{ productId, credits }], recoveryProductIds }`. |
 | `POST /api/billing/store/apple/purchase` | Mesmo Bearer e corpo `{ signedTransactionInfo }` com o JWS original do StoreKit. Retorna `200` com `{ status: "granted" }` ou `{ status: "revoked" }`. |
 | `POST /api/billing/store/apple/notifications` | Apple encaminha `{ signedPayload }` em V2. Após a verificação e conciliação, o servidor responde `200` com `{ ok: true }`. |
 
@@ -41,7 +43,7 @@ A API valida ambiente, bundle, produto permitido, tipo consumível, quantidade u
 
 O servidor verifica a assinatura do envelope V2 e a assinatura do JWS interno. O `signedDate` do envelope ordena os avisos da mesma transação. Um estorno integral bloqueia a concessão. Com estorno parcial, a confirmação nativa concede somente os créditos restantes. A concessão inicial requer confirmação nativa mesmo quando um aviso já chegou. `CONSUMPTION_REQUEST` recebe uma resposta de entrega. O consumo fica na carteira do BudBoost. [Ordem dos avisos](https://developer.apple.com/documentation/appstoreservernotifications/signeddate) · [Recebimento de notificações](https://developer.apple.com/documentation/appstoreservernotifications/responding-to-app-store-server-notifications)
 
-O percentual assinado vai de 0 a 100000. O BudBoost multiplica os créditos originais pela fração estornada e arredonda para baixo. Em uma recarga de 24 créditos, um estorno de 67,932% retira até 16 créditos daquele lote. O saldo disponível tem piso zero e os créditos já consumidos continuam registrados. Uma resposta pendente é cancelada se o lote original já não cobrir sua reserva. Cada aviso traz o percentual total refletido na transação, e uma reversão autenticada restaura o saldo disponível da mesma recarga, descontando o consumo registrado. [Percentual de estorno da Apple](https://developer.apple.com/documentation/appstoreservernotifications/revocationpercentage) · [Tipos de estorno](https://developer.apple.com/documentation/appstoreservernotifications/revocationtype)
+O percentual assinado vai de 0 a 100000. O BudBoost multiplica os créditos originais pela fração estornada e arredonda para baixo. Em uma recarga de 24 créditos, um estorno de 67,932% retira até 16 créditos daquele lote. O saldo disponível tem piso zero e os créditos já consumidos continuam registrados. Uma resposta pendente é cancelada se o lote original já não cobrir sua reserva. Cada aviso traz o percentual total refletido na transação. Uma reversão autenticada restaura o saldo disponível da mesma recarga, descontando o consumo registrado. Se o titular saiu da lista de teste, a reversão fica no diário e é reaplicada quando ele voltar à lista. [Percentual de estorno da Apple](https://developer.apple.com/documentation/appstoreservernotifications/revocationpercentage) · [Tipos de estorno](https://developer.apple.com/documentation/appstoreservernotifications/revocationtype)
 
 ### Manifesto de privacidade do app iOS
 

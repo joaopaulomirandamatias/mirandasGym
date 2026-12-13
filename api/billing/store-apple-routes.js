@@ -50,7 +50,7 @@ function canonicalTransaction(data, bundleId, time) {
 
 /** `readSession` must accept only an authenticated native bearer session. Wallet writes are synchronous. */
 export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, readSession, accountExists, readBody, json, now = Date.now }) {
-  if (!cfg) return { routes: {}, available: () => false, removeUser() {}, retryUnfinished() {} };
+  if (!cfg) return { routes: {}, available: () => false, canRecover: () => false, removeUser() {}, retryUnfinished() {} };
   if (typeof secret !== 'string' || secret.length < 16) throw new Error('Apple store requires a server secret');
   const journal = createApplePurchaseJournal({ file, secret, bundleId: cfg.bundleId });
   const budget = createWindow({ max: 20, now });
@@ -58,10 +58,15 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
   let retryCursor = 0;
 
   const canRestore = uid => cfg.accounts.has(uid) && accountExists(uid);
-  const available = uid => canRestore(uid) && wallet.eligible(uid);
+  const available = uid => cfg.products.length > 0 && canRestore(uid) && wallet.eligible(uid);
+  function canRecover(uid) {
+    if (!uid || !accountExists(uid)) return false;
+    try { return !!journal.accountByUser(uid) && journal.recoverableProductIds(uid).size > 0; }
+    catch { return false; }
+  }
   const signedIn = req => {
     const uid = readSession(req)?.id;
-    return canRestore(uid) ? uid : null;
+    return available(uid) || canRecover(uid) ? uid : null;
   };
 
   const idOf = data => transactionId(data?.transactionId) ? journal.purchaseKey(data.transactionId) : null;
@@ -106,6 +111,7 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
   function confirm(uid, data) {
     const id = idOf(data);
     const prior = id && journal.byKey(id);
+    if (!prior && !available(uid)) throw unavailable();
     const product = productOf(data?.productId, prior);
     if (!product) throw invalid();
     const purchase = canonicalTransaction(data, cfg.bundleId, now());
@@ -173,10 +179,12 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     'GET /api/billing/store/apple/products': (req, res) => {
       try {
         const uid = signedIn(req);
-        if (!available(uid)) throw unavailable();
+        if (!uid) throw unavailable();
+        const offers = available(uid) ? cfg.products : [];
         const recoveryProductIds = [...journal.recoverableProductIds(uid)]
-          .filter(id => !cfg.products.some(product => product.productId === id)).slice(0, 48);
-        return json(res, 200, { mode: 'sandbox', appAccountToken: journal.accountToken(uid), products: cfg.products, recoveryProductIds });
+          .filter(id => !offers.some(product => product.productId === id)).slice(0, 48);
+        const appAccountToken = offers.length ? journal.accountToken(uid) : journal.accountByUser(uid).token;
+        return json(res, 200, { mode: 'sandbox', appAccountToken, products: offers, recoveryProductIds });
       } catch (error) { return respondError(res, error); }
     },
     'POST /api/billing/store/apple/purchase': async (req, res) => {
@@ -219,5 +227,5 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     return { attempted: work.length, failed };
   }
 
-  return { routes, available, removeUser: journal.removeUser, retryUnfinished, replayNotification };
+  return { routes, available, canRecover, removeUser: journal.removeUser, retryUnfinished, replayNotification };
 }

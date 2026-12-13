@@ -62,30 +62,32 @@ function decodeNotice(envelope, subscription) {
 }
 
 /** Google Play pilot. Wallet writes and the purchase journal belong to the same API writer. */
-export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession, readBody, json, provider,
+export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret, wallet, readSession, readBody, json, provider,
   verifyPushToken, pushSubscription, accountExists, now = Date.now }) {
-  if (!cfg) return { routes: {}, available: () => false, removeUser() {}, async retryUnfinished() {} };
+  const packageName = cfg?.packageName ?? recoveryPackageName;
+  if (!packageName) return { routes: {}, available: () => false, removeUser() {}, async retryUnfinished() {} };
   if (typeof secret !== 'string' || secret.length < 16 || typeof provider?.lookupPurchase !== 'function' ||
-      typeof provider?.consumePurchase !== 'function' || provider.packageName !== cfg.packageName ||
+      typeof provider?.consumePurchase !== 'function' || provider.packageName !== packageName ||
       typeof verifyPushToken !== 'function' || typeof pushSubscription !== 'string' || !PUBSUB_RESOURCE.test(pushSubscription) ||
       typeof accountExists !== 'function') throw new Error('Google Play pilot requires a verified provider and revocation channel');
 
-  const journal = createGooglePurchaseJournal({ file, secret, packageName: cfg.packageName });
+  const journal = createGooglePurchaseJournal({ file, secret, packageName });
   const budgets = createWindow({ max: 20, now });
   const locks = new Set();
-  const digest = (kind, value) => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', cfg.packageName, kind, value])).digest('base64url');
+  const digest = (kind, value) => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', packageName, kind, value])).digest('base64url');
   const accountId = uid => digest('account', uid);
   const tokenHash = token => digest('purchase-token', token);
   const orderHash = order => order && digest('order', order);
-  const canRestore = uid => !!uid && cfg.accounts.has(uid) && accountExists(uid);
-  const available = uid => canRestore(uid) && wallet.eligible(uid);
+  const accounts = cfg?.accounts ?? new Set();
+  const canDeliver = uid => !!uid && accounts.has(uid) && accountExists(uid);
+  const available = uid => canDeliver(uid) && wallet.eligible(uid);
   const signedIn = req => {
     const uid = readSession(req)?.id;
-    return canRestore(uid) ? uid : null;
+    return canDeliver(uid) ? uid : null;
   };
   const grantId = row => `gplay_${row.tokenKey}`;
   const apply = (row, active) => wallet.setGrant({ userId: row.userId, orderId: grantId(row), credits: row.credits, active });
-  const productOf = id => cfg.products.find(product => product.productId === id);
+  const productOf = id => cfg?.products.find(product => product.productId === id);
   const fail = (res, status, code) => json(res, status, { code, error: code });
   const reply = (res, result) => json(res, result.status === 'pending' ? 202 : 200, result);
 
@@ -136,10 +138,13 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
       return { status: 'revoked' };
     }
     const data = canonical || await provider.lookupPurchase(token);
-    if (!canRestore(uid)) throw new StoreError('store-unavailable', 404);
+    // Account deletion is allowed while the Publisher request is in flight.
+    existing = journal.byToken(tokenKey);
+    if (existing?.status === 'revoked' && !existing.userId) return { status: 'revoked' };
+    if (!existing && !canDeliver(uid)) throw new StoreError('store-unavailable', 404);
     if (!data) throw existing ? unavailable() : badPurchase();
     if (!holderMatches(accountId(uid), data.obfuscatedExternalAccountId)) throw badPurchase();
-    const purchase = canonicalPurchase(data, cfg.packageName, product.productId, now);
+    const purchase = canonicalPurchase(data, packageName, product.productId, now);
     const orderKey = orderHash(data.orderId);
     const owner = journal.byOrder(orderKey);
     if ((owner && owner.tokenKey !== tokenKey) || (existing?.orderKey && orderKey && orderKey !== existing.orderKey)) throw badPurchase();
@@ -164,6 +169,9 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
     if (purchase.consumed && !existing) throw badPurchase();
     if (existing && !existing.orderKey && orderKey) existing = journal.save({ ...existing, orderKey });
     if (existing?.status === 'granted') return { status: 'granted', credits: existing.credits };
+    // Recovery can revoke a bound purchase while new deliveries are paused. Leave a
+    // prior unfinished grant in the journal without writing credit or consuming the item.
+    if (!canDeliver(uid)) return { status: 'pending' };
     if (!existing) {
       existing = journal.save({ tokenKey, orderKey, userId: uid, ...product, status: 'settling', token });
     }
@@ -172,14 +180,14 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
     apply(existing, true);
     if (!purchase.consumed) await provider.consumePurchase(product.productId, token);
     const final = journal.byToken(tokenKey);
-    if (final?.status !== 'settling' || final.userId !== uid || !canRestore(uid)) throw new StoreError('store-unavailable', 404);
+    if (final?.status !== 'settling' || final.userId !== uid || !canDeliver(uid)) throw new StoreError('store-unavailable', 404);
     const { token: consumedToken, ...settled } = final;
     journal.save({ ...settled, status: 'granted' });
     return { status: 'granted', credits: settled.credits };
   }
 
   async function handleNotice({ id, notice }) {
-    if (notice.packageName !== cfg.packageName || journal.noticeSeen(id)) return;
+    if (notice.packageName !== packageName || journal.noticeSeen(id)) return;
     const { voidedPurchaseNotification: voided, oneTimeProductNotification: item } = notice;
     if (voided && item) throw new StoreError('store-notice-invalid', 400);
     if (voided?.productType === 2) {
@@ -220,8 +228,10 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
         const data = await provider.lookupPurchase(token);
         if (!data) throw unavailable();
         if (data.testPurchaseContext?.fopType !== 'TEST') return;
-        const uid = existing?.userId || [...cfg.accounts].find(candidate => holderMatches(accountId(candidate), data.obfuscatedExternalAccountId));
-        if (!canRestore(uid)) return;
+        const current = journal.byToken(tokenKey);
+        if (current?.status === 'revoked' && !current.userId) return;
+        const uid = current?.userId || [...accounts].find(candidate => holderMatches(accountId(candidate), data.obfuscatedExternalAccountId));
+        if (!current?.userId && !canDeliver(uid)) return;
         const result = await process(tokenKey, token, uid, product, { canonical: data, requireRevocation });
         if (result.status === 'pending') throw unavailable();
       });
@@ -288,7 +298,7 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
         await locked(item.tokenKey, () => {
           const row = journal.byToken(item.tokenKey);
           if (row?.revocationPending) revoke(row.tokenKey, row.orderKey, row);
-          else if (row?.status === 'settling' && canRestore(row.userId)) {
+          else if (row?.status === 'settling' && row.userId) {
             return process(row.tokenKey, row.token, row.userId, { productId: row.productId, credits: row.credits });
           }
         });

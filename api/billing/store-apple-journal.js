@@ -69,5 +69,5 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
   const recoverableProductIds = userId => new Set(read().purchases
     .filter(row => row.userId === userId && (row.credits || appleRefundPercentage(row.decision) === APPLE_FULL_REFUND))
     .map(row => row.productId).reverse());
-  return { accountToken, accountByToken, purchaseKey, byKey, save, pending, removeUser, recoverableProductIds };
+  return { accountToken, accountByUser, accountByToken, purchaseKey, byKey, save, pending, removeUser, recoverableProductIds };
 }

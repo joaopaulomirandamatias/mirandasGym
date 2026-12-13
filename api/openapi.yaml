@@ -352,7 +352,7 @@ paths:
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for browser accounts that can start a Sandbox checkout or manage their own existing orders. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present to browser accounts named in offers or linked to their own existing Personal split orders. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
-                      appleStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the App Store Sandbox pilot. }
+                      appleStorePilot: { type: boolean, const: true, description: Present for a paired app Bearer session eligible to buy or to reconcile an existing App Store Sandbox purchase. }
                   coach:
                     description: >-
                       Present for a signed-in caller and absent otherwise; `null` when this
@@ -8902,7 +8902,7 @@ paths:
       tags: [coach]
       operationId: googlePlayStoreReceiveNotification
       summary: Receive a signed Google Play notification from the configured Pub/Sub subscription
-      description: Requires a Google OIDC token for the configured push identity and audience. The body must identify the configured subscription. Browser sessions do not authenticate this webhook.
+      description: Requires a Google OIDC token for the configured push identity and audience. The body must identify the configured subscription. The API can reconcile existing purchases while new sales are paused. Browser sessions do not authenticate this webhook.
       security: [{ googlePubSubAuth: [] }]
       requestBody:
         required: true
@@ -8923,7 +8923,7 @@ paths:
         '200': { description: Notification applied, already processed, or outside the pilot. }
         '400': { description: Invalid envelope or subscription identifier. }
         '401': { description: Missing or invalid Google Pub/Sub identity token. }
-        '404': { description: Pilot disabled. }
+        '404': { description: Google Play reconciliation is unavailable on this server. }
         '503': { description: Reconciliation is pending or the Publisher API has yet to confirm a cancellation. Pub/Sub can retry the same message. }
 
   /api/billing/store/apple/products:
@@ -8931,7 +8931,7 @@ paths:
       tags: [coach]
       operationId: appleStoreCatalog
       summary: Read the App Store test products and purchase account UUID
-      description: Eligible accounts need a paired app Bearer session. StoreKit supplies the localized App Store price.
+      description: A paired app Bearer session can list offers for eligible accounts or recover its own existing transactions. The offers list is empty when the account can only recover purchases. StoreKit supplies the localized App Store price.
       security: [{ bearerAuth: [] }]
       responses:
         '200':
@@ -8948,7 +8948,7 @@ paths:
                     type: array
                     maxItems: 48
                     items: { type: string, minLength: 1, maxLength: 100 }
-                    description: Retired products with an existing grant or revocation for this account, for StoreKit recovery only.
+                    description: Products with an existing grant or revocation for this account that are unavailable for purchase, for StoreKit recovery only.
                   products:
                     type: array
                     maxItems: 12
@@ -8958,7 +8958,7 @@ paths:
                       properties:
                         productId: { type: string, minLength: 1, maxLength: 100 }
                         credits: { type: integer, minimum: 1, maximum: 100000 }
-        '404': { description: Pilot disabled, ineligible account, or paired app authentication unavailable. }
+        '404': { description: The paired account cannot buy or recover a purchase, or paired app authentication is unavailable. }
         '503': { description: The purchase account could not be loaded. }
 
   /api/billing/store/apple/purchase:
@@ -8966,6 +8966,7 @@ paths:
       tags: [coach]
       operationId: appleStoreVerifyPurchase
       summary: Verify a sandbox StoreKit consumable and reconcile the bound account's Buddy credits
+      description: An existing transaction may be verified by the account it was linked to while new purchases are paused.
       security: [{ bearerAuth: [] }]
       requestBody:
         required: true
@@ -8987,7 +8988,7 @@ paths:
                 properties:
                   status: { type: string, enum: [granted, revoked] }
         '400': { description: Invalid transaction or account binding. }
-        '404': { description: Pilot disabled or not available to the paired account. }
+        '404': { description: No paired session or the account cannot confirm this transaction under the current pilot settings. }
         '429': { description: Account verification budget reached. Retry according to Retry-After. }
         '503': { description: Verification or reconciliation unavailable. Retry the same signed transaction. }
 
@@ -8996,7 +8997,7 @@ paths:
       tags: [coach]
       operationId: appleStoreReceiveNotification
       summary: Receive an App Store Server Notifications V2 event for the Sandbox
-      description: The request authenticates through the Apple signature on the envelope and on any nested transaction used for reconciliation.
+      description: The request authenticates through the Apple signature on the envelope and on any nested transaction used for reconciliation. The API can reconcile existing purchases while new sales are paused.
       security: []
       requestBody:
         required: true
@@ -9010,7 +9011,7 @@ paths:
       responses:
         '200': { description: Notification applied, already processed, or outside the pilot. }
         '400': { description: Invalid notification or signature. }
-        '404': { description: Pilot disabled. }
+        '404': { description: Apple Store reconciliation is unavailable on this server. }
         '503': { description: Verification or reconciliation is pending. The Sandbox attempts notification delivery once. }
 
   /api/billing/asaas/webhook:

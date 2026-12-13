@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -153,6 +153,46 @@ test('a retired product remains recoverable by its purchase owner without becomi
   assert.equal(f.writes(), 1);
 });
 
+test('pausing Apple sales leaves the original paired account able to finish a known receipt', async t => {
+  const f = setup(t);
+  const token = f.token('alice');
+  const purchase = f.receipt('alice');
+  const fresh = f.receipt('alice', { transactionId: '290000000000002', originalTransactionId: '290000000000002' });
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000 });
+  const bob = f.receipt('bob', { transactionId: '290000000000003', originalTransactionId: '290000000000003' });
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  assert.equal((await f.buy('bob', bob)).body.status, 'granted');
+  const app = f.restart({ cfg: { ...f.cfg, products: [] } });
+  assert.equal(app.available('alice'), false);
+  assert.equal(app.canRecover(), false);
+  assert.equal(app.canRecover('alice'), true);
+  assert.deepEqual(f.products('alice'), { status: 200, body: { mode: 'sandbox', appAccountToken: token,
+    products: [], recoveryProductIds: [PRODUCT] } });
+  assert.equal(f.products('charlie').status, 404);
+  assert.equal((await f.buy(null, purchase)).status, 404);
+  assert.equal((await f.buy('bob', purchase)).status, 400);
+  assert.equal((await f.buy('alice', fresh)).status, 404);
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  const notice = f.notification('REFUND', refund);
+  assert.equal((await f.notify(notice)).status, 200);
+  assert.equal((await f.notify(notice)).status, 200);
+  assert.equal((await f.buy('alice', purchase)).body.status, 'revoked');
+  assert.equal(f.writes(), 3);
+  assert.deepEqual(f.lots(), [
+    { userId: 'alice', credits: 24, spent: 0, active: false },
+    { userId: 'bob', credits: 24, spent: 0, active: true }
+  ]);
+  f.accounts.delete('alice');
+  assert.equal(app.canRecover('alice'), false);
+  assert.equal(f.products('alice').status, 404);
+  f.removeUser('alice');
+  f.accounts.add('alice');
+  assert.equal(app.canRecover('alice'), false);
+  assert.equal((await f.buy('alice', purchase)).status, 404);
+  assert.equal((await f.notify(notice)).status, 200);
+  assert.equal(f.writes(), 3);
+});
+
 test('the V2 envelope and nested transaction are checked before any wallet change', async t => {
   const f = setup(t);
   const purchase = f.receipt('alice');
@@ -193,13 +233,13 @@ test('a refund before the purchase leaves a durable tombstone even after restart
   assert.equal(f.writes(), 0);
 });
 
-test('recovering a missed V2 partial refund applies it through the signed notification path once', async t => {
+test('the history recovers a missed V2 partial refund once during a pause after removal from the pilot', async t => {
   const f = setup(t);
   assert.equal((await f.buy('alice', f.receipt('alice'))).body.status, 'granted');
   const signedDate = NOW - 140_000;
   const refund = f.receipt('alice', { revocationDate: signedDate - 30, revocationType: 'REFUND_PRORATED', revocationPercentage: 67_932 });
   const payload = f.notification('REFUND', refund, { signedDate });
-  const { replayNotification } = f.restart();
+  const { replayNotification } = f.restart({ cfg: { ...f.cfg, products: [], accounts: new Set() } });
   const history = createAppleHistoryRecovery({ dataDir: f.folder, bundleId: BUNDLE, secret: f.secret, replayNotification,
     now: () => NOW, client: { async getNotificationHistory(_token, { startDate, endDate }) {
       const notificationHistory = startDate <= signedDate && signedDate <= endDate ? [{ signedPayload: payload }] : [];
@@ -446,30 +486,64 @@ test('erased and disabled accounts do not acquire credits through a late notific
   assert.equal(f.writes(), 1);
 });
 
-test('the official verifier rejects unsigned input and the off-by-default runtime can still erase the journal', async t => {
+test('the off-by-default runtime can erase the journal without an active StoreKit configuration', async t => {
   const f = setup(t);
   const proof = f.receipt('alice');
   await f.buy('alice', proof);
   const base = { dataDir: f.folder, origin: 'https://fixture.example', secret: f.secret, wallet: f.wallet, ...io,
     accountExists: uid => f.accounts.has(uid) };
-  let invalid = 0;
-  const runtime = (env, overrides) => createAppleStoreRuntime({ ...base, env, onConfigurationError: () => { invalid++; }, ...overrides });
-  const off = runtime({});
+  const off = createAppleStoreRuntime({ ...base, env: {} });
   assert.equal(off.enabled, false);
+  assert.equal(off.canRecover(), false);
+  assert.equal(off.canRecover('alice'), false);
   assert.deepEqual(off.routes, {});
   off.removeUser('alice');
   f.restart();
   assert.equal((await f.buy('alice', proof)).status, 400);
+});
+
+test('the official verifier stays in Sandbox during a pause, a missing catalog or a history configuration error', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  const base = { dataDir: f.folder, origin: 'https://fixture.example', secret: f.secret, wallet: f.wallet, ...io,
+    accountExists: uid => f.accounts.has(uid) };
   const env = { APPLE_STORE_PILOT: '1', APPLE_STORE_BUNDLE_ID: BUNDLE,
     APPLE_STORE_ACCOUNTS: 'alice', APPLE_STORE_PRODUCTS: JSON.stringify(f.cfg.products) };
-  assert.equal(runtime({ ...env, APPLE_STORE_PILOT: 'production' }).enabled, false);
-  assert.equal(runtime({ ...env, APPLE_STORE_PRODUCTS: '[]' }).enabled, false);
-  assert.equal(runtime(env, { origin: 'http://fixture.example' }).enabled, false);
-  assert.equal(invalid, 2);
-  const enabled = runtime(env);
-  assert.equal(enabled.enabled, true);
+  let invalid = 0;
+  const runtime = (overrides = {}, options = {}) => createAppleStoreRuntime({ ...base,
+    env: { ...env, ...overrides }, onConfigurationError: () => { invalid++; }, ...options });
   const unsigned = `${encode({ alg: 'none' })}.${encode(PURCHASE)}.signature`;
-  const result = await enabled.routes['POST /api/billing/store/apple/purchase']({ bearer: { id: 'alice' },
-    body: { signedTransactionInfo: unsigned } }, {});
-  assert.deepEqual(result, { status: 400, body: { code: 'apple-purchase-invalid' } });
+  assert.equal(runtime({ APPLE_STORE_PILOT: '0' }, { dataDir: path.join(f.folder, 'empty') }).enabled, false);
+  assert.equal(runtime({}, { origin: 'http://fixture.example' }).enabled, false);
+  assert.equal(runtime().available('alice'), true);
+  for (const overrides of [{ APPLE_STORE_PILOT: '0' }, { APPLE_STORE_ACCOUNTS: '' }, { APPLE_STORE_PRODUCTS: '[]' },
+    { APPLE_STORE_ISSUER_ID: '9280e87a-ae91-4880-897b-f8aa89535139' }]) {
+    const recover = runtime(overrides);
+    assert.equal(recover.enabled, true);
+    assert.equal(recover.available('alice'), false);
+    assert.equal(recover.canRecover('alice'), true);
+    assert.equal(recover.history.enabled, false);
+    const result = await recover.routes['POST /api/billing/store/apple/purchase']({ bearer: { id: 'alice' },
+      body: { signedTransactionInfo: unsigned } }, {});
+    assert.deepEqual(result, { status: 400, body: { code: 'apple-purchase-invalid' } });
+    const notification = await recover.routes['POST /api/billing/store/apple/notifications']({ body: { signedPayload: unsigned } }, {});
+    assert.deepEqual(notification, { status: 400, body: { code: 'apple-purchase-invalid' } });
+  }
+  assert.equal(invalid, 4);
+  const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const paused = runtime({ APPLE_STORE_PILOT: '0', APPLE_STORE_KEY_ID: 'SYNTHETIC1',
+    APPLE_STORE_ISSUER_ID: '9280e87a-ae91-4880-897b-f8aa89535139',
+    APPLE_STORE_PRIVATE_KEY: privateKey.export({ type: 'pkcs8', format: 'pem' }) });
+  assert.equal(paused.available('alice'), false);
+  assert.equal(paused.history.enabled, true);
+  let lookedUp = false;
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url.origin, 'https://api.storekit-sandbox.apple.com');
+    lookedUp = true;
+    return Response.json({ notificationHistory: [], hasMore: false });
+  });
+  assert.equal((await paused.history.run()).providerUnavailable, false);
+  assert.equal(lookedUp, true);
+  assert.equal(f.writes(), 1);
 });

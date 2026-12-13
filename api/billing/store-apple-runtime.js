@@ -11,13 +11,15 @@ const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PRODUCT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const APPLE_ROOT_FILES = ['AppleIncRootCertificate.cer', 'AppleRootCA-G2.cer', 'AppleRootCA-G3.cer'];
 
-function appleStoreConfig(env) {
-  if (env.APPLE_STORE_PILOT !== '1') return null;
-  const bundleId = env.APPLE_STORE_BUNDLE_ID?.trim();
+function appleAccounts(env) {
   const accounts = (env.APPLE_STORE_ACCOUNTS || '').split(',').map(id => id.trim()).filter(Boolean);
+  if (accounts.length > 50 || accounts.some(id => !ACCOUNT_ID.test(id))) throw new Error('invalid Apple pilot accounts');
+  return new Set(accounts);
+}
+
+function appleProducts(env) {
   const configured = JSON.parse(env.APPLE_STORE_PRODUCTS || '[]');
-  if (!bundleId || bundleId.length > 255 || !BUNDLE_ID.test(bundleId) || !accounts.length || accounts.length > 50 ||
-      accounts.some(id => !ACCOUNT_ID.test(id)) || !Array.isArray(configured) || !configured.length || configured.length > 12) {
+  if (!Array.isArray(configured) || !configured.length || configured.length > 12) {
     throw new Error('invalid Apple pilot configuration');
   }
   const products = configured.map(item => {
@@ -26,16 +28,16 @@ function appleStoreConfig(env) {
     return { productId: item.productId, credits: item.credits };
   });
   if (new Set(products.map(item => item.productId)).size !== products.length) throw new Error('duplicate Apple pilot product');
+  return products;
+}
+
+function createVerifier(bundleId) {
   const rootCertificates = APPLE_ROOT_FILES.map(file => {
     const der = fs.readFileSync(new URL(`./apple-certs/${file}`, import.meta.url));
     const cert = new X509Certificate(der);
     if (!cert.ca || !cert.verify(cert.publicKey) || !cert.raw.equals(der)) throw new Error('invalid Apple root');
     return der;
   });
-  return { bundleId, accounts: new Set(accounts), products, rootCertificates };
-}
-
-function createVerifier({ rootCertificates, bundleId }) {
   const verifier = new SignedDataVerifier(rootCertificates, true, Environment.SANDBOX, bundleId);
   async function verify(method, jws) {
     try { return await verifier[method](jws); }
@@ -57,23 +59,45 @@ export function createAppleStoreRuntime({ env, dataDir, origin, secret, wallet, 
   const folder = path.join(dataDir, 'billing', 'apple-store');
   const fileOf = bundleId => path.join(folder, `${bundleId}.enc`);
   let billing = createAppleStoreBilling({ cfg: null });
-  let history;
+  let history = { enabled: false };
   let activeBundle;
+  let invalid = false;
   try {
-    const cfg = appleStoreConfig(env);
-    if (cfg) {
+    const bundleId = env.APPLE_STORE_BUNDLE_ID?.trim();
+    const validBundle = bundleId && bundleId.length <= 255 && BUNDLE_ID.test(bundleId);
+    const hasJournal = validBundle && fs.existsSync(fileOf(bundleId));
+    const wantsPurchases = env.APPLE_STORE_PILOT === '1';
+    if (wantsPurchases || hasJournal) {
       const site = new URL(origin);
-      if (site.protocol !== 'https:' || site.username || site.password || typeof readSession !== 'function' ||
+      if (!validBundle || site.protocol !== 'https:' || site.username || site.password || typeof readSession !== 'function' ||
           typeof accountExists !== 'function' || typeof wallet?.setGrant !== 'function' || typeof wallet.eligible !== 'function') {
         throw new Error('Apple pilot requires HTTPS and paired device authorization');
       }
-      const store = createAppleStoreBilling({ cfg, file: fileOf(cfg.bundleId), secret, wallet, readSession, accountExists, readBody, json,
-        verifier: createVerifier(cfg) });
-      history = createAppleHistoryRecovery({ env, dataDir, bundleId: cfg.bundleId, secret, replayNotification: store.replayNotification });
-      billing = store;
-      activeBundle = cfg.bundleId;
+      const verifier = createVerifier(bundleId);
+      let accounts = new Set();
+      let products = [];
+      try {
+        accounts = appleAccounts(env);
+        if (wantsPurchases) {
+          if (!accounts.size) throw new Error('Apple pilot requires at least one account');
+          products = appleProducts(env);
+        }
+      } catch { invalid = true; }
+      try {
+        history = createAppleHistoryRecovery({ env, dataDir, bundleId, secret,
+          replayNotification: payload => billing.replayNotification(payload) });
+      } catch {
+        invalid = true;
+        products = [];
+      }
+      if (products.length || hasJournal) {
+        billing = createAppleStoreBilling({ cfg: { bundleId, accounts, products }, file: fileOf(bundleId), secret, wallet,
+          readSession, accountExists, readBody, json, verifier });
+        activeBundle = bundleId;
+      }
     }
-  } catch { onConfigurationError?.(); }
+  } catch { invalid = true; }
+  if (invalid) onConfigurationError?.();
 
   function removeUser(uid) {
     let failed = false;
@@ -91,5 +115,5 @@ export function createAppleStoreRuntime({ env, dataDir, origin, secret, wallet, 
     if (failed) throw new Error('Apple store account removal unavailable');
   }
 
-  return { ...billing, enabled: !!activeBundle, removeUser, history };
+  return { ...billing, enabled: !!activeBundle, removeUser, history: activeBundle ? history : { enabled: false } };
 }

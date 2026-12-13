@@ -3011,7 +3011,7 @@ const routes = {
     const personalSplitSandbox = !!billingUid && personalSplit.available(billingUid);
     const storeUser = readStoreSession(req);
     const googlePlayStorePilot = googlePlayStore.available(storeUser?.id);
-    const appleStorePilot = appleStore.available(storeUser?.id);
+    const appleStorePilot = appleStore.available(storeUser?.id) || appleStore.canRecover(storeUser?.id);
     // The Coach block names the provider this instance is wired to — the same fact
     // /api/coach/disclosure refuses to hand out without a session, and for the same reason: on an
     // invite-only instance, which model this box talks to is nobody's business who has not been
