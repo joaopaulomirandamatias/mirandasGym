@@ -38,6 +38,7 @@ import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaC
 import { createTrainingMetrics } from './training-metrics.js';
 import { createRegistrationMetrics } from './registration-metrics.js';
 import { createSyncMetrics } from './sync-metrics.js';
+import { createBuddySummaryActivity, isBuddySummaryEvent } from './buddy-summary-activity.js';
 import { confirmedRecoveries, recoveryCandidates } from './recovery-metrics.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
@@ -254,6 +255,8 @@ db.invites = db.invites || [];
 db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
 const registrationMetrics = createRegistrationMetrics({ database: () => db, persist: saveDb,
   onError: () => console.error('Registration counters could not be saved') });
+const buddySummaryActivity = createBuddySummaryActivity({ database: () => db, secret: SECRET, persist: saveDb,
+  onError: () => console.error('Buddy summary activity could not be saved') });
 const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(user.id));
 // One owner per instance, any number of admins. Admins run the place day to day (users, invites,
 // the Coach); the owner is the one admin the others cannot act on: only the owner appoints or
@@ -292,9 +295,11 @@ const codeGuard = createCodeGuard();
 // A write cut short leaves the previous db.json.bak whole (temporary file and rename).
 function saveDb() {
   registrationMetrics.beforeSave();
+  buddySummaryActivity.beforeSave();
   const text = JSON.stringify(db, null, 2);
   atomicWrite(dbFile, text, 0o600);
   registrationMetrics.saved();
+  buddySummaryActivity.saved();
   try { atomicWrite(dbFile + '.bak', text, 0o600); }
   catch (e) { console.error('db.json.bak could not be written', e.message); }
 }
@@ -1921,6 +1926,7 @@ function removeAccount(u) {
   // The Coach's own record of them: plans waiting for a yes, the job history, the cohort switch.
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
+  buddySummaryActivity.removeUser(u.id);
   try { buddyProgressNotices.removeUser(u.id); } catch { console.error('buddy: could not remove progress notifications'); }
   try { buddyProgressEmailContacts.removeUser(u.id); } catch { console.error('buddy: could not remove progress email contact'); }
   try { buddyProgressEmailDelivery.removeUser(u.id); } catch { console.error('buddy: could not remove progress email deliveries'); }
@@ -3200,7 +3206,7 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(BUDDY_ENABLED && uid && appAccess?.tier !== 'free' ? { buddyProgressAnalysis: true } : {}),
-      ...(uid ? { appAccessSync: true } : {}),
+      ...(uid ? { appAccessSync: true, buddySummaryActivity: true } : {}),
       ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
@@ -3918,6 +3924,21 @@ const routes = {
     json(res, 200, { ok: syncMetrics.receive(user.id, body.receipt, body.ms) });
   },
 
+  'POST /api/buddy/summary-activity': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req, { limit: 512 });
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+    if (!record(body) || Object.keys(body).length !== 1 || !isBuddySummaryEvent(body.event)) {
+      return json(res, 400, { error: 'invalid summary activity' });
+    }
+    if (body.event === 'monthly-report' && appAccessForPilot(user.id)?.tier === 'free') {
+      return json(res, 403, { error: 'monthly summary unavailable on this plan' });
+    }
+    if (!buddySummaryActivity.record(body.event, user.id)) return json(res, 503, { error: 'summary activity unavailable' });
+    json(res, 200, { ok: true });
+  },
+
   'GET /api/push/public-key': async (req, res) => json(res, 200, { key: vapid.publicKey }),
 
   'POST /api/push/subscribe': async (req, res) => {
@@ -4076,7 +4097,8 @@ const routes = {
     if (!requireOwner(req, res)) return;
     const metrics = await buddyMetrics();
     if (!requireOwner(req, res)) return;
-    json(res, 200, metrics);
+    json(res, 200, { ...metrics, partial: metrics.partial || buddySummaryActivity.storageFailed(),
+      progressEngagement: buddySummaryActivity.report(metrics.generatedAt) });
   },
 
   'GET /api/admin/challenge-metrics': async (req, res) => {

@@ -13,6 +13,7 @@ import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import { buddyReturnDay, buddyReturnPreference } from '../lib/buddy-return.js'
+import { recordBuddySummaryActivity } from '../lib/buddy-summary-activity.js'
 import Buddy from '../components/Buddy.jsx'
 import BuddyReturn from '../components/BuddyReturn.jsx'
 import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings.jsx'
@@ -178,11 +179,21 @@ export default function BudBoostWeek() {
       : (pt ? `Sugestão adiada por ${delay} dias.` : `Suggestion put off for ${delay} days.`))
   }
   const openNext = () => {
-    const ids = step.routines.map(routine => routine.id)
     if (step.action === 'resume') return nav('/workout')
-    if (step.action === 'start') return startOrPreview(ids)
-    if (step.action === 'preview') return previewSheet(ids)
-    return nav('/plan')
+    if (step.action === 'plan') return nav('/plan')
+    const ids = step.routines.map(routine => routine.id)
+    const start = step.action === 'start' ? startOrPreview : previewSheet
+    const current = useStore.getState()
+    const account = current.user
+    const sameAccount = store => profileId && account?.id === profileId && store.user === account &&
+      store.ready && !store.tourSandbox && !store.sync?.held && !store.sync?.auth
+    if (!sameAccount(current)) return start(ids)
+    return start(ids, () => {
+      const store = useStore.getState()
+      if (sameAccount(store) && store.S.active?.routineIds?.some(id => ids.includes(id))) {
+        recordBuddySummaryActivity('next-workout-start', profileId)
+      }
+    })
   }
   const sessionCount = fmtNum(sessions)
   const sessionsLabel = pt ? (sessions === 1 ? '1 treino registrado' : `${sessionCount} treinos registrados`)

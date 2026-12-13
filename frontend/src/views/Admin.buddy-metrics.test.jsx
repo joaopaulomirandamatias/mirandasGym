@@ -65,6 +65,7 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
   expect(mocks.load).toHaveBeenCalledExactlyOnceWith({ cache: 'no-store' })
   expect(section().textContent).not.toContain('Custo estimado')
   expect(section().textContent).not.toContain('Conciliação de créditos')
+  expect(section().textContent).not.toContain('Uso dos resumos de treino')
   expect([...section().querySelectorAll('time')].map(node => node.dateTime)).toEqual([generatedAt, from].map(at => new Date(at).toISOString()))
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('30 minutos de intervalo')
@@ -83,6 +84,39 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
   mocks.load.mockResolvedValueOnce({ ...report, usefulness: { rated: 0, useful: 0 } })
   await consult()
   expect(section().textContent).toContain('0 respostas avaliadas')
+})
+
+it('distinguishes readers from workout starts and shows only eligible aggregates over complete UTC days', async () => {
+  const through = Date.parse('2026-12-14T00:00:00Z')
+  mocks.load.mockResolvedValueOnce({ ...report, progressEngagement: {
+    from: through - 30 * 86_400_000,
+    through,
+    weeklyReaders: 7,
+    monthlyReaders: null,
+    nextWorkoutStarters: 3,
+    userId: 'private-fixture',
+    workoutDate: '2026-12-05',
+  } })
+  await render()
+  await consult()
+  const engagement = section().querySelector('section')
+  expect(engagement.querySelector('h3').id).toBe(engagement.getAttribute('aria-labelledby'))
+  expect(engagement.textContent).toContain('30 dias completos em UTC')
+  expect([...engagement.querySelectorAll('time')].map(node => node.dateTime)).toEqual(['2026-11-14', '2026-12-13'])
+  expect([...engagement.querySelectorAll('dt')].map(node => node.textContent)).toEqual([
+    'Aberturas do resumo semanal', 'Aberturas do resumo mensal', 'Inícios pelo atalho',
+  ])
+  expect([...engagement.querySelectorAll('dd')].map(node => node.textContent)).toEqual(['7', 'Indisponível', '3'])
+  expect(engagement.innerHTML).not.toMatch(/private-fixture|2026-12-05/)
+})
+
+it('keeps existing Buddy indicators when the progress window is unavailable', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, progressEngagement: null })
+  await render()
+  await consult()
+  expect(section().querySelector('section').textContent).toContain('Dados indisponíveis.')
+  expect(section().textContent).toContain('Conversas iniciadas')
+  expect(section().querySelector('[role=alert]')).toBeNull()
 })
 
 it('shows provider coverage and historical prices even with new pricing disabled', async () => {

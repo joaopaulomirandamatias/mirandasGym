@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { buddyProgressMilestones, buddyProgressReport, progressAnalysisLink } from '../lib/buddy-progress-report.js'
+import { recordBuddySummaryActivity } from '../lib/buddy-summary-activity.js'
 import { exerciseHistory } from '../lib/exercise-history.js'
 import { allExercises } from '../lib/exercises.js'
 import { exView } from '../lib/ex-unit.js'
@@ -101,6 +102,66 @@ function ExerciseProgress({ S, workouts, pt }) {
 
 const WEEK_MILESTONE = 4
 const TIME_MILESTONE_HOURS = 10
+const REPORT_VIEW_RATIO = 0.5
+const REPORT_VIEW_MS = 750
+
+function reportActivityAccount(state) {
+  return state.ready && !state.sync?.held && !state.sync?.auth && !state.tourSandbox &&
+    state.config?.buddySummaryActivity === true ? state.user?.id : null
+}
+
+function useReportActivity(period, periodStart) {
+  const accountId = useStore(reportActivityAccount)
+  const totals = useRef(null)
+  const attempted = useRef(new Set())
+  useEffect(() => {
+    const target = totals.current
+    if (!accountId || !periodStart || !target || typeof IntersectionObserver !== 'function') return
+    const key = JSON.stringify([accountId, period, periodStart])
+    if (attempted.current.has(key)) return
+    let observer = null
+    let timer = null
+    const cancelExposure = () => {
+      clearTimeout(timer)
+      timer = null
+    }
+    const stop = () => {
+      cancelExposure()
+      observer?.disconnect()
+      observer = null
+    }
+    const observeForeground = () => {
+      if (document.visibilityState !== 'visible') { stop(); return }
+      if (observer || attempted.current.has(key)) return
+      const watching = new IntersectionObserver(entries => {
+        if (observer !== watching) return
+        const substantiallyVisible = entry => entry.isIntersecting && entry.intersectionRatio >= REPORT_VIEW_RATIO
+        if (entries.some(entry => entry.target === target && !substantiallyVisible(entry))) cancelExposure()
+        const entry = entries.at(-1)
+        if (entry?.target !== target || !substantiallyVisible(entry)) return
+        if (timer != null) return
+        timer = setTimeout(() => {
+          timer = null
+          if (totals.current !== target || !target.isConnected || document.visibilityState !== 'visible' ||
+              reportActivityAccount(useStore.getState()) !== accountId) return
+          attempted.current.add(key)
+          stop()
+          const event = period === 'week' ? 'weekly-report' : 'monthly-report'
+          void recordBuddySummaryActivity(event, accountId).catch(() => {})
+        }, REPORT_VIEW_MS)
+      }, { threshold: REPORT_VIEW_RATIO })
+      observer = watching
+      observer.observe(target)
+    }
+    observeForeground()
+    document.addEventListener('visibilitychange', observeForeground)
+    return () => {
+      document.removeEventListener('visibilitychange', observeForeground)
+      stop()
+    }
+  }, [accountId, period, periodStart])
+  return totals
+}
 
 function Milestone({ title, detail, value, goal, pt }) {
   const reached = value >= goal
@@ -178,13 +239,14 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const report = useMemo(() => fromNotice ? initialNotice : buddyProgressReport(visibleState, { period, today, anchor }),
     [fromNotice, initialNotice, visibleState, period, today, anchor])
   const range = report?.range
+  const visibleFrom = historyWindow?.from
+  const periodOutsideHistory = Boolean(range && visibleFrom && range.through < visibleFrom)
+  const reportTotalsRef = useReportActivity(period, periodOutsideHistory ? null : range?.from)
   const periodWorkouts = useMemo(() => !range || period !== 'month' ? [] : (visibleState.workouts || [])
     .filter(workout => workout?.d >= range.from && workout.d <= range.through),
   [visibleState.workouts, range, period])
   if (!report) return null
   const { totals, comparison } = report
-  const visibleFrom = historyWindow?.from
-  const periodOutsideHistory = visibleFrom && range.through < visibleFrom
   const canCompare = !visibleFrom || comparison.previous.from >= visibleFrom
   const matchesWeekStart = period !== 'week' || weekKey(range.from, weekStart) === range.from
   const canAnalyze = analysisEnabled && appAccess?.tier !== 'free' && matchesWeekStart && totals.sessions > 0
@@ -210,7 +272,7 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
       {pt ? `Seu plano mostra os últimos ${fmtNum(appAccess.historyDays)} dias de histórico (desde ${fmtDate(visibleFrom)}).`
         : `Your plan shows the last ${fmtNum(appAccess.historyDays)} days of history (starting ${fmtDate(visibleFrom)}).`}
     </p>}
-    <dl className="buddy-progress-totals">
+    <dl ref={reportTotalsRef} key={`${period}:${range.from}`} className="buddy-progress-totals">
       <div><dt>{pt ? 'Dias ativos' : 'Active days'}</dt><dd>{periodOutsideHistory ? '–' : fmtNum(totals.activeDays)}</dd></div>
       <div><dt>{pt ? 'Sessões' : 'Sessions'}</dt><dd>{periodOutsideHistory ? '–' : fmtNum(totals.sessions)}</dd></div>
       <div><dt>{pt ? 'Tempo registrado' : 'Recorded time'}</dt>

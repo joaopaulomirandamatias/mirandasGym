@@ -14,9 +14,13 @@ const MINUTE = 60_000;
 const DAY = 86_400_000;
 const METRICS = '/api/admin/buddy-metrics';
 const FEEDBACK = '/api/buddy/feedback';
+const SUMMARY_ACTIVITY = '/api/buddy/summary-activity';
 const PARTICIPANTS = ['ana', 'bia', 'caio', 'davi', 'eva', 'flavio'];
+const FIRST_DAY = Math.floor(INITIAL / DAY) * DAY;
+const emptyProgress = { from: FIRST_DAY - 30 * DAY, through: FIRST_DAY,
+  weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null };
 
-async function server(t, { observeUsage = false, costRates = '' } = {}) {
+async function server(t, { observeUsage = false, costRates = '', buddyEnabled = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-buddy-metrics-'));
   const secret = randomBytes(32).toString('hex');
   const users = PARTICIPANTS.map(id => ({ id, name: `Perfil privado ${id}` }));
@@ -32,7 +36,8 @@ async function server(t, { observeUsage = false, costRates = '' } = {}) {
   let time;
   const setTime = next => {
     time = next;
-    fs.writeFileSync(clock, String(time));
+    fs.writeFileSync(clock + '.tmp', String(time));
+    fs.renameSync(clock + '.tmp', clock);
   };
   setTime(INITIAL);
   fs.writeFileSync(preload, `
@@ -60,7 +65,7 @@ async function server(t, { observeUsage = false, costRates = '' } = {}) {
     cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, BUDDY_TEST_CLOCK: clock, BUDDY_TEST_CALLS: providerCalls, DATA_DIR: dir,
       ORIGIN, RP_ID: 'budboost.test', PORT: '0', ALLOW_GUEST: '0', ADMIN_UIDS: '', FIRST_USER_ADMIN: '0',
-      BUDDY_ENABLED: '1', OPENAI_API_KEY: 'test-fixture-never-sent', BUDDY_PROGRESS_EMAIL: '0',
+      BUDDY_ENABLED: buddyEnabled ? '1' : '0', OPENAI_API_KEY: 'test-fixture-never-sent', BUDDY_PROGRESS_EMAIL: '0',
       BUDDY_TEST_OBSERVE_USAGE: observeUsage ? '1' : '0', BUDDY_COST_RATES_JSON: costRates,
       BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0' },
   });
@@ -76,11 +81,13 @@ async function server(t, { observeUsage = false, costRates = '' } = {}) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
   const port = await boundPort(child, () => log);
-  async function request(uid, route, { method = 'GET', body, origin = ORIGIN, status = 200 } = {}) {
+  async function request(uid, route, { method = 'GET', body, origin = ORIGIN, status = 200, paired = false } = {}) {
     const headers = { Origin: origin, 'Content-Type': 'application/json' };
     if (uid) {
-      const claim = `${uid}:${INITIAL + 62 * DAY}:0`;
-      headers.Cookie = `__Host-gymsid=${claim}.${createHmac('sha256', secret).update(claim).digest('base64url')}`;
+      const claim = `${uid}:${INITIAL + 62 * DAY}:0${paired ? ':b' : ''}`;
+      const token = `${claim}.${createHmac('sha256', secret).update(claim).digest('base64url')}`;
+      if (paired) headers.Authorization = `Bearer ${token}`;
+      else headers.Cookie = `__Host-gymsid=${token}`;
     }
     const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers, body: JSON.stringify(body) });
     const value = await response.json();
@@ -98,7 +105,8 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   await request('admin', METRICS, { status: 403 });
   const empty = await request('owner', METRICS);
   assert.deepEqual(empty, { generatedAt: INITIAL, from: INITIAL - 30 * DAY, partial: false,
-    usage: null, usefulness: null, pricingConfigured: false, cost: null, creditReconciliation: null });
+    usage: null, usefulness: null, pricingConfigured: false, cost: null, creditReconciliation: null,
+    progressEngagement: emptyProgress });
 
   const answerIds = new Map();
   for (const uid of PARTICIPANTS) {
@@ -148,6 +156,7 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   assert.deepEqual(withActivity, {
     generatedAt: INITIAL + 60 * MINUTE, from: INITIAL + 60 * MINUTE - 30 * DAY, partial: false,
     usage: { conversationsStarted: 7, repliesCompleted: 8 }, usefulness: { rated: 6, useful: 3 }, pricingConfigured: false,
+    progressEngagement: emptyProgress,
   });
   assert.equal(cost.attempts, 9);
   assert.equal(cost.measuredAttempts, 0);
@@ -174,6 +183,59 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   assert.equal(aged.usage, null);
   assert.equal(aged.usefulness, null);
   assert.equal(aged.creditReconciliation, null);
+});
+
+test('summary activity is bound to the signed-in account and counts private, distinct signals without Buddy AI', async t => {
+  const { dir, request, setTime } = await server(t, { buddyEnabled: false });
+  const send = (uid, body, options = {}) => request(uid, SUMMARY_ACTIVITY, { method: 'POST', body, ...options });
+  const kind = event => ({ event });
+  assert.equal(Object.hasOwn(await request(null, '/api/config'), 'buddySummaryActivity'), false);
+  const signedIn = await request('ana', '/api/config');
+  assert.equal(signedIn.buddySummaryActivity, true);
+  assert.equal(Object.hasOwn(signedIn, 'buddy'), false);
+  await send(null, kind('weekly-report'), { status: 401 });
+  await send('ana', kind('weekly-report'), { origin: 'https://different.test', status: 403 });
+  await send('ana', { event: 'weekly-report', userId: 'caio' }, { status: 400 });
+  await send('ana', { event: 'weekly-report', date: '2026-12-01' }, { status: 400 });
+  await send('ana', kind('constructor'), { status: 400 });
+  await send('ana', ['weekly-report'], { status: 400 });
+  await send('ana', kind('x'.repeat(700)), { status: 413 });
+  await request('admin', METRICS, { status: 403 });
+
+  for (const uid of ['ana', 'bia', 'caio']) {
+    assert.deepEqual(await send(uid, kind('weekly-report'), { paired: uid === 'caio' }), { ok: true });
+    await send(uid, kind('next-workout-start'));
+  }
+  for (let i = 0; i < 3; i++) await send('ana', kind('weekly-report'));
+  await send('ana', kind('monthly-report'));
+  await send('bia', kind('monthly-report'));
+  assert.deepEqual((await request('owner', METRICS)).progressEngagement, emptyProgress);
+
+  setTime(INITIAL + DAY);
+  await send('ana', kind('weekly-report'));
+  await send('davi', kind('weekly-report'));
+  await send('caio', kind('monthly-report'));
+  const past = { from: FIRST_DAY - 29 * DAY, through: FIRST_DAY + DAY,
+    weeklyReaders: 3, monthlyReaders: null, nextWorkoutStarters: 3 };
+  assert.deepEqual((await request('owner', METRICS)).progressEngagement, past);
+  setTime(INITIAL + 2 * DAY);
+  const second = (await request('owner', METRICS + '?userId=ana')).progressEngagement;
+  assert.deepEqual(second, { from: FIRST_DAY - 28 * DAY, through: FIRST_DAY + 2 * DAY,
+    weeklyReaders: 4, monthlyReaders: 3, nextWorkoutStarters: 3 });
+  assert.doesNotMatch(JSON.stringify(second), /ana|bia|caio|profile|workoutId|source/);
+
+  await request('owner', '/api/admin/user/delete', { method: 'POST', body: { id: 'ana' } });
+  const persisted = JSON.parse(fs.readFileSync(path.join(dir, 'db.json'), 'utf8')).buddySummaryActivity.ledgers;
+  assert.equal(Object.keys(persisted['weekly-report']).length, 3);
+  assert.equal(Object.keys(persisted['monthly-report']).length, 2);
+  assert.equal(Object.keys(persisted['next-workout-start']).length, 2);
+  const afterDelete = (await request('owner', METRICS)).progressEngagement;
+  assert.deepEqual(afterDelete, { ...second, weeklyReaders: 3, monthlyReaders: null, nextWorkoutStarters: null });
+  await send('ana', kind('weekly-report'), { status: 401 });
+  setTime(INITIAL + 33 * DAY);
+  const aged = (await request('owner', METRICS)).progressEngagement;
+  assert.deepEqual(aged, { from: FIRST_DAY + 3 * DAY, through: FIRST_DAY + 33 * DAY,
+    weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null });
 });
 
 test('provider cost covers measured failures and excludes unmeasured calls from a closed conversation average', async t => {

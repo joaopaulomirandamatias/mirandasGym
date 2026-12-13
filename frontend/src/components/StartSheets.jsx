@@ -21,34 +21,39 @@ import DailyWorkoutQuota from './DailyWorkoutQuota.jsx'
 const ui = () => useUI.getState()
 const S = () => useStore.getState().S
 
+function startPlannedFlow(ids, onStarted) {
+  if (onStarted) startFlow(ids, { onStarted })
+  else startFlow(ids)
+}
+
 // Settings → Workout → "Preview before starting" (#976): a planned session opens on what it
 // holds, with Start at its foot, instead of starting on the tap. Off (the default) starts at once,
 // the way it always did. Every start of a planned session goes through here.
-export function startOrPreview(routineIds) {
+export function startOrPreview(routineIds, onStarted) {
   const ids = [].concat(routineIds || [])
   // #985: the last session ended before its routine did. Asked once per such session, then the
   // answer is remembered (S.leftoverSeen) and Start goes back to one tap.
   const left = ids.length ? leftoversBefore(S(), todayISO(), ids) : null
-  if (left) return askLeftovers(left, ids)
-  if (S().previewStart === true && ids.length) { previewSheet(ids); return }
-  startFlow(ids)
+  if (left) return askLeftovers(left, ids, onStarted)
+  if (S().previewStart === true && ids.length) { previewSheet(ids, onStarted); return }
+  startPlannedFlow(ids, onStarted)
 }
 
 const answered = left => useStore.getState().update(s => { s.leftoverSeen = left.key })
 const leftFrom = left => t('From {0}, {1}', deriveSessionName(left.routines.map(r => r.name)), fmtDaysAgo(left.d))
 /** Starts the leftovers first, then `ids` (today's plan, or nothing). */
-export function startWithLeftovers(left, ids = []) {
+export function startWithLeftovers(left, ids = [], onStarted) {
   answered(left)
-  startFlow(ids, { lead: left })
+  startFlow(ids, { lead: left, ...(onStarted && { onStarted }) })
 }
-function askLeftovers(left, ids) {
+function askLeftovers(left, ids, onStarted) {
   const n = left.ex.length
   menuSheet({
     title: tn('You didn’t get to {0} exercise last time', 'You didn’t get to {0} exercises last time', n),
     subtitle: leftFrom(left),
     items: [
-      { icon: 'play', label: tn('Start with the {0} exercise you didn’t get to', 'Start with the {0} exercises you didn’t get to', n), sub: t('Then today’s plan, as usual'), onClick: () => startWithLeftovers(left, ids) },
-      { icon: 'skipForward', label: t('Just today’s plan'), sub: t('Let them go. No one’s counting.'), onClick: () => { answered(left); startOrPreview(ids) } },
+      { icon: 'play', label: tn('Start with the {0} exercise you didn’t get to', 'Start with the {0} exercises you didn’t get to', n), sub: t('Then today’s plan, as usual'), onClick: () => startWithLeftovers(left, ids, onStarted) },
+      { icon: 'skipForward', label: t('Just today’s plan'), sub: t('Let them go. No one’s counting.'), onClick: () => { answered(left); startOrPreview(ids, onStarted) } },
     ],
   })
 }
@@ -120,13 +125,13 @@ function setsLine(entry, speedUnit) {
   return [body, warm ? t('warm-ups: {0}', String(warm)) : ''].filter(Boolean).join(' · ')
 }
 
-function Preview({ ids, close }) {
+function Preview({ ids, close, onStarted }) {
   const st = useStore(s => s.S)
   const tourSandbox = useStore(s => s.tourSandbox)
   const built = useMemo(() => buildCombinedEntries(st, ids), [st, ids])
   const name = built.routines.length ? deriveSessionName(built.routines.map(r => r.name)) : t('Freestyle')
   const speedUnit = speedUnitOf(st)
-  const start = () => { close(); startFlow(built.routineIds) }
+  const start = () => { close(); startPlannedFlow(built.routineIds, onStarted) }
   const other = () => { close(); startPickerSheet() }
   return <>
     <div className="row between" style={{ gap: 12, marginBottom: 4 }}>
@@ -155,4 +160,4 @@ function Preview({ ids, close }) {
     <Button variant="ghost" className="dim" icon="swap" onClick={other}>{t('Choose a different workout')}</Button>
   </>
 }
-export const previewSheet = ids => ui().openSheet(close => <Preview ids={[].concat(ids || [])} close={close} />)
+export const previewSheet = (ids, onStarted) => ui().openSheet(close => <Preview ids={[].concat(ids || [])} close={close} onStarted={onStarted} />)

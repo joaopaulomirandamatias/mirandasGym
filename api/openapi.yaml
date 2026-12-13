@@ -336,6 +336,10 @@ paths:
                     type: boolean
                     const: true
                     description: Present for a signed-in caller eligible for on-demand Buddy analysis.
+                  buddySummaryActivity:
+                    type: boolean
+                    const: true
+                    description: Present for signed-in callers when the server accepts in-app summary activity events.
                   appAccessSync:
                     type: boolean
                     const: true
@@ -6743,6 +6747,42 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
 
+  /api/buddy/summary-activity:
+    post:
+      tags: [coach]
+      operationId: recordBuddySummaryActivity
+      summary: Record the signed-in account's in-app summary activity
+      description: >-
+        Records the event category only, once per authenticated account and UTC day.
+        A view is reported when the totals are visible in the app. The next-workout
+        event is reported after a new workout begins through the Buddy shortcut.
+        The event is independent of AI access and credit usage.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event]
+              additionalProperties: false
+              properties:
+                event: { type: string, enum: [weekly-report, monthly-report, next-workout-start] }
+      responses:
+        '200':
+          description: Activity accepted, including repeated submissions on the same UTC day.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean, const: true }
+        '400': { description: Invalid event or unexpected request fields. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Cross-origin request or monthly summary unavailable on the current plan. }
+        '413': { description: Request exceeds 512 bytes. }
+        '503': { description: Activity recording is unavailable. }
+
   /api/buddy:
     get:
       tags: [coach]
@@ -7581,7 +7621,7 @@ paths:
     get:
       tags: [admin]
       operationId: adminBuddyMetrics
-      summary: 'Owner: Buddy activity, reply ratings, provider cost and credit reconciliation'
+      summary: 'Owner: Buddy activity, reply ratings, provider cost, credit reconciliation and progress engagement'
       description: >-
         Reports a fixed 30-day window across existing accounts, with no account or date
         filters. A conversation starts when the first regular question is accepted,
@@ -7597,6 +7637,9 @@ paths:
         reconciliation compares the decision to charge with recorded movements in the
         selected wallet for instrumented requests accepted in the window. It reads
         records without settling holds and returns aggregate counts without balances.
+        Progress engagement uses 30 complete UTC days and counts distinct accounts in each
+        event independently. A count below three is null. Its window is separate from chat
+        and does not identify a report period, a notification channel, or a workout.
       responses:
         '200':
           description: Aggregate Buddy snapshot. Null denotes an insufficient sample or unavailable information.
@@ -7604,12 +7647,21 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost, creditReconciliation]
+                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost, creditReconciliation, progressEngagement]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: End of the window and time of the snapshot in epoch milliseconds. }
                   from: { type: integer, minimum: 0, description: Start of the window in epoch milliseconds. }
-                  partial: { type: boolean, description: Some activity or credit settlement records could not be read. }
+                  partial: { type: boolean, description: Some activity or credit settlement records are unavailable or could not be saved. }
                   pricingConfigured: { type: boolean, description: The instance has a verified tariff schedule configured for matching calls. }
+                  progressEngagement:
+                    type: object
+                    required: [from, through, weeklyReaders, monthlyReaders, nextWorkoutStarters]
+                    properties:
+                      from: { type: integer, minimum: 0, description: Inclusive start at UTC midnight in epoch milliseconds. }
+                      through: { type: integer, minimum: 0, description: Exclusive end at UTC midnight in epoch milliseconds. }
+                      weeklyReaders: { type: [integer, 'null'], minimum: 3 }
+                      monthlyReaders: { type: [integer, 'null'], minimum: 3 }
+                      nextWorkoutStarters: { type: [integer, 'null'], minimum: 3 }
                   usage:
                     oneOf:
                       - type: object

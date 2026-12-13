@@ -6,7 +6,9 @@ import { Button } from './ui.jsx'
 
 const PATH = '/api/admin/buddy-metrics'
 const UNAVAILABLE = 'Amostra insuficiente ou dados indisponíveis.'
+const DAY_MS = 86_400_000
 const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+const utcDay = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'UTC' })
 const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
 const usd = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
 const count = value => Number.isSafeInteger(value) && value >= 0
@@ -26,6 +28,11 @@ const WALLET_LABELS = new Map([
 const CREDIT_COLUMNS = [
   ['attempts', 'Pedidos'], ['matched', 'Conciliados'], ['pending', 'Pendentes'],
   ['discrepancies', 'Divergências'], ['unverifiable', 'Sem comprovação'],
+]
+const PROGRESS_COUNTS = [
+  ['weeklyReaders', 'Aberturas do resumo semanal'],
+  ['monthlyReaders', 'Aberturas do resumo mensal'],
+  ['nextWorkoutStarters', 'Inícios pelo atalho'],
 ]
 
 function validCreditCounts(row) {
@@ -139,6 +146,29 @@ function CreditReconciliation({ report }) {
   </>
 }
 
+function ProgressEngagement({ report, generatedAt }) {
+  const heading = useId()
+  const { from, through } = report ?? {}
+  const validWindow = validTime(from) && validTime(through) && through <= generatedAt &&
+    through - from === 30 * DAY_MS && through % DAY_MS === 0
+  const lastDay = validWindow ? through - DAY_MS : null
+  return <section aria-labelledby={heading}>
+    <h3 id={heading} style={{ margin: '12px 0 4px' }}>Uso dos resumos de treino</h3>
+    {validWindow ? <>
+      <p className="adm-hint">30 dias completos em UTC, de <time dateTime={new Date(from).toISOString().slice(0, 10)}>{utcDay.format(from)}</time>{' '}
+        a <time dateTime={new Date(lastDay).toISOString().slice(0, 10)}>{utcDay.format(lastDay)}</time>.</p>
+      <p className="adm-lead">Cada conta é contada uma vez por indicador. Os inícios registram treinos que começaram pelo atalho Próximo passo, na Central.</p>
+      <dl style={{ margin: 0 }}>
+        {PROGRESS_COUNTS.map(([field, label]) => {
+          const value = report[field]
+          return <MetricValue key={field} label={label} value={count(value) && value >= 3 ? value : null} />
+        })}
+      </dl>
+      <p className="adm-hint">Indicadores com menos de três contas ficam indisponíveis.</p>
+    </> : <p className="small muted">Dados indisponíveis.</p>}
+  </section>
+}
+
 function Results({ report }) {
   const { usage, usefulness, partial } = report
   const generated = new Date(report.generatedAt)
@@ -163,6 +193,7 @@ function Results({ report }) {
           : <><strong style={{ color: 'var(--acc-ink)' }}>{percent.format(usefulness.useful / usefulness.rated)}</strong>
             {' · '}{fmtNum(usefulness.useful)} {usefulness.useful === 1 ? 'positiva' : 'positivas'} em {fmtNum(usefulness.rated)} {usefulness.rated === 1 ? 'avaliação' : 'avaliações'}</>}
       </p>}
+    {report.progressEngagement !== undefined && <ProgressEngagement report={report.progressEngagement} generatedAt={report.generatedAt} />}
     {report.cost !== undefined && <Cost cost={report.cost} pricingConfigured={report.pricingConfigured} />}
     {report.creditReconciliation !== undefined && <CreditReconciliation report={report.creditReconciliation} />}
   </>
