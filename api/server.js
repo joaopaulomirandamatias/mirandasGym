@@ -33,6 +33,7 @@ import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.j
 import { appAccessPilotAccounts } from './billing/app-access.js';
 import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
 import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
+import { createTrainingMetrics } from './training-metrics.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/personal-split-config.js';
@@ -338,6 +339,19 @@ function forClient(S) {
 // there is the honest reading of such a file — what was dropped carried nothing to show.
 const record = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const records = v => (Array.isArray(v) ? v.filter(record) : []);
+const trainingMetrics = createTrainingMetrics({
+  accounts: () => db.users.map(({ id, created }) => ({ id, created })),
+  async readWorkouts(uid) {
+    let state;
+    try { state = JSON.parse(await fs.promises.readFile(stateFile(uid), 'utf8')); }
+    catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+    if (!record(state) || (state.workouts != null && !Array.isArray(state.workouts))) throw new TypeError('state unreadable');
+    return state.workouts ?? [];
+  },
+});
 
 /* ---------- push notifications (Web Push / VAPID) ---------- */
 const vapidFile = path.join(DATA, 'vapid.json');
@@ -3921,6 +3935,13 @@ const routes = {
   },
 
   /* ---------- admin dashboard ---------- */
+  'GET /api/admin/training-metrics': async (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const metrics = await trainingMetrics();
+    if (!requireOwner(req, res)) return;
+    json(res, 200, metrics);
+  },
+
   // One row per user, cheap enough for a personal instance (stateSummary reads a file only when it
   // changed). Operational numbers only: how much is there, when it last synced, whether pushes
   // work. With ADMIN_DATA_VIEW on it also says when each person last trained and what they are

@@ -1,0 +1,164 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import Admin from './Admin.jsx'
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+
+const mocks = vi.hoisted(() => ({ brand: true, user: null, owner: true, server: null, load: vi.fn(), users: 0 }))
+vi.mock('../lib/brand.js', async original => ({
+  ...await original(),
+  get BUD_BRANDING() { return mocks.brand },
+}))
+vi.mock('../lib/api.js', () => ({
+  api: (path, options) => {
+    if (path === '/api/admin/training-metrics') return mocks.load(options)
+    if (path === '/api/admin/users') {
+      mocks.users += 1
+      return Promise.resolve({ users: [{ ...mocks.user, owner: mocks.owner }] })
+    }
+    return Promise.resolve({ invites: [], rows: [] })
+  },
+  apiBlob: vi.fn(),
+}))
+vi.mock('../store/useStore.js', () => {
+  const snap = () => ({ user: mocks.user, sync: { server: mocks.server }, S: {} })
+  const useStore = selector => selector ? selector(snap()) : snap()
+  useStore.getState = snap
+  return { useStore }
+})
+vi.mock('../store/useUI.js', () => {
+  const snap = () => ({ openSheet: () => {}, toast: () => {} })
+  return { useUI: selector => selector(snap()) }
+})
+vi.mock('react-router-dom', () => ({ useNavigate: () => () => {}, useLocation: () => ({ state: null }) }))
+vi.mock('../sheets.jsx', () => ({ confirmSheet: vi.fn() }))
+vi.mock('./AdminCoach.jsx', () => ({ default: () => null }))
+vi.mock('./AdminCommunity.jsx', () => ({ default: () => null }))
+vi.mock('./AdminChallengeModeration.jsx', () => ({ default: () => null }))
+
+const generatedAt = Date.parse('2026-12-14T01:30:00Z')
+const weeklyActivity = [
+  { from: '2026-12-07', to: '2026-12-13', activeAccounts: 4, activeDays: 11 },
+  { from: '2026-11-30', to: '2026-12-06', activeAccounts: null, activeDays: null },
+  { from: '2026-11-23', to: '2026-11-29', activeAccounts: null, activeDays: null },
+  { from: '2026-11-16', to: '2026-11-22', activeAccounts: null, activeDays: null },
+]
+const report = { generatedAt, partial: true, activation: { eligible: 4, completed: 3 }, retention: null, weeklyActivity }
+
+let host, root
+const render = () => act(async () => { root.render(<Admin />) })
+const section = () => [...host.querySelectorAll('section')].find(el => el.querySelector('h2')?.textContent === 'Como medir')
+const consult = () => act(async () => { section().querySelector('button').click() })
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  mocks.brand = true
+  mocks.owner = true
+  mocks.user = { id: 'owner-1', name: 'Owner', admin: true }
+  mocks.server = 'https://first.test'
+  mocks.users = 0
+  mocks.load.mockReset().mockResolvedValue(report)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  vi.useRealTimers()
+})
+
+it('consults only on request and displays percentages, suppressed samples and truthful dates', async () => {
+  await render()
+  expect(section()).toBeTruthy()
+  expect(mocks.load).not.toHaveBeenCalled()
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+  expect(mocks.users).toBeGreaterThan(1)
+  await act(async () => { host.querySelector('[aria-label="refresh"]').click() })
+  expect(mocks.load).not.toHaveBeenCalled()
+
+  await consult()
+  expect(mocks.load).toHaveBeenCalledExactlyOnceWith({ cache: 'no-store' })
+  expect(section().textContent).toContain('75% · 3 de 4 contas')
+  expect(section().textContent).toContain('Dados parciais')
+  expect(section().textContent).toContain('90 dias')
+  expect(section().textContent).toContain('28º e o 34º dia após o cadastro')
+  expect(section().textContent).toContain('Quatro semanas completas em UTC')
+  expect(section().querySelector('time').dateTime).toBe(new Date(generatedAt).toISOString())
+  expect(section().querySelectorAll('tbody tr')).toHaveLength(4)
+  expect(section().querySelector('tbody tr').textContent).toMatch(/4\s*11$/)
+  expect(section().textContent.match(/Amostra insuficiente/g)).toHaveLength(4)
+  expect(section().textContent).not.toContain('0%')
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+  expect(mocks.load).toHaveBeenCalledTimes(1)
+
+  mocks.load.mockResolvedValue({ ...report, generatedAt: generatedAt + 60_000, partial: false,
+    retention: { eligible: 5, returned: 0 } })
+  await consult()
+  expect(mocks.load).toHaveBeenCalledTimes(2)
+  expect(section().textContent).toContain('0% · 0 de 5 contas')
+  expect(section().textContent).not.toContain('Dados parciais')
+  expect(section().querySelector('time').dateTime).toBe(new Date(generatedAt + 60_000).toISOString())
+})
+
+it('hides the card without BudBoost branding or when the admin loses ownership', async () => {
+  mocks.brand = false
+  await render()
+  expect(section()).toBeUndefined()
+  expect(mocks.load).not.toHaveBeenCalled()
+  mocks.brand = true
+  await render()
+  await consult()
+  expect(section().querySelector('time')).toBeTruthy()
+  mocks.owner = false
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+  expect(section()).toBeUndefined()
+  expect(mocks.load).toHaveBeenCalledTimes(1)
+})
+
+it('hides the previous answer after denied access or failed loading and allows another consultation', async () => {
+  await render()
+  await consult()
+  expect(section().querySelector('time')).toBeTruthy()
+
+  mocks.load.mockRejectedValueOnce(Object.assign(new Error('private payload'), { status: 403 }))
+  await consult()
+  expect(section().querySelector('[role="alert"]').textContent).toContain('disponível para o proprietário')
+  expect(section().querySelector('time')).toBeNull()
+  expect(section().textContent).not.toContain('private payload')
+
+  mocks.load.mockRejectedValueOnce(new Error('network timeout'))
+  await consult()
+  expect(section().querySelector('[role="alert"]').textContent).toContain('Não foi possível carregar as métricas')
+  await consult()
+  expect(section().querySelector('[role="alert"]')).toBeNull()
+  expect(section().querySelector('time')).toBeTruthy()
+})
+
+it('discards an old answer when the server changes and resets the card for another owner', async () => {
+  let resolveOld
+  mocks.load.mockReturnValueOnce(new Promise(resolve => { resolveOld = resolve }))
+  await render()
+  await consult()
+  expect(section().querySelector('button').disabled).toBe(true)
+  expect(section().querySelector('[role="status"]').textContent).toContain('Consultando')
+
+  mocks.server = 'https://second.test'
+  await render()
+  expect(section().querySelector('button').textContent).toBe('Consultar métricas')
+  await act(async () => { resolveOld(report) })
+  expect(section().querySelector('time')).toBeNull()
+  expect(mocks.load).toHaveBeenCalledTimes(1)
+
+  mocks.load.mockResolvedValueOnce({ ...report, activation: { eligible: 4, completed: 4 } })
+  await consult()
+  expect(section().textContent).toContain('100% · 4 de 4 contas')
+  mocks.user = { id: 'owner-2', name: 'New owner', admin: true }
+  await render()
+  expect(section().querySelector('time')).toBeNull()
+  expect(section().querySelector('button').textContent).toBe('Consultar métricas')
+  expect(mocks.load).toHaveBeenCalledTimes(2)
+})

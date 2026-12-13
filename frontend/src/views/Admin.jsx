@@ -17,6 +17,7 @@ import AdminCoach from './AdminCoach.jsx'
 import AdminCommunity from './AdminCommunity.jsx'
 import AdminChallengeModeration from './AdminChallengeModeration.jsx'
 import AdminOidc from '../components/AdminOidc.jsx'
+import AdminTrainingMetrics from '../components/AdminTrainingMetrics.jsx'
 import BuddyAccessSheet from '../components/BuddyAccessSheet.jsx'
 import BuddyFriendsSheet from '../components/BuddyFriendsSheet.jsx'
 import '../admin.css'
@@ -495,6 +496,13 @@ function AuditCard({ tick, owner }) {
 }
 
 export default function Admin() {
+  const user = useStore(s => s.user)
+  const server = useStore(s => s.sync?.server)
+  if (!user?.admin) return null
+  return <AdminForViewer key={JSON.stringify([server, user.id])} user={user} />
+}
+
+function AdminForViewer({ user }) {
   useLang()
   const nav = useNavigate()
   // Opened from Settings → AI Coach (the hosted app's way to the Coach, which is the server's):
@@ -506,7 +514,6 @@ export default function Admin() {
     const tm = setTimeout(() => coachRef.current?.scrollIntoView({ block: 'start' }), 50)
     return () => clearTimeout(tm)
   }, [toCoach])
-  const user = useStore(s => s.user)
   const challengesEnabled = useStore(s => s.config?.challenges?.enabled === true)
   const openSheet = useUI(s => s.openSheet)
   const [users, setUsers] = useState(null)
@@ -529,8 +536,7 @@ export default function Admin() {
     .catch(e => setUsersErr(e.message || adminT('Failed to load')))
   const loadInvites = () => api('/api/admin/invites').then(d => setInvites(d.invites)).catch(() => {})
   // poll every 15s so the "training now" section stays live without a manual refresh
-  useEffect(() => { if (!user?.admin) return; loadUsers(); loadInvites(); const iv = setInterval(loadUsers, 15000); return () => clearInterval(iv) }, [])
-  if (!user?.admin) return null
+  useEffect(() => { loadUsers(); loadInvites(); const iv = setInterval(loadUsers, 15000); return () => clearInterval(iv) }, [])
 
   // From the list rather than the stored session, which may predate a handover.
   const viewerOwner = !!(users || []).find(u => u.id === user.id)?.owner
@@ -578,6 +584,8 @@ export default function Admin() {
         <span className="adm-pill acc">{dur(Date.now() - u.live.startedAt)}</span>
       </div>)}
     </div>}
+
+    {BUD_BRANDING && viewerOwner && <AdminTrainingMetrics />}
 
     {/* The Coach setup. Renders nothing at all unless the instance offers the Coach, so an admin
         page on a box that never enabled it is byte-for-byte the page it was before. */}

@@ -24,6 +24,12 @@ function completedWorkUnits(set) {
   return Number(set.done === true);
 }
 
+const hasCompletedExerciseWork = entry => list(entry?.sets).some(completedWorkUnits);
+
+export function hasCompletedWorkoutWork(workout) {
+  return list(workout?.entries).some(hasCompletedExerciseWork);
+}
+
 function canonicalExerciseId(value, canonicalId) {
   // Trainer operations accept nonnegative integer IDs as well as strings.
   const id = Number.isInteger(value) && value >= 0 ? String(value) : value;
@@ -34,7 +40,7 @@ function canonicalExerciseId(value, canonicalId) {
 
 function addCompletedExercises(ids, workout, canonicalId) {
   for (const entry of list(workout.entries)) {
-    if (!list(entry?.sets).some(completedWorkUnits)) continue;
+    if (!hasCompletedExerciseWork(entry)) continue;
     const id = canonicalExerciseId(entry?.id, canonicalId);
     if (id) ids.add(id);
   }

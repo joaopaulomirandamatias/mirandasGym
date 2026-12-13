@@ -3849,6 +3849,62 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/admin/training-metrics:
+    get:
+      tags: [admin]
+      operationId: adminTrainingMetrics
+      summary: 'Owner: aggregate training activity'
+      description: >-
+        Reports activation during the first seven days after registration, return during days
+        28 through 34 among activated accounts, and active account-days across four completed
+        Monday-to-Sunday UTC weeks. Activation and return consider registrations in the previous
+        90 days whose observation windows have closed. A report uses saved workouts with
+        completed work sets and never returns individual records. Groups smaller than three
+        eligible accounts are shown as null in the activation and return metrics. Weekly counts
+        are null for weeks with fewer than three active accounts. The server can reuse a snapshot
+        for up to five minutes.
+      responses:
+        '200':
+          description: Aggregate snapshot for the current instance.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generatedAt, partial, activation, retention, weeklyActivity]
+                properties:
+                  generatedAt: { type: integer, minimum: 0, description: Snapshot generation time in epoch milliseconds. }
+                  partial: { type: boolean, description: Whether one or more profiles could not be read. }
+                  activation:
+                    oneOf:
+                      - type: object
+                        required: [eligible, completed]
+                        properties:
+                          eligible: { type: integer, minimum: 3 }
+                          completed: { type: integer, minimum: 0 }
+                      - type: 'null'
+                  retention:
+                    oneOf:
+                      - type: object
+                        required: [eligible, returned]
+                        properties:
+                          eligible: { type: integer, minimum: 3 }
+                          returned: { type: integer, minimum: 0 }
+                      - type: 'null'
+                  weeklyActivity:
+                    type: array
+                    minItems: 4
+                    maxItems: 4
+                    items:
+                      type: object
+                      required: [from, to, activeAccounts, activeDays]
+                      properties:
+                        from: { type: string, format: date }
+                        to: { type: string, format: date }
+                        activeAccounts: { type: [integer, 'null'], minimum: 3 }
+                        activeDays: { type: [integer, 'null'], minimum: 3 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /api/admin/user:
     get:
       tags: [admin]
