@@ -37,6 +37,7 @@ import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js'
 import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createTrainingMetrics } from './training-metrics.js';
 import { createRegistrationMetrics } from './registration-metrics.js';
+import { createSyncMetrics } from './sync-metrics.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/personal-split-config.js';
@@ -212,6 +213,8 @@ const lock = f => { try { fs.chmodSync(path.join(DATA, f), 0o600); } catch { /* 
 const secretFile = path.join(DATA, 'secret');
 if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
 const SECRET = fs.readFileSync(secretFile, 'utf8').trim();
+const syncMetrics = createSyncMetrics({ file: path.join(DATA, 'sync-metrics.json'), secret: SECRET,
+  onError: () => console.error('Sync metrics storage is unavailable') });
 // Integrations (integrations/, docs/INTEGRATIONS.md): off unless INTEGRATIONS names some. Their
 // connections live in DATA_DIR/integrations/, sealed with a key derived from SECRET.
 const integrations = createIntegrations({ dataDir: DATA, secret: SECRET, version: '1' });
@@ -1207,6 +1210,30 @@ function json(res, code, obj, extraHeaders) {
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...(extraHeaders || {}) });
   res.end(body);
+}
+
+function observeStateExchange(req, res, uid, direction) {
+  const started = performance.now();
+  let confirmed = false;
+  const observe = outcome => syncMetrics.observe(direction, uid, outcome, performance.now() - started);
+  res.once('finish', () => {
+    const status = res.statusCode;
+    if (status === 200 && confirmed) observe('completed');
+    else if (status === 409) observe('conflicts');
+    else if (status >= 500) observe('unavailable');
+    else if (status >= 400 && status !== 401) observe('rejected');
+  });
+  res.once('close', () => {
+    if (!res.writableFinished) observe('interrupted');
+  });
+  return () => {
+    confirmed = true;
+    if (req.headers['x-budboost-sync-timing'] !== '1' || res.headersSent || res.destroyed) return;
+    const receipt = syncMetrics.issue(direction, uid);
+    if (!receipt) return;
+    res.setHeader('X-BudBoost-Sync-Receipt', receipt);
+    if (req.headers.origin) res.setHeader('Access-Control-Expose-Headers', 'X-BudBoost-Sync-Receipt');
+  };
 }
 // A request the caller got wrong. The catch-all at the bottom answers it with this status and
 // message and does not log it: three of the routes below are reachable without a session, and a
@@ -3114,7 +3141,7 @@ const routes = {
     // were not signed in when you asked", and would re-ask on every sign-in on every instance
     // that has no Coach. The key's absence is that answer.
     json(res, 200, {
-      invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST,
+      invite_only: INVITE_ONLY, allow_guest: ALLOW_GUEST, sync_timing: true,
       // Whether this request came with a session GET /api/me would accept (the same check). The
       // cookie is HttpOnly, so the app cannot look for itself: a guest's every start asked
       // /api/me only to be told 401, which browsers print in the console as an error. With a
@@ -3701,9 +3728,11 @@ const routes = {
   'GET /api/data': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
+    const confirm = observeStateExchange(req, res, user.id, 'download');
     const state = readStateStrict(user.id);
     if (state === UNREADABLE) { console.error('state file unreadable for', user.id); return json(res, 503, { error: 'state unreadable' }); }
     notePull(user);
+    if (record(state)) confirm();
     json(res, 200, { state: forClient(state), rev: state?._rev || 0 });
   },
   // The client asks this every half minute while it is open and on every return to the foreground.
@@ -3784,6 +3813,7 @@ const routes = {
   'PUT /api/data': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
+    const confirm = observeStateExchange(req, res, user.id, 'upload');
     const body = await readBody(req, { gzip: true });
     // The upload awaited: the account may have been deleted meanwhile (removeAccount), and a write
     // now would put its whole history back on disk with no profile left to remove it.
@@ -3832,7 +3862,21 @@ const routes = {
       return json(res, 409, { error: 'conflict', rev: curRev, state: forClient(cur) });
     }
     const done = commitState(user.id, cur, body.state, { overRead: body.baseRev != null && body.baseRev === curRev, stamped: body.stamped === true });
+    if (done.status === 200) confirm();
     json(res, done.status, done.body);
+  },
+
+  'POST /api/data/sync-metrics': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const body = await readBody(req, { limit: 1024 });
+    if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
+    if (!record(body) || Object.keys(body).length !== 2 ||
+        typeof body.receipt !== 'string' || !/^[A-Za-z0-9_-]{24}$/.test(body.receipt) ||
+        !Number.isSafeInteger(body.ms) || body.ms < 0 || body.ms > 60_000) {
+      return json(res, 400, { error: 'invalid sync measurement', code: 'sync-measurement-invalid' });
+    }
+    json(res, 200, { ok: syncMetrics.receive(user.id, body.receipt, body.ms) });
   },
 
   'GET /api/push/public-key': async (req, res) => json(res, 200, { key: vapid.publicKey }),
@@ -3984,8 +4028,8 @@ const routes = {
     if (!requireOwner(req, res)) return;
     const metrics = await trainingMetrics();
     if (!requireOwner(req, res)) return;
-    json(res, 200, { ...metrics, partial: metrics.partial || registrationMetrics.storageFailed(),
-      registration: registrationMetrics.report(metrics.generatedAt) });
+    json(res, 200, { ...metrics, partial: metrics.partial || registrationMetrics.storageFailed() || syncMetrics.storageFailed(),
+      registration: registrationMetrics.report(metrics.generatedAt), sync: syncMetrics.report(metrics.generatedAt) });
   },
 
   'GET /api/admin/buddy-metrics': async (req, res) => {
@@ -4370,7 +4414,7 @@ const server = http.createServer(async (req, res) => {
       // PATCH and If-Match: a new version of a shared item (library/routes.js).
       // Content-Encoding: a paired phone's gzipped sync push (readBody, #1489).
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, CF-Access-Client-Id, CF-Access-Client-Secret, X-OpenGym-Account, If-Match, Content-Encoding' +
-        (APP_ORIGINS.has(origin) ? ', X-BudBoost-Session' : ''),
+        (APP_ORIGINS.has(origin) ? ', X-BudBoost-Session, X-BudBoost-Sync-Timing' : ''),
       'Access-Control-Max-Age': '86400',
       ...(pna ? { 'Access-Control-Allow-Private-Network': 'true' } : {})
     });

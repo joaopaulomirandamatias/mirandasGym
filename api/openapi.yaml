@@ -379,6 +379,7 @@ paths:
                       Present (and true) only when the instance runs with
                       PASSWORD_LOGIN=1; the client then offers name-and-password
                       sign-in next to passkeys.
+                  sync_timing: { type: boolean, const: true, description: Accepts device timing for full profile synchronization. }
                   oidc:
                     type: object
                     description: >-
@@ -2314,9 +2315,15 @@ paths:
         that document (0 when there is none). A client keeps the `rev` it last read or
         wrote and sends it back as `baseRev` on the next push, which lets the server
         refuse a write over a document the client never saw (see the 409 on PUT).
+      parameters:
+        - { name: X-BudBoost-Sync-Timing, in: header, schema: { type: string, const: '1' } }
       responses:
         '200':
           description: The stored state, or null, and its revision.
+          headers:
+            X-BudBoost-Sync-Receipt:
+              description: Optional timing receipt when requested and a stored document exists.
+              schema: { type: string, pattern: '^[A-Za-z0-9_-]{24}$' }
           content:
             application/json:
               schema:
@@ -2379,6 +2386,7 @@ paths:
         unzipped body as well. A plain body works as it always did. Only this route
         unzips: anywhere else a gzipped body is `invalid json`.
       parameters:
+        - { name: X-BudBoost-Sync-Timing, in: header, schema: { type: string, const: '1' } }
         - name: Content-Encoding
           in: header
           required: false
@@ -2413,6 +2421,10 @@ paths:
       responses:
         '200':
           description: Saved.
+          headers:
+            X-BudBoost-Sync-Receipt:
+              description: Optional timing receipt for a confirmed write when requested.
+              schema: { type: string, pattern: '^[A-Za-z0-9_-]{24}$' }
           content:
             application/json:
               schema:
@@ -2490,6 +2502,41 @@ paths:
                       rev: { type: integer }
                       wid: { type: string }
         '503': { $ref: '#/components/responses/AppAccessUnavailable' }
+
+  /api/data/sync-metrics:
+    post:
+      tags: [data]
+      operationId: recordSyncTiming
+      summary: Report the device timing of a confirmed sync
+      description: >-
+        A signed-in client can submit the receipt from a successful GET or PUT to /api/data
+        once and within 120 seconds. The receipt is bound to the same account and operation.
+        The client measures elapsed time through parsing the response. The service keeps
+        aggregate counters only. This route never changes the training document.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [receipt, ms]
+              additionalProperties: false
+              properties:
+                receipt: { type: string, pattern: '^[A-Za-z0-9_-]{24}$' }
+                ms: { type: integer, minimum: 0, maximum: 60000 }
+      responses:
+        '200':
+          description: Whether the measurement was accepted. Invalid, expired or used receipts return false.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { type: boolean }
+        '400': { description: Invalid measurement. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { description: Request larger than 1 KiB. }
 
   /api/data/rev:
     get:
@@ -3858,7 +3905,7 @@ paths:
     get:
       tags: [admin]
       operationId: adminTrainingMetrics
-      summary: 'Owner: aggregate training activity and registration success'
+      summary: 'Owner: aggregate training, registration and synchronization metrics'
       description: >-
         Reports activation during the first seven days after registration, return during days
         28 through 34 among activated accounts, and active account-days across four completed
@@ -3869,7 +3916,9 @@ paths:
         are null for weeks with fewer than three active accounts. Registration measures attempts
         started in the last 30 days of complete UTC hours with a full 15-minute completion window.
         Provider attempts require explicit registration intent and exclude existing accounts.
-        The server can reuse a snapshot for up to five minutes.
+        Synchronization measures confirmed full-document uploads and downloads, using
+        30 days of complete UTC hours with the device receipt window closed. The server
+        can reuse a snapshot for up to five minutes.
       responses:
         '200':
           description: Aggregate snapshot for the current instance.
@@ -3877,10 +3926,10 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, partial, activation, retention, weeklyActivity, registration]
+                required: [generatedAt, partial, activation, retention, weeklyActivity, registration, sync]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: Snapshot generation time in epoch milliseconds. }
-                  partial: { type: boolean, description: A profile could not be read or registration counters could not be saved. }
+                  partial: { type: boolean, description: Profile, registration or synchronization records were partly unavailable. }
                   activation:
                     oneOf:
                       - type: object
@@ -3928,6 +3977,14 @@ paths:
                               passkey: { $ref: '#/components/schemas/RegistrationRate' }
                               oidc: { $ref: '#/components/schemas/RegistrationRate' }
                           - type: 'null'
+                  sync:
+                    type: object
+                    required: [from, through, upload, download]
+                    properties:
+                      from: { type: integer, minimum: 0, description: Inclusive start of the observation in epoch milliseconds. }
+                      through: { type: integer, minimum: 0, description: Exclusive end of the observation in epoch milliseconds. }
+                      upload: { $ref: '#/components/schemas/SyncDirectionMetrics' }
+                      download: { $ref: '#/components/schemas/SyncDirectionMetrics' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
@@ -9659,6 +9716,36 @@ components:
           example: { error: "that code is wrong, used or expired", code: "link-invalid" }
 
   schemas:
+    SyncDirectionMetrics:
+      type: object
+      required: [server, device, outcomes]
+      properties:
+        server:
+          oneOf:
+            - $ref: '#/components/schemas/SyncTimingMetrics'
+            - type: 'null'
+        device:
+          oneOf:
+            - $ref: '#/components/schemas/SyncTimingMetrics'
+            - type: 'null'
+        outcomes:
+          oneOf:
+            - type: object
+              required: [completed, conflicts, rejected, unavailable, interrupted]
+              properties:
+                completed: { type: integer, minimum: 0 }
+                conflicts: { type: integer, minimum: 0 }
+                rejected: { type: integer, minimum: 0 }
+                unavailable: { type: integer, minimum: 0 }
+                interrupted: { type: integer, minimum: 0 }
+            - type: 'null'
+    SyncTimingMetrics:
+      type: object
+      required: [samples, p50UpperMs, p95UpperMs]
+      properties:
+        samples: { type: integer, minimum: 3 }
+        p50UpperMs: { type: [integer, 'null'], minimum: 0, maximum: 120000, description: Upper bound for the median. Null means over 120 seconds. }
+        p95UpperMs: { type: [integer, 'null'], minimum: 0, maximum: 120000, description: Upper bound for the 95th percentile. Null means over 120 seconds. }
     RegistrationRate:
       type: object
       required: [eligible, completed]

@@ -52,6 +52,7 @@ let host, root
 const render = () => act(async () => { root.render(<Admin />) })
 const section = () => [...host.querySelectorAll('section')].find(el => el.querySelector('h2')?.textContent === 'Como medir')
 const registration = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Sucesso no cadastro')
+const syncSection = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Tempo de sincronização')
 const consult = () => act(async () => { section().querySelector('button').click() })
 
 beforeEach(() => {
@@ -86,6 +87,7 @@ it('consults only on request and displays percentages, suppressed samples and tr
   expect(mocks.load).toHaveBeenCalledExactlyOnceWith({ cache: 'no-store' })
   expect(section().textContent).toContain('75% · 3 de 4 contas')
   expect(registration()).toBeUndefined()
+  expect(syncSection()).toBeUndefined()
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('90 dias')
   expect(section().textContent).toContain('28º e o 34º dia após o cadastro')
@@ -150,6 +152,65 @@ it('keeps a redacted signup sample distinct from zero and preserves the other in
   expect(registration().textContent).toContain('Dados de cadastro indisponíveis')
   expect(registration().querySelector('time')).toBeNull()
   expect(section().textContent).toContain('75% · 3 de 4 contas')
+})
+
+it('shows bounded server and device times in each direction with separate, truthful outcomes', async () => {
+  const sync = {
+    ...registrationBounds,
+    upload: {
+      server: { samples: 12, p50UpperMs: 500, p95UpperMs: 120_000 },
+      device: { samples: 9, p50UpperMs: 2000, p95UpperMs: null },
+      outcomes: { completed: 12, conflicts: 3, rejected: 0, unavailable: 0, interrupted: 0 },
+    },
+    download: {
+      server: { samples: 7, p50UpperMs: null, p95UpperMs: null },
+      device: null,
+      outcomes: null,
+    },
+  }
+  mocks.load.mockResolvedValueOnce({ ...report, sync })
+  await render()
+  await consult()
+  const block = syncSection()
+  const [upload, download] = block.querySelectorAll('section')
+  expect([...block.querySelectorAll('time')].map(node => node.dateTime)).toEqual(['2026-11-14T01:00:00.000Z', '2026-12-14T01:00:00.000Z'])
+  expect(block.textContent).toContain('incluindo a rede')
+  expect(block.textContent).toContain('checagens de revisão e o intervalo entre editar offline')
+  expect(upload.querySelector('h4').textContent).toBe('Envio confirmado')
+  expect(download.querySelector('h4').textContent).toBe('Recebimento de perfil')
+  expect(download.textContent).toContain('perfil com dados')
+  const cellText = direction => [...direction.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => cell.textContent))
+  expect(cellText(upload)).toEqual([
+    ['Servidor', '12', 'Até 500 ms', 'Até 120 s'],
+    ['Dispositivo', '9', 'Até 2 s', 'Acima de 120 s'],
+  ])
+  expect(cellText(download)).toEqual([
+    ['Servidor', '7', 'Acima de 120 s', 'Acima de 120 s'], ['Dispositivo', 'Amostra insuficiente'],
+  ])
+  expect([...upload.querySelectorAll('dt')].map(label => [label.textContent, label.nextElementSibling.textContent])).toEqual([
+    ['Concluídas', '12'], ['Conflitos de revisão', '3'], ['Rejeitadas', '0'], ['Indisponíveis', '0'], ['Interrompidas', '0'],
+  ])
+  expect(download.querySelector('dl')).toBeNull()
+  expect(download.textContent).toContain('Desfechos indisponíveis nesta amostra.')
+})
+
+it('suppresses invalid synchronization data without replacing the registration and training results', async () => {
+  const empty = { server: null, device: null, outcomes: null }
+  const sync = { ...registrationBounds, upload: empty, download: {
+    ...empty, device: { samples: 4, p50UpperMs: null, p95UpperMs: 1000 },
+  } }
+  mocks.load.mockResolvedValueOnce({ ...report, sync, registration: { ...registrationBounds, total: null, methods: null } })
+  await render()
+  await consult()
+  expect(syncSection().textContent).toContain('Dados de sincronização indisponíveis.')
+  expect(syncSection().querySelector('table')).toBeNull()
+  expect(registration().textContent).toContain('Amostra insuficiente')
+  expect(section().textContent).toContain('75% · 3 de 4 contas')
+
+  mocks.load.mockResolvedValueOnce({ ...report, sync: { ...registrationBounds, upload: empty, download: empty } })
+  await consult()
+  expect([...syncSection().querySelectorAll('tbody td')].map(cell => cell.textContent)).toEqual(Array(4).fill('Amostra insuficiente'))
+  expect(syncSection().querySelectorAll('dl')).toHaveLength(0)
 })
 
 it('hides the card without BudBoost branding or when the admin loses ownership', async () => {

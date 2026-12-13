@@ -8,10 +8,15 @@ const SMALL_SAMPLE = 'Amostra insuficiente'
 const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 const utcDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC', hourCycle: 'h23' })
 const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
+const seconds = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 })
 const count = value => Number.isSafeInteger(value) && value >= 0
 const validTime = value => count(value) && Number.isFinite(new Date(value).getTime())
 const isoDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
 const registrationMethods = [['password', 'Senha'], ['passkey', 'Chave de acesso'], ['oidc', 'Provedor de identidade']]
+const syncOutcomes = [
+  ['completed', 'Concluídas'], ['conflicts', 'Conflitos de revisão'], ['rejected', 'Rejeitadas'],
+  ['unavailable', 'Indisponíveis'], ['interrupted', 'Interrompidas'],
+]
 
 function validRate(rate, result) {
   return rate === null || (count(rate?.eligible) && rate.eligible >= 3 && count(rate[result]) && rate[result] <= rate.eligible)
@@ -29,11 +34,18 @@ function validReport(report) {
 const reportedRegistrationRate = value => count(value?.eligible) && value.eligible > 0 &&
   count(value.completed) && value.completed <= value.eligible
 
+function validWindow(report, generatedAt) {
+  return validTime(report?.from) && validTime(report.through) && report.from < report.through && report.through <= generatedAt
+}
+
+function UtcWindow({ from, through }) {
+  return <p className="adm-hint">Período em UTC de <time dateTime={new Date(from).toISOString()}>{utcDate.format(from)}</time>{' '}
+    a <time dateTime={new Date(through).toISOString()}>{utcDate.format(through)}</time>.</p>
+}
+
 function Registration({ report, generatedAt }) {
   const heading = useId()
-  const from = report?.from
-  const through = report?.through
-  const periodKnown = validTime(from) && validTime(through) && from < through && through <= generatedAt
+  const periodKnown = validWindow(report, generatedAt)
   const total = report?.total
   const methods = registrationMethods.filter(([method]) => reportedRegistrationRate(report?.methods?.[method]))
 
@@ -41,8 +53,7 @@ function Registration({ report, generatedAt }) {
     <h3 id={heading} style={{ margin: '0 0 4px' }}>Sucesso no cadastro</h3>
     <p className="adm-lead">O indicador considera as horas completas dos últimos 30 dias. O cadastro conta como concluído quando a conta é criada em até 15 minutos após o início.</p>
     {periodKnown ? <>
-      <p className="adm-hint">Período em UTC de <time dateTime={new Date(from).toISOString()}>{utcDate.format(from)}</time>{' '}
-        a <time dateTime={new Date(through).toISOString()}>{utcDate.format(through)}</time>.</p>
+      <UtcWindow from={report.from} through={report.through} />
       <h4 style={{ margin: '0 0 4px' }}>Taxa geral</h4>
       {reportedRegistrationRate(total) ? <p className="small" style={{ margin: '0 0 12px' }}>
         <strong style={{ color: 'var(--acc-ink)' }}>{percent.format(total.completed / total.eligible)}</strong>
@@ -66,6 +77,70 @@ function Registration({ report, generatedAt }) {
   </section>
 }
 
+const durationUpperBound = value => value === null || (count(value) && value > 0 && value <= 120_000)
+
+function validTiming(timing) {
+  if (timing === null) return true
+  if (!count(timing?.samples) || !timing.samples) return false
+  const { p50UpperMs, p95UpperMs } = timing
+  return durationUpperBound(p50UpperMs) && durationUpperBound(p95UpperMs) &&
+    (p95UpperMs === null || (p50UpperMs !== null && p50UpperMs <= p95UpperMs))
+}
+
+function validSyncDirection(direction) {
+  return validTiming(direction?.server) && validTiming(direction.device) &&
+    (direction.outcomes === null || syncOutcomes.every(([key]) => count(direction.outcomes?.[key])))
+}
+
+function timingLabel(ms) {
+  if (ms === null) return 'Acima de 120 s'
+  return ms < 1000 ? `Até ${fmtNum(ms)} ms` : `Até ${seconds.format(ms / 1000)} s`
+}
+
+function SyncDirection({ title, description, data }) {
+  const heading = useId()
+  return <section aria-labelledby={heading} style={{ marginBottom: 14 }}>
+    <h4 id={heading} style={{ margin: '0 0 4px' }}>{title}</h4>
+    <p className="adm-lead">{description}</p>
+    <table className="reptable" aria-label={`${title} por origem da medição`} style={{ tableLayout: 'fixed', overflowWrap: 'anywhere' }}>
+      <thead><tr>
+        <th scope="col">Origem</th><th scope="col">Amostras</th><th scope="col">Mediana</th>
+        <th scope="col" aria-label="Percentil 95" style={{ textAlign: 'end' }}>P95</th>
+      </tr></thead>
+      <tbody>{[['Servidor', data.server], ['Dispositivo', data.device]].map(([label, timing]) => <tr key={label}>
+        <th scope="row" style={{ width: 'auto' }}>{label}</th>
+        {timing === null ? <td colSpan={3} style={{ whiteSpace: 'normal' }}>{SMALL_SAMPLE}</td> : <>
+          <td>{fmtNum(timing.samples)}</td><td>{timingLabel(timing.p50UpperMs)}</td>
+          <td style={{ whiteSpace: 'normal' }}>{timingLabel(timing.p95UpperMs)}</td>
+        </>}
+      </tr>)}</tbody>
+    </table>
+    {data.outcomes === null ? <p className="adm-hint">Desfechos indisponíveis nesta amostra.</p> : <>
+      <h5 style={{ margin: '8px 0 0' }}>Desfechos</h5>
+      <dl style={{ margin: 0 }}>
+        {syncOutcomes.map(([field, label]) => <div key={field} className="adm-kv">
+          <dt className="k" style={{ flex: '1 1 0' }}>{label}</dt><dd className="v" style={{ margin: 0 }}>{fmtNum(data.outcomes[field])}</dd>
+        </div>)}
+      </dl>
+    </>}
+  </section>
+}
+
+function Synchronization({ report, generatedAt }) {
+  const heading = useId()
+  const available = validWindow(report, generatedAt) && validSyncDirection(report.upload) && validSyncDirection(report.download)
+  return <section aria-labelledby={heading} style={{ marginBottom: 16 }}>
+    <h3 id={heading} style={{ margin: '0 0 4px' }}>Tempo de sincronização</h3>
+    {available ? <>
+      <UtcWindow from={report.from} through={report.through} />
+      <p className="adm-lead">A apuração usa as horas completas dos últimos 30 dias. Ficam de fora as checagens de revisão e o intervalo entre editar offline e iniciar o envio.</p>
+      <p className="adm-hint">O servidor mede o processamento. No dispositivo, o app informa o tempo das respostas que aceitou, incluindo a rede. Essa amostra pode ser menor. A mediana e o P95 indicam limites de faixa dos tempos bem-sucedidos.</p>
+      <SyncDirection title="Envio confirmado" description="Mede os envios de perfil confirmados pelo servidor. Conflitos de revisão aparecem nos desfechos do servidor, sem entrar nos tempos de sucesso." data={report.upload} />
+      <SyncDirection title="Recebimento de perfil" description="Considera o recebimento de perfil com dados para sincronizar." data={report.download} />
+    </> : <p className="small muted">Dados de sincronização indisponíveis.</p>}
+  </section>
+}
+
 function Rate({ title, explanation, value, result }) {
   return <div>
     <h3 style={{ margin: '0 0 4px' }}>{title}</h3>
@@ -83,6 +158,7 @@ function Results({ report }) {
     <p className="adm-hint" role="status">Dados gerados em <time dateTime={generated.toISOString()}>{date.format(generated)}</time>.</p>
     {report.partial && <p className="adm-result">Dados parciais. Alguns registros ficaram fora da consulta.</p>}
     {report.registration !== undefined && <Registration report={report.registration} generatedAt={report.generatedAt} />}
+    {report.sync !== undefined && <Synchronization report={report.sync} generatedAt={report.generatedAt} />}
     <Rate title="Ativação em 7 dias" value={report.activation} result="completed"
       explanation="Dos cadastros dos últimos 90 dias com sete dias completos de acompanhamento, quantos registraram o primeiro treino nesse prazo." />
     <Rate title="Retorno após 4 semanas" value={report.retention} result="returned"

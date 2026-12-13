@@ -21,7 +21,18 @@ export const webauthnOK = () => typeof window.PublicKeyCredential !== 'undefined
 // same-origin cookies, so remoteBase/remoteToken stay empty and api() behaves exactly as before.
 let remoteBase = ''
 let remoteToken = null
-export function setRemoteAuth(base, token) { remoteBase = base || ''; remoteToken = token || null }
+let pairingVersion = 0
+let syncTimingBase = null
+export function setRemoteAuth(base, token) {
+  const nextBase = base || ''
+  const nextToken = token || null
+  if (nextBase !== remoteBase || nextToken !== remoteToken) {
+    pairingVersion++
+    syncTimingBase = null
+  }
+  remoteBase = nextBase
+  remoteToken = nextToken
+}
 // A Cloudflare Access service token (lib/cf-access.js): sent only to the origin it was entered
 // for, never on a same-origin request, where the browser's own Access session cookie already
 // does the job, and never to a server that merely happens to be paired or typed in.
@@ -47,6 +58,10 @@ export { appBase }
 // purpose (the admin's provider test) passes its own `timeout`; 0 means none.
 const TIMEOUT_GET_MS = 20000
 const TIMEOUT_MS = 60000
+const SYNC_REPORT_TIMEOUT_MS = 3000
+const SYNC_TIMING_HEADER = 'X-BudBoost-Sync-Timing'
+const SYNC_RECEIPT_HEADER = 'X-BudBoost-Sync-Receipt'
+const SYNC_AUTH_HEADERS = new Set(['authorization', 'cf-access-client-id', 'cf-access-client-secret'])
 
 const failure = (message, code, status) => Object.assign(new Error(message), { code, status })
 // The message an error answer is shown with. The server's English `error`, except a write the
@@ -69,21 +84,52 @@ export async function api(path, opts) {
   const headers = Object.assign({ 'Content-Type': 'application/json' }, init.headers, remoteHeaders())
   // A paired phone has an absolute base of its own; everyone else is relative to where the app
   // is served, so a subpath deployment reaches its own API instead of the proxy's root.
-  const url = remoteBase ? remoteBase + path : appBase().replace(/\/$/, '') + path
-  const ms = timeout != null ? timeout : (init.method || 'GET').toUpperCase() === 'GET' ? TIMEOUT_GET_MS : TIMEOUT_MS
-  return request(url, Object.assign({}, init, { headers }), ms)
+  const base = remoteBase || appBase().replace(/\/$/, '')
+  const version = pairingVersion
+  const url = base + path
+  const method = (init.method || 'GET').toUpperCase()
+  const ms = timeout != null ? timeout : method === 'GET' ? TIMEOUT_GET_MS : TIMEOUT_MS
+  const requestInit = { ...init, headers }
+  if (path === '/api/config' && method === 'GET') {
+    const config = await request(url, requestInit, ms)
+    if (version === pairingVersion) syncTimingBase = config.sync_timing === true ? base : null
+    return config
+  }
+
+  // A previous server version can reject the new header in the mobile WebView's preflight.
+  const clock = globalThis.performance
+  if (path !== '/api/data' || (method !== 'GET' && method !== 'PUT') || syncTimingBase !== base || typeof clock?.now !== 'function') {
+    return request(url, requestInit, ms)
+  }
+
+  headers[SYNC_TIMING_HEADER] = '1'
+  const started = clock.now()
+  const { body, receipt } = await request(url, requestInit, ms, true)
+  const elapsed = clock.now() - started
+  if (version === pairingVersion && syncTimingBase === base && /^[A-Za-z0-9_-]{24}$/.test(receipt) &&
+      Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= TIMEOUT_MS &&
+      Number.isSafeInteger(body.rev) && body.rev >= 0 &&
+      (method === 'GET' ? body.state && typeof body.state === 'object' && !Array.isArray(body.state) : body.ok === true)) {
+    const reportHeaders = Object.fromEntries(Object.entries(headers).filter(([key]) => SYNC_AUTH_HEADERS.has(key.toLowerCase())))
+    void request(base + '/api/data/sync-metrics', {
+      method: 'POST', redirect: 'error', allowNativeFallback: false, credentials: init.credentials,
+      headers: { 'Content-Type': 'application/json', ...reportHeaders },
+      body: JSON.stringify({ receipt, ms: Math.round(elapsed) })
+    }, SYNC_REPORT_TIMEOUT_MS).catch(() => {})
+  }
+  return body
 }
 
 // One exchange, bounded by `ms`. No status on the timeout, like a fetch that failed outright: to
 // the store both mean the server could not be reached, and the device says it is offline instead
 // of waiting forever.
-async function request(url, init, ms) {
+async function request(url, init, ms, readSyncReceipt = false) {
   const ctl = typeof AbortController === 'function' ? new AbortController() : null
   let timer = null
   const expired = new Promise((_, reject) => {
     if (ms > 0) timer = setTimeout(() => { if (ctl) ctl.abort(); reject(failure(t('The server did not answer in time.'), 'timeout')) }, ms)
   })
-  const answer = exchange(url, ctl ? Object.assign({}, init, { signal: ctl.signal }) : init)
+  const answer = exchange(url, ctl ? Object.assign({}, init, { signal: ctl.signal }) : init, readSyncReceipt)
   answer.catch(() => {})   // it may still settle after the timeout has answered; nobody is listening then
   try { return await Promise.race([answer, expired]) }
   finally { clearTimeout(timer) }
@@ -103,13 +149,13 @@ async function request(url, init, ms) {
 const viaNative = new Set()
 export const _viaNativeForTests = viaNative
 async function transport(url, opts) {
-  const { gzip, ...init } = opts || {}
+  const { gzip, allowNativeFallback = true, ...init } = opts || {}
   const origin = /^https?:\/\//i.test(url) ? originOf(url) : ''
   if (origin && viaNative.has(origin)) return nativeFetch(url, init)
   try {
     return await fetch(url, gzip ? await gzipInit(init) : init)
   } catch (e) {
-    if (!origin || e?.name === 'AbortError' || init?.signal?.aborted || !(await inAndroidApp())) throw e
+    if (!allowNativeFallback || !origin || e?.name === 'AbortError' || init?.signal?.aborted || !(await inAndroidApp())) throw e
     let r
     try { r = await nativeFetch(url, init) } catch { throw e }   // unreachable both ways: the WebView's error explains it
     viaNative.add(origin)
@@ -142,7 +188,7 @@ export function cfAccessRefusal(r, body) {
   return !!(header(r, 'cf-ray') || header(r, 'cf-access-domain') || /cloudflareaccess/i.test(header(r, 'www-authenticate')))
 }
 
-async function exchange(url, init) {
+async function exchange(url, init, readSyncReceipt) {
   const r = await transport(url, init)
   let data
   let parsed = true
@@ -154,7 +200,10 @@ async function exchange(url, init) {
   // The body rides along on the error: a 409 from /api/data carries the server's document.
   if (!r.ok) { const e = new Error(refusal(r.status, body)); e.status = r.status; e.data = body || {}; throw e }
   if (!body) throw failure(t('The server answered with something other than openGym data.'), 'bad-response', r.status)
-  return body
+  if (!readSyncReceipt) return body
+  const origin = originOf(url)
+  const direct = !r.redirected && (!origin || !r.url || originOf(r.url) === origin)
+  return { body, receipt: direct ? header(r, SYNC_RECEIPT_HEADER) : '' }
 }
 
 // A "left" signal sent as the page goes: sendBeacon outlives a closing tab, where fetch may not.
