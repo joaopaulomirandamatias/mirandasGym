@@ -208,6 +208,12 @@ O painel usa os últimos 30 dias em horas completas de UTC com prazo de recebime
 
 A janela é a mesma do tempo de sincronização. Uma gravação pode recuperar vários treinos, e um treino pode aparecer em recuperações diferentes. Cada origem e cada contagem positiva exigem três contas distintas. O relatório exibe totais, e o arquivo de métricas guarda os agregados e os marcadores pseudonimizados necessários para aplicar o limite de contas. Os treinos e seus identificadores ficam no fluxo normal de sincronização.
 
+**Lembretes duplicados** acompanha o envio pelo navegador dos lembretes de treino, incentivo e check-in. Uma ocorrência conta quando pelo menos um serviço de push aceita o aviso. Cada aceitação além da primeira entra em **Envios extras**, inclusive quando a pessoa prefere receber em todos os dispositivos. **Envios no mesmo navegador** mostra quantos desses extras tinham um identificador de navegador já contado naquela ocorrência. Quando o serviço aceita o envio ao navegador escolhido, os outros cadastros com endereço de push válido que ficaram de fora entram em **Envios evitados**.
+
+A janela usa os últimos 30 dias em horas completas de UTC. O painel exige três contas distintas no total e em cada contagem positiva. Avisos de teste, descanso e notificações locais do Android ou iPhone ficam fora da medida. A aceitação do push indica que o serviço recebeu a solicitação, e a exibição no aparelho ainda exige verificação própria. O painel mostra apenas totais.
+
+O agendador guarda a última data local tratada e até sete datas anteriores por tipo de lembrete. Assim, voltar a uma dessas datas ao trocar de fuso ou ajustar o relógio preserva a decisão de envio que o servidor já gravou.
+
 No painel **Admin → Indicadores dos Desafios**, o proprietário pode consultar o retrato atual dos grupos. Cada vínculo por convite ainda existente conta uma vez. A criação pelo organizador entra no total de participações. Uma participação com um ou mais check-ins aprovados conta uma vez, inclusive quando o registro é privado. A conclusão considera os grupos encerrados no fuso de cada desafio que têm meta coletiva. O painel mostra quantos ainda atingem a meta com a pontuação aprovada atual.
 
 O painel soma as fotos ainda rejeitadas, as respostas e reações que continuam nas publicações e as pessoas que silenciaram pelo menos um participante. Cada pessoa com algum silenciamento conta uma vez na instância. A consulta oculta amostras pequenas e exibe apenas totais.

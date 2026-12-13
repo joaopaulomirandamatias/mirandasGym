@@ -93,10 +93,11 @@ test('only the owner can read aggregate training activity, with no profile data 
   assert.equal(fresh.status, 200);
   assert.equal(fresh.cache, 'no-store');
   assert.deepEqual(concurrent.body, fresh.body);
-  assert.deepEqual(Object.keys(fresh.body).sort(), ['activation', 'generatedAt', 'partial', 'recovery', 'registration', 'retention', 'sync', 'weeklyActivity']);
+  assert.deepEqual(Object.keys(fresh.body).sort(), ['activation', 'generatedAt', 'partial', 'recovery', 'registration', 'reminderReliability', 'retention', 'sync', 'weeklyActivity']);
   assert.equal(fresh.body.registration.total, null);
   assert.deepEqual(fresh.body.recovery, { from: fresh.body.sync.from, through: fresh.body.sync.through,
     offline: null, backup: null, serverCopy: null });
+  assert.deepEqual(fresh.body.reminderReliability, { window: { from: fresh.body.sync.from, to: fresh.body.sync.through }, counts: null });
   assert.deepEqual(fresh.body.sync.upload, { server: null, device: null, outcomes: null });
   assert.deepEqual(fresh.body.sync.download, fresh.body.sync.upload);
   assert.ok(fresh.body.generatedAt >= h.now);

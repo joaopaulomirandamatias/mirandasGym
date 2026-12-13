@@ -54,6 +54,7 @@ const section = () => [...host.querySelectorAll('section')].find(el => el.queryS
 const registration = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Sucesso no cadastro')
 const syncSection = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Tempo de sincronização')
 const recoverySection = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Registros recuperados')
+const reminderSection = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Lembretes duplicados')
 const consult = () => act(async () => { section().querySelector('button').click() })
 
 beforeEach(() => {
@@ -90,6 +91,7 @@ it('consults only on request and displays percentages, suppressed samples and tr
   expect(registration()).toBeUndefined()
   expect(syncSection()).toBeUndefined()
   expect(recoverySection()).toBeUndefined()
+  expect(reminderSection()).toBeUndefined()
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('90 dias')
   expect(section().textContent).toContain('28º e o 34º dia após o cadastro')
@@ -250,6 +252,78 @@ it('handles all suppressed origins and keeps other indicators when the recovery 
   expect(recoverySection().textContent).toContain('Dados de recuperação indisponíveis.')
   expect(recoverySection().querySelector('table')).toBeNull()
   expect(section().textContent).toContain('75% · 3 de 4 contas')
+  expect(section().querySelector('[role=alert]')).toBeNull()
+})
+
+it('shows observed browser pushes, extra destinations and prevented sends without inventing a delivery rate', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, reminderReliability: {
+    window: { from: registrationBounds.from, to: registrationBounds.through },
+    counts: { unique: 9, duplicates: 0, prevented: 4 },
+  } })
+  await render()
+  await consult()
+  const block = reminderSection()
+  expect(block.textContent).toContain('aceite pelo serviço de push do navegador')
+  expect(block.textContent).toContain('A exibição no aparelho fica fora da apuração')
+  expect(block.textContent).toContain('Destinos aceitos além do primeiro na mesma ocorrência')
+  expect(block.textContent).toContain('quando o envio ao navegador preferido foi aceito')
+  expect([...block.querySelectorAll('time')].map(node => node.dateTime)).toEqual(['2026-11-14T01:00:00.000Z', '2026-12-14T01:00:00.000Z'])
+  expect([...block.querySelectorAll('dt')].map(label => [label.querySelector('strong').textContent, label.nextElementSibling.textContent])).toEqual([
+    ['Ocorrências enviadas', '9'], ['Envios extras', '0'], ['Envios evitados', '4'],
+  ])
+  expect(block.textContent).not.toContain('%')
+})
+
+it('shows same-browser sends as part of the extras and validates the optional count', async () => {
+  const window = { from: registrationBounds.from, to: registrationBounds.through }
+  const totals = { unique: 9, duplicates: 3, prevented: 4 }
+  mocks.load.mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: { ...totals, sameBrowser: 2 } } })
+    .mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: { ...totals, sameBrowser: 0 } } })
+    .mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: { ...totals, sameBrowser: 4 } } })
+    .mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: { ...totals, sameBrowser: null } } })
+  await render()
+  await consult()
+  const rows = () => [...reminderSection().querySelectorAll('dt')].map(label => [label.querySelector('strong').textContent, label.nextElementSibling.textContent])
+  expect(rows()).toEqual([
+    ['Ocorrências enviadas', '9'], ['Envios extras', '3'], ['Envios no mesmo navegador', '2'], ['Envios evitados', '4'],
+  ])
+  expect(reminderSection().textContent).toContain('opção de receber em todos os dispositivos')
+  expect(reminderSection().textContent).toContain('mesmo navegador identificado na mesma ocorrência')
+
+  await consult()
+  expect(rows()[2]).toEqual(['Envios no mesmo navegador', '0'])
+
+  await consult()
+  expect(reminderSection().querySelector('dl')).toBeNull()
+  expect(section().textContent).toContain('75% · 3 de 4 contas')
+
+  await consult()
+  expect(reminderSection().textContent).toContain('Dados de lembretes indisponíveis')
+  expect(reminderSection().querySelector('dl')).toBeNull()
+})
+
+it('distinguishes a small reminder sample from invalid data and keeps the rest of the report', async () => {
+  const window = { from: registrationBounds.from, to: registrationBounds.through }
+  mocks.load.mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: null } })
+    .mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: { unique: 9, duplicates: -1, prevented: 4 } } })
+    .mockResolvedValueOnce({ ...report, reminderReliability: { window, counts: { unique: 2, duplicates: 0, prevented: 0 } } })
+    .mockResolvedValueOnce({ ...report, reminderReliability: { window: { ...window, to: generatedAt + 1 }, counts: null } })
+  await render()
+  await consult()
+  expect(reminderSection().textContent).toContain('Amostra insuficiente')
+  expect(reminderSection().querySelector('dl')).toBeNull()
+  expect(reminderSection().querySelectorAll('time')).toHaveLength(2)
+
+  await consult()
+  expect(reminderSection().textContent).toContain('Dados de lembretes indisponíveis')
+  expect(reminderSection().querySelector('dl')).toBeNull()
+  expect(section().textContent).toContain('75% · 3 de 4 contas')
+
+  await consult()
+  expect(reminderSection().querySelector('dl')).toBeNull()
+
+  await consult()
+  expect(reminderSection().querySelector('time')).toBeNull()
   expect(section().querySelector('[role=alert]')).toBeNull()
 })
 

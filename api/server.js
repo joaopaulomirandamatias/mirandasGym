@@ -441,15 +441,22 @@ if (Array.isArray(db.subs)) {
 // own gets nothing: the phone in the bag must not ring for a rest timed on the desktop. The
 // client re-sends its subscription with its id on every boot, so an id that changed heals there.
 // Scheduled reminders with an explicit browser choice use its latest subscription only.
-async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
+async function sendPush(userId, payload, deviceId, ttl, preferred = false, onDelivery) {
   let subs = db.subs.filter(s => s.userId === userId);
+  let prevented = 0;
   if (preferred) {
     const latest = deviceId && subs.findLast(s => s.deviceId === deviceId);
+    if (onDelivery && latest) {
+      prevented = new Set(subs.filter(s => s.endpoint !== latest.endpoint && !pushEndpointError(s.endpoint))
+        .map(s => s.endpoint)).size;
+    }
     subs = latest ? [latest] : [];
   } else if (deviceId) subs = subs.filter(s => !s.deviceId || s.deviceId === deviceId);
   if (!subs.length) return null;
   const body = JSON.stringify(payload);
-  let accepted = false;
+  const acceptedBrowsers = onDelivery ? new Set() : null;
+  let accepted = 0;
+  let sameBrowser = 0;
   let dirty = false;
   let next = 0;
   const worker = async () => {
@@ -469,7 +476,12 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
       try {
         await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, body,
           { urgency: 'high', timeout: PUSH_TIMEOUT_MS, agent: PUSH_AGENT, ...(ttl == null ? {} : { TTL: ttl }) });
-        accepted = true;
+        accepted++;
+        const knownBrowser = acceptedBrowsers && deviceIdOf(sub.deviceId);
+        if (knownBrowser) {
+          if (acceptedBrowsers.has(knownBrowser)) sameBrowser++;
+          acceptedBrowsers.add(knownBrowser);
+        }
       } catch (e) {
         console.error('push send failed', userId, e.statusCode, e.body || e.message);
         // 404/410: the push service says the subscription is gone. 403: it refuses our VAPID
@@ -490,7 +502,8 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false) {
   // memory, so only the copy on disk lags: the next saveDb() that succeeds, from any route,
   // writes it out, and a restart re-reads the old file and prunes it again on the next send.
   if (dirty) { try { saveDb(); } catch (e) { console.error('push: could not save db.json', e.message); } }
-  return accepted;
+  if (accepted && onDelivery) onDelivery({ accepted, sameBrowser, prevented });
+  return accepted > 0;
 }
 
 // Rest-timer alerts: client schedules on start/extend, cancels on skip or on-screen completion —
@@ -593,6 +606,24 @@ const hhmmToMin = v => {
 // side does not parse. Same-day only — a 23:55 reminder is not owed at 00:05 the next day.
 const minutesLate = (time, now) => hhmmToMin(now.hhmm) - hhmmToMin(time);
 
+function reminderWasHandled(user, marker, date) {
+  const recent = user.reminderDates?.[marker];
+  return user[marker] === date || (Array.isArray(recent) && recent.includes(date));
+}
+
+function markReminderHandled(user, marker, date) {
+  // Crossing time zones or rolling the clock back can revisit a day that was already handled.
+  // Keep the latest marker for old data and a short history of earlier local dates per kind.
+  const previous = user[marker];
+  if (typeof previous === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(previous)) {
+    const dates = record(user.reminderDates) ? user.reminderDates : (user.reminderDates = {});
+    const recent = Array.isArray(dates[marker]) ? dates[marker] : [];
+    dates[marker] = [previous, ...recent.filter(day => day !== previous)].slice(0, 7);
+  }
+  user[marker] = date;
+  saveDb();
+}
+
 function sendScheduledPush(userId, state, kind, local, lateMinutes, timeZone, payload) {
   if (!reminderOccursOn(state, kind, local.weekday)) return false;
   const scheduledAt = (Math.floor(local.at / 60_000) - lateMinutes) * 60_000;
@@ -602,7 +633,10 @@ function sendScheduledPush(userId, state, kind, local, lateMinutes, timeZone, pa
     : undefined;
   const preferred = preferredReminderBrowser(state);
   if (preferred && !db.subs.some(s => s.userId === userId && s.deviceId === preferred)) return false;
-  sendPush(userId, payload, preferred, ttl, !!preferred);
+  sendPush(userId, payload, preferred, ttl, !!preferred, result => {
+    try { syncMetrics.recordReminder(userId, result); }
+    catch (error) { console.error('Reminder metrics observation failed', error.message); }
+  });
   return true;
 }
 // The tick reads every subscribed user's state file every 10 s. Most of those files do not
@@ -788,14 +822,13 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
 // restart inside the evening still sends it. Once per local date (`user.lastNudge`), never while
 // a workout is on screen, and nudgeFor() decides the day and the back-off.
 function nudgeTick(user, S, now) {
-  if (!S.reminder.nudge || user.lastNudge === now.date) return;
+  if (!S.reminder.nudge || reminderWasHandled(user, 'lastNudge', now.date)) return;
   if (!nudgeWindowOpen(S.reminder.time, now.hhmm)) return;
   if (livePresence(user.id)) return; // a session is under way — today's workout in the making
   const rid = nudgeFor(S, now.date);
   if (!rid) return;
   const routine = (S.routines || []).find(r => r?.id === rid);
-  user.lastNudge = now.date;
-  saveDb();
+  markReminderHandled(user, 'lastNudge', now.date);
   const late = hhmmToMin(now.hhmm) - nudgeMinute(S.reminder.time);
   if (sendScheduledPush(user.id, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
     console.log('nudge firing', user.id, rid);
@@ -836,14 +869,13 @@ function stateSummary(uid) {
 function checkinTick(user, sum) {
   const timeZone = sum.chk.tz || 'UTC';
   const now = userNow(timeZone);
-  if (!now || user.lastCheckin === now.date || sum.chkSettled === now.date) return;
+  if (!now || reminderWasHandled(user, 'lastCheckin', now.date) || sum.chkSettled === now.date) return;
   const late = minutesLate(sum.chk.time, now);
   if (!(late >= 0 && late <= REMINDER_WINDOW_MIN)) return;
   const S = readStateCached(user.id);
   const kind = checkinDueKind(checkinDueKeys(S, now.date));
   if (!kind) { sum.chkSettled = now.date; return; }
-  user.lastCheckin = now.date;
-  saveDb();
+  markReminderHandled(user, 'lastCheckin', now.date);
   if (sendScheduledPush(user.id, S, 'checkin', now, late, timeZone, checkinPush(S?.lang, kind))) {
     console.log('checkin reminder firing', user.id, kind);
   }
@@ -876,8 +908,9 @@ setInterval(() => {
       const now = userNow(timeZone);
       if (!now) continue;
       const late = minutesLate(sum.rem.time, now);
-      const reminderOpen = late >= 0 && late <= REMINDER_WINDOW_MIN && user.lastReminder !== now.date && sum.settled !== now.date;
-      const nudgeOpen = sum.rem.nudge && user.lastNudge !== now.date && nudgeWindowOpen(sum.rem.time, now.hhmm);
+      const reminderOpen = late >= 0 && late <= REMINDER_WINDOW_MIN
+        && !reminderWasHandled(user, 'lastReminder', now.date) && sum.settled !== now.date;
+      const nudgeOpen = sum.rem.nudge && !reminderWasHandled(user, 'lastNudge', now.date) && nudgeWindowOpen(sum.rem.time, now.hhmm);
       if (!reminderOpen && !nudgeOpen) continue;
       const S = readStateCached(user.id);
       if (!S?.reminder?.on) continue;
@@ -890,8 +923,7 @@ setInterval(() => {
       const rid = effectiveRoutineId(S, now.date);
       if (!rid) { sum.settled = now.date; continue; } // rest day — nothing planned
       const routine = (S.routines || []).find(r => r?.id === rid);
-      user.lastReminder = now.date;
-      saveDb();
+      markReminderHandled(user, 'lastReminder', now.date);
       if (sendScheduledPush(user.id, S, 'workout', now, late, timeZone, dayReminderPush(S.lang, routine))) {
         console.log('reminder firing', user.id, rid);
       }
@@ -4037,7 +4069,7 @@ const routes = {
     if (!requireOwner(req, res)) return;
     json(res, 200, { ...metrics, partial: metrics.partial || registrationMetrics.storageFailed() || syncMetrics.storageFailed(),
       registration: registrationMetrics.report(metrics.generatedAt), sync: syncMetrics.report(metrics.generatedAt),
-      recovery: syncMetrics.recoveryReport(metrics.generatedAt) });
+      recovery: syncMetrics.recoveryReport(metrics.generatedAt), reminderReliability: syncMetrics.reminderReport(metrics.generatedAt) });
   },
 
   'GET /api/admin/buddy-metrics': async (req, res) => {

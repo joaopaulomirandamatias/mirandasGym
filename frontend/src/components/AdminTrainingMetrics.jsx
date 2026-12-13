@@ -20,6 +20,12 @@ const syncOutcomes = [
 const recoverySources = [
   ['offline', 'Após voltar a conexão'], ['backup', 'Cópia de segurança'], ['serverCopy', 'Cópia anterior do servidor'],
 ]
+const reminderCounts = [
+  ['unique', 'Ocorrências enviadas', 'Cada ocorrência com pelo menos um envio aceito.'],
+  ['duplicates', 'Envios extras', 'Destinos aceitos além do primeiro na mesma ocorrência, inclusive na opção de receber em todos os dispositivos.'],
+  ['sameBrowser', 'Envios no mesmo navegador', 'Parte dos envios extras aceitos para o mesmo navegador identificado na mesma ocorrência.'],
+  ['prevented', 'Envios evitados', 'Outros cadastros de push que o servidor deixou de contatar quando o envio ao navegador preferido foi aceito.'],
+]
 
 function validRate(rate, result) {
   return rate === null || (count(rate?.eligible) && rate.eligible >= 3 && count(rate[result]) && rate[result] <= rate.eligible)
@@ -180,6 +186,33 @@ function Recovery({ report, generatedAt }) {
   </section>
 }
 
+function ReminderReliability({ report, generatedAt }) {
+  const heading = useId()
+  const range = { from: report?.window?.from, through: report?.window?.to }
+  const counts = report?.counts
+  const hasSameBrowser = counts != null && Object.hasOwn(counts, 'sameBrowser')
+  const rows = reminderCounts.filter(([field]) => field !== 'sameBrowser' || hasSameBrowser)
+  const available = validWindow(range, generatedAt) && (counts === null ||
+    (rows.every(([key]) => count(counts?.[key])) && counts.unique >= 3 &&
+      (!hasSameBrowser || counts.sameBrowser <= counts.duplicates)))
+  return <section aria-labelledby={heading} style={{ marginBottom: 16 }}>
+    <h3 id={heading} style={{ margin: '0 0 4px' }}>Lembretes duplicados</h3>
+    {available ? <>
+      <UtcWindow from={range.from} through={range.through} />
+      <p className="adm-lead">O servidor mede o aceite pelo serviço de push do navegador. A exibição no aparelho fica fora da apuração.</p>
+      {counts === null ? <p className="small muted">{SMALL_SAMPLE}</p> : <dl style={{ margin: 0 }}>
+        {rows.map(([field, label, description]) => <div key={field} className="adm-kv" style={{ alignItems: 'baseline' }}>
+          <dt className="k" style={{ flex: '1 1 0', minWidth: 0 }}>
+            <strong style={{ color: 'var(--label)' }}>{label}</strong>
+            <div className="adm-hint" style={{ margin: '3px 0 0' }}>{description}</div>
+          </dt>
+          <dd className="v" style={{ margin: 0, maxWidth: '44%', color: 'var(--acc-ink)' }}><strong>{fmtNum(counts[field])}</strong></dd>
+        </div>)}
+      </dl>}
+    </> : <p className="small muted">Dados de lembretes indisponíveis.</p>}
+  </section>
+}
+
 function Rate({ title, explanation, value, result }) {
   return <div>
     <h3 style={{ margin: '0 0 4px' }}>{title}</h3>
@@ -199,6 +232,7 @@ function Results({ report }) {
     {report.registration !== undefined && <Registration report={report.registration} generatedAt={report.generatedAt} />}
     {report.sync !== undefined && <Synchronization report={report.sync} generatedAt={report.generatedAt} />}
     {report.recovery !== undefined && <Recovery report={report.recovery} generatedAt={report.generatedAt} />}
+    {report.reminderReliability !== undefined && <ReminderReliability report={report.reminderReliability} generatedAt={report.generatedAt} />}
     <Rate title="Ativação em 7 dias" value={report.activation} result="completed"
       explanation="Dos cadastros dos últimos 90 dias com sete dias completos de acompanhamento, quantos registraram o primeiro treino nesse prazo." />
     <Rate title="Retorno após 4 semanas" value={report.retention} result="returned"

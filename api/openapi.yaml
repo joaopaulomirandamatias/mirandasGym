@@ -3908,7 +3908,7 @@ paths:
     get:
       tags: [admin]
       operationId: adminTrainingMetrics
-      summary: 'Owner: aggregate training, registration, synchronization and recovery metrics'
+      summary: 'Owner: aggregate training, registration, synchronization, recovery and reminder metrics'
       description: >-
         Reports activation during the first seven days after registration, return during days
         28 through 34 among activated accounts, and active account-days across four completed
@@ -3922,6 +3922,11 @@ paths:
         Synchronization measures confirmed full-document uploads and downloads, using
         30 days of complete UTC hours with the device receipt window closed. Recovery measures
         workouts actually added or updated by an upload that carries recovery attribution.
+        Reminder reliability counts scheduled workout, nudge and check-in occurrences accepted
+        by browser push services, accepted sends beyond the first per occurrence, additional
+        accepts for a single known browser, and browser subscriptions skipped when the selected
+        browser's push was accepted. Provider
+        acceptance does not confirm that the notification appeared on a device.
         The server can reuse a snapshot for up to five minutes.
       responses:
         '200':
@@ -3930,7 +3935,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, partial, activation, retention, weeklyActivity, registration, sync, recovery]
+                required: [generatedAt, partial, activation, retention, weeklyActivity, registration, sync, recovery, reminderReliability]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: Snapshot generation time in epoch milliseconds. }
                   partial: { type: boolean, description: Profile, registration or synchronization records were partly unavailable. }
@@ -4006,6 +4011,27 @@ paths:
                       serverCopy:
                         oneOf:
                           - $ref: '#/components/schemas/RecoveryCounts'
+                          - type: 'null'
+                  reminderReliability:
+                    type: object
+                    required: [window, counts]
+                    properties:
+                      window:
+                        type: object
+                        required: [from, to]
+                        properties:
+                          from: { type: integer, minimum: 0, description: Inclusive start of the observation in epoch milliseconds. }
+                          to: { type: integer, minimum: 0, description: Exclusive end of the observation in epoch milliseconds. }
+                      counts:
+                        description: Null if the total or any nonzero count has contributions from fewer than three distinct accounts.
+                        oneOf:
+                          - type: object
+                            required: [unique, duplicates, sameBrowser, prevented]
+                            properties:
+                              unique: { type: integer, minimum: 3, description: Occurrences accepted by at least one browser push provider. }
+                              duplicates: { type: integer, minimum: 0, description: Accepted browser push sends beyond the first per occurrence. }
+                              sameBrowser: { type: integer, minimum: 0, description: Subset of extra accepts for an already counted browser identifier. }
+                              prevented: { type: integer, minimum: 0, description: Other syntactically valid subscription endpoints skipped when the preferred browser push was accepted. }
                           - type: 'null'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }

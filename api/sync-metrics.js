@@ -14,6 +14,7 @@ const DIRECTIONS = ['upload', 'download'];
 const OUTCOMES = ['completed', 'conflicts', 'rejected', 'unavailable', 'interrupted'];
 const SIGNALS = ['server', 'device', ...OUTCOMES.slice(1)];
 const RECOVERY_COUNTS = ['operations', 'added', 'updated'];
+const REMINDER_COUNTS = ['unique', 'duplicates', 'sameBrowser', 'prevented'];
 const hour = at => Math.floor(at / HOUR_MS) * HOUR_MS;
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -78,6 +79,7 @@ function observationWindow(buckets, at, keys) {
 
 const syncFields = DIRECTIONS.flatMap(direction => SIGNALS.map(signal => [`${direction}:${signal}`, timed(signal)]));
 const recoveryFields = RECOVERY_SOURCES.flatMap(source => RECOVERY_COUNTS.map(count => [`recovery:${source}:${count}`, false]));
+const reminderFields = REMINDER_COUNTS.map(count => [`reminder:${count}`, false]);
 
 export function createSyncMetrics({ file, secret, now = Date.now, onError = () => {} }) {
   let storageFailed = false;
@@ -202,5 +204,25 @@ export function createSyncMetrics({ file, secret, now = Date.now, onError = () =
     return { from, through, ...Object.fromEntries(sources) };
   }
 
-  return { observe, issue, receive, report, recordRecoveries, recoveryReport, storageFailed: () => storageFailed };
+  function recordReminder(uid, { accepted, sameBrowser, prevented }) {
+    if (!isCount(accepted) || accepted < 1 || !isCount(sameBrowser) || sameBrowser >= accepted ||
+        !isCount(prevented) || (accepted > 1 && prevented > 0)) return;
+    const at = now();
+    record('reminder:unique', uid, at);
+    if (accepted > 1) record('reminder:duplicates', uid, at, { count: accepted - 1 });
+    if (sameBrowser > 0) record('reminder:sameBrowser', uid, at, { count: sameBrowser });
+    if (prevented > 0) record('reminder:prevented', uid, at, { count: prevented });
+  }
+
+  function reminderReport(at = now()) {
+    const { from, through, rows } = observationWindow(buckets, at, reminderFields);
+    const fields = REMINDER_COUNTS.map(count => [count, rows[`reminder:${count}`]]);
+    const visible = rows['reminder:unique'].samples >= MIN_ACCOUNTS && fields.every(([, row]) =>
+      isCount(row.samples) && (row.samples === 0 || row.accounts === true));
+    return { window: { from, to: through },
+      counts: visible ? Object.fromEntries(fields.map(([count, row]) => [count, row.samples])) : null };
+  }
+
+  return { observe, issue, receive, report, recordRecoveries, recoveryReport,
+    recordReminder, reminderReport, storageFailed: () => storageFailed };
 }
