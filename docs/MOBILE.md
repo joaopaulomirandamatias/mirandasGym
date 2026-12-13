@@ -833,8 +833,10 @@ web assets; `scripts/ios/finish-ipa.sh` adds them and signs it on the release ma
   `GET /api/nudge-check?date=…` (a few bytes: was the day trained or excused, would the server
   still nudge it) and takes back that day's reminder and nudge when the answer says so. Offline,
   an error or no answer leaves everything as it was, and the app resyncs in full whenever it is
-  opened. On Android a `JobScheduler` job runs in the half hour before the notification, with a
-  network if there is one. On iOS it is a `BGAppRefreshTask` asked for an hour before, and
+  opened. On Android the app asks `JobScheduler` for the first check in the half hour before
+  the notification. It spaces later requests by five minutes when the window allows and stops
+  retrying in the last two minutes. A response can change the alerts only while its plan is
+  current. On iOS it is a `BGAppRefreshTask` asked for an hour before, and
   **iOS decides when it actually runs**: it learns from how often the app is opened, holds back
   in Low Power Mode, and never runs it after the app was swiped away from the app switcher or
   with Background App Refresh off, so there the check is a good chance, not a promise. The

@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.PersistableBundle;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import android.util.Base64;
@@ -19,6 +20,8 @@ import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -36,22 +39,77 @@ import org.json.JSONObject;
  */
 final class NudgeCheck {
     static final int JOB_ID = 46_201;
+    static final String RETRY = "retry";
     private static final String PREFS = "opengym_nudge_check";
     private static final String KEY_ALIAS = "opengym-nudge-check";
     private static final long MINUTE = 60_000L;
+    static final long RETRY_CUTOFF = 2 * MINUTE;
+    private static final PlanSync PLANS = new PlanSync();
 
     private NudgeCheck() {}
 
-    // ---------------------------------------------------------------- what is kept
+    static final class Plan {
+        final JSONObject config;
+        private final long revision;
 
-    static boolean save(Context ctx, JSONObject config) {
-        String[] sealed = seal(config.toString());
-        if (sealed == null) return false;
-        prefs(ctx).edit().putString("iv", sealed[0]).putString("config", sealed[1]).apply();
-        return true;
+        Plan(JSONObject config, long revision) {
+            this.config = config;
+            this.revision = revision;
+        }
     }
 
-    static JSONObject load(Context ctx) {
+    /** Foreground replacements and background side effects share this lock. HTTP stays outside it. */
+    static final class PlanSync {
+        private long revision;
+
+        synchronized Plan snapshot(Supplier<JSONObject> load) {
+            JSONObject config = load.get();
+            return config == null ? null : new Plan(config, revision);
+        }
+
+        synchronized boolean replace(BooleanSupplier write) {
+            revision++;
+            return write.getAsBoolean();
+        }
+
+        synchronized boolean apply(Plan plan, Runnable effect) {
+            if (plan.revision != revision || Thread.currentThread().isInterrupted()) return false;
+            effect.run();
+            return true;
+        }
+    }
+
+    static Plan snapshot(Context ctx) {
+        return PLANS.snapshot(() -> load(ctx));
+    }
+
+    static boolean arm(Context ctx, JSONObject config) {
+        return replacePlan(ctx, config, false);
+    }
+
+    static boolean cancelIfCurrent(Context ctx, Plan plan, List<Integer> ids) {
+        return PLANS.apply(plan, () -> {
+            if (!ids.isEmpty()) cancelScheduled(ctx, ids);
+        });
+    }
+
+    static void finishIfCurrent(Context ctx, Plan plan, JSONObject config) {
+        PLANS.apply(plan, () -> replacePlan(ctx, config, true));
+    }
+
+    private static boolean replacePlan(Context ctx, JSONObject config, boolean retry) {
+        return PLANS.replace(() -> save(ctx, config) && schedule(ctx, config, retry));
+    }
+
+    // ---------------------------------------------------------------- what is kept
+
+    private static boolean save(Context ctx, JSONObject config) {
+        String[] sealed = seal(config.toString());
+        if (sealed == null) return false;
+        return prefs(ctx).edit().putString("iv", sealed[0]).putString("config", sealed[1]).commit();
+    }
+
+    private static JSONObject load(Context ctx) {
         SharedPreferences p = prefs(ctx);
         String plain = open(p.getString("iv", null), p.getString("config", null));
         try {
@@ -88,10 +146,13 @@ final class NudgeCheck {
         }
     }
 
-    static void clear(Context ctx) {
-        prefs(ctx).edit().clear().apply();
-        JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-        if (js != null) js.cancel(JOB_ID);
+    static boolean clear(Context ctx) {
+        return PLANS.replace(() -> {
+            boolean cleared = prefs(ctx).edit().clear().commit();
+            JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            if (js != null) js.cancel(JOB_ID);
+            return cleared;
+        });
     }
 
     private static SharedPreferences prefs(Context ctx) {
@@ -125,27 +186,52 @@ final class NudgeCheck {
         return out;
     }
 
-    /**
-     * Runs the check in the half hour before the next day's first notification, with a network
-     * if there is one; at the end of that window it runs anyway (and, offline, changes nothing).
-     */
-    static void schedule(Context ctx, JSONObject config) {
+    static final class CheckWindow {
+        final long latency;
+        final long deadline;
+
+        CheckWindow(long latency, long deadline) {
+            this.latency = latency;
+            this.deadline = deadline;
+        }
+    }
+
+    /** The first check leads by half an hour. Subsequent checks give the server time to change. */
+    static CheckWindow nextCheckWindow(JSONObject config, long now, boolean retry) {
+        for (JSONObject entry : upcoming(config, now)) {
+            long untilReminder = entry.optLong("at") - now;
+            long latest = untilReminder - RETRY_CUTOFF;
+            long latency = Math.max(0, untilReminder - 30 * MINUTE);
+            if (!retry) return new CheckWindow(latency, Math.max(latency + MINUTE, latest));
+            if (latest <= 0) continue;
+            return new CheckWindow(Math.max(latency, Math.min(5 * MINUTE, latest)), latest);
+        }
+        return null;
+    }
+
+    private static boolean schedule(Context ctx, JSONObject config, boolean retry) {
         JobScheduler js = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
-        if (js == null) return;
-        js.cancel(JOB_ID);
-        List<JSONObject> next = upcoming(config, System.currentTimeMillis());
-        if (next.isEmpty()) return;
-        long now = System.currentTimeMillis();
-        long at = next.get(0).optLong("at");
-        long from = Math.max(0, at - 30 * MINUTE - now);
-        long until = Math.max(from + MINUTE, at - 2 * MINUTE - now);
-        JobInfo job = new JobInfo.Builder(JOB_ID, new ComponentName(ctx, NudgeCheckJob.class))
+        if (js == null) return false;
+        CheckWindow window = nextCheckWindow(config, System.currentTimeMillis(), retry);
+        if (window == null) {
+            js.cancel(JOB_ID);
+            return true;
+        }
+        JobInfo.Builder job = new JobInfo.Builder(JOB_ID, new ComponentName(ctx, NudgeCheckJob.class))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setMinimumLatency(from)
-                .setOverrideDeadline(until)
-                .setPersisted(true)
-                .build();
-        js.schedule(job);
+                .setMinimumLatency(window.latency)
+                .setPersisted(true);
+        if (retry) {
+            PersistableBundle extras = new PersistableBundle();
+            extras.putBoolean(RETRY, true);
+            job.setExtras(extras);
+        }
+        // Short deadlines with a network constraint can be rejected on Android 15+. The worker
+        // checks the cutoff before the request even if the scheduler starts the job late.
+        if (!retry || window.deadline - window.latency >= JobInfo.getMinPeriodMillis()) {
+            job.setOverrideDeadline(window.deadline);
+        }
+        return js.schedule(job.build()) == JobScheduler.RESULT_SUCCESS;
     }
 
     /**
@@ -155,14 +241,22 @@ final class NudgeCheck {
      */
     static List<Integer> idsToCancel(JSONObject entry, JSONObject answer) {
         List<Integer> out = new ArrayList<>();
-        if (entry == null || answer == null) return out;
-        String date = entry.optString("date", "");
-        if (date.isEmpty() || !date.equals(answer.optString("date", null))) return out;
-        boolean done = answer.optBoolean("done", false) && answer.opt("done") instanceof Boolean;
-        boolean noNudge = answer.opt("nudge") instanceof Boolean && !answer.optBoolean("nudge", true);
+        if (!answersDay(entry, answer)) return out;
+        boolean done = Boolean.TRUE.equals(answer.opt("done"));
+        boolean noNudge = Boolean.FALSE.equals(answer.opt("nudge"));
         if (done) addAll(out, entry.optJSONArray("reminder"));
         if (done || noNudge) addAll(out, entry.optJSONArray("nudge"));
         return out;
+    }
+
+    static boolean settlesDay(JSONObject entry, JSONObject answer) {
+        return answersDay(entry, answer) && Boolean.TRUE.equals(answer.opt("done"));
+    }
+
+    private static boolean answersDay(JSONObject entry, JSONObject answer) {
+        if (entry == null || answer == null) return false;
+        String date = entry.optString("date", "");
+        return !date.isEmpty() && date.equals(answer.opt("date"));
     }
 
     private static void addAll(List<Integer> out, JSONArray ids) {
@@ -175,7 +269,7 @@ final class NudgeCheck {
      * PendingIntent it set, LocalNotificationManager.cancelTimerForNotification) and its stored
      * record, which a reboot would otherwise schedule again.
      */
-    static void cancelScheduled(Context ctx, List<Integer> ids) {
+    private static void cancelScheduled(Context ctx, List<Integer> ids) {
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         NotificationStorage storage = new NotificationStorage(ctx);
         for (int id : ids) {

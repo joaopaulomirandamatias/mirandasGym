@@ -31,11 +31,10 @@ public class NudgeCheckPlugin extends Plugin {
             JSObject headers = call.getObject("headers", new JSObject());
             JSArray entries = call.getArray("entries", new JSArray());
             JSONObject config = new JSONObject().put("server", server).put("headers", headers).put("entries", entries);
-            if (!NudgeCheck.save(getContext(), config)) {
+            if (!NudgeCheck.arm(getContext(), config)) {
                 call.reject("could not keep the check");
                 return;
             }
-            NudgeCheck.schedule(getContext(), config);
             call.resolve();
         } catch (Exception e) {
             call.reject("could not keep the check", e);
@@ -44,7 +43,11 @@ public class NudgeCheckPlugin extends Plugin {
 
     @PluginMethod
     public void disarm(PluginCall call) {
-        NudgeCheck.clear(getContext());
-        call.resolve();
+        try {
+            if (NudgeCheck.clear(getContext())) call.resolve();
+            else call.reject("could not clear the check");
+        } catch (Exception e) {
+            call.reject("could not clear the check", e);
+        }
     }
 }

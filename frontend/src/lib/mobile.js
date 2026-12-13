@@ -290,31 +290,26 @@ const reminderIds = [
 async function replaceReminderSchedule(S, interactive, current) {
   try {
     const { LocalNotifications } = await import('@capacitor/local-notifications')
-    const ios = await nativePlatform() === 'ios'
+    const platform = await nativePlatform()
+    const ios = platform === 'ios'
     // The background check follows what is scheduled: nothing, nothing to check.
     const check = (notifications, zone) => import('./nudge-check.js').then(m => zone
       ? m.armNudgeCheck(S, notifications, Date.now(), zone)
       : m.armNudgeCheck(S, notifications)).catch(() => {})
     if (!current() && !interactive) return true
-    // iOS checks asynchronously and a late response could take back IDs reused by the next
+    // The native check is asynchronous and a late response could take back IDs reused by the next
     // schedule. A failed invalidation still allows removing old alerts, but prevents ID reuse.
-    const invalidated = !ios || !current() || await import('./nudge-check.js')
+    const invalidated = !platform || !current() || await import('./nudge-check.js')
       .then(m => m.disarmNudgeCheck()).catch(() => false)
     if (current()) await LocalNotifications.cancel({ notifications: reminderIds })
     const r = S.reminder
     // The check-in reminder (lib/checkin-reminder.js) is its own switch: on without the workout one.
     const checkin = reminderOf(S).on
-    if (preferredReminderBrowser(S) || (!r?.on && !checkin)) {
-      if (!ios && current()) await check([])
-      return true
-    }
+    if (preferredReminderBrowser(S) || (!r?.on && !checkin)) return true
     let perm = await LocalNotifications.checkPermissions()
     if (perm.display !== 'granted' && interactive) perm = await LocalNotifications.requestPermissions()
     if (!current()) return perm.display === 'granted'
-    if (perm.display !== 'granted') {
-      if (!ios) await check([])
-      return false
-    }
+    if (perm.display !== 'granted') return false
     // Settings → Reminders → Sounds (lib/reminder-sounds.js): each kind on the channel of its sound.
     const [workoutCh, checkinCh] = await reminderChannels(S)
     const now = new Date()
@@ -332,10 +327,12 @@ async function replaceReminderSchedule(S, interactive, current) {
       const ready = await withoutAlarmPrompt(LocalNotifications, [...notifications, ...checkins], { prompt: interactive })
       if (current()) {
         await LocalNotifications.schedule({ notifications: ready })
-        if (ios && current()) await check(ready, timeZone)
+        if (current()) {
+          if (ios) await check(ready, timeZone)
+          else if (notifications.length) await check(notifications)
+        }
       }
     }
-    if (current() && !ios) await check(notifications)
     return true
   } catch (e) { return false }
 }

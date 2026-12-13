@@ -64,15 +64,16 @@ describe('syncReminder and the background check', () => {
     expect(scheduled.length).toBeGreaterThan(0)
     expect(mocks.arm).toHaveBeenCalledWith(state, scheduled)
   })
-  it('the reminder off, or no permission: the check is handed nothing', async () => {
+  it('disarms the check when reminders are off or permission is denied', async () => {
     await syncReminder(S({ on: false }))
     mocks.perm = 'denied'
     await syncReminder(S({ on: true, nudge: true, time: '08:00' }))
-    expect(mocks.arm.mock.calls.map(c => c[1])).toEqual([[], []])
+    expect(mocks.disarm).toHaveBeenCalledTimes(2)
+    expect(mocks.arm).not.toHaveBeenCalled()
     expect(mocks.schedule).not.toHaveBeenCalled()
   })
-  it('on iOS invalidates the older background check before replacing IDs and arms the new plan last', async () => {
-    mocks.platform = 'ios'
+  it.each(['android', 'ios'])('on %s invalidates the older background check before replacing IDs', async platform => {
+    mocks.platform = platform
     const state = S({ on: true, nudge: true, time: '08:00' })
     const invalidating = pauseNextCall(mocks.disarm, () => true)
     const replace = syncReminder(state)
@@ -84,13 +85,14 @@ describe('syncReminder and the background check', () => {
     invalidating.resume()
     await expect(replace).resolves.toBe(true)
     const scheduled = mocks.schedule.mock.calls[0][0].notifications
-    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, scheduled, expect.any(Number), localTZ())
+    const expected = platform === 'ios' ? [state, scheduled, expect.any(Number), localTZ()] : [state, scheduled]
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(...expected)
     expect(mocks.cancel.mock.invocationCallOrder[0]).toBeLessThan(mocks.schedule.mock.invocationCallOrder[0])
     expect(mocks.schedule.mock.invocationCallOrder[0]).toBeLessThan(mocks.arm.mock.invocationCallOrder[0])
   })
 
-  it('on iOS removes reminders on browser takeover even when invalidation fails', async () => {
-    mocks.platform = 'ios'
+  it.each(['android', 'ios'])('on %s removes reminders on browser takeover even when invalidation fails', async platform => {
+    mocks.platform = platform
     mocks.disarm.mockResolvedValueOnce(false)
     const state = { ...S({ on: true, nudge: true, time: '08:00' }), reminderPolicy: { preferredBrowserId: 'workout-browser' } }
     expect(await syncReminder(state)).toBe(true)
@@ -100,8 +102,8 @@ describe('syncReminder and the background check', () => {
     expect(mocks.schedule).not.toHaveBeenCalled()
   })
 
-  it('on iOS removes the old notifications on a failed invalidation and waits for a successful sync to reuse the IDs', async () => {
-    mocks.platform = 'ios'
+  it.each(['android', 'ios'])('on %s waits to reuse IDs after a failed invalidation', async platform => {
+    mocks.platform = platform
     mocks.disarm.mockResolvedValueOnce(false)
     const state = S({ on: true, nudge: true, time: '08:00' })
     expect(await syncReminder(state)).toBe(false)
@@ -145,11 +147,13 @@ describe('local reminder policy', () => {
     await syncReminder(state)
     expect(new Set(scheduled().map(n => kind(n.id)))).toEqual(new Set(['workout', 'nudge', 'checkin']))
     mocks.schedule.mockClear()
+    mocks.arm.mockClear()
 
     const muted = { ...state, reminderPolicy: { quiet: quiet('19:00', '09:00') } }
     expect(await syncReminder(muted)).toBe(true)
     expect(mocks.schedule).not.toHaveBeenCalled()
-    expect(mocks.arm).toHaveBeenLastCalledWith(muted, [])
+    expect(mocks.arm).not.toHaveBeenCalled()
+    expect(mocks.disarm).toHaveBeenCalledTimes(2)
 
     const morning = { ...muted, reminder: { ...muted.reminder, time: '09:00' } }
     await syncReminder(morning)
@@ -180,11 +184,13 @@ describe('local reminder policy', () => {
     expect(new Set(previous.map(kind))).toEqual(new Set(['workout', 'nudge', 'checkin']))
     const browserOnly = { ...state, reminderPolicy: { preferredBrowserId: 'workout-browser' } }
     mocks.schedule.mockClear()
+    mocks.arm.mockClear()
     mocks.perm = 'prompt'
     expect(await syncReminder(browserOnly, true)).toBe(true)
     expect(mocks.schedule).not.toHaveBeenCalled()
     expect(mocks.request).not.toHaveBeenCalled()
-    expect(mocks.arm).toHaveBeenLastCalledWith(browserOnly, [])
+    expect(mocks.arm).not.toHaveBeenCalled()
+    expect(mocks.disarm).toHaveBeenCalledTimes(2)
     const cancelIds = mocks.cancel.mock.calls.at(-1)[0].notifications.map(n => n.id)
     expect(cancelIds).toEqual(expect.arrayContaining(previous))
     expect(cancelIds).not.toContain(42) // Rest timer
@@ -229,7 +235,8 @@ describe('local reminder policy', () => {
     expect(cancelled).not.toContain(3000) // Gym geofence
     expect(mocks.schedule).toHaveBeenCalledTimes(1)
     expect(pending).toEqual([])
-    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(paused, [])
+    expect(mocks.arm).not.toHaveBeenCalled()
+    expect(mocks.disarm).toHaveBeenCalledTimes(2)
   })
 
   it('keeps the interactive permission request and skips stale background work', async () => {

@@ -11,7 +11,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Iterator;
-import java.util.List;
 import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -28,8 +27,9 @@ public class NudgeCheckJob extends JobService {
     @Override
     public boolean onStartJob(JobParameters params) {
         final Context ctx = getApplicationContext();
+        final boolean retry = params.getExtras().getBoolean(NudgeCheck.RETRY);
         worker = new Thread(() -> {
-            try { check(ctx); } catch (Exception ignored) { /* nothing changes */ }
+            try { check(ctx, retry); } catch (Exception ignored) { /* nothing changes */ }
             jobFinished(params, false);
         }, "nudge-check");
         worker.start();
@@ -43,21 +43,24 @@ public class NudgeCheckJob extends JobService {
         return false;   // the next run is asked for below, or by the next resync in the app
     }
 
-    private static void check(Context ctx) throws Exception {
-        JSONObject config = NudgeCheck.load(ctx);
-        if (config == null) return;
+    private static void check(Context ctx, boolean retry) throws Exception {
+        NudgeCheck.Plan plan = NudgeCheck.snapshot(ctx);
+        if (plan == null) return;
+        JSONObject config = plan.config;
         String server = config.optString("server", "");
         JSONObject headers = config.optJSONObject("headers");
         long now = System.currentTimeMillis();
         Set<String> settled = new HashSet<>();
         if (!server.isEmpty()) {
             for (JSONObject entry : NudgeCheck.upcoming(config, now)) {
-                if (entry.optLong("at") - now > 12 * 3_600_000L) break;
+                if (Thread.currentThread().isInterrupted()) return;
+                long at = entry.optLong("at");
+                if (at - now > 12 * 3_600_000L) break;
+                if (retry && at - System.currentTimeMillis() <= NudgeCheck.RETRY_CUTOFF) continue;
                 String date = entry.optString("date", "");
                 JSONObject answer = ask(server, date, headers);
-                List<Integer> ids = NudgeCheck.idsToCancel(entry, answer);
-                if (!ids.isEmpty()) NudgeCheck.cancelScheduled(ctx, ids);
-                if (answer != null && Boolean.TRUE.equals(answer.opt("done"))) settled.add(date);
+                if (!NudgeCheck.cancelIfCurrent(ctx, plan, NudgeCheck.idsToCancel(entry, answer))) return;
+                if (NudgeCheck.settlesDay(entry, answer)) settled.add(date);
             }
         }
         // A day settled is not checked again; the rest is asked about again closer to its time.
@@ -66,8 +69,7 @@ public class NudgeCheckJob extends JobService {
             if (!settled.contains(e.optString("date", ""))) left.put(e);
         }
         config.put("entries", left);
-        NudgeCheck.save(ctx, config);
-        NudgeCheck.schedule(ctx, config);
+        NudgeCheck.finishIfCurrent(ctx, plan, config);
     }
 
     /** The server's answer, or null for anything that is not a 200 with JSON. */
