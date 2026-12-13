@@ -103,7 +103,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
     if (prior?.status === 'revoked' && !prior.revocationPending) return;
     const row = { tokenKey, orderKey: prior?.orderKey || orderKey, status: 'revoked',
       userId: prior?.userId || attributed?.userId, productId: prior?.productId || attributed?.productId,
-      credits: prior?.credits, revocationPending: !!prior?.credits };
+      credits: prior?.credits, revocationPending: !!prior?.credits && prior.status !== 'pending' };
     journal.save(row);
     if (row.revocationPending) {
       apply(row, false);
@@ -148,6 +148,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
     const orderKey = orderHash(data.orderId);
     const owner = journal.byOrder(orderKey);
     if ((owner && owner.tokenKey !== tokenKey) || (existing?.orderKey && orderKey && orderKey !== existing.orderKey)) throw badPurchase();
+    const record = status => journal.save({ tokenKey, orderKey, userId: uid, ...product, status, token });
     if (purchase.status === 'revoked') {
       revoke(tokenKey, orderKey, existing, { userId: uid, productId: product.productId });
       return { status: 'revoked' };
@@ -159,22 +160,25 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
       if (!row.cancellationPending || (!row.orderKey && orderKey)) {
         journal.save({ ...row, orderKey: row.orderKey || orderKey, cancellationPending: true });
       }
-      if (!requireRevocation && purchase.status === 'pending' && !row.credits) return { status: 'pending' };
+      if (!requireRevocation && purchase.status === 'pending' && (row.status === 'pending' || !row.credits)) return { status: 'pending' };
       throw unavailable();
     }
     if (purchase.status === 'pending') {
-      if (existing) throw unavailable();
+      if (existing && existing.status !== 'pending') throw unavailable();
+      // Capture the offer while the verified payment is still pending. The catalog
+      // can change before the same account finishes paying.
+      if (!existing) record('pending');
+      else if (!existing.orderKey && orderKey) journal.save({ ...existing, orderKey });
       return { status: 'pending' };
     }
-    if (purchase.consumed && !existing) throw badPurchase();
+    if (purchase.consumed && (!existing || existing.status === 'pending')) throw badPurchase();
     if (existing && !existing.orderKey && orderKey) existing = journal.save({ ...existing, orderKey });
     if (existing?.status === 'granted') return { status: 'granted', credits: existing.credits };
     // Recovery can revoke a bound purchase while new deliveries are paused. Leave a
     // prior unfinished grant in the journal without writing credit or consuming the item.
     if (!canDeliver(uid)) return { status: 'pending' };
-    if (!existing) {
-      existing = journal.save({ tokenKey, orderKey, userId: uid, ...product, status: 'settling', token });
-    }
+    if (!existing) existing = record('settling');
+    else if (existing.status === 'pending') existing = journal.save({ ...existing, status: 'settling' });
     // Persist the unique claimant first. A crash before or after the wallet write or a lost
     // response after consumption is safe to retry with this same grant ID and original amount.
     apply(existing, true);
@@ -298,7 +302,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
         await locked(item.tokenKey, () => {
           const row = journal.byToken(item.tokenKey);
           if (row?.revocationPending) revoke(row.tokenKey, row.orderKey, row);
-          else if (row?.status === 'settling' && row.userId) {
+          else if ((row?.status === 'settling' || row?.status === 'pending') && row.userId) {
             return process(row.tokenKey, row.token, row.userId, { productId: row.productId, credits: row.credits });
           }
         });

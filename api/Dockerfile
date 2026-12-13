@@ -93,9 +93,9 @@ RUN apk add --no-cache bubblewrap \
 # Where Codex keeps its refreshable login cache. Deliberately a sibling of /data rather than a
 # path inside it: docs/SELF_HOSTING tells owners to back up with `tar czf … data/`, and a live
 # refresh token has no business riding along in every archive that instruction produces. Owned
-# by `coach` because the job that writes it has already dropped to that user.
+# by `coach` because the job that writes it has already dropped to that user. Compose mounts the
+# cache explicitly. Railway validates every stage and requires service-managed volumes.
 RUN mkdir -p /coach-auth && chown coach:coach /coach-auth && chmod 700 /coach-auth
-VOLUME ["/coach-auth"]
 
 # ---------------------------------------------------------------------------------------------
 # Last, so that a plain `docker build --pull ./api` keeps producing the runtime-free image.

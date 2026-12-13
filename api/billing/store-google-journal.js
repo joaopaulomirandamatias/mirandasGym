@@ -35,11 +35,11 @@ export function createGooglePurchaseJournal({ file, secret, packageName }) {
 
   const byToken = tokenKey => read().purchases.find(row => row.tokenKey === tokenKey);
   const byOrder = orderKey => orderKey && read().purchases.find(row => row.orderKey === orderKey);
-  const pending = () => read().purchases.filter(row => row.status === 'settling' || row.revocationPending);
+  const pending = () => read().purchases.filter(row => row.status === 'pending' || row.status === 'settling' || row.revocationPending);
   const noticeSeen = noticeId => read().notices.includes(noticeId);
   const remember = noticeId => write(state => { state.notices = [...state.notices, noticeId].slice(-MAX_NOTICES); });
   const hasAttributedPurchase = () => read().purchases.some(row => row.credits && row.userId &&
-    (row.status === 'settling' || row.status === 'granted' || row.revocationPending));
+    (row.status === 'pending' || row.status === 'settling' || row.status === 'granted' || row.revocationPending));
   function voidedProgress() {
     const cursor = read().voidedProgress;
     if (cursor === undefined) return { through: null, gapUntil: null };

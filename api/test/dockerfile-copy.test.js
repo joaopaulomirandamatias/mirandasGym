@@ -12,6 +12,11 @@ import { fileURLToPath } from 'node:url';
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = f => fs.readFileSync(path.join(API, f), 'utf8');
 
+test('the API Dockerfile keeps volume mounts in the deployment configuration', () => {
+  assert.doesNotMatch(read('Dockerfile'), /^[ \t]*VOLUME\b/im,
+    'Railway rejects VOLUME instructions even in the optional coach stage');
+});
+
 // Every `./name.js` a file imports, statically or dynamically — root-level only; coach/ is
 // copied as a whole directory.
 const rootImports = src => [...src.matchAll(/(?:from\s+|import\s*\(\s*)['"]\.\/([^'"/]+\.js)['"]/g)].map(m => m[1]);

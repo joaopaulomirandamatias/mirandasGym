@@ -21,7 +21,7 @@ O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A t
 
 Configure a entrega autenticada em `POST /api/billing/store/google-play/rtdn`. O servidor confere assinatura, conta de serviço, audiência e assinatura Pub/Sub antes de aplicar um evento. As chamadas de verificação de compra usam a conta de serviço do servidor. [Autenticação de push](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions) · [Notificações do Play](https://developer.android.com/google/play/billing/rtdn-reference)
 
-O diário cifrado fica sob `billing/google-play/` no volume de dados. O servidor tenta completar operações pendentes ao iniciar e novamente durante a execução. A exclusão da conta remove o vínculo com a compra mesmo com o piloto desligado e conserva identificadores protegidos que impedem um crédito duplicado.
+O diário cifrado fica sob `billing/google-play/` no volume de dados. Quando o Google Play confirma que um pedido vinculado ainda aguarda pagamento, o servidor registra o produto e a quantidade de créditos da oferta. A API retoma esse pedido ao iniciar e novamente durante a execução. Após a confirmação do pagamento, o titular ainda autorizado recebe a quantidade registrada, inclusive se a oferta mudar ou sair do catálogo. O preço continua definido pelo Play. A exclusão da conta remove o vínculo com a compra mesmo com o piloto desligado e conserva identificadores protegidos que impedem um crédito duplicado. [Ciclo de compra no Google Play](https://developer.android.com/google/play/billing/lifecycle/one-time)
 
 ### Fluxo esperado no aplicativo
 

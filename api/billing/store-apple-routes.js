@@ -147,7 +147,9 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     if (!relevant) return;
     const id = idOf(nested);
     const prior = id && journal.byKey(id);
-    if (prior?.erased || !productOf(nested.productId, prior)) return;
+    if (prior?.erased || typeof nested.productId !== 'string') return;
+    // A prior notice can bind this product before the native purchase creates a wallet grant.
+    if (prior?.productId !== nested.productId && !productOf(nested.productId, prior)) return;
     const purchase = canonicalTransaction(nested, cfg.bundleId, now());
     const userId = journal.accountByToken(purchase.token)?.userId;
     if (!userId && !prior) return;

@@ -308,6 +308,68 @@ test('an early signed partial refund waits for purchase confirmation and reduces
   assert.equal(f.writes(), 1);
 });
 
+test('a full refund during a pause blocks the first grant for a purchase with a known partial refund', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const otherId = '2000000200000002';
+  const unknown = f.receipt('alice', { transactionId: otherId, originalTransactionId: otherId });
+  const partial = f.receipt('alice', {
+    revocationDate: NOW - 30_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 25_000
+  });
+  const refundProof = {
+    revocationDate: NOW - 20_000, revocationType: 'REFUND_FULL', revocationPercentage: 100_000
+  };
+  const full = f.receipt('alice', refundProof);
+  const wrongOwner = f.receipt('bob', refundProof);
+  const unknownRefund = f.receipt('alice', { ...refundProof, transactionId: otherId, originalTransactionId: otherId });
+  assert.equal((await f.notify(f.notification('REFUND', partial, { signedDate: NOW - 29_000 }))).status, 200);
+  assert.equal(f.writes(), 0);
+
+  f.restart({ cfg: { ...f.cfg, products: [] } });
+  assert.equal(f.products('alice').status, 404);
+  assert.equal((await f.notify(f.notification('REFUND', unknownRefund))).status, 200);
+  assert.equal((await f.notify(f.notification('REFUND', full))).status, 200);
+  assert.deepEqual(await f.buy('alice', purchase), { status: 200, body: { status: 'revoked' } });
+  assert.equal((await f.notify(f.notification('REFUND', wrongOwner))).status, 400);
+  assert.equal((await f.buy('alice', unknown)).status, 404);
+
+  f.restart();
+  assert.deepEqual(await f.buy('alice', purchase), { status: 200, body: { status: 'revoked' } });
+  assert.deepEqual(f.lots(), []);
+  assert.equal(f.writes(), 0);
+});
+
+test('the paused Apple history can reverse a partial refund before the first wallet grant', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const signedDate = NOW - 140_000;
+  const partial = f.receipt('alice', {
+    revocationDate: signedDate - 10_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 25_000
+  });
+  assert.equal((await f.notify(f.notification('REFUND', partial, { signedDate: signedDate - 9000 }))).status, 200);
+  const reversal = f.notification('REFUND_REVERSED', purchase, { signedDate });
+  const paused = f.restart({ cfg: { ...f.cfg, products: [] } });
+  const history = createAppleHistoryRecovery({
+    dataDir: f.folder, bundleId: BUNDLE, secret: f.secret, replayNotification: paused.replayNotification,
+    now: () => NOW,
+    client: { async getNotificationHistory(_token, { startDate, endDate }) {
+      const notificationHistory = startDate <= signedDate && signedDate <= endDate ? [{ signedPayload: reversal }] : [];
+      return { notificationHistory, hasMore: false };
+    } }
+  });
+  for (let i = 0; i < 4; i++) await history.run();
+  const recovered = await history.run();
+  assert.equal(recovered.incomplete, false);
+  assert.equal(recovered.replayed, 1);
+  assert.equal((await f.buy('alice', purchase)).status, 404);
+  assert.deepEqual(f.lots(), []);
+
+  f.restart();
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+  assert.equal(f.writes(), 1);
+});
+
 test('a native partial first receipt is grantable, including a fraction below one credit and a zero-percent refund', async t => {
   const f = setup(t);
   const first = f.receipt('alice', { revocationDate: NOW - 10_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 15 });

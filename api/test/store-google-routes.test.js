@@ -230,6 +230,78 @@ test('a pending payment is inert and a later verified notice can deliver the sam
   assert.deepEqual((await f.submit(token)).body, { status: 'granted', credits: 10 });
 });
 
+for (const replacement of [{ productId: PRODUCT, credits: 25 }, { productId: 'replacement_pack', credits: 25 }]) {
+  test(`restart restores the original pending grant with catalog product ${replacement.productId}`, async t => {
+    const f = fixture(t);
+    const token = 'receipt-pending-catalog-change';
+    const pending = await f.receipt(token, { state: 'PENDING', orderId: undefined, purchaseCompletionTime: undefined });
+    assert.deepEqual(await f.submit(token), { status: 202, body: { status: 'pending' } });
+    assert.equal(f.saved().purchases[0].status, 'pending');
+    assert.equal(f.saved().purchases[0].credits, 10);
+    assert.equal(fs.readFileSync(f.file, 'utf8').includes(token), false);
+    assert.equal(f.total(), 0);
+
+    f.restart({ ...f.cfg, products: [replacement] });
+    f.verified.delete(token);
+    assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 });
+    assert.equal(f.total(), 0);
+    assert.deepEqual(f.consumeCalls, []);
+    f.verified.set(token, { ...pending, orderId: 'GPA.1-2-3-4', purchaseStateContext: { purchaseState: 'PURCHASED' },
+      purchaseCompletionTime: '2026-02-28T12:30:00Z' });
+    assert.deepEqual(await f.retry(), { attempted: 1, failed: 0 });
+    assert.equal(f.total(), 10);
+    assert.deepEqual(f.consumeCalls, [[PRODUCT, token]]);
+    assert.equal(f.saved().purchases[0].token, undefined);
+    assert.equal(f.saved().purchases[0].status, 'granted');
+
+    const purchased = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 1, purchaseToken: token } };
+    assert.equal((await f.rtdn(purchased)).status, 200);
+    assert.deepEqual(await f.submit(token), { status: 200, body: { status: 'granted', credits: 10 } });
+    assert.equal(f.effects.length, 1);
+    assert.equal(f.consumeCalls.length, 1);
+  });
+}
+
+for (const { label, accounts } of [{ label: 'the pilot is paused' }, { label: 'the account is outside the pilot', accounts: new Set(['caio']) }]) {
+  test(`a pending purchase is revoked without delivery when ${label}`, async t => {
+    const f = fixture(t);
+    const token = 'receipt-pending-without-delivery';
+    const pending = await f.receipt(token, { state: 'PENDING', purchaseCompletionTime: undefined });
+    assert.equal((await f.submit(token)).status, 202);
+    f.restart(accounts ? { ...f.cfg, accounts } : null);
+    f.verified.set(token, { ...pending, purchaseStateContext: { purchaseState: 'PURCHASED' },
+      purchaseCompletionTime: '2026-02-28T12:30:00Z' });
+    assert.deepEqual(await f.retry(), { attempted: 1, failed: 0 });
+    assert.equal((await f.submit(token)).status, 404);
+    assert.equal(f.saved().purchases[0].status, 'pending');
+    const purchased = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 1, purchaseToken: token } };
+    assert.equal((await f.rtdn(purchased)).status, 503);
+    assert.deepEqual(f.effects, []);
+    assert.deepEqual(f.consumeCalls, []);
+
+    f.verified.set(token, { ...pending, purchaseStateContext: { purchaseState: 'CANCELLED' } });
+    const cancellation = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } };
+    assert.equal((await f.rtdn(cancellation)).status, 200);
+    assert.equal(f.saved().purchases[0].status, 'revoked');
+    assert.equal(f.saved().purchases[0].token, undefined);
+    assert.deepEqual(f.effects, []);
+    assert.deepEqual(f.consumeCalls, []);
+  });
+}
+
+test('a pending record cannot attest that an externally consumed payment was already delivered', async t => {
+  const f = fixture(t);
+  const token = 'receipt-pending-another-consumer';
+  await f.receipt(token, { state: 'PENDING', purchaseCompletionTime: undefined });
+  assert.equal((await f.submit(token)).status, 202);
+  f.restart();
+  await f.receipt(token, { consumption: CONSUMED });
+  assert.equal((await f.submit(token)).status, 400);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 });
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.consumeCalls, []);
+});
+
 for (const confirmedState of ['CANCELLED', 'PURCHASED with no refundable units']) {
   test(`the same one-time cancellation revokes a grant after restart when the lookup confirms ${confirmedState}`, async t => {
     const f = fixture(t);

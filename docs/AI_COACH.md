@@ -682,6 +682,8 @@ Three shapes, because the providers work differently:
   `ANTHROPIC_API_KEY`) and by no other route.
 - **Codex** keeps a refreshable sign-in cache of its own, so it needs somewhere durable to write.
   That is `./coach-auth`, mounted at `/coach-auth`, owned by the `coach` user, mode `0700`.
+  Docker Compose mounts it automatically. If you run the `coach` image directly with Docker,
+  mount your own directory or named volume at `/coach-auth` to retain the sign-in across replacements.
 
 `./coach-auth` is a **sibling of `./data`, never a folder inside it**, and that placement is the
 whole point. §5 of `docs/SELF_HOSTING.md` tells owners to back up with `tar czf … data/`.
