@@ -407,6 +407,84 @@ final class OpenGymUITests: XCTestCase {
         _ = pendingReminders(queue, phase: "server-fixture-cleanup") { $0.isEmpty }
     }
 
+#if BUDBOOST_UPGRADE_QA
+    private let upgradeWorkoutNote = "offline upgrade marker"
+
+    private func openUpgradeHistory() {
+        let stats = app.buttons["Stats"].firstMatch
+        let releaseNotes = app.otherElements.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", "New in ", ", web dialog"
+        )).firstMatch
+        let acknowledge = releaseNotes.buttons["Nice!"].firstMatch
+        let tour = app.otherElements.matching(NSPredicate(
+            format: "label BEGINSWITH %@", "Want a 1-minute tour?"
+        )).firstMatch
+        let skip = tour.buttons["Skip"].firstMatch
+        let deadline = Date().addingTimeInterval(60)
+        while Date() < deadline {
+            if acknowledge.exists && acknowledge.isHittable {
+                acknowledge.tap()
+            } else if skip.exists && skip.isHittable {
+                skip.tap()
+            } else if stats.exists && stats.isHittable {
+                stats.tap()
+                tap(app.buttons["History"].firstMatch, "History")
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTFail("Stats was not reachable on the local profile")
+    }
+
+    private func verifyUpgradeWorkout(_ attachmentName: String) {
+        let row = button(startingWith: "Freestyle")
+        tap(row, "the saved workout")
+        let exercise = app.buttons.matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "37×13", upgradeWorkoutNote
+        )).firstMatch
+        XCTAssertTrue(exercise.waitForExistence(timeout: 20), "The saved 37 kg × 13 set and its note were missing")
+        let evidence = XCTAttachment(string: exercise.label)
+        evidence.name = attachmentName
+        evidence.lifetime = .keepAlways
+        add(evidence)
+    }
+
+    // The two cases run individually with a real install over the baseline in between. The app
+    // receives no launch fixture, and the second case never enters onboarding or saves a workout.
+    func test5WriteOfflineWorkoutBeforeUpgrade() {
+        app.launch()
+        chooseLocal()
+        openUpgradeHistory()
+        XCTAssertTrue(app.staticTexts["No workouts yet. Your first one will land here."].waitForExistence(timeout: 20),
+                      "The baseline must start with empty workout history")
+        tap(app.buttons["Log a past workout"].firstMatch, "Log a past workout")
+        let typeInstead = app.buttons["Type it out instead"].firstMatch
+        XCTAssertTrue(typeInstead.waitForExistence(timeout: 15))
+        reveal(typeInstead)
+        typeInstead.tap()
+        let input = app.textViews["Type a workout"].firstMatch
+        XCTAssertTrue(input.waitForExistence(timeout: 15))
+        reveal(input)
+        input.tap()
+        input.typeText("Bench press 37kg x 13 \(upgradeWorkoutNote)")
+
+        let save = app.buttons["Save workout"].firstMatch
+        let done = app.toolbars.buttons["Done"].firstMatch
+        if !save.isHittable && done.exists && done.isHittable { done.tap() }
+        reveal(save)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
+        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 15), .completed, "The entered set did not validate")
+        save.tap()
+        verifyUpgradeWorkout("Workout details before upgrade")
+    }
+
+    func test6ReadOfflineWorkoutAfterUpgrade() {
+        app.launch()
+        openUpgradeHistory()
+        verifyUpgradeWorkout("Workout details after upgrade")
+    }
+#endif
+
     func test1WeighInSheetStaysAboveTheKeyboard() {
         app.launch()
         chooseLocal()

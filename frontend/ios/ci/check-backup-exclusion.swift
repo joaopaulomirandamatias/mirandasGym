@@ -1,7 +1,7 @@
 import Foundation
 
 /// Without arguments, test synthetic legacy files and the real Foundation exclusion API on macOS.
-/// `--simulator-data PATH [--app-group PATH]` reports metadata only from an installed app.
+/// `--simulator-data PATH [--app-group PATH | --offline-upgrade]` inspects an installed app.
 @main
 enum BackupExclusionQA {
     private enum Failure: Error {
@@ -12,12 +12,14 @@ enum BackupExclusionQA {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.isEmpty {
             try fixture()
-        } else if args.first == "--simulator-data", args.count == 2 || (args.count == 4 && args[2] == "--app-group") {
+        } else if args.first == "--simulator-data",
+                  args.count == 2 || (args.count == 3 && args[2] == "--offline-upgrade") ||
+                  (args.count == 4 && args[2] == "--app-group") {
             let data = URL(fileURLWithPath: args[1], isDirectory: true)
             let group = args.count == 4 ? URL(fileURLWithPath: args[3], isDirectory: true) : nil
-            try simulator(data: data, group: group)
+            try simulator(data: data, group: group, offlineUpgrade: args.count == 3)
         } else {
-            print("Usage: backup-exclusion-qa [--simulator-data PATH [--app-group PATH]]")
+            print("Usage: backup-exclusion-qa [--simulator-data PATH [--app-group PATH | --offline-upgrade]]")
             throw Failure.usage
         }
     }
@@ -99,18 +101,22 @@ enum BackupExclusionQA {
         }
     }
 
-    private static func simulator(data: URL, group: URL?) throws {
+    private static func simulator(data: URL, group: URL?, offlineUpgrade: Bool) throws {
         let library = data.appendingPathComponent("Library", isDirectory: true)
         var targets = [
             ("Documents", data.appendingPathComponent("Documents", isDirectory: true)),
             ("NoCloud", library.appendingPathComponent(BudBoostBackupExclusion.localDirectory, isDirectory: true)),
             ("Media", library.appendingPathComponent(BudBoostBackupExclusion.mediaDirectory, isDirectory: true)),
-            ("Watch queue", library.appendingPathComponent("Application Support", isDirectory: true)
-                .appendingPathComponent(BudBoostBackupExclusion.watchFile)),
         ]
+        if offlineUpgrade {
+            print("The offline upgrade checks the app container; the watch and widget require their own fixture")
+        } else {
+            targets.append(("Watch queue", library.appendingPathComponent("Application Support", isDirectory: true)
+                .appendingPathComponent(BudBoostBackupExclusion.watchFile)))
+        }
         if let group {
             targets.append(("Widget snapshot", group.appendingPathComponent(BudBoostBackupExclusion.widgetFile)))
-        } else {
+        } else if !offlineUpgrade {
             print("App Group not supplied; widget snapshot unverified")
         }
 

@@ -13,7 +13,10 @@ on:
       - frontend/vite.config.js
       - frontend/ios/ci/add-storekit-tests.rb
       - frontend/ios/ci/add-ui-tests.rb
+      - frontend/ios/ci/check-backup-exclusion.swift
+      - frontend/ios/ci/check-offline-upgrade.sh
       - frontend/ios/App/App/AppDelegate.swift
+      - frontend/ios/App/App/BudBoostBackupExclusion.swift
       - frontend/ios/App/App/BuddyAppleStorePlugin.swift
       - frontend/ios/App/App/MainViewController.swift
       - frontend/ios/App/App/NudgeCheckPlan.swift
@@ -32,7 +35,6 @@ on:
       - frontend/src/lib/checkin-reminder.js
       - frontend/src/lib/mobile.js
       - frontend/src/lib/nudge-check.js
-      - frontend/src/lib/mobile.js
       - frontend/src/main.jsx
       - frontend/src/store/useStore.js
       - frontend/src/views/BuddyAppleStore.jsx
@@ -50,6 +52,10 @@ on:
         default: true
       test_storekit:
         description: Run the local StoreKit XCTest suite
+        type: boolean
+        default: true
+      test_offline_upgrade:
+        description: Verify an offline workout across an in-place app update
         type: boolean
         default: true
 
@@ -84,12 +90,13 @@ jobs:
           TEST_ENTRY: ${{ inputs.test_entry }}
           TEST_REMINDERS: ${{ inputs.test_reminders }}
           TEST_STOREKIT: ${{ inputs.test_storekit }}
+          TEST_OFFLINE_UPGRADE: ${{ inputs.test_offline_upgrade }}
         run: |
           write_scope() {
-            printf 'entry=%s\nreminders=%s\nstorekit=%s\n' "$1" "$2" "$3" >> "$GITHUB_OUTPUT"
+            printf 'entry=%s\nreminders=%s\nstorekit=%s\noffline_upgrade=%s\n' "$1" "$2" "$3" "$4" >> "$GITHUB_OUTPUT"
           }
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-            write_scope "$TEST_ENTRY" "$TEST_REMINDERS" "$TEST_STOREKIT"
+            write_scope "$TEST_ENTRY" "$TEST_REMINDERS" "$TEST_STOREKIT" "$TEST_OFFLINE_UPGRADE"
             exit 0
           fi
 
@@ -98,11 +105,11 @@ jobs:
             { ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null && ! git fetch --no-tags --depth=1 origin "$BEFORE"; } ||
             ! changed=$(git diff --name-only --no-renames "$BEFORE" HEAD); then
             echo '::notice::Push base unavailable. Running all Simulator checks.'
-            write_scope true true true
+            write_scope true true true true
             exit 0
           fi
 
-          entry=false reminders=false storekit=false
+          entry=false reminders=false storekit=false offline_upgrade=false
           while IFS= read -r path; do
             case "$path" in
               frontend/capacitor.config.json|frontend/index.html|frontend/package.json|frontend/package-lock.json|frontend/vite.config.js)
@@ -124,22 +131,30 @@ jobs:
               frontend/ios/ci/add-storekit-tests.rb|frontend/ios/App/App/BuddyAppleStorePlugin.swift|frontend/ios/App/StoreKitQATests/*|frontend/src/lib/apple-store.js|frontend/src/views/BuddyAppleStore.jsx)
                 storekit=true ;;
             esac
+            case "$path" in
+              .github/workflows/budboost-ios-simulator.yml|frontend/package.json|frontend/package-lock.json|frontend/capacitor.config.json|frontend/vite.config.js)
+                offline_upgrade=true ;;
+              frontend/ios/ci/add-ui-tests.rb|frontend/ios/ci/check-backup-exclusion.swift|frontend/ios/ci/check-offline-upgrade.sh|frontend/ios/App/AppUITests/*)
+                offline_upgrade=true ;;
+              frontend/ios/App/App/AppDelegate.swift|frontend/ios/App/App/BudBoostBackupExclusion.swift|frontend/ios/App/App/MainViewController.swift|frontend/src/lib/mobile.js|frontend/src/store/useStore.js)
+                offline_upgrade=true ;;
+            esac
           done <<< "$changed"
-          write_scope "$entry" "$reminders" "$storekit"
+          write_scope "$entry" "$reminders" "$storekit" "$offline_upgrade"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' }}
+        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' || steps.scope.outputs.offline_upgrade == 'true' }}
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - name: Check the Intel runner and its Simulator runtimes
-        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' }}
+        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' || steps.scope.outputs.offline_upgrade == 'true' }}
         run: |
           test "$(uname -m)" = x86_64
           xcodebuild -version
           xcrun simctl list runtimes
       - name: Install frontend dependencies
-        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' }}
+        if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' || steps.scope.outputs.offline_upgrade == 'true' }}
         id: install
         run: npm ci
       - name: Package the BudBoost sign-in build
@@ -168,7 +183,7 @@ jobs:
           BUDBOOST_IOS_SMOKE_RUNTIME: '26.2'
         run: bash scripts/ios-simulator-smoke.sh
       - name: Package the local test app
-        if: ${{ !cancelled() && steps.install.outcome == 'success' && (steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true') }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && (steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' || steps.scope.outputs.offline_upgrade == 'true') }}
         id: fixture
         env:
           VITE_BUDBOOST_ACCOUNT: '0'
@@ -203,15 +218,18 @@ jobs:
             ].map(versions => intel.find(runtime => versions.test(runtime.version)))
             if (fixed || older) console.log(`storekit_identifier=${(fixed ?? older).identifier}`)
           ' >> "$GITHUB_OUTPUT"
+      - name: Prepare the shared UI test scheme
+        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && (steps.scope.outputs.reminders == 'true' || steps.scope.outputs.offline_upgrade == 'true') }}
+        id: ui_test_scheme
+        run: ruby ios/ci/add-ui-tests.rb
       - name: Verify notification scheduling and server cancellation with XCUITest
-        if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && steps.scope.outputs.reminders == 'true' }}
+        if: ${{ !cancelled() && steps.ui_test_scheme.outcome == 'success' && steps.scope.outputs.reminders == 'true' }}
         timeout-minutes: 32
         env:
           SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.identifier }}
         run: |
           output='ios/build/reminders'
           mkdir -p "$output"
-          ruby ios/ci/add-ui-tests.rb
           device=$(xcrun simctl create 'BudBoost reminders QA' com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$SIMULATOR_RUNTIME")
           cleanup() {
             xcrun simctl shutdown "$device" || true
@@ -276,6 +294,21 @@ jobs:
           path: |
             frontend/ios/build/storekit-qa/fixture.xcresult/
             frontend/ios/build/storekit-qa/qa.log
+          if-no-files-found: warn
+          retention-days: 3
+      - name: Verify the in-place iOS update and backup exclusions
+        if: ${{ !cancelled() && steps.ui_test_scheme.outcome == 'success' && steps.scope.outputs.offline_upgrade == 'true' }}
+        timeout-minutes: 45
+        env:
+          SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.identifier }}
+        run: bash ios/ci/check-offline-upgrade.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: ${{ !cancelled() && steps.scope.outputs.offline_upgrade == 'true' }}
+        with:
+          name: budboost-ios-offline-upgrade
+          path: |
+            frontend/ios/build/offline-upgrade/qa.log
+            frontend/ios/build/offline-upgrade/*.xcresult/
           if-no-files-found: warn
           retention-days: 3
       - name: Export the fictional reminder fixture evidence
