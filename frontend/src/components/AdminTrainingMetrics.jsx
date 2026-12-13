@@ -6,21 +6,64 @@ import { Button } from './ui.jsx'
 const PATH = '/api/admin/training-metrics'
 const SMALL_SAMPLE = 'Amostra insuficiente'
 const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+const utcDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone: 'UTC', hourCycle: 'h23' })
 const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
 const count = value => Number.isSafeInteger(value) && value >= 0
+const validTime = value => count(value) && Number.isFinite(new Date(value).getTime())
 const isoDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value))
+const registrationMethods = [['password', 'Senha'], ['passkey', 'Chave de acesso'], ['oidc', 'Provedor de identidade']]
 
 function validRate(rate, result) {
   return rate === null || (count(rate?.eligible) && rate.eligible >= 3 && count(rate[result]) && rate[result] <= rate.eligible)
 }
 
 function validReport(report) {
-  return count(report?.generatedAt) && Number.isFinite(new Date(report.generatedAt).getTime()) && typeof report.partial === 'boolean' &&
+  return validTime(report?.generatedAt) && typeof report.partial === 'boolean' &&
     validRate(report.activation, 'completed') && validRate(report.retention, 'returned') &&
     Array.isArray(report.weeklyActivity) && report.weeklyActivity.length === 4 &&
     report.weeklyActivity.every(week => isoDay(week?.from) && isoDay(week.to) && week.from <= week.to &&
       (week.activeAccounts === null || (count(week.activeAccounts) && week.activeAccounts >= 3)) &&
       (week.activeDays === null || (week.activeAccounts !== null && count(week.activeDays))))
+}
+
+const reportedRegistrationRate = value => count(value?.eligible) && value.eligible > 0 &&
+  count(value.completed) && value.completed <= value.eligible
+
+function Registration({ report, generatedAt }) {
+  const heading = useId()
+  const from = report?.from
+  const through = report?.through
+  const periodKnown = validTime(from) && validTime(through) && from < through && through <= generatedAt
+  const total = report?.total
+  const methods = registrationMethods.filter(([method]) => reportedRegistrationRate(report?.methods?.[method]))
+
+  return <section aria-labelledby={heading} style={{ marginBottom: 16 }}>
+    <h3 id={heading} style={{ margin: '0 0 4px' }}>Sucesso no cadastro</h3>
+    <p className="adm-lead">O indicador considera as horas completas dos últimos 30 dias. O cadastro conta como concluído quando a conta é criada em até 15 minutos após o início.</p>
+    {periodKnown ? <>
+      <p className="adm-hint">Período em UTC de <time dateTime={new Date(from).toISOString()}>{utcDate.format(from)}</time>{' '}
+        a <time dateTime={new Date(through).toISOString()}>{utcDate.format(through)}</time>.</p>
+      <h4 style={{ margin: '0 0 4px' }}>Taxa geral</h4>
+      {reportedRegistrationRate(total) ? <p className="small" style={{ margin: '0 0 12px' }}>
+        <strong style={{ color: 'var(--acc-ink)' }}>{percent.format(total.completed / total.eligible)}</strong>
+        {' · '}{fmtNum(total.completed)} de {fmtNum(total.eligible)} tentativas concluídas
+      </p> : <p className="small muted" style={{ margin: '0 0 12px' }}>{SMALL_SAMPLE}</p>}
+      {methods.length > 0 && <table className="reptable" aria-label="Sucesso no cadastro por método">
+        <thead><tr>
+          <th scope="col">Método</th><th scope="col">Conclusões</th><th scope="col" style={{ textAlign: 'end' }}>Taxa</th>
+        </tr></thead>
+        <tbody>{methods.map(([method, label]) => {
+          const { completed, eligible } = report.methods[method]
+          return <tr key={method}>
+            <th scope="row" style={{ width: 'auto' }}>{label}</th>
+            <td>{fmtNum(completed)} de {fmtNum(eligible)}</td>
+            <td>{percent.format(completed / eligible)}</td>
+          </tr>
+        })}</tbody>
+      </table>}
+      <p className="adm-hint" style={{ marginBottom: 0 }}>Para provedor de identidade, a contagem começa em Criar conta. Acessos que reencontram uma conta já vinculada ficam fora da contagem. Métodos com amostra insuficiente ficam ocultos.</p>
+    </> : <p className="small muted">Dados de cadastro indisponíveis.</p>}
+  </section>
 }
 
 function Rate({ title, explanation, value, result }) {
@@ -39,6 +82,7 @@ function Results({ report }) {
   return <>
     <p className="adm-hint" role="status">Dados gerados em <time dateTime={generated.toISOString()}>{date.format(generated)}</time>.</p>
     {report.partial && <p className="adm-result">Dados parciais. Alguns registros ficaram fora da consulta.</p>}
+    {report.registration !== undefined && <Registration report={report.registration} generatedAt={report.generatedAt} />}
     <Rate title="Ativação em 7 dias" value={report.activation} result="completed"
       explanation="Dos cadastros dos últimos 90 dias com sete dias completos de acompanhamento, quantos registraram o primeiro treino nesse prazo." />
     <Rate title="Retorno após 4 semanas" value={report.retention} result="returned"
@@ -94,7 +138,7 @@ export default function AdminTrainingMetrics() {
         {state.kind === 'initial' ? 'Consultar métricas' : 'Consultar novamente'}
       </Button>
     </div>
-    <p className="adm-lead">Métricas agregadas de ativação, retorno e atividade semanal. Os resultados aparecem para amostras de pelo menos três contas.</p>
+    <p className="adm-lead">Métricas agregadas do BudBoost. Amostras pequenas ficam ocultas.</p>
     {busy && <p className="adm-hint" role="status">Consultando métricas…</p>}
     {state.kind === 'error' && <p className="adm-result bad" role="alert">{state.message}</p>}
     {state.kind === 'ready' && <Results report={state.report} />}

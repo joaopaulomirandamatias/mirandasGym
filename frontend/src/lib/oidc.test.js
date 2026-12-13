@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { describe, expect, it, vi } from 'vitest'
-import { takeOidcReturn, oidcArrival, clearOidcArrival, oidcErrorText, oidcOkText, startWebSignIn, startUrl, oidcOn, oidcOnly, oidcLabel } from './oidc.js'
+import { takeOidcReturn, oidcArrival, clearOidcArrival, oidcErrorText, oidcOkText, startWebSignIn, startWebRegistration, startUrl, oidcOn, oidcOnly, oidcRegistrationOn, oidcLabel } from './oidc.js'
 
 /* The browser half of provider sign-in (#130): where it leaves for, what it reads on the way back,
    and that every refusal the server can send has its own sentence. */
@@ -31,6 +31,13 @@ describe('lib/oidc', () => {
     expect(startUrl()).toBe('/api/oidc/start')
   })
 
+  it('uses a local registration intent without changing the sign-in mode', () => {
+    const go = vi.fn()
+    startWebRegistration(go)
+    expect(go).toHaveBeenCalledOnce()
+    expect(go).toHaveBeenCalledWith('/api/oidc/start?intent=register')
+  })
+
   it('every refusal code has its own sentence, naming the provider where it helps', () => {
     const codes = ['group', 'link-needed', 'invite', 'disabled', 'cancelled', 'taken', 'already-linked', 'wrong-account', 'state', 'throttled', 'oidc-only', 'token', 'provider']
     const texts = codes.map(c => oidcErrorText(c, 'Authentik'))
@@ -46,6 +53,9 @@ describe('lib/oidc', () => {
     expect(oidcOn({})).toBe(false)
     expect(oidcOn({ oidc: { label: 'Pocket ID' } })).toBe(true)
     expect(oidcOnly({ oidc: { label: 'x', only: true } })).toBe(true)
+    expect(oidcRegistrationOn({ oidc: { label: 'x', only: true } })).toBe(false)
+    expect(oidcRegistrationOn({ oidc: { registration: 'true' } })).toBe(false)
+    expect(oidcRegistrationOn({ oidc: { registration: true } })).toBe(true)
     expect(oidcLabel({ oidc: { label: 'Pocket ID' } })).toBe('Pocket ID')
     expect(oidcLabel(null)).toBe('SSO')
   })

@@ -74,7 +74,7 @@ const landed = r => new URL(r.location, 'http://x').searchParams;
 test('config: the provider button is public, and so is OIDC_ONLY', async t => {
   const h = await setup(t, { env: { OIDC_ONLY: '1' } });
   const cfg = await (await h.get('/api/config')).json();
-  assert.deepEqual(cfg.oidc, { label: 'VoidAuth', only: true });
+  assert.deepEqual(cfg.oidc, { label: 'VoidAuth', only: true, registration: true });
 });
 
 test('start: PKCE S256, a state and a nonce, and a short-lived flow cookie', async t => {
@@ -222,8 +222,62 @@ test('e-mail linking is off by default, even verified', async t => {
 test('INVITE_ONLY without groups turns strangers away; with groups the group is the invite', async t => {
   const h = await setup(t, { env: { INVITE_ONLY: '1' } });
   assert.equal(landed(await roundTrip(h)).get('oidc-error'), 'invite');
+  const explicit = await h.get('/api/oidc/start?intent=register');
+  assert.equal(explicit.headers.get('location'), `${ORIGIN}/?oidc-error=invite#/cadastro`);
+  assert.equal((await (await h.get('/api/config')).json()).oidc.registration, undefined);
   const g = await setup(t, { env: { INVITE_ONLY: '1', OIDC_ALLOWED_GROUPS: 'opengym' } });
+  assert.equal((await (await g.get('/api/config')).json()).oidc.registration, true);
   assert.equal(landed(await roundTrip(g)).get('oidc'), 'signed-in');
+});
+
+function oidcCounts(h) {
+  return Object.values(h.db().registrationMetrics?.buckets || {}).reduce((counts, bucket) => ({
+    eligible: counts.eligible + (bucket.oidc?.eligible || 0), completed: counts.completed + (bucket.oidc?.completed || 0)
+  }), { eligible: 0, completed: 0 });
+}
+
+test('only explicit OIDC registration tracks new, failed and abandoned attempts', async t => {
+  const h = await setup(t, { users: [{ id: 'u_local', name: 'Local', email: 'local@example.com' }] });
+  for (const q of ['?intent=', '?intent=log-in', '?mode=link&intent=register', '?mode=reauth&intent=register',
+    '?intent=register&intent=register', '?mode=app&intent=register']) {
+    assert.equal((await h.get('/api/oidc/start' + q)).status, 400, q);
+  }
+  assert.ok((await roundTrip(h)).session, 'legacy sign-in can still create a profile');
+  assert.deepEqual(oidcCounts(h), { eligible: 0, completed: 0 });
+  assert.ok((await roundTrip(h, { query: '?intent=register' })).session, 'the existing provider identity still signs in');
+  assert.deepEqual(oidcCounts(h), { eligible: 0, completed: 0 });
+
+  h.mock.next = { sub: 'local-person', name: 'Local', email: 'local@example.com', email_verified: true };
+  const linked = await roundTrip(h, { query: '?intent=register' });
+  assert.equal(linked.location, `${ORIGIN}/?oidc-error=link-needed#/cadastro`);
+  assert.deepEqual(oidcCounts(h), { eligible: 0, completed: 0 });
+
+  const cancelled = await roundTrip(h, { query: '?intent=register', edit: q => q.set('error', 'access_denied') });
+  assert.equal(cancelled.location, `${ORIGIN}/?oidc-error=cancelled#/cadastro`);
+  assert.equal((await h.get('/api/oidc/start?intent=register')).status, 302, 'abandoned after redirect');
+  h.mock.next = { sub: 'new-person', name: 'Bia', email: 'bia@example.com', email_verified: true };
+  const created = await roundTrip(h, { query: '?intent=register' });
+  assert.equal(created.location, `${ORIGIN}/?oidc=signed-in#/`);
+  assert.ok(created.session);
+  assert.deepEqual(oidcCounts(h), { eligible: 3, completed: 1 });
+  assert.equal(h.db().users.length, 3);
+  assert.doesNotMatch(JSON.stringify(h.db().registrationMetrics), /local-person|new-person|example.com|Bia/);
+});
+
+test('OIDC does not retain a newly created profile or count a completed registration when its write fails', async t => {
+  const h = await setup(t);
+  const obstructed = path.join(h.dataDir, 'db.json.tmp');
+  fs.mkdirSync(obstructed);
+  try {
+    const broken = await roundTrip(h, { query: '?intent=register' });
+    assert.equal(broken.status, 500);
+    assert.equal(broken.session, null);
+    assert.equal(h.db().users.length, 0);
+  } finally { fs.rmdirSync(obstructed); }
+  const recovered = await roundTrip(h, { query: '?intent=register' });
+  assert.ok(recovered.session);
+  assert.equal(h.db().users.length, 1);
+  assert.deepEqual(oidcCounts(h), { eligible: 2, completed: 1 });
 });
 
 test('the provider says no (the person cancelled): back to the app, nothing made', async t => {
@@ -256,7 +310,7 @@ test('phone app: exact return address, and the code is worth nothing without the
   const late = await h.post('/api/oidc/app/redeem', { code, verifier }, { headers: { Origin: 'https://localhost', 'Sec-Fetch-Site': 'cross-site' } });
   assert.equal(late.status, 400);
 
-  const r2 = await roundTrip(h, { query: q('opengym://oidc') });
+  const r2 = await roundTrip(h, { query: q('opengym://oidc') + '&intent=register' });
   const code2 = new URL(r2.location).searchParams.get('code');
   const ok = await h.post('/api/oidc/app/redeem', { code: code2, verifier }, { headers: { Origin: 'https://localhost', 'Sec-Fetch-Site': 'cross-site' } });
   assert.equal(ok.status, 200);

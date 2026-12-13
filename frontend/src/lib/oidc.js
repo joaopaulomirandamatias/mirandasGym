@@ -6,6 +6,7 @@ import { appBase } from './app-base.js'
 
 export const oidcOn = config => !!config?.oidc
 export const oidcOnly = config => !!config?.oidc?.only
+export const oidcRegistrationOn = config => config?.oidc?.registration === true
 export const oidcLabel = config => String(config?.oidc?.label || 'SSO')
 
 // The route, relative to wherever the app is served (a subpath install included).
@@ -14,6 +15,11 @@ export const startUrl = (mode = 'web') => appBase() + 'api/oidc/start' + (mode =
 /** Leaves for the provider. `mode`: 'web', 'reauth' (confirm it is you), or a link URL from the server. */
 export function startWebSignIn(mode = 'web', go = url => window.location.assign(url)) {
   go(mode.startsWith('/api/') ? appBase() + mode.slice(1) : startUrl(mode))
+}
+
+/** Starts profile creation through a provider that the server has made available for registration. */
+export function startWebRegistration(go = url => window.location.assign(url)) {
+  go(startUrl() + '?intent=register')
 }
 
 // What the last trip to the provider came back with, read once at boot and kept for the screen

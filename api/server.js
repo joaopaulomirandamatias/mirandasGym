@@ -36,6 +36,7 @@ import { appAccessPilotAccounts } from './billing/app-access.js';
 import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
 import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createTrainingMetrics } from './training-metrics.js';
+import { createRegistrationMetrics } from './registration-metrics.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/personal-split-config.js';
@@ -247,6 +248,8 @@ db.creds = db.creds || [];
 db.subs = db.subs || [];
 db.invites = db.invites || [];
 db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
+const registrationMetrics = createRegistrationMetrics({ database: () => db, persist: saveDb,
+  onError: () => console.error('Registration counters could not be saved') });
 const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(user.id));
 // One owner per instance, any number of admins. Admins run the place day to day (users, invites,
 // the Coach); the owner is the one admin the others cannot act on: only the owner appoints or
@@ -284,10 +287,28 @@ const codeGuard = createCodeGuard();
 // whatever the last save wrote (a profile just created) when db.json was later found unreadable.
 // A write cut short leaves the previous db.json.bak whole (temporary file and rename).
 function saveDb() {
+  registrationMetrics.beforeSave();
   const text = JSON.stringify(db, null, 2);
   atomicWrite(dbFile, text, 0o600);
+  registrationMetrics.saved();
   try { atomicWrite(dbFile + '.bak', text, 0o600); }
   catch (e) { console.error('db.json.bak could not be written', e.message); }
+}
+
+function commitLocalRegistration(req, user, { attempt, invite, credential }) {
+  if (invite) { user.invitedBy = invite.code; invite.usedBy = user.id; invite.usedAt = user.created; }
+  claimFirstAdmin(req, user);
+  db.users.push(user);
+  if (credential) db.creds.push(credential);
+  const undoCompletion = registrationMetrics.complete(attempt);
+  try { saveDb(); }
+  catch (error) {
+    undoCompletion();
+    db.users.pop();
+    if (credential) db.creds.pop();
+    if (invite) { delete invite.usedBy; delete invite.usedAt; }
+    throw error;
+  }
 }
 // Flushed before and after the rename (durable.js): a host reset must not bring back the file
 // the client was told had been replaced.
@@ -1920,6 +1941,7 @@ const passwordRoutes = {
     const code = text(body.code).trim().toUpperCase();
     const invite = () => db.invites.find(i => i.code === code && !i.usedBy && !i.revoked);
     if (INVITE_ONLY && addressPaused(req, res, 'signup')) return;
+    const attempt = typeof body.name === 'string' && typeof body.password === 'string' ? registrationMetrics.begin('password') : null;
     if (INVITE_ONLY && !invite()) {
       audit(req, 'auth.register.denied', { ok: false, name, msg: 'invite-rejected' });
       strikeAddress(req, 'signup');
@@ -1966,10 +1988,7 @@ const passwordRoutes = {
     if (email && emailTaken(email)) return emailRefused();
     const created = new Date().toISOString();
     const user = { id: crypto.randomBytes(12).toString('base64url'), name, created, pw: { h, set: created }, ...(email ? { email } : {}) };
-    if (inv) { user.invitedBy = inv.code; inv.usedBy = user.id; inv.usedAt = created; }
-    claimFirstAdmin(req, user);
-    db.users.push(user);
-    saveDb();
+    commitLocalRegistration(req, user, { invite: inv, attempt });
     audit(req, 'auth.register.ok', { user, msg: inv ? inv.code + ' · password' : 'password' });
     sendPasswordSession(req, res, user);
   },
@@ -2643,6 +2662,7 @@ if (OIDC.enabled) {
     cfg: OIDC, provider: createProvider(OIDC), secure: !!SECURE,
     json, readBody, readSession, sessionOf, audit, auditFail, saveDb, publicUser, requireAdmin,
     db: () => db, sessionCookie, makeSession, claimFirstAdmin, isAdmin, nameTaken, normalizeEmail,
+    registrationMetrics,
     inviteOnly: INVITE_ONLY, proveOwner, otherWaysIn: u => passkeyCount(u) + (passwordWayIn(u) ? 1 : 0),
     cookieValues,
     syncRoles: TRAINERS ? (uid, roles) => org.syncClaimRoles(uid, roles) : null,
@@ -3110,7 +3130,8 @@ const routes = {
       ...(readSession(req) ? { gzip_body: true } : {}),
       ...(API_TOKENS && readSession(req) ? { api_tokens: true, ...(MCP_ON ? { mcp: true } : {}) } : {}),
       // Public like the flags above: the sign-in screen draws its provider button from it.
-      ...(oidcApi ? { oidc: { label: OIDC.label, ...(OIDC.only ? { only: true } : {}) } } : {}),
+      ...(oidcApi ? { oidc: { label: OIDC.label, ...(OIDC.only ? { only: true } : {}),
+        ...(oidcApi.registrationAllowed ? { registration: true } : {}) } } : {}),
       // Public: the sign-in screen is the first thing that reads it.
       ...(DEFAULT_LANG ? { default_lang: DEFAULT_LANG } : {}),
       // Public like the two flags above: the caps are not a secret, and the absence of the
@@ -3178,7 +3199,8 @@ const routes = {
       authenticatorSelection: { residentKey: 'required', userVerification: 'preferred' },
       excludeCredentials: []
     });
-    const cid = putChallenge({ kind: 'register', challenge: options.challenge, name, uid, code });
+    const attempt = registrationMetrics.begin('passkey');
+    const cid = putChallenge({ kind: 'register', challenge: options.challenge, name, uid, code, attempt });
     json(res, 200, { cid, options });
   },
 
@@ -3222,18 +3244,15 @@ const routes = {
       }
     }
     const user = { id: c.uid, name: c.name, created: new Date().toISOString() };
-    if (invite) { user.invitedBy = invite.code; invite.usedBy = user.id; invite.usedAt = user.created; }
-    claimFirstAdmin(req, user);
-    db.users.push(user);
-    db.creds.push({
+    const storedCredential = {
       id: credential.id, userId: user.id,
       publicKey: Buffer.from(credential.publicKey).toString('base64url'),
       counter: credential.counter || 0,
       transports: transportsOf(body.credential?.response?.transports),
       // What Settings → Passkeys shows (#95); a passkey from before then has neither.
       created: user.created, lastUsed: user.created
-    });
-    saveDb();
+    };
+    commitLocalRegistration(req, user, { attempt: c.attempt, invite, credential: storedCredential });
     audit(req, 'auth.register.ok', { user, msg: invite ? invite.code : null });
     json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': sessionCookie(user) });
   },
@@ -3965,7 +3984,8 @@ const routes = {
     if (!requireOwner(req, res)) return;
     const metrics = await trainingMetrics();
     if (!requireOwner(req, res)) return;
-    json(res, 200, metrics);
+    json(res, 200, { ...metrics, partial: metrics.partial || registrationMetrics.storageFailed(),
+      registration: registrationMetrics.report(metrics.generatedAt) });
   },
 
   'GET /api/admin/buddy-metrics': async (req, res) => {

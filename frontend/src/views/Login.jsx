@@ -15,7 +15,7 @@ import { askAddDeviceData } from '../sheets.jsx'
 import { AuthField, passwordOn, PasswordRegisterForm, openPasswordSignIn } from '../components/PasswordAuth.jsx'
 import { openDeviceLinkRedeem } from '../components/Passkeys.jsx'
 import { openLostAccess } from '../components/LostAccess.jsx'
-import { oidcOn, oidcOnly, oidcLabel, startWebSignIn, oidcArrival, clearOidcArrival, oidcErrorText } from '../lib/oidc.js'
+import { oidcOn, oidcOnly, oidcLabel, oidcRegistrationOn, startWebSignIn, startWebRegistration, oidcArrival, clearOidcArrival, oidcErrorText } from '../lib/oidc.js'
 import './login.css'
 
 const WELCOME_COPY = {
@@ -25,6 +25,7 @@ const WELCOME_COPY = {
     story: 'Seu treino, em dia.',
     details: 'Planeje suas sessões e acompanhe sua evolução em um só lugar.',
     newAccount: 'Ainda não tem conta?',
+    providerRegistration: label => `Criar conta com ${label}`,
   },
   pt: {
     title: 'Entra no BudBoost',
@@ -32,6 +33,7 @@ const WELCOME_COPY = {
     story: 'Mantém o treino em dia.',
     details: 'Planeia as tuas sessões e acompanha a tua evolução num só lugar.',
     newAccount: 'Ainda não tens conta?',
+    providerRegistration: label => `Criar conta com ${label}`,
   },
 }
 
@@ -115,7 +117,7 @@ function RegisterSheet({ close, embedded = false }) {
   </>
 }
 
-export default function Login({ publicEntry = false, createAccount = false }) {
+export default function Login({ publicEntry = false, createAccount = false, providerRegistrationLink = false }) {
   useLang()
   const { setUser, adoptProfile, setGuest } = useStore()
   const config = useStore(s => s.config)
@@ -126,6 +128,7 @@ export default function Login({ publicEntry = false, createAccount = false }) {
   // with OIDC_ONLY, where passkeys are left for admins one tap further down.
   const sso = oidcOn(config)
   const ssoOnly = oidcOnly(config)
+  const ssoRegistration = oidcRegistrationOn(config)
   const label = oidcLabel(config)
   const [ssoBack] = useState(() => oidcArrival()?.error || null)
   const [leaving, setLeaving] = useState(false)
@@ -178,12 +181,22 @@ export default function Login({ publicEntry = false, createAccount = false }) {
 
   const passkeys = webauthnOK()
   const canRegister = passkeys || pwOn
+  const localRegistration = canRegister && !ssoOnly
   const guest = canGuest && <Button variant="ghost" onClick={() => setGuest(true)}>{t('Continue without account')}</Button>
-  const newAccount = WELCOME_COPY[getLang()]?.newAccount
+  const copy = WELCOME_COPY[getLang()]
+  const registrationLink = providerRegistrationLink && ssoRegistration &&
+    <a href="#/cadastro" className="btn ghost">{t('Create new profile')}</a>
 
-  if (createAccount && canRegister && !ssoOnly) return (
+  if (createAccount && (localRegistration || ssoRegistration)) return (
     <LoginLayout publicEntry={publicEntry} createAccount>
-      <RegisterSheet embedded close={() => {}} />
+      {ssoNote}
+      {ssoRegistration && <div className="login-actions" style={localRegistration ? { marginBlockEnd: 20 } : undefined}>
+        <Button variant="primary" icon="shield" onClick={() => { setLeaving(true); startWebRegistration() }}
+          disabled={leaving} aria-busy={leaving || undefined}>
+          {leaving ? t('Off to {0}…', label) : copy?.providerRegistration?.(label) ?? t('Create an account with {0}', label)}
+        </Button>
+      </div>}
+      {localRegistration && <RegisterSheet embedded close={() => {}} />}
       <p className="login-hint"><a href="#/entrar">{t('Sign in')}</a></p>
     </LoginLayout>
   )
@@ -192,7 +205,10 @@ export default function Login({ publicEntry = false, createAccount = false }) {
     <LoginLayout publicEntry={publicEntry}>
       {ssoNote}
       <div className="login-actions">{ssoButton}</div>
-      <p className="login-hint">{t('This server signs everyone in with {0}. New here? Signing in makes your profile.', label)}</p>
+      {registrationLink ? <div className="login-create">
+        {copy?.newAccount && <span>{copy.newAccount}</span>}
+        {registrationLink}
+      </div> : <p className="login-hint">{t('This server signs everyone in with {0}. New here? Signing in makes your profile.', label)}</p>}
       <div className="login-help">
         {guest}
         {/* An admin's passkey still works if the provider is down. */}
@@ -215,9 +231,9 @@ export default function Login({ publicEntry = false, createAccount = false }) {
         {passkeys && <Button variant={sso ? 'plain' : 'primary'} icon="fingerprint" onClick={signIn}>{t('Sign in with passkey')}</Button>}
         {pwOn && <Button variant={sso || passkeys ? 'plain' : 'primary'} icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in with password')}</Button>}
       </div>}
-      {canRegister && <div className="login-create">
-        {newAccount && <span>{newAccount}</span>}
-        <Button variant="ghost" icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
+      {(canRegister || registrationLink) && <div className="login-create">
+        {copy?.newAccount && <span>{copy.newAccount}</span>}
+        {registrationLink || <Button variant="ghost" icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>}
       </div>}
       {(canRegister || canGuest) && <div className="login-help">
         {passkeys && <Button variant="ghost" icon="qr" onClick={openDeviceLinkRedeem}>{t('Use a code from your other device')}</Button>}

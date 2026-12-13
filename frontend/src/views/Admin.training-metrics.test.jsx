@@ -46,10 +46,12 @@ const weeklyActivity = [
   { from: '2026-11-16', to: '2026-11-22', activeAccounts: null, activeDays: null },
 ]
 const report = { generatedAt, partial: true, activation: { eligible: 4, completed: 3 }, retention: null, weeklyActivity }
+const registrationBounds = { from: Date.parse('2026-11-14T01:00:00Z'), through: Date.parse('2026-12-14T01:00:00Z') }
 
 let host, root
 const render = () => act(async () => { root.render(<Admin />) })
 const section = () => [...host.querySelectorAll('section')].find(el => el.querySelector('h2')?.textContent === 'Como medir')
+const registration = () => [...section().querySelectorAll('section')].find(el => el.querySelector('h3')?.textContent === 'Sucesso no cadastro')
 const consult = () => act(async () => { section().querySelector('button').click() })
 
 beforeEach(() => {
@@ -83,6 +85,7 @@ it('consults only on request and displays percentages, suppressed samples and tr
   await consult()
   expect(mocks.load).toHaveBeenCalledExactlyOnceWith({ cache: 'no-store' })
   expect(section().textContent).toContain('75% · 3 de 4 contas')
+  expect(registration()).toBeUndefined()
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('90 dias')
   expect(section().textContent).toContain('28º e o 34º dia após o cadastro')
@@ -102,6 +105,51 @@ it('consults only on request and displays percentages, suppressed samples and tr
   expect(section().textContent).toContain('0% · 0 de 5 contas')
   expect(section().textContent).not.toContain('Dados parciais')
   expect(section().querySelector('time').dateTime).toBe(new Date(generatedAt + 60_000).toISOString())
+})
+
+it('shows the explicitly closed UTC window and compares only known registration methods', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, registration: {
+    ...registrationBounds,
+    total: { eligible: 18, completed: 12 },
+    methods: { password: { eligible: 8, completed: 4 }, passkey: { eligible: 4, completed: 4 }, oidc: { eligible: 6, completed: 4 } },
+  } })
+  await render()
+  await consult()
+  const block = registration()
+  expect(block.textContent).toContain('horas completas dos últimos 30 dias')
+  expect(block.textContent).toContain('15 minutos')
+  expect(block.textContent).toContain('Período em UTC')
+  const dates = [...block.querySelectorAll('time')]
+  expect(dates.map(node => node.dateTime)).toEqual(['2026-11-14T01:00:00.000Z', '2026-12-14T01:00:00.000Z'])
+  expect(dates.map(node => node.textContent)).toEqual(['14/11/2026, 01:00', '14/12/2026, 01:00'])
+  expect(block.textContent).toContain('66,7% · 12 de 18 tentativas concluídas')
+  expect(block.textContent).toContain('Acessos que reencontram uma conta já vinculada ficam fora da contagem')
+  expect([...block.querySelectorAll('tbody tr')].map(row => [...row.cells].map(cell => cell.textContent))).toEqual([
+    ['Senha', '4 de 8', '50%'], ['Chave de acesso', '4 de 4', '100%'], ['Provedor de identidade', '4 de 6', '66,7%'],
+  ])
+
+  mocks.load.mockResolvedValueOnce({ ...report, registration: {
+    ...registrationBounds, total: { eligible: 4, completed: 0 }, methods: { passkey: { eligible: 4, completed: 0 } },
+  } })
+  await consult()
+  expect(registration().textContent).toContain('0% · 0 de 4 tentativas concluídas')
+  expect([...registration().querySelectorAll('tbody th')].map(node => node.textContent)).toEqual(['Chave de acesso'])
+})
+
+it('keeps a redacted signup sample distinct from zero and preserves the other indicators with an unknown signup window', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, registration: { ...registrationBounds, total: null, methods: null } })
+    .mockResolvedValueOnce({ ...report, registration: { ...registrationBounds, through: generatedAt + 1000, total: null, methods: null } })
+  await render()
+  await consult()
+  expect(registration().textContent).toContain('Amostra insuficiente')
+  expect(registration().textContent).not.toContain('0%')
+  expect(registration().querySelector('table')).toBeNull()
+  expect(registration().querySelectorAll('time')).toHaveLength(2)
+
+  await consult()
+  expect(registration().textContent).toContain('Dados de cadastro indisponíveis')
+  expect(registration().querySelector('time')).toBeNull()
+  expect(section().textContent).toContain('75% · 3 de 4 contas')
 })
 
 it('hides the card without BudBoost branding or when the admin loses ownership', async () => {

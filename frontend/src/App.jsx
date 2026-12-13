@@ -3,6 +3,7 @@ import { DEMO } from './lib/demo.js'
 import { useDailyWebdav } from './lib/use-daily-webdav.js'
 import { offlineBuild } from './lib/build-caps.js'
 import { hideBoot } from './lib/boot.js'
+import { oidcRegistrationOn } from './lib/oidc.js'
 import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation, useNavigationType } from 'react-router-dom'
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
@@ -419,13 +420,16 @@ function Shell() {
     </div>
   )
 
-  const webEntry = BUD_BRANDING && !MOBILE && !DEMO && !config?.oidc &&
+  const publicWeb = BUD_BRANDING && !MOBILE && !DEMO &&
     !globalThis.navigator?.standalone && !globalThis.matchMedia?.('(display-mode: standalone)')?.matches
+  const webEntry = publicWeb && !config?.oidc
+  const providerRegistrationLink = publicWeb && oidcRegistrationOn(config)
   const onWelcome = webEntry && !authed && loc.pathname === '/'
   const view = l => (!authed || (BUDBOOST_SERVER && needsMobileOnboarding)
     ? onWelcome
       ? <Suspense fallback={<div className="public-loading"><BrandMark height={32} /></div>}><PublicWelcome /></Suspense>
-      : <Login publicEntry={webEntry} createAccount={webEntry && l.pathname === '/cadastro'} />
+      : <Login publicEntry={webEntry} createAccount={(webEntry || providerRegistrationLink) && l.pathname === '/cadastro'}
+          providerRegistrationLink={providerRegistrationLink} />
     : needsMobileOnboarding ? <MobileOnboarding /> : permSteps ? <PermissionSteps /> : (
     <Routes location={l}>
       <Route path="/home" element={<Home />} />

@@ -33,7 +33,7 @@ vi.mock('../lib/api.js', () => ({
   webauthnOK: () => mocks.webauthn, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), BIO: 'your fingerprint', bio: () => 'your fingerprint',
   api: vi.fn(), passkeyAssertion: vi.fn(), passwordLogin: vi.fn(), passwordRegister: vi.fn(), passwordResetRedeem: vi.fn(),
 }))
-vi.mock('../lib/oidc.js', async orig => ({ ...(await orig()), startWebSignIn: vi.fn() }))
+vi.mock('../lib/oidc.js', async orig => ({ ...(await orig()), startWebSignIn: vi.fn(), startWebRegistration: vi.fn() }))
 vi.mock('../lib/demo.js', () => ({ DEMO: false, REPO: 'https://example.invalid' }))
 vi.mock('../sheets.jsx', () => ({ askAddDeviceData: vi.fn(), confirmSheet: vi.fn() }))
 
@@ -49,10 +49,10 @@ function mount(el) {
 const buttons = host => [...host.querySelectorAll('button:not(.lang-chip)')].map(b => b.textContent)
 const button = (host, text) => [...host.querySelectorAll('button')].find(b => b.textContent === text)
 
-beforeEach(() => { mocks.webauthn = true; mocks.config = null; mocks.sheets.length = 0 })
+beforeEach(() => { vi.clearAllMocks(); mocks.webauthn = true; mocks.config = null; mocks.sheets.length = 0 })
 afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
 
-import { startWebSignIn, takeOidcReturn } from '../lib/oidc.js'
+import { startWebSignIn, startWebRegistration, takeOidcReturn } from '../lib/oidc.js'
 
 describe('Login with an identity provider', () => {
   it('no oidc in the config: no provider button', () => {
@@ -87,6 +87,32 @@ describe('Login with an identity provider', () => {
     const page = mount(<Login />)
     expect(buttons(page)).toContain('Sign in with Keycloak')
     expect(page.textContent).not.toContain('requires an account')
+  })
+
+  it('links to the explicit registration screen and starts in registration intent only there', () => {
+    mocks.config = { oidc: { label: 'VoidAuth', only: true, registration: true }, allow_guest: false }
+    const login = mount(<Login providerRegistrationLink />)
+    expect(login.querySelector('a[href="#/cadastro"]').textContent).toBe('Create new profile')
+    act(() => button(login, 'Sign in with VoidAuth').click())
+    expect(startWebSignIn).toHaveBeenCalledOnce()
+    expect(startWebRegistration).not.toHaveBeenCalled()
+
+    const create = mount(<Login createAccount />)
+    expect(create.querySelector('h1').textContent).toBe('Create new profile')
+    expect(buttons(create)).toEqual(['Create an account with VoidAuth'])
+    act(() => button(create, 'Create an account with VoidAuth').click())
+    expect(startWebRegistration).toHaveBeenCalledOnce()
+    expect(button(create, 'Off to VoidAuth…').disabled).toBe(true)
+    act(() => window.dispatchEvent(new Event('pageshow')))
+    expect(button(create, 'Create an account with VoidAuth').disabled).toBe(false)
+  })
+
+  it('keeps local signup available when the provider cannot create profiles', () => {
+    mocks.config = { oidc: { label: 'VoidAuth', registration: false } }
+    const create = mount(<Login createAccount />)
+    expect(buttons(create)).toContain('Create passkey')
+    expect(buttons(create)).not.toContain('Create an account with VoidAuth')
+    expect(create.querySelector('a[href="#/entrar"]')).not.toBe(null)
   })
 
   it('says why the provider sign-in was refused, but not for a cancel', () => {

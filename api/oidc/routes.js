@@ -54,6 +54,7 @@ const TOKEN_CODES = new Set(['nonce', 'expired', 'audience', 'issuer', 'signatur
 export function oidcRoutes(d) {
   const { cfg, provider, json, readBody, readSession, sessionOf, audit, auditFail, saveDb, publicUser } = d;
   const now = d.now || Date.now;
+  const registrationAllowed = !d.inviteOnly || gated(cfg);
   const flows = pending();
   const handoffs = pending();
   const tickets = pending();
@@ -69,12 +70,23 @@ export function oidcRoutes(d) {
   }
   // Where a browser lands: the app, with what happened in the query (lib/oidc.js reads it and
   // tidies the address bar). Settings → Account for the two flows that started there.
-  const webLanding = (flow, q) => `${cfg.appBase}/?${q}#/${flow && (flow.mode === 'link' || flow.mode === 'reauth') ? 'settings/account' : ''}`;
+  const webLanding = (flow, q, path = '') =>
+    `${cfg.appBase}/?${q}#/${flow && (flow.mode === 'link' || flow.mode === 'reauth') ? 'settings/account' : path}`;
   function finishError(res, flow, code) {
     if (flow?.mode === 'app') {
       return redirect(res, `${flow.app.ret}?error=${encodeURIComponent(code)}&astate=${encodeURIComponent(flow.app.astate)}`, [clearFlowCookie]);
     }
-    redirect(res, webLanding(flow, 'oidc-error=' + encodeURIComponent(code)), [clearFlowCookie]);
+    redirect(res, webLanding(flow, 'oidc-error=' + encodeURIComponent(code), flow?.intent === 'register' ? 'cadastro' : ''), [clearFlowCookie]);
+  }
+
+  function resolveRegistration(flow, action) {
+    if (flow.registration == null) return;
+    return d.registrationMetrics?.[action](flow.registration);
+  }
+
+  function saveWithRegistration(undo) {
+    try { saveDb(); }
+    catch (error) { undo?.(); throw error; }
   }
 
   // Too many starts, callbacks or redeems from one address: the answer is a pause.
@@ -82,10 +94,14 @@ export function oidcRoutes(d) {
 
   /** Roles the provider's groups give: admin onto the profile, studio roles onto org.json. A role
    *  given by hand is never taken away here, and the owner always stays admin. */
-  function applyRoles(user, roles) {
+  function applyRoles(user, roles, sync = true) {
     if (!cfg.roleRules.length) return;
     if (roles.admin && !d.isAdmin(user)) { user.admin = true; user.adminFrom = 'oidc'; }
     else if (!roles.admin && user.adminFrom === 'oidc' && !user.owner) { delete user.admin; delete user.adminFrom; }
+    if (sync) syncOrgRoles(user, roles);
+  }
+
+  function syncOrgRoles(user, roles) {
     if (d.syncRoles) {
       try { d.syncRoles(user.id, roles); } catch (e) { console.error('oidc roles', e.message); }
     }
@@ -138,6 +154,10 @@ export function oidcRoutes(d) {
       const q = new URL(req.url, 'http://x').searchParams;
       const mode = q.get('mode') || 'web';
       if (!['web', 'app', 'link', 'reauth'].includes(mode)) return json(res, 400, { error: 'unknown mode' });
+      const intent = q.get('intent');
+      if (intent !== null && (intent !== 'register' || !['web', 'app'].includes(mode) || q.getAll('intent').length !== 1)) {
+        return json(res, 400, { error: 'invalid sign-in intent' });
+      }
       let app = null;
       if (mode === 'app') {
         // Checked before anything else and answered here, never by redirecting: an address that
@@ -149,9 +169,10 @@ export function oidcRoutes(d) {
         if (!/^[A-Za-z0-9_-]{43}$/.test(challenge) || !/^[A-Za-z0-9_-]{16,128}$/.test(astate)) return json(res, 400, { error: 'bad app parameters', code: 'oidc-app' });
         app = { ret, challenge, astate };
       }
-      const flow0 = { mode, app };
+      const flow0 = { mode, app, intent };
       const wait = throttled(req);
       if (wait) return finishError(res, flow0, 'throttled');
+      if (intent === 'register' && !registrationAllowed) return finishError(res, flow0, 'invite');
       let uid = null;
       if (mode === 'link') {
         const tk = tickets.take(q.get('ticket'), now());
@@ -163,11 +184,12 @@ export function oidcRoutes(d) {
         if (!user || !user.oidc) return finishError(res, flow0, 'link-expired');
         uid = user.id;
       }
+      const registration = intent === 'register' ? d.registrationMetrics?.begin('oidc') : undefined;
       let meta;
       try { meta = await provider.discover(); }
       catch { auditFail(req, 'auth.oidc.fail', { ok: false, msg: 'provider-down' }); return finishError(res, flow0, 'provider'); }
       const state = rand(), nonce = rand(), verifier = rand(48), binding = rand();
-      flows.put(state, { mode, app, uid, nonce, verifier, bind: s256(binding) }, FLOW_TTL_MS, now());
+      flows.put(state, { ...flow0, uid, nonce, verifier, bind: s256(binding), registration }, FLOW_TTL_MS, now());
       const u = new URL(meta.authorization_endpoint);
       const p = u.searchParams;
       p.set('response_type', 'code');
@@ -237,24 +259,37 @@ export function oidcRoutes(d) {
       const verdict = decide(db, claims, cfg, { inviteOnly: d.inviteOnly, normalizeEmail: d.normalizeEmail });
       if (verdict.kind === 'refuse') {
         // Taken out of the group at the provider: the sessions this profile still holds end too.
-        if (verdict.code === 'group' && verdict.user && gated(cfg)) { verdict.user.sv = (verdict.user.sv || 0) + 1; saveDb(); }
+        const revoke = verdict.code === 'group' && verdict.user && gated(cfg);
+        if (revoke) verdict.user.sv = (verdict.user.sv || 0) + 1;
+        const undo = verdict.user || verdict.code === 'link-needed' ? resolveRegistration(flow, 'exclude') : undefined;
+        if (revoke || undo) saveWithRegistration(undo);
         audit(req, 'auth.oidc.denied', { ok: false, ...(verdict.user ? { user: verdict.user } : {}), msg: verdict.code });
         return finishError(res, flow, verdict.code);
       }
       let user = verdict.user;
+      const created = verdict.kind === 'create';
       if (verdict.kind === 'link') {
         user.oidc = identity(claims);
         audit(req, 'auth.oidc.link', { user, msg: 'email' });
-      } else if (verdict.kind === 'create') {
+      } else if (created) {
         user = { id: rand(12), name: nameFor(claims, n => d.nameTaken(n)), created: new Date(at).toISOString(), oidc: identity(claims) };
         // Synchronous from here to the push, like a passkey sign-up: two first sign-ins racing on
         // an empty instance cannot both become its admin.
         d.claimFirstAdmin(req, user);
         db.users.push(user);
+      }
+      const { roles } = accessOf(claims, cfg);
+      applyRoles(user, roles, !created);
+      try {
+        saveWithRegistration(resolveRegistration(flow, created ? 'complete' : 'exclude'));
+      } catch (error) {
+        if (created) db.users.pop();
+        throw error;
+      }
+      if (created) {
+        if (cfg.roleRules.length) syncOrgRoles(user, roles);
         audit(req, 'auth.oidc.create', { user });
       }
-      applyRoles(user, accessOf(claims, cfg).roles);
-      saveDb();
       audit(req, 'auth.oidc.ok', { user, msg: flow.mode });
       if (flow.mode === 'app') {
         const hcode = rand();
@@ -350,5 +385,5 @@ export function oidcRoutes(d) {
   // "Sign out everywhere": a code or a ticket still on its way must not outlive it.
   const forget = uid => { handoffs.dropFor(uid); tickets.dropFor(uid); };
 
-  return { routes, providerProof, logoutUrl, status, forget };
+  return { routes, providerProof, logoutUrl, status, forget, registrationAllowed };
 }
