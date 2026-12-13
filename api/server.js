@@ -173,6 +173,20 @@ const MAX_BODY = 5 * 1024 * 1024;
 // Secure cookies require HTTPS; over plain http://localhost the flag would drop the cookie
 const SECURE = /^https:/i.test(ORIGIN) ? ' Secure;' : '';
 
+if (process.env.REQUIRE_RAILWAY_VOLUME === '1') {
+  const mountPath = process.env.RAILWAY_VOLUME_MOUNT_PATH;
+  const dataPath = path.resolve(DATA);
+  if (!mountPath || !path.isAbsolute(mountPath) || dataPath === '/' || dataPath !== path.resolve(mountPath)) {
+    throw new Error('DATA_DIR must match the attached Railway volume mount path.');
+  }
+  // Linux mountinfo escapes whitespace and backslashes in paths. Match the mount point field,
+  // so a writable directory on the container filesystem cannot pass for the persistent volume.
+  const escaped = dataPath.replace(/[ \t\n\\]/g, c => '\\' + c.charCodeAt(0).toString(8).padStart(3, '0'));
+  const mounts = fs.readFileSync('/proc/self/mountinfo', 'utf8');
+  if (!mounts.split('\n').some(line => line.split(' ')[4] === escaped)) {
+    throw new Error('Railway volume is not mounted at DATA_DIR.');
+  }
+}
 fs.mkdirSync(DATA, { recursive: true });
 /* The secrets are locked down file by file rather than by sealing the whole directory.
  *

@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import webpush from 'web-push';
 
@@ -50,6 +50,22 @@ test('a writable data directory answers 200, and says so', async t => {
   const r = await fetch(`${h.api}/api/health`);
   assert.equal(r.status, 200);
   assert.deepEqual(await r.json(), { ok: true, users: 1, writable: true });
+});
+
+test('a Railway service configured to require a volume refuses to initialize an unmounted directory', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-no-volume-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const mountPath of ['', path.join(dir, 'other'), dir]) {
+    if (mountPath === dir && process.platform !== 'linux') continue;
+    const child = spawnSync(process.execPath, ['server.js'], {
+      cwd: API, encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, DATA_DIR: dir, PORT: '0', REQUIRE_RAILWAY_VOLUME: '1', RAILWAY_VOLUME_MOUNT_PATH: mountPath }
+    });
+    assert.equal(child.error, undefined);
+    assert.equal(child.status, 1);
+    assert.match(child.stderr, mountPath === dir ? /Railway volume is not mounted/ : /DATA_DIR must match/);
+    assert.deepEqual(fs.readdirSync(dir), [], 'no secret, database or other state was initialized');
+  }
 });
 
 test('a data directory the server cannot write to is 503, not healthy', async t => {
