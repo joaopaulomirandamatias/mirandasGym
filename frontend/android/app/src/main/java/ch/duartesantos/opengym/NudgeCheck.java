@@ -15,13 +15,19 @@ import android.security.keystore.KeyProperties;
 import android.util.Base64;
 import com.capacitorjs.plugins.localnotifications.NotificationStorage;
 import com.capacitorjs.plugins.localnotifications.TimedNotificationPublisher;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -45,6 +51,41 @@ final class NudgeCheck {
     private static final long MINUTE = 60_000L;
     static final long RETRY_CUTOFF = 2 * MINUTE;
     private static final PlanSync PLANS = new PlanSync();
+    private static final Pattern DATE = Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}");
+    private static final Pattern TIME_ZONE = Pattern.compile("[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*");
+
+    private enum Kind {
+        WORKOUT("workout", 1000, 1059),
+        NUDGE("nudge", 2000, 2006),
+        CHECKIN("checkin", 4000, 4059);
+
+        final String key;
+        final int firstId;
+        final int lastId;
+
+        Kind(String key, int firstId, int lastId) {
+            this.key = key;
+            this.firstId = firstId;
+            this.lastId = lastId;
+        }
+
+        static Kind find(Object value) {
+            for (Kind kind : values()) if (kind.key.equals(value)) return kind;
+            return null;
+        }
+
+        int idOf(Object value) {
+            long id = wholeNumber(value);
+            return id >= firstId && id <= lastId ? (int) id : -1;
+        }
+
+        JSONObject candidate(JSONObject candidates) {
+            JSONObject candidate = candidates.optJSONObject(key);
+            if (candidate == null || idOf(candidate.opt("id")) < 0) return null;
+            long at = wholeNumber(candidate.opt("at"));
+            return at >= 1_000_000_000_000L && at <= 9_999_999_999_999L ? candidate : null;
+        }
+    }
 
     private NudgeCheck() {}
 
@@ -175,15 +216,78 @@ final class NudgeCheck {
 
     /** The days still ahead, soonest first. */
     static List<JSONObject> upcoming(JSONObject config, long now) {
+        return upcoming(config, now, Collections.emptySet());
+    }
+
+    static List<JSONObject> upcoming(JSONObject config, long now, Set<Integer> cancelled) {
         List<JSONObject> out = new ArrayList<>();
         JSONArray entries = config.optJSONArray("entries");
         if (entries == null) return out;
         for (int i = 0; i < entries.length(); i++) {
-            JSONObject e = entries.optJSONObject(i);
-            if (e != null && e.optLong("at") > now) out.add(e);
+            JSONObject entry = pendingEntry(entries.optJSONObject(i), now, cancelled);
+            if (entry != null) out.add(entry);
         }
         Collections.sort(out, (a, b) -> Long.compare(a.optLong("at"), b.optLong("at")));
         return out;
+    }
+
+    static JSONObject pendingEntry(JSONObject entry, long now, Set<Integer> cancelled) {
+        if (entry == null) return null;
+        if (!entry.has("candidates")) return entry.optLong("at") > now ? entry : null;
+        JSONObject candidates = entry.optJSONObject("candidates");
+        if (candidates == null) return null;
+
+        Map<String, JSONObject> pending = new LinkedHashMap<>();
+        long next = Long.MAX_VALUE;
+        for (Kind kind : Kind.values()) {
+            JSONObject candidate = kind.candidate(candidates);
+            if (candidate == null || cancelled.contains(kind.idOf(candidate.opt("id")))) continue;
+            long at = wholeNumber(candidate.opt("at"));
+            if (at <= now) continue;
+            pending.put(kind.key, candidate);
+            next = Math.min(next, at);
+        }
+        if (pending.isEmpty()) return null;
+
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("date", entry.opt("date"));
+        result.put("at", next);
+        result.put("candidates", new JSONObject(pending));
+        // Keep the legacy arrays aligned with the remaining notices on disk as well.
+        result.put("reminder", legacyIds(pending.get(Kind.WORKOUT.key)));
+        result.put("nudge", legacyIds(pending.get(Kind.NUDGE.key)));
+        return new JSONObject(result);
+    }
+
+    private static JSONArray legacyIds(JSONObject candidate) {
+        JSONArray ids = new JSONArray();
+        if (candidate != null) ids.put(candidate.optInt("id"));
+        return ids;
+    }
+
+    static Map<String, String> requestItems(JSONObject entry, String timeZone) {
+        Object date = entry.opt("date");
+        if (!(date instanceof String) || !DATE.matcher((String) date).matches()) return Collections.emptyMap();
+        Map<String, String> items = new LinkedHashMap<>();
+        items.put("date", (String) date);
+        if (!entry.has("candidates")) return items;
+        JSONObject candidates = entry.optJSONObject("candidates");
+        if (candidates == null || timeZone == null || timeZone.length() > 128 ||
+                !TIME_ZONE.matcher(timeZone).matches()) return Collections.emptyMap();
+
+        items.put("timeZone", timeZone);
+        for (Kind kind : Kind.values()) {
+            JSONObject candidate = kind.candidate(candidates);
+            if (candidate != null) items.put(kind.key + "At", Long.toString(wholeNumber(candidate.opt("at"))));
+        }
+        return items.size() > 2 ? items : Collections.emptyMap();
+    }
+
+    private static long wholeNumber(Object value) {
+        if (!(value instanceof Number)) return -1;
+        if (value instanceof Long || value instanceof Integer) return ((Number) value).longValue();
+        try { return new BigDecimal(value.toString()).longValueExact(); }
+        catch (NumberFormatException | ArithmeticException e) { return -1; }
     }
 
     static final class CheckWindow {
@@ -198,12 +302,11 @@ final class NudgeCheck {
 
     /** The first check leads by half an hour. Subsequent checks give the server time to change. */
     static CheckWindow nextCheckWindow(JSONObject config, long now, boolean retry) {
-        for (JSONObject entry : upcoming(config, now)) {
+        for (JSONObject entry : upcoming(config, retry ? now + RETRY_CUTOFF : now)) {
             long untilReminder = entry.optLong("at") - now;
             long latest = untilReminder - RETRY_CUTOFF;
             long latency = Math.max(0, untilReminder - 30 * MINUTE);
             if (!retry) return new CheckWindow(latency, Math.max(latency + MINUTE, latest));
-            if (latest <= 0) continue;
             return new CheckWindow(Math.max(latency, Math.min(5 * MINUTE, latest)), latest);
         }
         return null;
@@ -235,22 +338,42 @@ final class NudgeCheck {
     }
 
     /**
-     * The rule lib/nudge-check.js idsToCancel spells out: a day trained or excused takes its
-     * reminder and its nudge, a day the server would not nudge takes the nudge, anything else
-     * (another day's answer included) takes nothing.
+     * The policy response only cancels the listed kinds. Older servers still answer with the
+     * workout and nudge decision for the day.
      */
     static List<Integer> idsToCancel(JSONObject entry, JSONObject answer) {
         List<Integer> out = new ArrayList<>();
         if (!answersDay(entry, answer)) return out;
+        JSONObject candidates = entry.optJSONObject("candidates");
+        if (entry.has("candidates") && candidates == null) return out;
+        if (answer.has("cancel")) {
+            if (candidates == null) return out;
+            JSONArray cancel = answer.optJSONArray("cancel");
+            if (cancel == null || cancel.length() > Kind.values().length) return out;
+            Set<Kind> seen = EnumSet.noneOf(Kind.class);
+            for (int i = 0; i < cancel.length(); i++) {
+                Kind kind = Kind.find(cancel.opt(i));
+                if (kind == null || !seen.add(kind)) return Collections.emptyList();
+                addCandidate(out, candidates, kind);
+            }
+            return out;
+        }
+
         boolean done = Boolean.TRUE.equals(answer.opt("done"));
         boolean noNudge = Boolean.FALSE.equals(answer.opt("nudge"));
-        if (done) addAll(out, entry.optJSONArray("reminder"));
-        if (done || noNudge) addAll(out, entry.optJSONArray("nudge"));
+        if (candidates != null) {
+            if (done) addCandidate(out, candidates, Kind.WORKOUT);
+            if (done || noNudge) addCandidate(out, candidates, Kind.NUDGE);
+        } else {
+            if (done) addLegacyIds(out, entry.optJSONArray("reminder"), Kind.WORKOUT);
+            if (done || noNudge) addLegacyIds(out, entry.optJSONArray("nudge"), Kind.NUDGE);
+        }
         return out;
     }
 
     static boolean settlesDay(JSONObject entry, JSONObject answer) {
-        return answersDay(entry, answer) && Boolean.TRUE.equals(answer.opt("done"));
+        return answersDay(entry, answer) && !entry.has("candidates") && !answer.has("cancel") &&
+                Boolean.TRUE.equals(answer.opt("done"));
     }
 
     private static boolean answersDay(JSONObject entry, JSONObject answer) {
@@ -259,9 +382,17 @@ final class NudgeCheck {
         return !date.isEmpty() && date.equals(answer.opt("date"));
     }
 
-    private static void addAll(List<Integer> out, JSONArray ids) {
+    private static void addCandidate(List<Integer> out, JSONObject candidates, Kind kind) {
+        JSONObject candidate = kind.candidate(candidates);
+        if (candidate != null) out.add(kind.idOf(candidate.opt("id")));
+    }
+
+    private static void addLegacyIds(List<Integer> out, JSONArray ids, Kind kind) {
         if (ids == null) return;
-        for (int i = 0; i < ids.length(); i++) if (ids.opt(i) instanceof Number) out.add(ids.optInt(i));
+        for (int i = 0; i < ids.length(); i++) {
+            int id = kind.idOf(ids.opt(i));
+            if (id >= 0) out.add(id);
+        }
     }
 
     /**

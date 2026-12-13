@@ -291,11 +291,6 @@ async function replaceReminderSchedule(S, interactive, current) {
   try {
     const { LocalNotifications } = await import('@capacitor/local-notifications')
     const platform = await nativePlatform()
-    const ios = platform === 'ios'
-    // The background check follows what is scheduled: nothing, nothing to check.
-    const check = (notifications, zone) => import('./nudge-check.js').then(m => zone
-      ? m.armNudgeCheck(S, notifications, Date.now(), zone)
-      : m.armNudgeCheck(S, notifications)).catch(() => {})
     if (!current() && !interactive) return true
     // The native check is asynchronous and a late response could take back IDs reused by the next
     // schedule. A failed invalidation still allows removing old alerts, but prevents ID reuse.
@@ -328,8 +323,8 @@ async function replaceReminderSchedule(S, interactive, current) {
       if (current()) {
         await LocalNotifications.schedule({ notifications: ready })
         if (current()) {
-          if (ios) await check(ready, timeZone)
-          else if (notifications.length) await check(notifications)
+          await import('./nudge-check.js')
+            .then(m => m.armNudgeCheck(S, ready, Date.now(), timeZone)).catch(() => {})
         }
       }
     }

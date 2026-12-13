@@ -62,7 +62,7 @@ describe('syncReminder and the background check', () => {
     expect(await syncReminder(state)).toBe(true)
     const scheduled = mocks.schedule.mock.calls[0][0].notifications
     expect(scheduled.length).toBeGreaterThan(0)
-    expect(mocks.arm).toHaveBeenCalledWith(state, scheduled)
+    expect(mocks.arm).toHaveBeenCalledWith(state, scheduled, expect.any(Number), localTZ())
   })
   it('disarms the check when reminders are off or permission is denied', async () => {
     await syncReminder(S({ on: false }))
@@ -85,8 +85,7 @@ describe('syncReminder and the background check', () => {
     invalidating.resume()
     await expect(replace).resolves.toBe(true)
     const scheduled = mocks.schedule.mock.calls[0][0].notifications
-    const expected = platform === 'ios' ? [state, scheduled, expect.any(Number), localTZ()] : [state, scheduled]
-    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(...expected)
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, scheduled, expect.any(Number), localTZ())
     expect(mocks.cancel.mock.invocationCallOrder[0]).toBeLessThan(mocks.schedule.mock.invocationCallOrder[0])
     expect(mocks.schedule.mock.invocationCallOrder[0]).toBeLessThan(mocks.arm.mock.invocationCallOrder[0])
   })
@@ -133,8 +132,8 @@ describe('local reminder policy', () => {
   })
   afterEach(() => vi.useRealTimers())
 
-  it('on iOS checks only the notification actually scheduled when check-in is the sole enabled kind', async () => {
-    mocks.platform = 'ios'
+  it.each(['android', 'ios'])('on %s checks only the notification actually scheduled when check-in is the sole enabled kind', async platform => {
+    mocks.platform = platform
     const state = withCheckins(S({ on: false, nudge: false }))
     expect(await syncReminder(state)).toBe(true)
     expect(scheduled().length).toBeGreaterThan(0)
@@ -159,7 +158,7 @@ describe('local reminder policy', () => {
     await syncReminder(morning)
     expect(scheduled().length).toBeGreaterThan(0)
     expect(scheduled().every(n => kind(n.id) === 'workout' && n.schedule.at.getHours() === 9)).toBe(true)
-    expect(mocks.arm).toHaveBeenLastCalledWith(morning, scheduled())
+    expect(mocks.arm).toHaveBeenLastCalledWith(morning, scheduled(), expect.any(Number), localTZ())
   })
 
   it('schedules only future alerts past a pause and restores future alerts on early resume', async () => {
@@ -169,7 +168,7 @@ describe('local reminder policy', () => {
     expect(await syncReminder(paused)).toBe(true)
     expect(scheduled().every(n => n.schedule.at.getTime() >= pauseUntil)).toBe(true)
     expect(scheduled().some(n => kind(n.id) === 'workout' && n.schedule.at.getTime() === pauseUntil)).toBe(true)
-    expect(mocks.arm).toHaveBeenLastCalledWith(paused, scheduled().filter(n => kind(n.id) !== 'checkin'))
+    expect(mocks.arm).toHaveBeenLastCalledWith(paused, scheduled(), expect.any(Number), localTZ())
 
     vi.setSystemTime(new Date(2026, 11, 5, 10, 0))
     await syncReminder({ ...state, reminderPolicy: { pauseUntil: null } })
@@ -256,7 +255,7 @@ describe('local reminder policy', () => {
     expect(mocks.request).toHaveBeenCalledTimes(1)
     expect(mocks.cancel).toHaveBeenCalledTimes(2)
     expect(mocks.schedule).toHaveBeenCalledTimes(1)
-    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, scheduled())
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, scheduled(), expect.any(Number), localTZ())
   })
 
   it('reports failure when the OS does not cancel the existing reminders', async () => {

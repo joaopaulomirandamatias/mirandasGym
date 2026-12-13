@@ -14,7 +14,7 @@ import org.json.JSONObject;
  *
  * Usage from JS:
  *   const NudgeCheck = registerPlugin('NudgeCheck');
- *   await NudgeCheck.arm({ server, headers, entries: [{ date, at, reminder: [ids], nudge: [ids] }] });
+ *   await NudgeCheck.arm({ server, headers, timeZone, entries: [{ date, at, candidates }] });
  *   await NudgeCheck.disarm();
  */
 @CapacitorPlugin(name = "NudgeCheck")
@@ -31,6 +31,8 @@ public class NudgeCheckPlugin extends Plugin {
             JSObject headers = call.getObject("headers", new JSObject());
             JSArray entries = call.getArray("entries", new JSArray());
             JSONObject config = new JSONObject().put("server", server).put("headers", headers).put("entries", entries);
+            String timeZone = call.getString("timeZone");
+            if (timeZone != null) config.put("timeZone", timeZone);
             if (!NudgeCheck.arm(getContext(), config)) {
                 call.reject("could not keep the check");
                 return;

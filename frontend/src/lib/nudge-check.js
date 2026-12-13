@@ -1,5 +1,5 @@
-// The phone's background check before a nudge or a reminder it scheduled on itself (lib/mobile.js
-// syncReminder). Both are local notifications, worked out from this phone's copy of the profile:
+// The phone's background check before an alert it scheduled on itself (lib/mobile.js
+// syncReminder). These local notifications are worked out from this phone's copy of the profile:
 // a workout logged on the web or on another phone, with this one left in a pocket, used to be
 // followed at 20:00 by "you missed it". So a paired phone also hands the native NudgeCheck plugin
 // (ios/App/App/NudgeCheckPlugin.swift: BGAppRefreshTask; android/.../NudgeCheckPlugin.java:
@@ -25,7 +25,7 @@ const CHECKIN_IDS = [CHECKIN_ID_BASE, CHECKIN_ID_BASE + CHECKIN_WINDOW_DAYS - 1]
 /**
  * The days a background check is for, from the notifications syncReminder just scheduled:
  * `{ date, at, reminder: [ids], nudge: [ids] }` per calendar day, `at` the first of them to fire
- * (ms), soonest first. Only what is still ahead of `now`. The iOS policy check adds the exact
+ * (ms), soonest first. Only what is still ahead of `now`. The policy check adds the exact
  * time and ID for each kind so a pause or quiet window can keep only the reminders it affects.
  */
 export function nudgeCheckPlan(notifications, now = Date.now(), withPolicy = false) {
@@ -81,9 +81,8 @@ export async function disarmNudgeCheck() {
 }
 
 /**
- * Hands the plan to the native side, or takes it back. The old workout/nudge check is armed on
- * paired Android phones according to the original switches. Paired iOS checks any scheduled kind
- * against the synced policy. A phone without the plugin simply goes without the check.
+ * A paired phone checks the scheduled alerts against the current policy on its server. When
+ * the phone has no time zone, use the workout/nudge check under its original switches.
  */
 export async function armNudgeCheck(S, notifications, now = Date.now(), timeZone) {
   const p = await checkPlugin()

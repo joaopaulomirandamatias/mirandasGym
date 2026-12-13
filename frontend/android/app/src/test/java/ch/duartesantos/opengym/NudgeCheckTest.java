@@ -10,6 +10,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -23,6 +24,7 @@ public class NudgeCheckTest {
     private static final String DAY = "2026-12-12";
     private static final int ID = 1000;
     private static final long MINUTE = 60_000L;
+    private static final long NOW = 1_797_043_200_000L;
 
     private static JSONObject workoutEntry(String date) throws Exception {
         return new JSONObject().put("date", date).put("reminder", new JSONArray().put(ID))
@@ -41,6 +43,96 @@ public class NudgeCheckTest {
         assertFalse(NudgeCheck.settlesDay(entry, differentDay));
         assertEquals(Collections.singletonList(2000), NudgeCheck.idsToCancel(entry, moved));
         assertFalse(NudgeCheck.settlesDay(entry, moved));
+    }
+
+    @Test
+    public void policyReplyCancelsOnlyRequestedKindsAndKeepsCheckinOnLegacyReply() throws Exception {
+        JSONObject entry = policyEntry(new JSONObject()
+                .put("workout", candidate(ID, NOW + 10 * MINUTE))
+                .put("nudge", candidate(2006, NOW + 11 * MINUTE))
+                .put("checkin", candidate(4059, NOW + 12 * MINUTE)));
+        JSONObject policy = new JSONObject().put("date", DAY).put("done", true).put("nudge", false)
+                .put("cancel", new JSONArray().put("checkin"));
+        assertEquals(Collections.singletonList(4059), NudgeCheck.idsToCancel(entry, policy));
+        assertFalse(NudgeCheck.settlesDay(entry, policy));
+
+        policy.put("cancel", new JSONArray());
+        assertTrue(NudgeCheck.idsToCancel(entry, policy).isEmpty());
+
+        JSONObject legacy = new JSONObject().put("date", DAY).put("done", true).put("nudge", false);
+        assertEquals(Arrays.asList(ID, 2006), NudgeCheck.idsToCancel(entry, legacy));
+        assertFalse(NudgeCheck.settlesDay(entry, legacy));
+        List<JSONObject> remaining = NudgeCheck.upcoming(new JSONObject().put("entries", new JSONArray().put(entry)),
+                NOW, Set.copyOf(NudgeCheck.idsToCancel(entry, legacy)));
+        assertEquals(1, remaining.size());
+        assertEquals(1, remaining.get(0).getJSONObject("candidates").length());
+        assertEquals(NOW + 12 * MINUTE, remaining.get(0).getLong("at"));
+    }
+
+    @Test
+    public void malformedCancelListDoesNotFallBackToTheDayDecision() throws Exception {
+        JSONObject entry = policyEntry(new JSONObject().put("workout", candidate(ID, NOW + MINUTE)));
+        for (Object cancel : Arrays.asList(JSONObject.NULL, "workout", new JSONArray().put("workout").put("workout"),
+                new JSONArray().put("workout").put("gym"), new JSONArray().put("workout").put(1))) {
+            JSONObject answer = new JSONObject().put("date", DAY).put("done", true).put("cancel", cancel);
+            assertTrue(NudgeCheck.idsToCancel(entry, answer).isEmpty());
+            assertTrue(NudgeCheck.idsToCancel(workoutEntry(DAY), answer).isEmpty());
+            assertFalse(NudgeCheck.settlesDay(workoutEntry(DAY), answer));
+        }
+        JSONObject otherDay = new JSONObject().put("date", "2026-12-11").put("cancel", new JSONArray().put("workout"));
+        assertTrue(NudgeCheck.idsToCancel(entry, otherDay).isEmpty());
+    }
+
+    @Test
+    public void queryAndQueueKeepOnlyValidFutureCandidates() throws Exception {
+        long later = NOW + 10 * MINUTE;
+        JSONObject entry = policyEntry(new JSONObject()
+                .put("workout", candidate(1059, NOW - MINUTE))
+                .put("nudge", candidate(2007, later))
+                .put("checkin", candidate(4000, later))
+                .put("gym", candidate(3000, later)));
+        JSONObject ready = NudgeCheck.pendingEntry(entry, NOW, Collections.emptySet());
+        assertEquals(later, ready.getLong("at"));
+        assertEquals(1, ready.getJSONObject("candidates").length());
+        assertEquals(Map.of("date", DAY, "timeZone", "America/Sao_Paulo", "checkinAt", Long.toString(later)),
+                NudgeCheck.requestItems(ready, "America/Sao_Paulo"));
+        assertTrue(NudgeCheck.requestItems(ready, "Brazil&date=other").isEmpty());
+        assertTrue(NudgeCheck.requestItems(ready, null).isEmpty());
+        assertNull(NudgeCheck.pendingEntry(entry, NOW, Collections.singleton(4000)));
+        assertEquals(Collections.singletonMap("date", DAY), NudgeCheck.requestItems(workoutEntry(DAY), "UTC"));
+    }
+
+    @Test
+    public void rejectsCoercedIdsAndTimestampsInCandidates() throws Exception {
+        JSONObject entry = policyEntry(new JSONObject()
+                .put("workout", candidate("1000", NOW + MINUTE))
+                .put("nudge", candidate(2000.5, NOW + MINUTE))
+                .put("checkin", candidate(4000, Long.toString(NOW + MINUTE))));
+        assertNull(NudgeCheck.pendingEntry(entry, NOW, Collections.emptySet()));
+        assertTrue(NudgeCheck.requestItems(entry, "UTC").isEmpty());
+        JSONObject answer = new JSONObject().put("date", DAY).put("cancel", new JSONArray().put("checkin"));
+        assertTrue(NudgeCheck.idsToCancel(entry, answer).isEmpty());
+    }
+
+    @Test
+    public void retryCutoffKeepsLaterKindsOnTheSameDay() throws Exception {
+        JSONObject entry = policyEntry(new JSONObject()
+                .put("workout", candidate(ID, NOW + MINUTE))
+                .put("checkin", candidate(4000, NOW + 10 * MINUTE)));
+        JSONObject config = new JSONObject().put("entries", new JSONArray().put(entry));
+        assertEquals(0, NudgeCheck.nextCheckWindow(config, NOW, false).latency);
+        assertEquals(5 * MINUTE, NudgeCheck.nextCheckWindow(config, NOW, true).latency);
+        JSONObject retry = NudgeCheck.upcoming(config, NOW + NudgeCheck.RETRY_CUTOFF).get(0);
+        assertEquals(Map.of("date", DAY, "timeZone", "UTC", "checkinAt", Long.toString(NOW + 10 * MINUTE)),
+                NudgeCheck.requestItems(retry, "UTC"));
+    }
+
+    private static JSONObject policyEntry(JSONObject candidates) throws Exception {
+        return workoutEntry(DAY).put("at", NOW - MINUTE).put("candidates", candidates);
+    }
+
+    private static JSONObject candidate(Object id, Object at) throws Exception {
+        return new JSONObject().put("id", id).put("at", at);
     }
 
     @Test

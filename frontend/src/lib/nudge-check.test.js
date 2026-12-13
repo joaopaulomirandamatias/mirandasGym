@@ -97,7 +97,7 @@ describe('armNudgeCheck', () => {
     expect(await armNudgeCheck(S(), scheduled, NOW)).toBe(false)
     expect(mocks.registered).toBe(0)
   })
-  it('arms iOS with the exact scheduled time and ID for each kind, including check-in alone', async () => {
+  it('arms a native policy check with each scheduled time and ID, including check-in alone', async () => {
     const checkin = n(4001, '2026-10-14', '07:30')
     expect(await armNudgeCheck(S({ on: false }), [checkin], NOW, 'UTC')).toBe(true)
     expect(mocks.arm).toHaveBeenLastCalledWith({

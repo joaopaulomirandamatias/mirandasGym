@@ -58,7 +58,8 @@ permissions:
 
 concurrency:
   group: budboost-ios-simulator-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep the current Simulator evidence and queue the latest pending batch.
+  cancel-in-progress: false
 
 jobs:
   simulator:

@@ -830,8 +830,8 @@ web assets; `scripts/ios/finish-ipa.sh` adds them and signs it on the release ma
   logged. A workout logged on another device (the web, a second phone) reaches these only when
   the app syncs, so a paired phone also runs a **background check** before them
   (`lib/nudge-check.js`, the native `NudgeCheck` plugin): it asks the server
-  `GET /api/nudge-check?date=…` (a few bytes: was the day trained or excused, would the server
-  still nudge it) and takes back that day's reminder and nudge when the answer says so. Offline,
+  `GET /api/nudge-check` with the date, time zone and scheduled times. The response names the
+  workout reminders, nudges and check-ins to cancel under the account's current settings. Offline,
   an error or no answer leaves everything as it was, and the app resyncs in full whenever it is
   opened. On Android the app asks `JobScheduler` for the first check in the half hour before
   the notification. It spaces later requests by five minutes when the window allows and stops
