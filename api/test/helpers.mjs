@@ -9,6 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { deriveKey, open } from '../integrations/crypto.js';
 
 /* The port a spawned server.js actually bound.
  *
@@ -41,6 +43,26 @@ export function boundPort(child, tail = () => '') {
     child.stdout.on('data', look);
     child.once('exit', code => { clearTimeout(give); reject(new Error(`server exited (${code}):\n${tail() || seen}`)); });
   });
+}
+
+export async function eventually(check) {
+  const deadline = performance.now() + 5_000;
+  do {
+    const result = await check();
+    if (result) return result;
+    await delay(20);
+  } while (performance.now() < deadline);
+  throw new Error('Expected state did not arrive');
+}
+
+export function pendingAsaasEvents(dir, secret) {
+  try {
+    const bytes = fs.readFileSync(path.join(dir, 'billing', 'asaas-inbox.enc'), 'utf8');
+    return JSON.parse(open(deriveKey(`budboost-asaas-inbox:${secret}`), bytes, 'budboost-asaas-inbox:v1')).pending;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
 }
 
 export function tempData() {

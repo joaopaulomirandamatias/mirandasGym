@@ -9018,7 +9018,7 @@ paths:
     post:
       tags: [trainers]
       operationId: receiveAsaasSandboxWebhook
-      summary: Reconcile a sandbox event against the provider's current records
+      summary: Record a sandbox event for reconciliation against the provider's current records
       security: []
       parameters:
         - name: asaas-access-token
@@ -9027,7 +9027,7 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: Event applied, already processed, or unrelated to the pilot.
+          description: Event durably queued, already recorded, or unsupported by the pilot. Business reconciliation runs after acknowledgment.
         '400':
           description: Invalid event.
         '401':
@@ -9035,7 +9035,7 @@ paths:
         '404':
           description: Sandbox checkout and recovery are unavailable.
         '503':
-          description: Retry after transient reconciliation or storage failure, including when a verified payment is awaiting its initial checkout or subscription association.
+          description: Retry because the server could not durably record the event.
 
 components:
   securitySchemes:

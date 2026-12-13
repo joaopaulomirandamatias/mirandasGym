@@ -2900,6 +2900,9 @@ const personalBilling = createPersonalBilling({
   file: personalBillingFile, readBody, json,
   readSession: readBillingBrowserSession,
   webhookCfg: personalRecoveryConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitRecoveryConfig,
+  webhookInbox: { file: path.join(DATA, 'billing', 'asaas-inbox.enc'), secret: SECRET,
+    onError: issue => console.error(issue === 'retries' ? 'Asaas webhook reconciliation is still pending' :
+      'Asaas webhook inbox could not finish processing') },
   handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
     await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {

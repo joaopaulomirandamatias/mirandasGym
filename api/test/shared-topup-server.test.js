@@ -6,8 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as delay } from 'node:timers/promises';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
 for (const source of ['individual', 'group']) test(`HTTP confirms and refunds the original ${source} balance while purchases are paused`, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-shared-topup-http-'));
@@ -105,6 +104,7 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
   const funding = async (uid = owner.uid) => (await call('/api/buddy', { uid })).body.fundingOptions.find(item => item.source === source);
   const webhook = '/api/billing/asaas/webhook';
   const signedEvent = body => call(webhook, { method: 'POST', body, headers: { 'asaas-access-token': token } });
+  const retried = id => pendingAsaasEvents(dir, secret).some(row => row.event.id === id && row.attempts > 0);
   const paid = { id: 'evt_fixture_paid', event: 'PAYMENT_CONFIRMED',
     payment: { id: 'pay_shared_test', checkoutSession: 'checkout_shared_test' } };
   const paidCheckout = { id: 'evt_fixture_checkout_paid', event: 'CHECKOUT_PAID',
@@ -134,21 +134,16 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
   assert.equal(account.topupSources, undefined);
   assert.equal((await call('/api/buddy', { uid: 'caio' })).body.topupOrderAvailable, undefined);
   assert.equal((await funding()).credits, 1);
-  const incomplete = await signedEvent(paid);
-  assert.equal(incomplete.status, 503);
-  assert.equal(incomplete.body.code, 'billing-retry-event');
-  assert.equal((await signedEvent(paidCheckout)).status, 503);
+  assert.deepEqual(await signedEvent(paid), { status: 200, body: { ok: true } });
+  await eventually(() => retried(paid.id));
+  assert.deepEqual(await signedEvent(paidCheckout), { status: 200, body: { ok: true } });
+  await eventually(() => retried(paidCheckout.id));
   assert.equal((await call(base, owner)).body.checkout.status, 'pending');
   assert.equal((await funding()).credits, 1);
 
   fs.writeFileSync(linkReady, '');
   await start('0');
-  let recovered = await call(base, owner);
-  for (let attempts = 0; attempts < 50 && recovered.body.checkout.status === 'pending'; attempts++) {
-    await delay(20);
-    recovered = await call(base, owner);
-  }
-  assert.equal(recovered.body.checkout.status, 'paid');
+  await eventually(async () => (await call(base, owner)).body.checkout.status === 'paid');
   assert.equal((await funding()).credits, 11);
   assert.equal((await call(base, { uid: 'caio' })).status, 404);
   assert.equal((await signedEvent(paid)).status, 200);
@@ -177,7 +172,7 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
   const refund = { id: 'evt_fixture_refund', event: 'PAYMENT_REFUNDED', payment: { id: 'pay_shared_test' } };
   assert.equal((await signedEvent(refund)).status, 200);
   assert.equal((await signedEvent(refund)).status, 200);
-  assert.equal((await call(base, owner)).body.checkout.status, 'refunded');
+  await eventually(async () => (await call(base, owner)).body.checkout.status === 'refunded');
   assert.equal((await funding()).credits, 1);
   await start('1');
   assert.equal((await call(base, owner)).body.checkout.status, 'refunded');
@@ -244,12 +239,13 @@ test('after disabling the pilot, deleting an account still closes and reconciles
   const orders = () => JSON.parse(fs.readFileSync(file, 'utf8')).orders;
 
   assert.equal((await post('/api/admin/user/delete', { id: 'ana' }, { Cookie: `__Host-gymsid=${signed}` })).status, 200);
-  for (let attempts = 0; attempts < 50 && orders()[0]?.status === 'closing'; attempts++) await delay(20);
+  await eventually(() => orders()[0]?.status === 'cancelled');
   assert.deepEqual(orders(), [{ id, removed: true, amountCents: 1500, status: 'cancelled', checkoutId }]);
   const paid = { id: 'evt_removed_checkout', event: 'CHECKOUT_PAID', checkout: { id: checkoutId, status: 'PAID', chargeTypes: ['DETACHED'] } };
   const confirmed = { id: 'evt_removed_confirmed', event: 'PAYMENT_CONFIRMED', payment: { id: paymentId } };
   for (const event of [paid, paid, confirmed, confirmed]) {
     assert.equal((await post('/api/billing/asaas/webhook', event, { 'asaas-access-token': token })).status, 200);
   }
+  await eventually(() => orders()[0]?.status === 'payment-review');
   assert.deepEqual(orders(), [{ id, removed: true, amountCents: 1500, status: 'payment-review', checkoutId, paymentId }]);
 });

@@ -64,8 +64,12 @@ export function observePayment(order, known, payment, event, period) {
   if (status === 'paid') {
     if (older || (known?.status === 'suspended' && (!RESTORES.has(event.type) ||
         (known.awaitingReversal && (!event.at || event.at <= (known.observedAt || '')))))) return null;
-    if (order.cancelledAt && known?.status !== 'paid' &&
-        (!payment.paymentDate || payment.paymentDate > billingDay(order.cancelledAt) || period.startsAt > order.cancelledAt)) return null;
+    if (order.cancelledAt && known?.status !== 'paid') {
+      if (period.startsAt > order.cancelledAt) return null;
+      // Keep the event eligible for a retry while the confirmed charge is missing its payment date.
+      if (!payment.paymentDate) return { retry: true };
+      if (payment.paymentDate > billingDay(order.cancelledAt)) return null;
+    }
   }
   const observedAt = event.at && (!known?.observedAt || event.at > known.observedAt) ? event.at : known?.observedAt;
   return { retry: awaitingReversal, payment: { id: payment.id, ...period, status,

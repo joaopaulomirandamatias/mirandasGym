@@ -6,8 +6,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { setTimeout as wait } from 'node:timers/promises';
-import { boundPort } from './helpers.mjs';
+import { deriveKey, open } from '../integrations/crypto.js';
+import { boundPort, eventually } from './helpers.mjs';
 
 test('the recurring-only pilot exposes the catalog to eligible web sessions and authenticates the common webhook', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-recurring-server-'));
@@ -93,7 +93,7 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
     import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
     const [checkoutFile, paymentFile, cancellations, checkoutId, subscriptionId] =
       ${JSON.stringify([checkoutFile, paymentFile, cancellations, checkoutId, subscriptionId])};
-    Date.now = () => Date.parse(process.env.FIXTURE_DATE + 'T12:00:00Z');
+    Date.now = () => Date.parse(process.env.FIXTURE_DATE + 'T12:00:00Z') + Number(process.env.FIXTURE_CLOCK_ADVANCE);
     globalThis.fetch = async (input, options) => {
       const url = new URL(input);
       assert.equal(url.origin, 'https://api-sandbox.asaas.com');
@@ -135,11 +135,12 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
     child = null;
   }
   t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  async function start(fixtureDate, accounts, enabled = '1') {
+  async function start(fixtureDate, accounts, enabled = '1', advanceClock = 0) {
     await stop();
     child = spawn(process.execPath, ['--import', providerFixture, 'server.js'], {
       cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'], env: {
-        PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', FIXTURE_DATE: fixtureDate,
+        PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test',
+        FIXTURE_DATE: fixtureDate, FIXTURE_CLOCK_ADVANCE: String(advanceClock),
         BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-fixture-key',
         BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'ana,caio',
         ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: enabled, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: accounts,
@@ -172,22 +173,28 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   const get = headers => call(subscriptions, headers);
   const access = async headers => (await call(config, headers)).body.appAccess;
   const credits = async () => (await call('/api/buddy', owner)).body.credits;
-  async function pay(dueDate, { first = false, awaitingCheckoutLink = false } = {}) {
+  const inboxFile = path.join(dir, 'billing', 'asaas-inbox.enc');
+  const inboxKey = deriveKey(`budboost-asaas-inbox:${secret}`);
+  const inbox = () => JSON.parse(open(inboxKey, fs.readFileSync(inboxFile, 'utf8'), 'budboost-asaas-inbox:v1'));
+  const retried = eventId => inbox().pending.some(row => row.event.id === eventId && row.attempts > 0);
+  async function pay(dueDate, { first = false, awaitingCheckoutLink = false, awaitingPaymentDate = false,
+    status = 'CONFIRMED', event = 'PAYMENT_CONFIRMED', noticeId = `evt_pay_${dueDate}`, time = '12:00:00' } = {}) {
     const checkout = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
     const payment = { id: `pay_${dueDate}`, subscription: subscriptionId, externalReference: checkout.externalReference,
-      value: checkout.items[0].value, status: 'CONFIRMED', billingType: 'CREDIT_CARD', dueDate, paymentDate: dueDate,
+      value: checkout.items[0].value, status, billingType: 'CREDIT_CARD', dueDate,
+      paymentDate: awaitingPaymentDate ? undefined : dueDate,
       ...(first ? { checkoutSession: checkoutId } : {}) };
     fs.writeFileSync(paymentFile, JSON.stringify(awaitingCheckoutLink ? { ...payment, checkoutSession: null } : payment));
     return call('/api/billing/asaas/webhook', { 'asaas-access-token': token },
-      { id: `evt_${payment.id}`, event: 'PAYMENT_CONFIRMED', dateCreated: dueDate + 'T12:00:00', payment });
+      { id: noticeId, event, dateCreated: dueDate + 'T' + time, payment });
   }
 
   await start('2026-12-05', 'ana');
   assert.equal((await call(subscriptions, owner, { planId: plan.id })).status, 201);
   assert.equal((await access(owner)).tier, 'free');
   const unlinked = await pay('2026-12-05', { first: true, awaitingCheckoutLink: true });
-  assert.equal(unlinked.status, 503);
-  assert.equal(unlinked.body.code, 'billing-retry-event');
+  assert.deepEqual(unlinked, { status: 200, body: { ok: true } });
+  await eventually(() => retried('evt_pay_2026-12-05'));
   assert.equal((await access(owner)).tier, 'free');
   assert.equal(await credits(), 0);
 
@@ -195,16 +202,12 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   const paidCheckout = { id: 'evt_paid_checkout', event: 'CHECKOUT_PAID', dateCreated: '2026-12-05T12:00:00',
     checkout: { id: checkoutId, externalReference: checkout.externalReference, status: 'PAID', chargeTypes: ['RECURRENT'] } };
   const notified = await call('/api/billing/asaas/webhook', { 'asaas-access-token': token }, paidCheckout);
-  assert.equal(notified.status, 503);
+  assert.deepEqual(notified, { status: 200, body: { ok: true } });
+  await eventually(() => retried(paidCheckout.id));
   const linked = { ...JSON.parse(fs.readFileSync(paymentFile, 'utf8')), checkoutSession: checkoutId };
   fs.writeFileSync(paymentFile, JSON.stringify(linked));
   await start('2026-12-05', 'ana', '0');
-  let restored = await access(bearer);
-  for (let attempt = 0; attempt < 60 && restored.tier !== 'essential'; attempt++) {
-    await wait(25);
-    restored = await access(bearer);
-  }
-  assert.equal(restored.tier, 'essential');
+  await eventually(async () => (await access(bearer)).tier === 'essential');
   assert.equal(await credits(), plan.credits);
   assert.equal((await pay('2026-12-05', { first: true })).status, 200);
   const initial = (await get(owner)).body.subscriptions.individual;
@@ -235,6 +238,7 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   assert.equal((await get(web('caio'))).status, 404);
   assert.equal((await call(subscriptions, owner, { planId: plan.id })).status, 404);
   assert.equal((await pay('2027-01-05')).status, 200);
+  await eventually(async () => (await access(bearer)).tier === 'essential');
   const renewed = (await get(owner)).body.subscriptions.individual;
   assert.equal(renewed.status, 'active');
   assert.ok(renewed.expiresAt > initial.expiresAt);
@@ -252,7 +256,31 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   assert.equal((await access(owner)).tier, 'essential');
   assert.equal(await credits(), plan.credits);
 
+  const suspended = 'evt_renewal_dispute';
+  assert.equal((await pay('2027-01-05', { status: 'CHARGEBACK_REQUESTED', event: 'PAYMENT_CHARGEBACK_REQUESTED',
+    noticeId: suspended, time: '12:01:00' })).status, 200);
+  await eventually(() => inbox().completed.includes(suspended));
+  assert.equal((await access(bearer)).tier, 'free');
+  assert.equal(await credits(), 0);
+  const awaitingDate = 'evt_renewal_restored';
+  assert.deepEqual(await pay('2027-01-05', { awaitingPaymentDate: true, event: 'PAYMENT_RESTORED',
+    noticeId: awaitingDate, time: '12:02:00' }), { status: 200, body: { ok: true } });
+  await eventually(() => retried(awaitingDate));
+  assert.equal((await access(bearer)).tier, 'free');
+
+  await stop();
+  const renewalPayment = JSON.parse(fs.readFileSync(paymentFile, 'utf8'));
+  fs.writeFileSync(paymentFile, JSON.stringify({ ...renewalPayment, paymentDate: renewalPayment.dueDate }));
+  await start('2027-01-05', 'caio', '0', 60_000);
+  await eventually(() => inbox().completed.includes(awaitingDate));
+  assert.equal((await access(bearer)).tier, 'essential');
+  assert.equal(await credits(), plan.credits);
+  assert.equal((await get(owner)).body.subscriptions.individual.status, 'cancelled');
+  assert.equal(fs.readFileSync(cancellations, 'utf8'), subscriptionId + '\n');
+
   await start('2027-02-05', 'caio', '0');
+  assert.equal((await pay('2027-02-05', { awaitingPaymentDate: true })).status, 200);
+  await eventually(() => inbox().completed.includes('evt_pay_2027-02-05'));
   assert.equal((await pay('2027-02-05')).status, 200);
   assert.equal((await get(owner)).body.subscriptions.individual.status, 'expired');
   assert.equal((await access(owner)).tier, 'free');

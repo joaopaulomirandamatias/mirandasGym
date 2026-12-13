@@ -10,7 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually } from './helpers.mjs';
 import { billingCycle, billingDay } from '../billing/store.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -218,7 +218,7 @@ test('Personal seats and owner management survive a paused pilot on its own jour
       assert.deepEqual((await call('u_marco', 'GET', '/api/config')).body.billing, { personalActiveCycle: true });
       assert.equal((await call(null, 'POST', webhook, refund)).status, 401);
       assert.equal((await call(null, 'POST', webhook, refund, { 'asaas-access-token': token })).status, 200);
-      assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.limit, 0);
+      await eventually(async () => (await call('u_marco', 'GET', '/api/trainer')).body.seats.limit === 0);
       assert.equal((await call('u_marco', 'GET', billing)).status, 404);
     } else {
       assert.equal((await call(null, 'POST', webhook, refund, { 'asaas-access-token': token })).status, 404);

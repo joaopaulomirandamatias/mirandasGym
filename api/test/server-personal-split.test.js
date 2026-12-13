@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ORIGIN = 'https://budboost.test';
@@ -158,8 +158,8 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
     payment: { id: 'pay_test', subscription: 'sub_test', checkoutSession: 'checkout_test', externalReference: id } };
   assert.equal((await call(null, WEBHOOK, event)).status, 401);
   const needsLink = await signedWebhook(event);
-  assert.equal(needsLink.status, 503);
-  assert.equal(needsLink.body.code, 'billing-retry-event');
+  assert.deepEqual(needsLink, { status: 200, body: { ok: true } });
+  await eventually(() => pendingAsaasEvents(dir, secret).some(row => row.event.id === event.id && row.attempts > 0));
   assert.deepEqual((await statementOf('trainer')).body.entries, []);
   assert.equal((await call('student', BASE)).body.orders[0].status, 'review');
   fs.writeFileSync(linkReady, '');
@@ -193,7 +193,10 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
     payment: { id: 'pay_renewal', subscription: 'sub_test' } };
   assert.equal((await signedWebhook(renewal)).status, 200);
   assert.equal((await signedWebhook(renewal)).status, 200);
-  const charges = (await statementOf('trainer')).body.entries;
+  const charges = await eventually(async () => {
+    const entries = (await statementOf('trainer')).body.entries;
+    return entries.length === 2 && entries;
+  });
   assert.deepEqual(charges.map(item => [item.paymentId, item.trainerNetCents]), [['pay_renewal', 4800], ['pay_test', 4800]]);
 
   const cancel = uid => call(uid, BASE + '/cancel', { orderId: id });

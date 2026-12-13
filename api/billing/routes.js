@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { createAsaasSandbox, normalizeAsaasWebhook } from './asaas.js';
+import { createAsaasInbox } from './asaas-inbox.js';
 import { billingCycle, billingDay, createBillingStore, seatCycle } from './store.js';
 
 const CHECKOUT_MINUTES = 20;
@@ -60,7 +61,7 @@ function observeCycle(prior, payment, { matchesPlan, ...cycle }, event) {
 
 export function createPersonalBilling({
   cfg, pilotAccounts = cfg?.accounts, webhookCfg = cfg, handleTopup = () => false, file,
-  canTrain, readSession, readBody, json, now = Date.now, provider
+  canTrain, readSession, readBody, json, now = Date.now, provider, webhookInbox
 }) {
   const asaas = provider || (webhookCfg && createAsaasSandbox(webhookCfg));
   const store = createBillingStore(file);
@@ -68,6 +69,16 @@ export function createPersonalBilling({
   const cancellations = new Map();
   const checkoutCancellations = new Map();
   let processingEvent = false;
+
+  async function processWebhook(event) {
+    if (processingEvent) throw new Error('Sandbox billing reconciliation is busy');
+    processingEvent = true;
+    try { if (!(await handleTopup(event))) await reconcile(event); }
+    finally { processingEvent = false; }
+  }
+
+  const inbox = asaas && webhookInbox ? createAsaasInbox({ ...webhookInbox, process: processWebhook }) : null;
+  inbox?.start();
 
   const testAccount = uid => pilotAccounts?.has(uid) ?? false;
   const available = uid => cfg?.accounts.has(uid) === true && canTrain(uid);
@@ -509,15 +520,12 @@ export function createPersonalBilling({
       try { event = normalizeAsaasWebhook(body); }
       catch { return failure(res, 400, 'billing-event-invalid'); }
       if (!event) return json(res, 200, { ok: true });
-      if (processingEvent) return failure(res, 503, 'billing-retry-event');
-      processingEvent = true;
       try {
-        if (!(await handleTopup(event))) await reconcile(event);
+        if (inbox) inbox.accept(event);
+        else await processWebhook(event);
         return json(res, 200, { ok: true });
       } catch {
         return failure(res, 503, 'billing-retry-event');
-      } finally {
-        processingEvent = false;
       }
     }
   };
@@ -600,5 +608,5 @@ export function createPersonalBilling({
   }
   if (!asaas) delete routes['POST /api/billing/asaas/webhook'];
   return { routes, available, testAccount, seatPlan, hasActiveCycle, ownsRenewal, ownsCheckout, removeUser, retryPendingCheckouts,
-    stop() { clearInterval(sweep); budgets.stop(); } };
+    stop() { inbox?.stop(); clearInterval(sweep); budgets.stop(); } };
 }

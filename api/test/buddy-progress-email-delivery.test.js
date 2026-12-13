@@ -629,6 +629,63 @@ test('recovers a tagged pending attempt from disk when the provider receipt come
   assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
 });
 
+test('correlates a late receipt after the attempts or provider retry window end', async t => {
+  for (const [reason, delays] of [
+    ['attempts exhausted', [0, 1, 5, 30]],
+    ['provider window expired', [0, 24 * 60]],
+  ]) {
+    await t.test(reason, async sub => {
+      const f = fixture(sub, { receiptsEnabled: () => true, send: transient });
+      f.destinations.set('ana', noticeDestination({ cadence: 'weekly', totalsConsent: CONSENT }));
+      for (const delay of delays) {
+        f.restart();
+        f.advance(delay * MINUTE);
+        await f.tick();
+      }
+      const [first] = f.deliveries;
+      const attempts = delays.length === 4 ? 4 : 1;
+      assert.deepEqual(f.deliveries, Array(attempts).fill(first));
+      const row = f.snapshot()[0][1];
+      assert.equal(row.pending, null);
+      assert.equal(row.attemptedThrough.week, '2026-05-31');
+      assert.deepEqual(row.receipts, []);
+      assert.deepEqual(row.awaitingReceipts, [{ jobKey: first.idempotencyKey, position: 0 }]);
+      assert.doesNotMatch(f.raw(), /private|account\.example|address|subject|text|totals|consent/);
+
+      f.flag(false);
+      f.restart();
+      assert.equal(f.onStatus(deliveryEvent(first)), true);
+      assert.equal(f.onStatus(deliveryEvent(first, { messageId: messageId(2) })), false);
+      f.flag(true);
+      f.restart();
+      await f.tick();
+      assert.equal(f.deliveries.length, attempts);
+      assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+      assert.equal(Object.hasOwn(f.snapshot()[0][1], 'awaitingReceipts'), false);
+    });
+  }
+});
+
+test('revocation, changing the inbox and deleting the account clear unknown receipt associations', async t => {
+  for (const mode of ['opt-out', 'address change', 'account removal']) {
+    await t.test(mode, async sub => {
+      const f = fixture(sub, { receiptsEnabled: () => true, send: transient });
+      f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+      await f.tick();
+      f.advance(24 * 60 * MINUTE);
+      await f.tick();
+      assert.equal(f.snapshot()[0][1].awaitingReceipts[0].jobKey, f.deliveries[0].idempotencyKey);
+      if (mode === 'opt-out') f.destinations.delete('ana');
+      else if (mode === 'address change') f.destinations.set('ana', noticeDestination({ email: OTHER }));
+      else f.remove('ana');
+      if (mode !== 'account removal') f.recheckDestination('ana');
+      f.restart();
+      assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), false);
+      assert.equal(f.deliveries.length, 1);
+    });
+  }
+});
+
 test('compares correlated receipt order and reports duplicates without a durable rewrite', async t => {
   const f = fixture(t, { receiptsEnabled: () => true, send: () => ({ outcome: 'sent', messageId: messageId(1) }) });
   f.destinations.set('ana', noticeDestination());
@@ -693,20 +750,69 @@ test('invalidation keeps earlier receipts but cannot revive a cancelled pending 
 });
 
 test('retains only the four most recent receipt associations per account', async t => {
-  const f = fixture(t, { receiptsEnabled: () => true, send: h => ({ outcome: 'sent', messageId: messageId(h.deliveries.length) }) });
+  const f = fixture(t, { receiptsEnabled: () => true, send: h =>
+    h.deliveries.length === 2 ? transient() : { outcome: 'sent', messageId: messageId(h.deliveries.length) } });
   f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
   for (let week = 0; week < 5; week++) {
     const start = Date.parse(OPEN) + week * 7 * DAY;
     f.at(new Date(start).toISOString());
     f.profiles.get('ana').workouts.push(workout(new Date(start - DAY).toISOString().slice(0, 10)));
     await f.tick();
+    if (week === 1) {
+      f.advance(DAY);
+      await f.tick();
+    }
   }
   assert.equal(f.deliveries.length, 5);
   const row = f.snapshot()[0][1];
-  assert.deepEqual(row.receipts.map(receipt => receipt.jobKey), f.deliveries.slice(1).map(delivery => delivery.idempotencyKey));
+  assert.deepEqual(row.receipts.map(receipt => receipt.jobKey), f.deliveries.slice(2).map(delivery => delivery.idempotencyKey));
+  assert.deepEqual(row.awaitingReceipts, [{ jobKey: f.deliveries[1].idempotencyKey, position: 0 }]);
   f.restart();
   assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), false);
   assert.equal(f.onStatus(deliveryEvent(f.deliveries[1], { messageId: messageId(2) })), true);
+  assert.deepEqual(f.snapshot()[0][1].receipts.map(receipt => receipt.jobKey),
+    f.deliveries.slice(1).map(delivery => delivery.idempotencyKey));
+});
+
+test('keeps v1 confirmed receipts and period marks after a rolled-back writer fills the history', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: h =>
+    h.deliveries.length === 1 ? { outcome: 'sent', messageId: messageId(1) } : transient() });
+  f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+  await f.tick();
+  f.at('2026-06-08T18:00:00Z');
+  f.profiles.get('ana').workouts.push(workout('2026-06-07'));
+  await f.tick();
+  f.advance(DAY);
+  await f.tick();
+  const [acknowledged, uncertain] = f.deliveries;
+  const stored = JSON.parse(f.raw());
+  const [, row] = stored.accounts[0];
+  assert.deepEqual(row.awaitingReceipts, [{ jobKey: uncertain.idempotencyKey, position: 1 }]);
+  // A v1 writer validates every entry in receipts and keeps optional fields it does not own.
+  assert.equal(row.receipts.length, 1);
+  assert.deepEqual(row.receipts[0], {
+    jobKey: acknowledged.idempotencyKey, status: 'accepted', occurredAt: null,
+    messageHash: createHmac('sha256', f.digestKey).update(JSON.stringify([
+      'buddy-progress-email-delivery', 'receipt-message', 'ana', acknowledged.idempotencyKey, messageId(1),
+    ])).digest('hex'),
+  });
+  for (const suffix of ['a', 'b', 'c']) {
+    row.receipts.push({
+      jobKey: suffix.repeat(64), messageHash: suffix.repeat(64), status: 'accepted', occurredAt: null,
+    });
+  }
+  row.attemptedThrough.week = '2026-06-28';
+  fs.writeFileSync(f.file, JSON.stringify(stored));
+  f.restart();
+  assert.equal(f.onStatus(deliveryEvent(uncertain, { messageId: messageId(2) })), false);
+  assert.equal(f.onStatus(deliveryEvent(acknowledged)), true);
+  const after = f.snapshot()[0][1];
+  assert.deepEqual(after.receipts.slice(1), row.receipts.slice(1));
+  assert.equal(after.receipts[0].status, 'delivered');
+  assert.equal(Object.hasOwn(after, 'awaitingReceipts'), false);
+  assert.equal(after.attemptedThrough.week, '2026-06-28');
+  await f.tick();
+  assert.equal(f.deliveries.length, 2);
 });
 
 test('lets a receipt persistence failure surface so the webhook can be retried', async t => {

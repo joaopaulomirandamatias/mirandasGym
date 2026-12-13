@@ -8277,7 +8277,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="m post">POST</span>
     <span class="ep-path"><code>/api/billing/asaas/webhook</code><span class="ep-chip public">public</span></span>
     <span class="ep-chev" aria-hidden="true"></span>
-    <span class="ep-sum">Reconcile a sandbox event against the provider's current records</span>
+    <span class="ep-sum">Record a sandbox event for reconciliation against the provider's current records</span>
   </summary>
   <div class="ep-body">
 
@@ -8294,7 +8294,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Event applied, already processed, or unrelated to the pilot.</span>
+    <span class="p-desc">Event durably queued, already recorded, or unsupported by the pilot. Business reconciliation runs after acknowledgment.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -8310,7 +8310,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">Retry after transient reconciliation or storage failure, including when a verified payment is awaiting its initial checkout or subscription association.</span>
+    <span class="p-desc">Retry because the server could not durably record the event.</span>
   </div>
     </div>
   </div>

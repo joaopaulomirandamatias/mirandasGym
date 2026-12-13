@@ -366,6 +366,57 @@ test('confirmed Essencial checkout opens the app while Buddy uses only separatel
   assert.equal((await s.chat()).body.code, 'insufficient-credits');
 });
 
+test('an Essencial renewal can retry the same notice after cancellation until the payment day is known', async t => {
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, { catalog: [plan] });
+  const renewalDay = '2026-02-28';
+  assert.equal((await s.start(plan.id)).status, 201);
+  s.canonical();
+  await s.checkoutHook();
+  assert.equal(s.appAccess('ana').tier, 'essential');
+
+  s.advanceTo(renewalDay);
+  const renewal = s.canonical({ first: false, date: renewalDay, status: 'PENDING', paymentDate: null });
+  await s.paymentHook('PAYMENT_CREATED', renewal, renewalDay + 'T09:00:00');
+  const { revision } = (await s.get()).subscriptions.individual;
+  assert.equal((await s.cancel('individual', revision)).status, 200);
+  assert.equal(s.appAccess('ana').tier, 'free');
+
+  const paid = { ...renewal, status: 'CONFIRMED' };
+  s.payments.set(paid.id, paid);
+  const deliver = () => s.paymentHook('PAYMENT_CONFIRMED', paid, renewalDay + 'T09:01:00', 'evt_renewal_paid');
+  await assert.rejects(deliver(), /requires verification/);
+  assert.equal(s.appAccess('ana').tier, 'free');
+
+  s.initialize(new Set(['caio']));
+  assert.deepEqual((await s.get()).plans, []);
+  s.payments.set(paid.id, { ...paid, paymentDate: renewalDay });
+  assert.equal(await deliver(), true);
+  assert.equal(await deliver(), true);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  assert.equal(s.appAccess('ana').expiresAt, Date.parse('2026-03-31T03:00:00Z'));
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 0);
+  assert.equal((await s.account()).credits, 0);
+  assert.equal((await s.get()).subscriptions.individual.status, 'cancelled');
+});
+
+test('a known payment day after cancellation does not restore Essencial for an earlier cycle', async t => {
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, { catalog: [plan] });
+  assert.equal((await s.start(plan.id)).status, 201);
+  s.canonical();
+  await s.checkoutHook();
+  s.advanceTo('2026-02-28');
+  const { revision } = (await s.get()).subscriptions.individual;
+  assert.equal((await s.cancel('individual', revision)).status, 200);
+
+  s.advanceTo('2026-03-01');
+  const late = s.canonical({ first: false, date: '2026-02-28', paymentDate: '2026-03-01' });
+  assert.equal(await s.paymentHook('PAYMENT_CONFIRMED', late, '2026-03-01T12:00:00'), true);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  assert.equal(s.cycle('ana', 'individual'), null);
+});
+
 test('chargebacks suspend a cycle while Asaas catches up and late receipts cannot undo a refund', async t => {
   const s = setup(t);
   await s.start();

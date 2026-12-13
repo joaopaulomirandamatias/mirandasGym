@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
 test('a pending Personal checkout activates the original paid cycle on a paused restart without a second webhook', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-personal-http-'));
@@ -30,11 +30,13 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   const shim = path.join(dir, 'provider.mjs');
   const checkoutFile = path.join(dir, 'provider-checkout.json');
   const linked = path.join(dir, 'provider-subscription-linked');
+  const detailMayAnswer = path.join(dir, 'provider-detail-may-answer');
   const detailConfirmed = path.join(dir, 'provider-detail-confirmed');
   fs.writeFileSync(shim, `
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-    const [checkoutFile, linked, detailConfirmed, checkoutId, paymentId, subscriptionId] =
-      ${JSON.stringify([checkoutFile, linked, detailConfirmed, checkoutId, paymentId, subscriptionId])};
+    import { setTimeout as delay } from 'node:timers/promises';
+    const [checkoutFile, linked, detailMayAnswer, detailConfirmed, checkoutId, paymentId, subscriptionId] =
+      ${JSON.stringify([checkoutFile, linked, detailMayAnswer, detailConfirmed, checkoutId, paymentId, subscriptionId])};
     Date.now = () => ${now};
     globalThis.fetch = async (url, options) => {
       const parsed = new URL(url);
@@ -55,6 +57,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
         return Response.json({ data: [listedPayment], hasMore: false });
       }
       if (parsed.pathname === '/v3/payments/' + paymentId) {
+        while (!existsSync(detailMayAnswer)) await delay(10);
         const status = existsSync(detailConfirmed) ? 'CONFIRMED' : 'PENDING';
         return Response.json({ ...listedPayment, status });
       }
@@ -94,6 +97,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
     const payload = `${uid}:${now + 60_000}:0`;
     const signed = payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
     const response = await fetch(address + endpoint, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      signal: AbortSignal.timeout(5_000),
       headers: { Origin: origin, 'Content-Type': 'application/json', ...(uid ? { Cookie: `__Host-gymsid=${signed}` } : {}), ...headers } });
     return { status: response.status, body: await response.json() };
   }
@@ -107,8 +111,10 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.equal(order.body.checkout.status, 'ready');
   const notice = { id: 'evt_personal_paid', event: 'CHECKOUT_PAID',
     checkout: { id: checkoutId, status: 'PAID', chargeTypes: ['RECURRENT'] } };
-  const paid = () => call(webhook, { body: notice, headers: { 'asaas-access-token': token } });
-  assert.equal((await paid()).status, 503);
+  const paid = (body = notice) => call(webhook, { body, headers: { 'asaas-access-token': token } });
+  const pendingEvent = id => pendingAsaasEvents(dir, secret).find(row => row.event.id === id && row.attempts > 0);
+  assert.deepEqual(await paid(), { status: 200, body: { ok: true } });
+  await eventually(() => pendingEvent(notice.id));
   const pending = (await call(route, owner)).body;
   assert.equal(pending.checkout.status, 'reconciling');
   assert.equal(pending.plan.limit, 0);
@@ -116,7 +122,12 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.deepEqual(journal().events, []);
 
   fs.writeFileSync(linked, '');
-  assert.equal((await paid()).status, 503, 'the listing alone cannot confirm an authenticated checkout receipt');
+  const detailNotice = { ...notice, id: 'evt_personal_waiting_detail' };
+  assert.equal((await paid(detailNotice)).status, 200);
+  assert.ok(pendingAsaasEvents(dir, secret).some(row => row.event.id === detailNotice.id && row.attempts === 0));
+  assert.equal((await call(route, owner)).body.plan.limit, 0);
+  fs.writeFileSync(detailMayAnswer, '');
+  await eventually(() => pendingEvent(detailNotice.id));
   const awaitingDetail = (await call(route, owner)).body;
   assert.equal(awaitingDetail.checkout.status, 'reconciling');
   assert.equal(awaitingDetail.plan.limit, 0);

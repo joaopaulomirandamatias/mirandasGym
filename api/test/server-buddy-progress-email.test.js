@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createBuddyProgressEmailDelivery } from '../coach/buddy/progress-email-delivery.js';
 import { boundPort } from './helpers.mjs';
 
 const API = path.dirname(fileURLToPath(new URL('../server.js', import.meta.url)));
@@ -36,7 +37,10 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
   };
   delete env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS;
   const secret = randomBytes(32).toString('hex');
-  if (seedDelivery) fs.writeFileSync(deliveryFile, JSON.stringify(seedDelivery(secret)), { mode: 0o600 });
+  if (seedDelivery) {
+    const seed = await seedDelivery(secret, dir);
+    if (seed) fs.writeFileSync(deliveryFile, JSON.stringify(seed), { mode: 0o600 });
+  }
   if (pilotAccounts !== undefined) {
     env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS = pilotAccounts;
     fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
@@ -186,6 +190,65 @@ test('reconciles a signed HTTP receipt when outgoing email is paused, without ex
   assert.deepEqual(account.attemptedThrough, attemptedThrough);
   assert.equal(account.receipts[0].status, 'delivered');
   for (const value of [messageId, 'private@example.test', 'Private subject', signature]) assert.ok(!saved.includes(value));
+  assert.equal((await callback(body, headers)).status, 200);
+  assert.equal(fs.readFileSync(deliveryFile, 'utf8'), saved);
+  assert.deepEqual(messages, []);
+});
+
+test('records an authenticated late receipt after all ambiguous attempts and a paused restart', async t => {
+  const key = randomBytes(32);
+  const messageId = 'edd6d09c-e289-4059-b353-db02f9120129';
+  const startedAt = Date.parse('2026-06-01T18:00:00Z');
+  const attempts = [];
+  const { callback, deliveryFile, messages } = await startServer(t, {
+    outgoing: false, pilotAccounts: PILOT.id, receiptSecret: `whsec_${key.toString('base64')}`,
+    async seedDelivery(secret, dataDir) {
+      const digestKey = createHmac('sha256', secret).update('budboost-progress-email-v1').digest();
+      let at = startedAt;
+      const options = {
+        dataDir, origin: ORIGIN, digestKey, now: () => at, receiptsEnabled: () => true,
+        userIds: () => [PILOT.id], readState: () => ({ weekStart: 1, workouts: [{ d: '2026-05-31' }] }),
+        destinationFor: () => ({
+          email: PILOT.email, cadence: 'weekly', timeZone: 'UTC', since: { week: startedAt - 86_400_000 },
+        }),
+        deliver: async message => {
+          attempts.push(message);
+          return { outcome: 'transient', code: 'timeout' };
+        },
+      };
+      for (const minutes of [0, 1, 6, 36]) {
+        at = startedAt + minutes * 60_000;
+        await createBuddyProgressEmailDelivery(options).tick();
+      }
+    },
+  });
+  assert.deepEqual(attempts, Array(4).fill(attempts[0]));
+  const [{ idempotencyKey: jobKey }] = attempts;
+  const before = fs.readFileSync(deliveryFile, 'utf8');
+  const [, retired] = JSON.parse(before).accounts[0];
+  assert.equal(retired.pending, null);
+  assert.deepEqual(retired.receipts, []);
+  assert.deepEqual(retired.awaitingReceipts, [{ jobKey, position: 0 }]);
+  assert.doesNotMatch(before, /@example\.test|subject|text|address/);
+
+  const body = JSON.stringify({
+    type: 'email.delivered', created_at: new Date(startedAt).toISOString(),
+    data: { email_id: messageId, tags: { buddy_progress_job: jobKey } },
+  });
+  const id = 'msg_late_signed_fixture';
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64');
+  const headers = { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
+  const response = await callback(body, headers);
+  assert.equal(response.status, 200);
+  const saved = fs.readFileSync(deliveryFile, 'utf8');
+  const [, delivered] = JSON.parse(saved).accounts[0];
+  assert.equal(delivered.receipts[0].status, 'delivered');
+  assert.equal(delivered.receipts[0].occurredAt, startedAt);
+  assert.equal(delivered.pending, null);
+  assert.equal(Object.hasOwn(delivered, 'awaitingReceipts'), false);
+  assert.equal(delivered.attemptedThrough.week, '2026-05-31');
+  assert.equal(saved.includes(messageId), false);
   assert.equal((await callback(body, headers)).status, 200);
   assert.equal(fs.readFileSync(deliveryFile, 'utf8'), saved);
   assert.deepEqual(messages, []);
