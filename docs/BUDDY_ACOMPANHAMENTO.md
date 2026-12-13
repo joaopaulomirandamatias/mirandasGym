@@ -42,8 +42,15 @@ Em **Central → Meu progresso**, o calendário reúne sessões e tempo por data
 
 Cada semana vale uma vez, conforme o dia de início escolhido pela pessoa. As semanas podem ser espaçadas. Um treino sem horário válido conta para a semana. Para as horas, entram apenas durações calculadas com horários válidos. Os marcos usam a janela de histórico do plano, por isso mudam quando um registro é editado ou sai dessa janela.
 
+## Revisão semanal por aluno
+
+No painel do Personal, a revisão mostra as datas dos dois blocos de sete dias concluídos. Cada data com treino conta uma vez. Se o bloco anterior tem menos de dois dias registrados, a interface indica que o histórico é insuficiente para comparar a frequência.
+
+Quando o aluno compartilha estatísticas e plano, o painel também mostra a meta da semana do aluno. A agenda fixa usa os dias recorrentes com treino previsto. Na rotação, vale a quantidade de sessões por semana configurada pelo aluno. O progresso conta sessões registradas até a data consultada. Uma sequência externa já iniciada pode abranger várias semanas e fica na aba do plano.
+
+O aluno pode conferir os números na prévia de compartilhamento. As conversas com o Buddy e os contatos pessoais ficam privados.
+
 ## Ideias para depois do piloto
-- **Acompanhamento do personal.** Organizar a revisão semanal por aluno, com metas e treinos autorizados para compartilhamento. As conversas com o Buddy e os contatos pessoais continuam privados.
 - **Resumo a pedido pelo WhatsApp.** Depois de validar os envios, avaliar comandos como “Minha semana” e “Meu próximo treino”. Vincular o número à conta e abrir detalhes no aplicativo.
 
 ## Dados, envio e custo

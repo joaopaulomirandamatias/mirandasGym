@@ -5519,6 +5519,7 @@ paths:
       summary: 'The trainer or gym lead: one member'
       description: >-
         The projection of one member: only the categories they share with this person (`shared`), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by `before`. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 `not-shared` once a connection ended.
+        With metrics shared, `metrics.weeklyReview` includes the inclusive `from` and `to` dates in `recentPeriod` and `previousPeriod`. The two seven-day periods end before the reference day. With both metrics and plans shared, a valid calendar-week goal adds `metrics.trainingGoal` with inclusive `from` and `to` dates, `target` sessions and `done` sessions through the reference day.
       parameters:
         - { name: id, in: query, required: false, schema: { type: string }, description: 'Member id' }
         - { name: before, in: query, required: false, schema: { type: string }, description: 'Workouts before this date (YYYY-MM-DD)' }
@@ -6234,7 +6235,7 @@ paths:
       operationId: sharingPreview
       summary: 'The member: see what a connection sees'
       description: >-
-        The same projection the trainer or gym lead of that grant gets, so the preview cannot drift from the truth.
+        The projection for the scopes of this grant, including the same review dates and calendar-week goal fields as the trainer detail when authorized.
       parameters:
         - { name: grant, in: query, required: false, schema: { type: string }, description: 'Grant id' }
       responses:

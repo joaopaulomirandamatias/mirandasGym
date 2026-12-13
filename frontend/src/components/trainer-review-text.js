@@ -11,6 +11,12 @@ const ptBR = {
   'Workout stats require the student’s consent.': 'Os indicadores de treino dependem da autorização do aluno.',
   'Review latest workout': 'Revisar último treino',
   'Review training plan': 'Revisar plano de treino',
+  'This week’s training goal': 'Meta de treino desta semana',
+  '{0} of {1} session': '{0} de {1} sessão',
+  '{0} of {1} sessions': '{0} de {1} sessões',
 }
 
-export const reviewText = source => getLang() === 'pt-BR' ? ptBR[source] || source : source
+export function reviewText(source, ...args) {
+  const text = getLang() === 'pt-BR' ? ptBR[source] || source : source
+  return text.replace(/\{(\d+)\}/g, (key, i) => i < args.length ? String(args[i]) : key)
+}

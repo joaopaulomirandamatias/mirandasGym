@@ -25,6 +25,7 @@ import { CATEGORY_IDS, cleanScopes, rank } from './scopes.js';
 import { summarize, project, customNames, progressPhotos, weeklyReviewOf } from './projections.js';
 import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy } from './ops.js';
 import { originFor } from '../origin.js';
+import { validProgressDay } from '../coach/core/progress-periods.js';
 import { publicTemplate, templateFromRoutine } from './templates.js';
 
 const DAY = 86400000;
@@ -40,7 +41,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
   const todayOf = req => {
     const q = new URL(req.url, 'http://x').searchParams.get('today');
     const server = new Date().toISOString().slice(0, 10);
-    return isISO(q) && Math.abs(Date.parse(q) - Date.parse(server)) <= 1.5 * DAY ? q : server;
+    return validProgressDay(q) && Math.abs(Date.parse(q) - Date.parse(server)) <= 1.5 * DAY ? q : server;
   };
   const query = req => new URL(req.url, 'http://x').searchParams;
   const actorOf = (user, viaGrant) => ({ kind: org.grant(viaGrant)?.kind === 'lead' ? 'lead' : 'trainer', id: user.id, name: user.name });

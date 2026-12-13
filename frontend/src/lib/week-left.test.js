@@ -42,8 +42,19 @@ describe('workouts left this week (#753)', () => {
   })
   test('the target is 1 to 7, anything else is none', () => {
     expect(weekTargetOf({ weekTarget: 3 })).toBe(3)
+    expect(weekTargetOf({ weekTarget: '2.8' })).toBe(3)
     expect(weekTargetOf({ weekTarget: 0 })).toBe(null)
     expect(weekTargetOf({ weekTarget: 9 })).toBe(null)
+    expect(weekTargetOf({ weekTarget: { valueOf: null, toString: null } })).toBe(null)
     expect(weekTargetOf({})).toBe(null)
+  })
+  test('future and invalid workouts do not advance the current training goal', () => {
+    const today = '2026-03-01'
+    const workouts = [wk(today), wk('2026-02-29', 'C'), wk('2026-03-02')]
+    const fixed = base({ weekStart: 6, week: { 1: ['A'], 3: ['B'] }, workouts })
+    const rotation = { id: 'rot', sequence: ['A', 'B', 'C'], label: '' }
+    expect(workoutsLeft(fixed, today)).toEqual({ left: 1, of: 2, done: 1 })
+    expect(workoutsLeft({ ...base({ weekStart: 6, workouts }), rotation, scheduleMode: 'rotation', weekTarget: 3 }, today))
+      .toEqual({ left: 2, of: 3, done: 1 })
   })
 })

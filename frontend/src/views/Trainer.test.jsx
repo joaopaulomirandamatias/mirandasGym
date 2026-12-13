@@ -331,6 +331,13 @@ describe('trainer classes', () => {
 })
 
 describe('one member', () => {
+  const weeklyPeriods = {
+    recentPeriod: { from: '2024-12-28', to: '2025-01-03' },
+    previousPeriod: { from: '2024-12-21', to: '2024-12-27' },
+  }
+  const trainingGoal = { from: '2024-12-30', to: '2025-01-05', done: 3, target: 4 }
+  const thisWeek = host => [...host.querySelectorAll('.tr-detail .tr-tile')].find(tile => tile.querySelector('.tr-tile-l')?.textContent === 'This week')
+
   it('shows only the shared tabs, the comments, and who assigned what', async () => {
     mocks.params = { id: 'u_lea' }
     const host = render(<TrainerPage />)
@@ -354,11 +361,83 @@ describe('one member', () => {
     expect(host.textContent).toContain('Low frequency')
     expect(host.textContent).toContain('Workout days in the last 7 completed days1')
     expect(host.textContent).toContain('Workout days in the previous 7 days3')
+    expect(host.querySelector('progress[aria-label="This week’s training goal"]')).toBeNull()
+    expect(thisWeek(host).textContent).toBe('This week2 / 4done of planned')
     await click(byText(host, 'Review latest workout'))
     expect(host.querySelector('.tr-wo-h')?.getAttribute('aria-expanded')).toBe('true')
     await click(byText(host, 'Overview'))
     await click(byText(host, 'Review training plan'))
     expect(host.textContent).toContain('Strong 5x5')
+  })
+  it('shows both dated frequency periods and the separate weekly goal across a year boundary', async () => {
+    mocks.params = { id: 'u_lea' }
+    const detail = mocks.answers['/api/trainer/member']
+    detail.metrics.weeklyReview = { status: 'steady', recentDays: 3, previousDays: 2, ...weeklyPeriods }
+    detail.metrics.week = { done: 2, planned: 2 }
+    detail.metrics.trainingGoal = trainingGoal
+    const host = render(<TrainerPage />)
+    await settle()
+
+    const review = [...host.querySelectorAll('.tr-card')].find(card => card.querySelector('h3')?.textContent === 'Weekly review')
+    expect(review.textContent).not.toContain('Low frequency')
+    const [recent, previous] = review.querySelectorAll('.tr-line')
+    expect(recent.querySelector('.tr-tile-s').textContent).toBe('28 Dec 2024 – 3 Jan 2025')
+    expect(recent.querySelector('.tr-line-v').textContent).toBe('3')
+    expect(previous.querySelector('.tr-tile-s').textContent).toBe('21 Dec 2024 – 27 Dec 2024')
+    expect(previous.querySelector('.tr-line-v').textContent).toBe('2')
+    const goal = host.querySelector('section[aria-label="This week’s training goal"]')
+    expect(goal.textContent).toContain('30 Dec 2024 – 5 Jan 2025')
+    expect(goal.textContent).toContain('3 of 4 sessions')
+    const progress = goal.querySelector('progress')
+    expect(progress.getAttribute('max')).toBe('4')
+    expect(progress.getAttribute('value')).toBe('3')
+    expect(progress.getAttribute('aria-valuetext')).toBe('3 of 4 sessions')
+    expect(thisWeek(host).textContent).toBe('This week3Sessions')
+  })
+  it('keeps the legacy week summary when the projected goal cannot be shown', async () => {
+    mocks.params = { id: 'u_lea' }
+    mocks.answers['/api/trainer/member'].metrics.trainingGoal = { ...trainingGoal, target: 0 }
+    const host = render(<TrainerPage />)
+    await settle()
+    expect(host.querySelector('progress[aria-label="This week’s training goal"]')).toBeNull()
+    expect(thisWeek(host).textContent).toBe('This week2 / 4done of planned')
+  })
+  it('keeps the dates visible without counts or a frequency alert when history is insufficient', async () => {
+    mocks.params = { id: 'u_lea' }
+    mocks.answers['/api/trainer/member'].metrics.weeklyReview = { status: 'unknown', ...weeklyPeriods }
+    const host = render(<TrainerPage />)
+    await settle()
+
+    const review = [...host.querySelectorAll('.tr-card')].find(card => card.querySelector('h3')?.textContent === 'Weekly review')
+    expect(review.textContent).toContain('Unknown frequency')
+    expect(review.textContent).toContain('There is not enough workout history for a comparison.')
+    expect(review.textContent).not.toContain('Low frequency')
+    expect([...review.querySelectorAll('.tr-line .tr-tile-s')].map(label => label.textContent)).toEqual([
+      '28 Dec 2024 – 3 Jan 2025', '21 Dec 2024 – 27 Dec 2024',
+    ])
+    expect(review.querySelectorAll('.tr-line-v')).toHaveLength(0)
+  })
+  it.each(['metrics', 'plans'])('removes the weekly goal when %s access is withdrawn', async category => {
+    mocks.params = { id: 'u_lea' }
+    const path = '/api/trainer/member'
+    const detail = mocks.answers[path]
+    detail.metrics.weeklyReview = { status: 'steady', recentDays: 3, previousDays: 2, ...weeklyPeriods }
+    detail.metrics.trainingGoal = trainingGoal
+    const host = render(<TrainerPage />)
+    await settle()
+    const goal = () => host.querySelector('section[aria-label="This week’s training goal"]')
+    expect(goal()).toBeTruthy()
+
+    // Even an older projection carrying these fields must respect the current scopes.
+    mocks.answers[path] = { ...detail, shared: detail.shared.filter(item => item !== category), levels: lv({ [category]: 'off' }) }
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await settle()
+
+    expect(goal()).toBeNull()
+    const panel = host.querySelector('.tr-detail')
+    expect(panel.textContent).not.toContain('Low frequency')
+    expect(panel.textContent.includes('28 Dec 2024 – 3 Jan 2025')).toBe(category === 'plans')
+    expect(thisWeek(host)?.textContent).toBe(category === 'plans' ? 'This week2 / 4done of planned' : undefined)
   })
   it('hides frequency and both review actions without consent for their categories', async () => {
     mocks.params = { id: 'u_lea' }

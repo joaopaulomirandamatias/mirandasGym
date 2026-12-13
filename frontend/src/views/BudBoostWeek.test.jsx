@@ -35,6 +35,7 @@ describe('BudBoost weekly overview', () => {
     const result = weekOverview(plan({ workouts: [
       { id: 'old', routineIds: ['B'], d: '2026-11-29' },
       { id: 'done', routineIds: ['A'], d: today },
+      { id: 'future', routineIds: ['B'], d: '2026-12-05' },
     ] }), today)
     expect(result.sessions).toBe(1)
     expect(result.next).toMatchObject({ iso: today, routines: [routines[1]] })

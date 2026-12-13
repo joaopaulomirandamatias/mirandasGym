@@ -8,9 +8,11 @@
  * `levels` is permissions.js levelsFor(): { metrics: 'view', workouts: 'off', ... }. A category at
  * 'off' is simply absent from the answer, so nothing here can leak what was not granted. Media
  * references, photo hashes and notes are stripped from workouts unless their own category is on. */
-import { effectiveRoutineId } from '../queue.js';
+import { effectiveRoutineId, queueOf } from '../queue.js';
 import { excusedOn } from '../nudge.js';
+import { validProgressDay } from '../coach/core/progress-periods.js';
 import { streakWalk, weekStartOf } from '../coach/core/streak.js';
+import { weekTargetOf } from '../coach/core/week-target.js';
 
 const DAY = 86400000;
 const records = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object' && !Array.isArray(x)) : []);
@@ -64,29 +66,63 @@ export function missedDays(S, today, days = 7) {
   return out;
 }
 
+const sessionsBetween = (workouts, from, to) => workouts.filter(w => validProgressDay(w.d) && w.d >= from && w.d <= to).length;
+
 /** How many sessions this week, against how many days the plan has in it. */
 function weekCount(S, today) {
   const start = weekOf(today, S);
-  const done = records(S?.workouts).filter(w => isISO(w.d) && w.d >= start && w.d <= addDays(start, 6)).length;
   const doc = { ...S, workouts: records(S?.workouts), routines: records(S?.routines) };
+  const done = sessionsBetween(doc.workouts, start, today);
   let planned = 0;
   for (let i = 0; i < 7; i++) { try { if (effectiveRoutineId(doc, addDays(start, i))) planned++; } catch { /* unreadable plan: not counted */ } }
   return { done, planned };
 }
 
+function completedReviewPeriods(today) {
+  return {
+    recentPeriod: { from: addDays(today, -7), to: addDays(today, -1) },
+    previousPeriod: { from: addDays(today, -14), to: addDays(today, -8) },
+  };
+}
+
 /** Compare completed days in two seven-day periods. Multiple workouts count as one active day. */
 function weeklyReview(workouts, today) {
+  const { recentPeriod, previousPeriod } = completedReviewPeriods(today);
   const dates = new Set(workouts.map(w => w.d));
   let recentDays = 0, previousDays = 0;
-  for (let i = 1; i <= 7; i++) {
-    if (dates.has(addDays(today, -i))) recentDays++;
-    if (dates.has(addDays(today, -i - 7))) previousDays++;
+  for (let i = 0; i < 7; i++) {
+    if (dates.has(addDays(recentPeriod.from, i))) recentDays++;
+    if (dates.has(addDays(previousPeriod.from, i))) previousDays++;
   }
   if (previousDays < 2) return { status: 'unknown' };
   return { status: previousDays - recentDays >= 2 ? 'low' : 'steady', recentDays, previousDays };
 }
 
 export const weeklyReviewOf = (S, today) => weeklyReview(dated(S), today);
+
+function calendarWeekTarget(S, today) {
+  const routines = records(S.routines);
+  let queue;
+  try { queue = queueOf({ ...S, routines }); } catch { return null; }
+  if (queue && !validProgressDay(queue.startsOn)) return null;
+  const rotationId = S.rotation?.id;
+  const managed = queue && typeof rotationId === 'string' && rotationId && S.queue.rotationId === rotationId;
+  if (managed || (!queue && S.scheduleMode === 'rotation')) return weekTargetOf(S);
+  // A coach's floating pass may span calendar weeks, so its sessions have no calendar target.
+  if (queue && queue.startsOn <= today) return null;
+
+  // The Central's fixed-week target counts scheduled weekdays with a valid routine, once per day.
+  const known = new Set(routines.map(r => r.id).filter(id => id != null));
+  return [0, 1, 2, 3, 4, 5, 6].filter(day => [].concat(S.week?.[day] || []).some(id => known.has(id))).length || null;
+}
+
+function weeklyTrainingGoal(S, today) {
+  const target = calendarWeekTarget(S, today);
+  if (!target) return null;
+  const from = weekOf(today, S);
+  const done = sessionsBetween(records(S.workouts), from, today);
+  return { from, to: addDays(from, 6), done, target };
+}
 
 function weightTrend(S, today, days = 14) {
   const bw = records(S?.bodyweight).filter(e => isISO(e.d) && num(e.w) > 0).sort((a, b) => (a.d < b.d ? -1 : 1));
@@ -244,7 +280,18 @@ export function project(S, levels, { today, before = null, limit = 20, nutrition
   const out = { shared: Object.keys(levels || {}).filter(c => on(levels, c)), unit: S?.unit === 'lb' ? 'lb' : 'kg' };
   if (!S || typeof S !== 'object') return out;
   const exIds = new Set();
-  if (on(levels, 'metrics')) out.metrics = { ...summarize(S, levels, { today }), stats: stats(S, levels, today) };
+  if (on(levels, 'metrics')) {
+    const summary = summarize(S, levels, { today });
+    out.metrics = {
+      ...summary,
+      weeklyReview: { ...summary.weeklyReview, ...completedReviewPeriods(today) },
+      stats: stats(S, levels, today),
+    };
+    if (on(levels, 'plans')) {
+      const goal = weeklyTrainingGoal(S, today);
+      if (goal) out.metrics.trainingGoal = goal;
+    }
+  }
   if (on(levels, 'workouts')) {
     const all = dated(S).filter(w => !before || w.d < before);
     const page = all.slice(0, Math.max(1, Math.min(100, limit)));

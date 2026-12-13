@@ -119,7 +119,7 @@ function dayIn(ms, tz) {
 // either is none, as in the frontend: dated from 0 the week began in 1970 and read as finished.
 // A session whose routine was deleted is dropped from the week (the frontend's queue.js does the
 // same — it could never be started or logged).
-function queueOf(S) {
+export function queueOf(S) {
   return stateQueue(S)?.queue ?? null;
 }
 // The reminder tick only ever asks "what's next right now" — there is no separate "today" to

@@ -4,7 +4,7 @@
 // arrive at all; everything below renders from what is there and says plainly what is not.
 import { useEffect, useMemo, useState } from 'react'
 import { t } from '../lib/i18n.js'
-import { fmtDate, fmtDaysAgo, fmtNum, todayISO, weekOrder, weekStartOf } from '../lib/format.js'
+import { fmtDate, fmtDateRange, fmtDaysAgo, fmtNum, todayISO, weekOrder, weekStartOf } from '../lib/format.js'
 import { CATEGORY_IDS } from '../lib/sharing-scopes.js'
 import { categoryLabel } from '../lib/sharing-api.js'
 import { exName, flagText, changeLines, weekdayName, initials, tintOf } from '../lib/trainer-api.js'
@@ -44,25 +44,29 @@ function Tile({ label, value, sub }) {
   return <div className="tr-tile"><div className="tr-tile-l">{label}</div><div className="tr-tile-v">{value}</div>{sub && <div className="tr-tile-s">{sub}</div>}</div>
 }
 
+const reviewDates = period => period?.from && period?.to ? fmtDateRange(period.from, period.to) : ''
+
+function FrequencyPeriod({ label, dates, count }) {
+  return <div className="tr-line">
+    <span className="tr-line-t">{reviewText(label)}{dates && <span className="tr-tile-s">{dates}</span>}</span>
+    {Number.isInteger(count) && <span className="tr-line-v">{fmtNum(count)}</span>}
+  </div>
+}
+
 function WeeklyReview({ review, canSeeMetrics, reviewWorkout, reviewPlan }) {
   const known = canSeeMetrics && (review?.status === 'low' || review?.status === 'steady')
+  const recentDates = canSeeMetrics ? reviewDates(review?.recentPeriod) : ''
+  const previousDates = canSeeMetrics ? reviewDates(review?.previousPeriod) : ''
   return <section className="tr-card">
     <h3 className="tr-card-t">{reviewText('Weekly review')}</h3>
-    {known ? <>
-      {review.status === 'low' && <span className="tr-pill warn">{reviewText('Low frequency')}</span>}
-      <div className="tr-line">
-        <span className="tr-line-t">{reviewText('Workout days in the last 7 completed days')}</span>
-        <span className="tr-line-v">{review.recentDays}</span>
-      </div>
-      <div className="tr-line">
-        <span className="tr-line-t">{reviewText('Workout days in the previous 7 days')}</span>
-        <span className="tr-line-v">{review.previousDays}</span>
-      </div>
-      <p className="tr-tile-s">{reviewText('The alert appears when there are at least two fewer workout days.')}</p>
-    </> : <>
-      <div className="tr-line-t">{reviewText('Unknown frequency')}</div>
-      <p className="tr-tile-s">{canSeeMetrics ? reviewText('There is not enough workout history for a comparison.') : reviewText('Workout stats require the student’s consent.')}</p>
-    </>}
+    {known && review.status === 'low' && <span className="tr-pill warn">{reviewText('Low frequency')}</span>}
+    {!known && <div className="tr-line-t">{reviewText('Unknown frequency')}</div>}
+    {(known || recentDates) && <FrequencyPeriod label="Workout days in the last 7 completed days" dates={recentDates}
+      count={known ? review.recentDays : undefined} />}
+    {(known || previousDates) && <FrequencyPeriod label="Workout days in the previous 7 days" dates={previousDates}
+      count={known ? review.previousDays : undefined} />}
+    <p className="tr-tile-s">{known ? reviewText('The alert appears when there are at least two fewer workout days.')
+      : canSeeMetrics ? reviewText('There is not enough workout history for a comparison.') : reviewText('Workout stats require the student’s consent.')}</p>
     {(reviewWorkout || reviewPlan) && <div className="tr-wo-a">
       {reviewWorkout && <Button size="xs" variant="tinted" onClick={reviewWorkout}>{reviewText('Review latest workout')}</Button>}
       {reviewPlan && <Button size="xs" variant="plain" onClick={reviewPlan}>{reviewText('Review training plan')}</Button>}
@@ -70,15 +74,38 @@ function WeeklyReview({ review, canSeeMetrics, reviewWorkout, reviewPlan }) {
   </section>
 }
 
-function Overview({ d, shared }) {
+function validTrainingGoal(goal) {
+  return goal?.from && goal?.to && Number.isInteger(goal.target) && goal.target > 0 &&
+    Number.isInteger(goal.done) && goal.done >= 0
+}
+
+function TrainingGoal({ goal }) {
+  const title = reviewText('This week’s training goal')
+  const progress = reviewText(goal.target === 1 ? '{0} of {1} session' : '{0} of {1} sessions', fmtNum(goal.done), fmtNum(goal.target))
+  return <section className="tr-card" aria-label={title}>
+    <h3 className="tr-card-t">{title}</h3>
+    <div className="tr-line">
+      <span className="tr-line-t">{reviewDates(goal)}</span>
+      <span className="tr-line-v">{progress}</span>
+    </div>
+    <progress style={{ width: '100%', accentColor: 'var(--acc)' }} max={goal.target} value={Math.min(goal.done, goal.target)}
+      aria-label={title} aria-valuetext={progress} />
+  </section>
+}
+
+function Overview({ d, shared, trainingGoal }) {
   const m = shared.has('metrics') ? d.metrics : null
   const bw = shared.has('bodyweight') ? d.bodyweight : null
   const today = d.today || todayISO()
+  const week = m?.week
+  const weekValue = trainingGoal ? fmtNum(trainingGoal.done)
+    : week ? (week.planned ? `${week.done} / ${week.planned}` : String(week.done)) : '–'
+  const weekSub = trainingGoal ? t('Sessions') : week?.planned ? t('done of planned') : null
   return <>
     {m && <div className="tr-tiles">
       <Tile label={t('Last workout')} value={m.lastWorkout ? fmtDaysAgo(m.lastWorkout, today) : t('Not yet')} />
       <Tile label={t('Streak')} value={t('{0} wk', m.streak ?? 0)} />
-      <Tile label={t('This week')} value={m.week ? (m.week.planned ? `${m.week.done} / ${m.week.planned}` : String(m.week.done)) : '–'} sub={m.week?.planned ? t('done of planned') : null} />
+      <Tile label={t('This week')} value={weekValue} sub={weekSub} />
       <Tile label={t('Per week')} value={fmtNum(m.perWeek ?? 0)} sub={t('last 4 weeks')} />
     </div>}
     {m?.flags?.length > 0 && <div className="tr-flags tr-flags-wide">{m.flags.map(f => <FlagPill key={f.kind} f={f} exNames={d.customEx} />)}</div>}
@@ -262,6 +289,8 @@ export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onA
     ? () => { setReviewLatest(true); setTab('workouts') }
     : null
   const reviewPlan = shared.has('plans') && d.plans ? () => selectTab('plan') : null
+  const goal = d.metrics?.trainingGoal
+  const trainingGoal = shared.has('metrics') && shared.has('plans') && validTrainingGoal(goal) ? goal : null
   useEffect(() => { if (!tabs.some(x => x.value === tab)) setTab('overview') }, [tabs])
   const notShared = CATEGORY_IDS.filter(c => !shared.has(c))
   const levels = d.levels || {}
@@ -279,7 +308,8 @@ export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onA
     <div className="tr-pane" key={tab}>
       {tab === 'overview' && <>
         <WeeklyReview review={d.metrics?.weeklyReview} canSeeMetrics={shared.has('metrics')} reviewWorkout={reviewWorkout} reviewPlan={reviewPlan} />
-        <Overview d={d} shared={shared} />
+        {trainingGoal && <TrainingGoal goal={trainingGoal} />}
+        <Overview d={d} shared={shared} trainingGoal={trainingGoal} />
       </>}
       {tab === 'workouts' && shared.has('workouts') && <Workouts d={d} onComment={onComment} onEdit={onEdit} onLog={onLog} onMore={onMore} more={more} levels={levels} reviewLatest={reviewLatest} />}
       {tab === 'plan' && shared.has('plans') && d.plans && <Plan d={d} onAssign={onAssign} onRemove={onRemoveRoutine} levels={levels} />}

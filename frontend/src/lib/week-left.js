@@ -18,19 +18,16 @@ import { weekTally, queueOf } from './queue.js'
 import { scheduleModeOf } from './rotation.js'
 import { weekKey, weekStartOf, todayISO } from './format.js'
 import { effectiveRoutineIds } from './history.js'
+import { validProgressDay } from '../../../api/coach/core/progress-periods.js'
+import { weekTargetOf } from '../../../api/coach/core/week-target.js'
 
-export const WEEK_TARGET_MAX = 7
-
-/** The rotation's weekly target, 1 to 7, or null when none is set. */
-export function weekTargetOf(S) {
-  const n = Math.round(Number(S?.weekTarget))
-  return n >= 1 && n <= WEEK_TARGET_MAX ? n : null
-}
+export { WEEK_TARGET_MAX, weekTargetOf } from '../../../api/coach/core/week-target.js'
 
 /** `{ left, of, done }` for the week `today` is in, or null when there is no plan to count down. */
 export function workoutsLeft(S, today = todayISO()) {
   if (!S) return null
-  const st = { ...S, routines: S.routines || [], workouts: S.workouts || [], week: S.week || {} }
+  const workouts = (S.workouts || []).filter(workout => validProgressDay(workout?.d) && workout.d <= today)
+  const st = { ...S, routines: S.routines || [], workouts, week: S.week || {} }
   const q = queueOf(st)
   const managed = !!q && !!st.rotation && q.rotationId === st.rotation.id
   if (scheduleModeOf(st) === 'rotation' && (managed || !q)) {

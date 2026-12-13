@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
 import * as M from './media-samples.mjs';
-import { addDays, summarize } from '../trainers/projections.js';
+import { addDays, project, summarize, weekOf } from '../trainers/projections.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -91,7 +91,12 @@ test('weekly frequency is unknown without a baseline and stays clear for drops b
   const opts = { today: '2026-12-20' };
   const levels = { metrics: 'view' };
   const states = [[], [{ d: '2026-12-12' }, { d: '2026-12-12' }], [{ d: '2026-12-19' }]];
-  for (const workouts of states) assert.deepEqual(summarize({ workouts }, levels, opts).weeklyReview, { status: 'unknown' });
+  for (const workouts of states) {
+    assert.deepEqual(summarize({ workouts }, levels, opts).weeklyReview, { status: 'unknown' });
+    assert.deepEqual(project({ workouts }, levels, opts).metrics.weeklyReview, {
+      status: 'unknown', recentPeriod: { from: '2026-12-13', to: '2026-12-19' }, previousPeriod: { from: '2026-12-06', to: '2026-12-12' },
+    });
+  }
   const workouts = ['2026-12-12', '2026-12-11', '2026-12-19'].map(d => ({ d }));
   assert.deepEqual(summarize({ workouts }, levels, opts).weeklyReview, { status: 'steady', recentDays: 1, previousDays: 2 });
   assert.equal(summarize({ workouts }, { metrics: 'off', workouts: 'view' }, opts).weeklyReview, undefined);
@@ -99,33 +104,108 @@ test('weekly frequency is unknown without a baseline and stays clear for drops b
 
 test('weekly frequency compares completed days and respects current stats, workout and plan consent', async t => {
   const workouts = [0, -1, 7, 7, 8, 10, 14, 15].map((offset, i) => ({ id: `w${i}`, d: addDays(today, -offset), name: 'Unshared workout' }));
-  const h = await start(t, {}, { workouts });
+  // Tomorrow must still be in the same week, even if the test runs on Sunday.
+  const weekStart = new Date(today + 'T12:00:00Z').getUTCDay() === 0 ? 0 : 1;
+  const h = await start(t, {}, { workouts, weekStart, week: { 1: ['r1'], 4: ['r1'] } });
   const { call } = h;
   const { conn, consent } = await connected(h, { metrics: 'view' });
   const listPath = `/api/trainer/members?today=${today}`;
   const detailPath = `/api/trainer/member?id=u_lea&today=${today}&include=workouts,plans,metrics`;
+  const previewPath = `/api/sharing/preview?grant=${conn.id}&today=${today}`;
   const weekly = { status: 'low', recentDays: 1, previousDays: 3 };
+  const datedReview = {
+    ...weekly,
+    recentPeriod: { from: addDays(today, -7), to: addDays(today, -1) },
+    previousPeriod: { from: addDays(today, -14), to: addDays(today, -8) },
+  };
+  const share = scopes => call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes, consent });
 
-  assert.deepEqual((await call('u_marco', 'GET', listPath)).body.members[0].summary.weeklyReview, weekly);
+  const initialSummary = (await call('u_marco', 'GET', listPath)).body.members[0].summary;
+  assert.deepEqual(initialSummary.weeklyReview, weekly);
+  assert.equal(initialSummary.week.done, 1);
   const detail = await call('u_marco', 'GET', detailPath);
   assert.equal(detail.status, 200);
-  assert.deepEqual(detail.body.metrics.weeklyReview, weekly);
+  assert.deepEqual(detail.body.metrics.weeklyReview, datedReview);
+  assert.equal(detail.body.metrics.week.done, 1);
+  assert.equal(detail.body.metrics.trainingGoal, undefined);
   assert.equal(detail.body.workouts, undefined);
   assert.equal(detail.body.plans, undefined);
   assert.equal(JSON.stringify(detail.body).includes('Unshared workout'), false);
   assert.equal((await call('u_tim', 'GET', detailPath)).status, 404);
 
-  assert.equal((await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes: { workouts: 'view' }, consent })).status, 200);
+  assert.equal((await share({ metrics: 'view', plans: 'view' })).status, 200);
+  const from = weekOf(today, { weekStart });
+  const shared = (await call('u_marco', 'GET', detailPath)).body;
+  assert.deepEqual(shared.metrics.trainingGoal, { from, to: addDays(from, 6), done: 1, target: 2 });
+  assert.equal(shared.workouts, undefined);
+  assert.deepEqual((await call('u_lea', 'GET', previewPath)).body.metrics, shared.metrics);
+  const summary = (await call('u_marco', 'GET', listPath)).body.members[0].summary;
+  assert.equal(summary.trainingGoal, undefined);
+  assert.deepEqual(summary.weeklyReview, weekly);
+  assert.equal(summary.week.done, shared.metrics.trainingGoal.done);
+
+  assert.equal((await share({ metrics: 'view' })).status, 200);
+  for (const [who, url] of [['u_marco', detailPath], ['u_lea', previewPath]]) {
+    const revoked = (await call(who, 'GET', url)).body;
+    assert.equal(revoked.metrics.trainingGoal, undefined);
+    assert.deepEqual(revoked.metrics.weeklyReview, datedReview);
+    assert.equal(revoked.plans, undefined);
+  }
+
+  assert.equal((await share({ metrics: 'view', workouts: 'view', plans: 'view' })).status, 200);
+  assert.equal((await call('u_marco', 'GET', detailPath)).body.metrics.trainingGoal.target, 2);
+  assert.equal((await share({ workouts: 'view', plans: 'view' })).status, 200);
   const row = (await call('u_marco', 'GET', listPath)).body.members[0];
   assert.equal(row.levels.metrics, 'off');
   assert.equal(row.summary.weeklyReview, undefined);
   const restricted = await call('u_marco', 'GET', detailPath);
   assert.equal(restricted.status, 200);
   assert.ok(restricted.body.workouts.list.length > 0);
+  assert.equal(restricted.body.plans.routines.length, 1);
   assert.equal(restricted.body.metrics, undefined);
+  assert.equal((await call('u_lea', 'GET', previewPath)).body.metrics, undefined);
   const assign = await call('u_marco', 'POST', '/api/trainer/assign', { memberIds: ['u_lea'], routineId: 'm1' });
   assert.equal(assign.body.results[0].outcome, 'skipped');
   assert.equal(h.state('u_lea').routines.length, 1);
+});
+
+test('the fixed weekly goal counts valid sessions through today using the member’s week start', () => {
+  const opts = { today: '2028-03-01' };
+  const levels = { metrics: 'view', plans: 'view' };
+  const S = {
+    weekStart: 6, scheduleMode: 'week', weekTarget: 7,
+    routines: [{ id: 'r1' }, { id: 'r2' }, null],
+    week: { 6: 'r1', 1: ['r1', 'r2'], 3: 'r2', 5: ['deleted'] },
+    dayPlan: { '2028-03-01': 'rest', '2028-03-02': 'r1' },
+    workouts: ['2028-02-25', '2028-02-26', '2028-02-29', '2028-02-29', '2028-02-30', '2028-03-01', '2028-03-02'].map(d => ({ d })),
+  };
+  const { metrics } = project(S, levels, opts);
+  assert.deepEqual(metrics.trainingGoal, { from: '2028-02-26', to: '2028-03-03', done: 4, target: 3 });
+  assert.equal(metrics.week.done, metrics.trainingGoal.done);
+  assert.equal(project({ ...S, week: {} }, levels, opts).metrics.trainingGoal, undefined);
+});
+
+test('the rotation goal follows the Central and a started coach queue keeps its own progress', () => {
+  const opts = { today: '2026-12-20' };
+  const levels = { metrics: 'view', plans: 'view' };
+  const routines = [{ id: 'r1', name: 'Push' }, { id: 'r2', name: 'Pull' }];
+  const S = { weekStart: 0, week: { 1: ['r1'] }, routines, weekTarget: '3.6', workouts: [{ d: opts.today }] };
+  const goal = { from: '2026-12-20', to: '2026-12-26', done: 1, target: 4 };
+  const goalOf = state => project(state, levels, opts).metrics.trainingGoal;
+  assert.deepEqual(goalOf({ ...S, scheduleMode: 'rotation' }), goal);
+
+  const queue = { ids: ['r1', 'r1', 'r2', 'deleted'], startsOn: '2026-12-18', since: 0 };
+  const rotation = { ...S, scheduleMode: 'week', rotation: { id: 'loop' }, queue: { ...queue, rotationId: 'loop' } };
+  assert.deepEqual(goalOf(rotation), goal);
+  for (const weekTarget of [undefined, 0, true, 8]) assert.equal(goalOf({ ...rotation, weekTarget }), undefined);
+  assert.deepEqual(goalOf({ ...S, queue: { ...queue, startsOn: '2026-12-21' } }), { ...goal, target: 1 });
+
+  // The same external pass can take days or cross a week. A repeated weekday preview isn't a goal.
+  const coach = { ...S, scheduleMode: 'rotation', rotation: { id: 'saved-loop' }, queue };
+  assert.equal(goalOf(coach), undefined);
+  const finished = [{ d: '2026-12-19', name: 'Push', routineIds: ['r1'] }, { d: opts.today, name: 'Pull', routineIds: ['r2'] }];
+  assert.equal(goalOf({ ...coach, workouts: finished }), undefined);
+  assert.equal(goalOf({ ...coach, queue: { ...queue, startsOn: '2026-02-30' } }), undefined);
 });
 
 test('trainer templates are private snapshots and assignments add copies without replacing a routine or full weekday', async t => {

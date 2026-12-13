@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
+import { validProgressDay } from '../../../api/coach/core/progress-periods.js'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { fmtChatTimestamp, fmtDate, fmtDateRange, fmtNum, isoOf, todayISO, weekKey, weekStartOf } from '../lib/format.js'
@@ -49,7 +50,7 @@ export function weekOverview(S, today = todayISO()) {
   const state = { ...S, routines: S.routines || [], workouts: (S.workouts || []).filter(Boolean), week: S.week || {}, dayPlan: S.dayPlan || {} }
   const weekStart = weekStartOf(state)
   const week = weekKey(today, weekStart)
-  const logged = state.workouts.filter(workout => workout.d && weekKey(workout.d, weekStart) === week)
+  const logged = state.workouts.filter(workout => validProgressDay(workout.d) && workout.d >= week && workout.d <= today)
   const doneToday = new Set(logged.filter(workout => workout.d === today)
     .flatMap(workout => workout.routineIds?.length ? workout.routineIds : [workout.routineId]))
   const queue = queueOf(state)
