@@ -24,9 +24,13 @@ Exemplo de fechamento semanal no app. “Você registrou 4 treinos em 3 dias e a
 
 Dias ativos contam datas distintas com treino registrado. Sessões contam treinos salvos. A meta usa a unidade escolhida na configuração, como sessões ou dias ativos, e o texto identifica essa unidade. A semana segue a preferência da conta. O mensal usa o mês civil no fuso da pessoa. Identificar períodos em andamento e comparar intervalos equivalentes. Na evolução de um exercício, identificar a variante, a unidade e o período. Onde faltarem dados comparáveis, o Buddy confirma o que foi registrado e deixa a tendência em aberto.
 
-## Ideias para depois do piloto
+## Revisão da rotina na Central Semanal
 
-- **Revisão da rotina.** Comparar a rotina planejada com o que foi feito. Se um treino costuma ficar pendente, sugerir outro dia ou oferecer a adaptação ao tempo e aos equipamentos já disponível no BudBoost. A pessoa confirma qualquer mudança.
+Na agenda fixa, a Central compara a programação atual da semana com os treinos registrados. Ela distingue sessões feitas, parcialmente feitas, em aberto e agendadas. Também mostra registros fora da agenda. O app considera apenas o histórico disponível no plano da conta.
+
+Quando uma rotina ficou em aberto e há uma data livre na semana, o Buddy pode sugerir um encaixe para aquela sessão. Ele considera os dias em que a pessoa costuma registrar a rotina nas quatro semanas completas anteriores. É possível revisar a data ou abrir a adaptação por tempo e equipamento. Depois da confirmação, o app verifica se a data continua disponível e registra o ajuste para aquele dia.
+
+## Ideias para depois do piloto
 - **Volta ao treino.** Depois de uma pausa, oferecer uma maneira de retomar a rotina e rever a meta, com frequência controlada pela pessoa.
 - **Calendário e marcos pessoais.** Exibir constância, duração e evolução dos exercícios escolhidos, com metas como quatro semanas ativas ou dez horas acumuladas. Horas e repetição de dias aparecem como métricas diferentes.
 - **Acompanhamento do personal.** Organizar a revisão semanal por aluno, com metas e treinos autorizados para compartilhamento. As conversas com o Buddy e os contatos pessoais continuam privados.

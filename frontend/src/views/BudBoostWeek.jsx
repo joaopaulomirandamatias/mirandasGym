@@ -15,6 +15,7 @@ import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings
 import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
 import BuddyProgressWhatsAppSettings from '../components/BuddyProgressWhatsAppSettings.jsx'
 import BuddyProgressReport from '../components/BuddyProgressReport.jsx'
+import BuddyRoutineReview from '../components/BuddyRoutineReview.jsx'
 import CardHead from '../components/CardHead.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
@@ -197,6 +198,7 @@ export default function BudBoostWeek() {
         nav('/adapt-workout' + (id ? '?routineId=' + encodeURIComponent(id) : ''))
       }}>{pt ? 'Adaptar treino ao meu dia' : 'Fit a workout into my day'}</Button>}
     </section>
+    <BuddyRoutineReview S={S} today={today} appAccess={appAccess} pt={pt} />
     <BuddyProgressReport key={`${noticePeriod}:${noticeStart}`} S={S} today={today} pt={pt}
       noticePeriod={noticePeriod} noticeStart={noticeStart} />
     {progressNoticeUser && <BuddyProgressNotificationSettings key={'push:' + progressNoticeUser} userId={progressNoticeUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
