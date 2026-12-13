@@ -190,7 +190,7 @@ final class GymReminderCenter: NSObject, CLLocationManagerDelegate {
 
     private static var fileURL: URL? {
         guard let dir = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true) else { return nil }
-        return dir.appendingPathComponent("gym-reminder.json")
+        return dir.appendingPathComponent(BudBoostBackupExclusion.gymReminderFile)
     }
 
     private static func readStore() -> [String: Any] {
@@ -200,13 +200,14 @@ final class GymReminderCenter: NSObject, CLLocationManagerDelegate {
     }
 
     private func writeStore() {
-        guard var url = GymReminderCenter.fileURL,
+        guard let url = GymReminderCenter.fileURL,
               let data = SafeJSON.data(store) else { return }
         // Readable after the first unlock: a region event can wake the app while the phone is locked.
-        try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? url.setResourceValues(values)
+        do {
+            try BudBoostBackupExclusion.write(data, to: url, fileOptions: .completeFileProtectionUntilFirstUserAuthentication)
+        } catch {
+            NSLog("BudBoost could not save the gym reminder")
+        }
     }
 
     var config: [String: Any]? { store["config"] as? [String: Any] }

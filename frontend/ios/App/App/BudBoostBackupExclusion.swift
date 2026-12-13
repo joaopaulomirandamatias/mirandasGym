@@ -8,6 +8,7 @@ enum BudBoostBackupExclusion {
     static let webKitDirectory = "WebKit"
     static let watchFile = "watch-events.json"
     static let widgetFile = "widget.json"
+    static let gymReminderFile = "gym-reminder.json"
     private static let stagingName = ".budboost-no-backup"
 
     private enum Failure: Error {
@@ -37,6 +38,7 @@ enum BudBoostBackupExclusion {
         // its own exclusion on an individual origin after it ages. Mark the stable parent.
         prepareDirectory(library?.appendingPathComponent(webKitDirectory, isDirectory: true), label: "WebKit")
         protectExisting(support?.appendingPathComponent(watchFile), label: "Watch queue")
+        protectExisting(support?.appendingPathComponent(gymReminderFile), label: "Gym reminder")
         if let appGroup {
             protectExisting(appGroup.appendingPathComponent(widgetFile), label: "Widget snapshot")
         }
@@ -66,12 +68,12 @@ enum BudBoostBackupExclusion {
 
     /// For individual files in otherwise shared parents. Stage under a protected sibling folder
     /// on the same volume and set the file's own flag before the atomic rename to its destination.
-    static func write(_ data: Data, to destination: URL) throws {
+    static func write(_ data: Data, to destination: URL, fileOptions: Data.WritingOptions = []) throws {
         let staging = destination.deletingLastPathComponent().appendingPathComponent(stagingName, isDirectory: true)
         try excludeDirectory(staging)
         let pending = staging.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: pending) }
-        try data.write(to: pending, options: .withoutOverwriting)
+        try data.write(to: pending, options: fileOptions.union(.withoutOverwriting))
         try exclude(pending)
         guard Darwin.rename(pending.path, destination.path) == 0 else { throw Failure.replacementFailed }
         if try !isExcluded(destination) { try exclude(destination) }

@@ -44,6 +44,7 @@ enum BackupExclusionQA {
 
         let watch = support.appendingPathComponent(BudBoostBackupExclusion.watchFile)
         let widget = group.appendingPathComponent(BudBoostBackupExclusion.widgetFile)
+        let gymReminder = support.appendingPathComponent(BudBoostBackupExclusion.gymReminderFile)
         let health = documents.appendingPathComponent("opengym-health.json")
         let state = documents.appendingPathComponent("opengym-state.json")
         let stagedState = documents.appendingPathComponent("opengym-state.next.json")
@@ -55,7 +56,8 @@ enum BackupExclusionQA {
         let manualExport = exports.appendingPathComponent("opengym-backup-2030-01-02.json")
         let original = Data("{\"revision\":1}".utf8)
         let new = Data("{\"revision\":2}".utf8)
-        let legacy = [watch, widget, health, state, stagedState, stash, backup, mediaIndex, webStorageFile, unrelatedWidgetFile, manualExport]
+        let legacy = [watch, widget, gymReminder, health, state, stagedState, stash, backup, mediaIndex,
+                      webStorageFile, unrelatedWidgetFile, manualExport]
         for url in legacy { try original.write(to: url) }
         try BudBoostBackupExclusion.exclude(webOrigin)
 
@@ -65,7 +67,7 @@ enum BackupExclusionQA {
 
         let noCloud = library.appendingPathComponent(BudBoostBackupExclusion.localDirectory, isDirectory: true)
         for (url, label) in [(documents, "Documents"), (noCloud, "NoCloud"), (media, "Media"), (webKit, "WebKit"),
-                             (watch, "Watch"), (widget, "Widget")] {
+                             (watch, "Watch"), (widget, "Widget"), (gymReminder, "Gym reminder")] {
             try require(try BudBoostBackupExclusion.isExcluded(url), label)
         }
         try require(try unrelated.map(BudBoostBackupExclusion.isExcluded) == oldFlags, "scope of exclusions")
@@ -86,10 +88,12 @@ enum BackupExclusionQA {
         try require(excludedAtOrAbove(webStorageFile, stop: library), "Storage after origin reset and file replacement")
         try require(try Data(contentsOf: webStorageFile) == new, "WebKit storage replaced bytes")
 
-        try manager.removeItem(at: watch) // A fresh install has no watch queue yet.
-        try BudBoostBackupExclusion.write(original, to: watch)
-        try require(try BudBoostBackupExclusion.isExcluded(watch), "first Watch write")
-        for (url, label) in [(watch, "Watch"), (widget, "Widget")] {
+        for (url, label) in [(watch, "Watch"), (gymReminder, "Gym reminder")] {
+            try manager.removeItem(at: url)
+            try BudBoostBackupExclusion.write(original, to: url)
+            try require(try BudBoostBackupExclusion.isExcluded(url), "first \(label) write")
+        }
+        for (url, label) in [(watch, "Watch"), (widget, "Widget"), (gymReminder, "Gym reminder")] {
             try BudBoostBackupExclusion.write(new, to: url)
             try require(try BudBoostBackupExclusion.isExcluded(url), "\(label) after replacement")
             try require(try Data(contentsOf: url) == new, "\(label) replaced bytes")

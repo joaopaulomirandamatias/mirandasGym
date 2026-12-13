@@ -26,7 +26,8 @@ concurrency:
 jobs:
   archive:
     if: ${{ !github.event.repository.private && github.ref == 'refs/heads/codex/budboost-roadmap' }}
-    runs-on: macos-26
+    # Xcode can target iPhone ARM64 on Intel, which uses a separate hosted runner pool.
+    runs-on: macos-26-intel
     timeout-minutes: 35
     defaults:
       run:

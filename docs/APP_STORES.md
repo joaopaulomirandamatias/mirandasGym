@@ -1,5 +1,7 @@
 # openGym in Google Play and the App Store
 
+> **Upstream openGym reference.** The setup and declaration examples on this page describe the original openGym deployment. For BudBoost, see the [store checklist for privacy, health and challenges](BUDBOOST_LOJAS.md#política-de-privacidade-saúde-e-desafios) and verify the data flows of the BudBoost build and server.
+
 openGym ships to phones three ways, and to watches two more, all from the same code and the same version number:
 
 | | Where | Who installs updates | Built where |
