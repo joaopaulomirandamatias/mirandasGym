@@ -14,8 +14,10 @@ A [pasta BudBoost](https://drive.google.com/drive/folders/1XTFZaRKc2cA0PUPMvI5tg
 
 1. Confira a preparação, a execução completa e o retorno. Compare o que aparece no vídeo com a narração, as legendas e as setas anatômicas. Use uma referência técnica da mesma variante. Os ângulos devem ser apresentados como ilustração da animação.
 2. Se houver divergência ou o enquadramento impedir a revisão, registre o trecho e a correção no chat. O original permanece na pasta de entrada para que a pessoa possa enviar outra versão.
-3. Vincule o vídeo aprovado ao ID do exercício existente. Confirme o equipamento, a região, os músculos e as instruções da ficha. Guarde a cópia de reprodução e a capa em `frontend/public/budboost-exercises/`. Preserve a narração e as legendas do arquivo original.
-4. Compile e teste a abertura da ficha no navegador e em tela móvel. Publique em lote no Railway e confira o vídeo e a ficha no domínio. Depois mova somente a versão publicada para [Aprovados](https://drive.google.com/drive/folders/1S5Fn32-XgNCoRsJJEO7p7YHO_xq3CRu-). As novas versões nativas recebem os mesmos vídeos na próxima compilação.
+3. Vincule o vídeo aprovado ao ID do exercício existente em `frontend/src/lib/budboost-exercise-tutorials.json`. Confirme o equipamento, a região, os músculos e as instruções da ficha. Guarde a cópia de reprodução e a capa em `frontend/public/budboost-exercises/`. Preserve a narração e as legendas do arquivo original. Use um nome novo, como `0274-crunch-floor-v2`, ao substituir uma versão, pois o navegador pode conservar o arquivo anterior em cache.
+4. Compile e teste a abertura da ficha no navegador e em tela móvel. Publique em lote no Railway e confira o vídeo, a ficha e a correspondência no índice público em `/budboost-exercises/tutorials-v1.json`. Depois mova somente a versão publicada para [Aprovados](https://drive.google.com/drive/folders/1S5Fn32-XgNCoRsJJEO7p7YHO_xq3CRu-).
+
+O app instalado, a partir de uma versão compatível com o índice, consulta as demonstrações aprovadas em `budboost.com.br` sem enviar dados da conta. A consulta ocorre ao abrir a ficha e é reutilizada por cinco minutos. Os vídeos da cópia instalada continuam disponíveis na primeira abertura sem internet. Um tutorial incluído depois usa a conexão do aparelho. Exercícios criados pela equipe que ainda não existem no catálogo instalado dependem de atualização do próprio catálogo.
 
 ### Revisão de 12 de dezembro de 2026
 

@@ -10,6 +10,8 @@ import BudBoostExerciseTutorial from './BudBoostExerciseTutorial.jsx'
 
 let root, host
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const config = vi.hoisted(() => ({ officialServer: null }))
+vi.mock('../lib/budboost.js', () => ({ get BUDBOOST_SERVER() { return config.officialServer } }))
 
 beforeEach(() => {
   vi.stubEnv('VITE_BUDBOOST_CATALOGUE_MEDIA', 'wger')
@@ -26,6 +28,8 @@ afterEach(() => {
   window.history.replaceState({}, '', '/')
   _setLangState('en', {}, null, null)
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  config.officialServer = null
 })
 
 const render = exId => act(() => root.render(<BudBoostExerciseTutorial exId={exId}><div data-existing-media /></BudBoostExerciseTutorial>))
@@ -94,4 +98,15 @@ it('links each tutorial only in its corresponding built-in exercise sheet', () =
   expect(host.querySelector('.budboost-exercise-tutorial')).toBeNull()
   show({ id: '0274', n: 'Imported custom', custom: true, bp: 'waist', eq: 'body weight', sm: [] })
   expect(host.querySelector('.budboost-exercise-tutorial')).toBeNull()
+})
+
+it('adds a published tutorial to an existing sheet without installing new media', async () => {
+  config.officialServer = 'https://budboost.com.br'
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ '0025': '0025-new-tutorial' }) }))
+  await act(async () => root.render(<BudBoostExerciseTutorial exId="0025"><div data-existing-media /></BudBoostExerciseTutorial>))
+  expect(host.querySelector('button').textContent).toBe('Ver vídeo tutorial')
+  expect(host.querySelector('video')).toBeNull()
+  toggle()
+  expect(host.querySelector('video').getAttribute('src')).toBe('https://budboost.com.br/budboost-exercises/0025-new-tutorial.mp4')
+  expect(host.querySelector('video').getAttribute('poster')).toBe('https://budboost.com.br/budboost-exercises/0025-new-tutorial.webp')
 })

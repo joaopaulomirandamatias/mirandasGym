@@ -1,31 +1,36 @@
-import { useId, useState } from 'react'
-import { appBase } from '../lib/app-base.js'
+import { useEffect, useId, useState } from 'react'
+import { refreshTutorials, tutorialMedia } from '../lib/exercise-tutorials.js'
 import { getLang, useLang } from '../lib/i18n.js'
 import { Button } from './ui.jsx'
 import './BudBoostExerciseTutorial.css'
-
-// Built-in exercise IDs with an approved BudBoost tutorial and its matching poster.
-const TUTORIALS = new Map([
-  ['0274', '0274-crunch-floor'],
-  ['0405', '0405-seated-dumbbell-press'],
-])
 
 export default function BudBoostExerciseTutorial({ exId, children }) {
   useLang()
   const panel = useId()
   const noteId = useId()
-  const [open, setOpen] = useState(false)
+  const [published, setPublished] = useState(undefined)
+  const [playing, setPlaying] = useState(null)
   const [failed, setFailed] = useState(false)
-  const asset = TUTORIALS.get(exId)
-  if (!asset || import.meta.env.VITE_BUDBOOST_CATALOGUE_MEDIA === '0') return children
+  const enabled = !!exId && import.meta.env.VITE_BUDBOOST_CATALOGUE_MEDIA !== '0'
+  useEffect(() => {
+    if (!enabled) return
+    const update = refreshTutorials()
+    if (!update) return
+    let mounted = true
+    update.then(list => { if (mounted) setPublished(list) })
+    return () => { mounted = false }
+  }, [enabled, exId])
+  const available = enabled && tutorialMedia(exId, published)
+  const media = available && playing?.id === exId && playing.media
+  const open = !!media
+  if (!available) return children
 
   const pt = getLang().startsWith('pt')
   const title = pt ? 'Vídeo tutorial do exercício' : 'Exercise video tutorial'
-  const media = `${appBase()}budboost-exercises/${asset}`
 
   function toggle() {
     setFailed(false)
-    setOpen(!open)
+    setPlaying(open ? null : { id: exId, media: available })
   }
 
   return <>
