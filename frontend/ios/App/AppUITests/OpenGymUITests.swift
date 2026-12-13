@@ -288,6 +288,29 @@ final class OpenGymUITests: XCTestCase {
         XCTAssertTrue(element.exists && element.isHittable, "\(element) did not become reachable")
     }
 
+    private func openReminderFixtureSettings() {
+        let settings = button(startingWith: "Settings")
+        let releaseNotes = app.otherElements.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label ENDSWITH %@", "New in ", ", web dialog"
+        )).firstMatch
+        let acknowledge = releaseNotes.buttons["Nice!"].firstMatch
+        let deadline = Date().addingTimeInterval(90)
+        while Date() < deadline {
+            if releaseNotes.exists {
+                if acknowledge.exists && acknowledge.isHittable {
+                    acknowledge.tap()
+                    let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: releaseNotes)
+                    XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 15), .completed, "the release notes did not close")
+                }
+            } else if settings.exists && settings.isHittable {
+                settings.tap()
+                return
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTFail("Settings in the local Simulator build did not become reachable")
+    }
+
     /**
      * In a Debug Simulator build with local mode, use a saved daily plan, a workout today and
      * different weekdays for each reminder. Check the actual local notification queue across a
@@ -305,7 +328,7 @@ final class OpenGymUITests: XCTestCase {
         app.launchArguments = ["-OpenGymUITestPending"]
         app.launchEnvironment["BUDBOOST_UITEST_REMINDER_FIXTURE"] = try reminderFixture(days, today: today)
         app.launch()
-        tap(button(startingWith: "Settings"), "Settings in the local Simulator build", timeout: 90)
+        openReminderFixtureSettings()
         tap(button(startingWith: "Reminders"), "Reminders")
         switchOn(app.switches["Workout day reminder"], "reminder")
 

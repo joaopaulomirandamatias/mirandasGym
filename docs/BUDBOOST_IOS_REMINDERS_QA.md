@@ -21,6 +21,8 @@ O segundo teste usa respostas HTTP simuladas dentro do Simulator e a fila real d
 
 Se a invalidação falhar, o app retira os avisos antigos e aguarda a próxima sincronização bem-sucedida para criar novos avisos com os mesmos IDs.
 
+No Simulator sem assinatura, o Keychain pode recusar o acesso por falta de permissões de assinatura. O teste da fila local pode prosseguir depois que a tarefa anterior for invalidada e a leitura confirmar que o app do Simulator está sem acesso a um plano salvo. O teste de resposta do servidor usa dados fictícios em memória. Em aparelho físico, a rotina só libera o reaproveitamento dos IDs depois de excluir o plano do Keychain ou confirmar que ele já foi removido.
+
 O perfil `ios-simulator` do Expo compila para `x86_64` por causa dos pods de leitura de código de barras. O runtime precisa aceitar a arquitetura usada no build. Os testes acima usam o bundle Debug em modo local.
 
 O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial. Ele precisa de um runtime universal com identificador próprio. Se for preciso baixar esse runtime, informe uma versão oferecida ao runner em `BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION`. O XCUITest de notificações usa o procedimento anterior com o bundle Debug.

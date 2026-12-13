@@ -68,7 +68,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             Self.invalidatePlan()
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskId)
             let status = SecItemDelete(Self.query() as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else {
+            guard Self.canProceedAfterDeletingPlan(status) else {
                 call.reject("could not clear the check")
                 return
             }
@@ -192,6 +192,19 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
 
     // MARK: Keychain
 
+    private static func canProceedAfterDeletingPlan(_ status: OSStatus) -> Bool {
+        if status == errSecSuccess || status == errSecItemNotFound { return true }
+        #if targetEnvironment(simulator)
+        // Unsigned Simulator builds can run local alerts even without Keychain access.
+        // The task and revision were already invalidated. Confirm this build cannot load an old plan.
+        if status == errSecMissingEntitlement {
+            let result = readPlanItem().status
+            return result == errSecMissingEntitlement || result == errSecItemNotFound
+        }
+        #endif
+        return false
+    }
+
     private static func query() -> [String: Any] {
         return [kSecClass as String: kSecClassGenericPassword,
                 kSecAttrService as String: Bundle.main.bundleIdentifier ?? "com.mirandastech.budboost",
@@ -208,12 +221,18 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
-    private static func load() -> [String: Any]? {
+    private static func readPlanItem() -> (status: OSStatus, data: Data?) {
         var q = query()
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        return (status, out as? Data)
+    }
+
+    private static func load() -> [String: Any]? {
+        let item = readPlanItem()
+        guard item.status == errSecSuccess, let data = item.data else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }
 }
