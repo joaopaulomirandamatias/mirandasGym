@@ -2794,6 +2794,8 @@ export default {
   'Performance report (PDF)': 'Performans raporu (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'Son günlerin veya haftaların grafikleri, toplamları ve her antrenmanı.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  'Syncing imported health data': 'İçe aktarılan sağlık verilerini eşitleme',
+  'Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.': 'Diğer uygulamalardan aktarılan antrenman sırasındaki nabız, tartım sonuçları ve aktiviteler günlüğünüze kaydedilir. BudBoost’ta oturum açtığınızda bu veriler hesabınızla eşitlenir ve diğer cihazlarınızda da görünür.',
   'Heart rate from your watch': 'Saatinizden nabız',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Antrenmandan sonra her set, saatinizin kaydettiği nabzı alır. Garmin, Fitbit, Galaxy Watch ve diğerleri, hoş geldiniz.',
   'Weigh-ins from other apps': 'Diğer uygulamalardan tartılmalar',
@@ -5245,6 +5247,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{1} ayından {0} az. Bazı aylar böyledir.",
   "{0} h {1} min": "{0} sa {1} dk",
   "{0} last night, from {1}": "Dün gece {0}, kaynak: {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "Uyku süresi yalnızca bu cihazda saklanır. Antrenmana uyku puanıyla başlarsan puan günlüğüne kaydedilir ve oturum açtığında hesabınla eşitlenir.",
   "{0} more than {1}. Look at you.": "{1} ayından {0} fazla. Şuna bak.",
   "{0} vs {1} workouts": "{0} / {1} antrenman",
   "{0} day in the gym.": "Salonda {0} gün.",

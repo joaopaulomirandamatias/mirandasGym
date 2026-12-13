@@ -2797,6 +2797,8 @@ export default {
   'Performance report (PDF)': 'Teljesítményjelentés (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'Grafikonok, összesítők és minden edzés az elmúlt napokból vagy hetekből.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "Importált egészségügyi adatok szinkronizálása",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "Az edzés közbeni pulzus, a mérlegelések és a más appokból importált tevékenységek bekerülnek az edzésnaplódba. Ha bejelentkezel a BudBoostba, az adatok szinkronizálódnak a fiókoddal, így a többi eszközödön is láthatod őket.",
   'Heart rate from your watch': 'Pulzus az órádról',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Edzés után minden sorozat megkapja a pulzust, amit az órád elmentett. Garmin, Fitbit, Galaxy Watch és társaik szívesen látottak.',
   'Weigh-ins from other apps': 'Mérlegelések más appokból',
@@ -5248,6 +5250,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{0}-val kevesebb, mint {1}. Vannak ilyen hónapok.",
   "{0} h {1} min": "{0} ó {1} p",
   "{0} last night, from {1}": "{0} múlt éjjel, forrás: {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "Az alvás időtartama ezen az eszközön marad. Ha az alvás értékelésével együtt indítod el az edzést, az értékelés bekerül az edzésnaplódba, és bejelentkezéskor szinkronizálódik.",
   "{0} more than {1}. Look at you.": "{0}-val több, mint {1}. Nézz magadra.",
   "{0} vs {1} workouts": "{0} vs. {1} edzés",
   "{0} day in the gym.": "{0} nap a teremben.",

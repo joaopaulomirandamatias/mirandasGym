@@ -2873,6 +2873,8 @@ export default {
   'Performance report (PDF)': 'পারফরম্যান্স রিপোর্ট (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'গত কয়েক দিন বা সপ্তাহের চার্ট, মোট হিসাব আর প্রতিটি ওয়ার্কআউট।',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "আমদানি করা স্বাস্থ্যতথ্য সিঙ্ক করা",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "ওয়ার্কআউটের হার্ট রেট, ওজনের মাপ এবং অন্য অ্যাপ থেকে আমদানি করা কার্যকলাপ আপনার লগে যোগ হয়। BudBoost-এ সাইন ইন করলে এসব তথ্য আপনার অ্যাকাউন্টে সিঙ্ক হয়, যাতে অন্য ডিভাইসেও দেখতে পারেন।",
   'Heart rate from your watch': 'আপনার ঘড়ি থেকে হার্ট রেট',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'ওয়ার্কআউটের পরে আপনার ঘড়ির সেভ করা হার্ট রেট প্রতিটি সেটে যোগ হয়। Garmin, Fitbit, Galaxy Watch সহ সবই চলে।',
   'Weigh-ins from other apps': 'অন্য অ্যাপ থেকে ওজন',
@@ -5324,6 +5326,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{1}-এর চেয়ে {0} কম। কিছু মাস এমনই হয়।",
   "{0} h {1} min": "{0} ঘ {1} মি",
   "{0} last night, from {1}": "গত রাতে {0}, {1} থেকে",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "ঘুমের সময়কাল এই ডিভাইসেই থাকে। ঘুমের একটি রেটিং দিয়ে ওয়ার্কআউট শুরু করলে সেই রেটিং আপনার লগে যোগ হয় এবং সাইন ইন করলে সিঙ্ক হয়।",
   "{0} more than {1}. Look at you.": "{1}-এর চেয়ে {0} বেশি। নিজেকে দেখো।",
   "{0} vs {1} workouts": "{0} বনাম {1} ওয়ার্কআউট",
   "{0} day in the gym.": "জিমে {0} দিন।",

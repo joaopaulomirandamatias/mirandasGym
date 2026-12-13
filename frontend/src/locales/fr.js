@@ -2794,6 +2794,8 @@ export default {
   'Performance report (PDF)': 'Rapport de performance (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'Graphiques, totaux et chaque séance des derniers jours ou semaines.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "Synchronisation des données de santé importées",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "La fréquence cardiaque pendant les séances, les pesées et les activités importées d’autres apps sont enregistrées dans votre journal d’entraînement. Si vous vous connectez à BudBoost, ces données sont synchronisées avec votre compte pour que vous puissiez les consulter sur vos autres appareils.",
   'Heart rate from your watch': 'Fréquence cardiaque de votre montre',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Après une séance, chaque série reçoit la fréquence cardiaque enregistrée par votre montre. Garmin, Fitbit, Galaxy Watch et compagnie bienvenus.',
   'Weigh-ins from other apps': 'Pesées d’autres apps',
@@ -5245,6 +5247,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{0} de moins qu’en {1}. Il y a des mois comme ça.",
   "{0} h {1} min": "{0} h {1} min",
   "{0} last night, from {1}": "{0} la nuit dernière, depuis {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "La durée de ton sommeil reste sur cet appareil. Si tu démarres la séance avec une note de sommeil, elle est enregistrée dans ton journal d’entraînement et synchronisée quand tu te connectes.",
   "{0} more than {1}. Look at you.": "{0} de plus qu’en {1}. Regarde-toi.",
   "{0} vs {1} workouts": "{0} contre {1} séances",
   "{0} day in the gym.": "{0} jour à la salle.",

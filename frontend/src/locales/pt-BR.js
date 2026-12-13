@@ -457,6 +457,7 @@ export const PT_BR_OVERRIDES = {
   "{0} fewer than {1}. Some months are like that.": "{0} a menos que em {1}. Tem mês que é assim.",
   "{0} h {1} min": "{0} h {1} min",
   "{0} last night, from {1}": "{0} ontem à noite, do {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "A duração do sono fica neste aparelho. Se você iniciar o treino com uma nota de sono, a nota entra no diário e é sincronizada quando você acessa a conta.",
   "{0} more than {1}. Look at you.": "{0} a mais que em {1}. Olha só você.",
   "{0} vs {1} workouts": "{0} contra {1} treinos",
   "{0} day in the gym.": "{0} dia na academia.",
@@ -2500,6 +2501,8 @@ export const PT_BR_OVERRIDES = {
   'Save as PDF': 'Salvar como PDF',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Depois do treino, cada série recebe a frequência cardíaca que seu relógio salvou. Garmin, Fitbit, Galaxy Watch e companhia são bem-vindos.',
+  'Syncing imported health data': 'Sincronização de dados de saúde importados',
+  'Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.': 'A frequência cardíaca dos treinos, as pesagens e as atividades importadas de outros apps ficam no seu diário. Ao entrar no BudBoost, o app sincroniza esses dados com a sua conta para você consultá-los em outros dispositivos.',
   'Weigh-ins from other apps': 'Pesagens de outros aplicativos',
   'Your smart scale’s weigh-ins land here. One you type in yourself always wins.': 'As pesagens da sua balança inteligente chegam aqui. A que você digitar sempre ganha.',
   // --- gym reminder (#614) ---

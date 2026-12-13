@@ -10,7 +10,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // can be installed, off until switched on, and turning it off asks what happens to what was
 // already written. lib/health-sync.js is mocked; its own tests cover the writing.
 const mocks = vi.hoisted(() => {
-  const state = { S: null, MOBILE: true, android: true, status: { status: 'available', granted: false }, health: { on: false, written: {}, error: null } }
+  const state = { S: null, MOBILE: true, android: true, budboostAccount: false, status: { status: 'available', granted: false }, health: { on: false, written: {}, error: null } }
   state.snapshot = () => ({
     S: state.S, user: null, update: vi.fn(),
     replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(),
@@ -46,6 +46,9 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => () => {} }))
 vi.mock('../lib/api.js', () => ({ api: vi.fn(), webauthnOK: () => false, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false }))
 vi.mock('../lib/push.js', () => ({ pushSupported: () => false, enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn() }))
 vi.mock('../lib/wakelock.js', () => ({ wakeLockSupported: () => false }))
+vi.mock('../lib/budboost.js', () => ({
+  get BUDBOOST_SERVER() { return mocks.budboostAccount ? 'https://budboost.com.br' : null },
+}))
 vi.mock('../lib/mobile.js', () => ({
   get MOBILE() { return mocks.MOBILE },
   isAndroid: () => Promise.resolve(mocks.android),
@@ -76,6 +79,7 @@ beforeEach(() => {
   mocks.S = { unit: 'kg', restSec: 90, restPauseSec: 15, sound: false, effort: 'none', gifSize: 'full', workouts: [], routines: [], exWeights: {} }
   mocks.MOBILE = true
   mocks.android = true
+  mocks.budboostAccount = false
   mocks.status = { status: 'available', granted: false }
   mocks.health = { on: false, written: {}, error: null }
   mocks.readGrant = true
@@ -218,12 +222,33 @@ describe('Settings — reading back', () => {
 
   it('offers both reads, off, next to the write switch on Android and iPhone', async () => {
     await mount()
+    expect(row('Syncing imported health data')).toBeUndefined()
     expect(sw('Heart rate from your watch').getAttribute('aria-checked')).toBe('false')
     expect(sw('Weigh-ins from other apps').getAttribute('aria-checked')).toBe('false')
     mocks.android = false
     mocks.status = { status: 'available', granted: false, platform: 'ios' }
     await mount()
     expect(sw('Heart rate from your watch')).toBeTruthy()
+  })
+
+  it.each(['android', 'ios'])('explains account sync before reading from %s', async platform => {
+    mocks.budboostAccount = true
+    mocks.android = platform === 'android'
+    mocks.status = { ...mocks.status, platform }
+    await mount()
+
+    const notice = row('Syncing imported health data')
+    const description = notice.querySelector('.lrow-s span[id]')
+    expect(description.textContent).toContain('they sync to your account')
+    for (const label of ['Heart rate from your watch', 'Weigh-ins from other apps', 'Runs, rides and matches from other apps']) {
+      const toggle = sw(label)
+      expect(toggle.getAttribute('aria-describedby')).toBe(description.id)
+      expect(toggle.getAttribute('aria-checked')).toBe('false')
+      expect(notice.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    }
+    expect(sw('Body composition from your scale').hasAttribute('aria-describedby')).toBe(false)
+    expect(sw('Sleep, resting heart rate, HRV and steps').hasAttribute('aria-describedby')).toBe(false)
+    expect(mocks.enableRead).not.toHaveBeenCalled()
   })
 
   it('turns one on without the write switch and without the other read', async () => {

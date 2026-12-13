@@ -2791,6 +2791,8 @@ export default {
   'Performance report (PDF)': 'Звіт про прогрес (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'Графіки, підсумки й кожне тренування за останні дні або тижні.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  'Syncing imported health data': 'Синхронізація імпортованих даних про здоров’я',
+  'Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.': 'Пульс під час тренувань, результати зважувань і активності, імпортовані з інших застосунків, зберігаються у вашому щоденнику. Якщо ви ввійдете в BudBoost, ці дані синхронізуються з вашим обліковим записом і будуть доступні на інших пристроях.',
   'Heart rate from your watch': 'Пульс із вашого годинника',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Після тренування кожен підхід отримує пульс, який зберіг ваш годинник. Garmin, Fitbit, Galaxy Watch і компанія, ласкаво просимо.',
   'Weigh-ins from other apps': 'Зважування з інших застосунків',
@@ -5242,6 +5244,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "На {0} менше, ніж у місяці «{1}». Бувають такі місяці.",
   "{0} h {1} min": "{0} год {1} хв",
   "{0} last night, from {1}": "{0} минулої ночі, з {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "Тривалість сну зберігається лише на цьому пристрої. Якщо ви почнете тренування з оцінкою сну, вона потрапить у щоденник і синхронізується після входу в обліковий запис.",
   "{0} more than {1}. Look at you.": "На {0} більше, ніж у місяці «{1}». Оце так.",
   "{0} vs {1} workouts": "{0} проти {1} тренувань",
   "{0} day in the gym.": "{0} день у залі.",

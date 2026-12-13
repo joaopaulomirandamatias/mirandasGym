@@ -2794,6 +2794,8 @@ export default {
   'Performance report (PDF)': '운동 성과 리포트 (PDF)',
   'Charts, totals and every workout of the last days or weeks.': '최근 며칠 또는 몇 주의 차트, 합계, 모든 운동.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  'Syncing imported health data': '가져온 건강 데이터 동기화',
+  'Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.': '다른 앱에서 가져온 운동 중 심박수, 체중 측정값, 활동은 기록에 저장돼요. BudBoost에 로그인하면 이 데이터가 계정과 동기화되어 다른 기기에서도 확인할 수 있어요.',
   'Heart rate from your watch': '워치의 심박수',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': '운동이 끝나면 각 세트에 워치가 저장한 심박수가 들어가요. Garmin, Fitbit, Galaxy Watch 다 환영해요.',
   'Weigh-ins from other apps': '다른 앱의 체중 기록',
@@ -5245,6 +5247,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{1}보다 {0}회 적어요. 그런 달도 있죠.",
   "{0} h {1} min": "{0}시간 {1}분",
   "{0} last night, from {1}": "어젯밤 {0}, {1}에서",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "수면 시간은 이 기기에만 저장돼요. 수면 점수를 포함해 운동을 시작하면 그 점수가 기록에 저장되고, 로그인하면 계정과 동기화돼요.",
   "{0} more than {1}. Look at you.": "{1}보다 {0}회 많아요. 대단해요.",
   "{0} vs {1} workouts": "{0} 대 {1}회 운동",
   "{0} day in the gym.": "헬스장에서 {0}일.",

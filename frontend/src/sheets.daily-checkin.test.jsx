@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 // The daily-form check-in before a workout (v1.4.5, lib/daily-form.js): only when switched on,
 // every answer optional, "go lighter" offered on a rough day and never picked for you.
-import { act } from 'react'
+import { act, createElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { startFlow } from './sheets.jsx'
 import { isWarmupRow } from './lib/workout-model.js'
+import DailyCheckin from './components/DailyCheckin.jsx'
+
+vi.mock('./lib/budboost.js', () => ({ BUDBOOST_SERVER: 'https://budboost.com.br' }))
 
 const BENCH = '0025'
 const clone = v => JSON.parse(JSON.stringify(v))
@@ -77,6 +80,21 @@ describe('the daily check-in on Start', () => {
     const work = S().active.entries[0].sets.filter(r => !isWarmupRow(r))
     expect(work.every(r => r.w === 80)).toBe(true)
     expect(S().active.noProg).toBeUndefined()
+  })
+
+  it('explains the synced sleep rating and submits only the rating', async () => {
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    mounted.push(root)
+    const onDone = vi.fn()
+    await act(async () => root.render(createElement(DailyCheckin, {
+      sleep: Promise.resolve({ hours: 7.5, platform: 'android' }), onDone,
+    })))
+
+    expect(host.querySelector('.dfc-hint').textContent).toContain('The sleep duration stays on this device.')
+    act(() => button(host, 'Start workout').click())
+    expect(onDone).toHaveBeenCalledWith({ form: { sleep: 4, energy: null, sore: null, stress: null }, lighter: null })
   })
 
   it('a rough day offers lighter, as planned stays the default, and picking it lightens today only', () => {

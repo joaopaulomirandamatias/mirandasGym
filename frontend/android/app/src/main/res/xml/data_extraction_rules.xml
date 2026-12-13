@@ -1,11 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 12 (API 31) and later: the same rule as backup_rules.xml for the cloud backup, where
-     the 25 MB cap applies. A device-to-device transfer has no such cap, and a phone moved to a
-     new one should arrive with its photos and videos, so that section is left out: without one,
-     a transfer takes everything, as before, except the pairing (opengym-remote.json), which holds
-     the session token for the server and stays out of both. A new phone pairs again. The gym
-     reminder's places (opengym_gym_reminder.xml, #614) stay out of both too: they never leave the phone.
-     Neither does what was read from Health Connect (opengym-health.json, lib/health-sync.js). -->
+<!-- Android 12 (API 31) and later: cloud backup uses the same exclusions as backup_rules.xml,
+     including media because of the 25 MB cap. Device transfer keeps the media. Both exclude
+     the server pairing token, gym reminder places and the device's local Health Connect file.
+     Imported heart rate, weigh-ins and activities that become part of the training log are
+     still eligible for backup and device transfer with that log. -->
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="file" path="opengym-media/" />

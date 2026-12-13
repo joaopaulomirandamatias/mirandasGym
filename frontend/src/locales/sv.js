@@ -2834,6 +2834,8 @@ export default {
   'Charts, totals and every workout of the last days or weeks.': 'Diagram, summor och varje pass från de senaste dagarna eller veckorna.',
 
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  'Syncing imported health data': 'Synkronisering av importerade hälsodata',
+  'Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.': 'Träningspuls, vägningar och aktiviteter som importerats från andra appar sparas i din logg. När du loggar in på BudBoost synkas uppgifterna med ditt konto så att du kan se dem på dina andra enheter.',
   'Heart rate from your watch': 'Puls från din klocka',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Efter ett pass får varje set pulsen som din klocka sparade. Garmin, Fitbit, Galaxy Watch och kompisar är välkomna.',
   'Weigh-ins from other apps': 'Vägningar från andra appar',
@@ -5292,6 +5294,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{0} färre än i {1}. Vissa månader är sådana.",
   "{0} h {1} min": "{0} h {1} min",
   "{0} last night, from {1}": "{0} i natt, från {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "Sömnlängden sparas bara på den här enheten. Om du startar passet med ett sömnbetyg sparas betyget i din logg och synkas med kontot när du loggar in.",
   "{0} more than {1}. Look at you.": "{0} fler än i {1}. Titta på dig.",
   "{0} vs {1} workouts": "{0} mot {1} pass",
   "{0} day in the gym.": "{0} dag på gymmet.",

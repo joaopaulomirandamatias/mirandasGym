@@ -7,6 +7,7 @@ import { Button, Segmented } from './ui.jsx'
 import Icon from './Icon.jsx'
 import { FORM_KEYS, isRough, sleepRatingOf } from '../lib/daily-form.js'
 import { fmtNum } from '../lib/format.js'
+import { BUDBOOST_SERVER } from '../lib/budboost.js'
 
 // Each row: its icon, its question, and the words at both ends of the scale.
 export const FORM_ROWS = {
@@ -64,6 +65,7 @@ export default function DailyCheckin({ lighter = [], sleep = null, onDone, onSki
       <Scale k={k} value={f[k]} onChange={set(k)} />
       {k === 'sleep' && hours > 0 && <div className="small dim dfc-hint">
         {t('{0} last night, from {1}', min ? t('{0} h {1} min', fmtNum(h), fmtNum(min)) : t('{0} h', fmtNum(h)), source === 'ios' ? t('Apple Health') : t('Health Connect'))}
+        {BUDBOOST_SERVER && <div>{t('The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.')}</div>}
       </div>}
     </div>)}
     {rough && <div className="dfc-light" role="group" aria-label={t('Take it easier today?')}>

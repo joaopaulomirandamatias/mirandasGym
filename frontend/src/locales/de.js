@@ -2814,6 +2814,8 @@ export default {
   'Performance report (PDF)': 'Leistungsbericht (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'Diagramme, Summen und jedes Training der letzten Tage oder Wochen.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "Importierte Gesundheitsdaten synchronisieren",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "Pulsdaten aus dem Training, Wiegungen und aus anderen Apps importierte Aktivitäten werden in deinem Trainingstagebuch gespeichert. Wenn du dich bei BudBoost anmeldest, werden sie mit deinem Konto synchronisiert und sind auch auf deinen anderen Geräten sichtbar.",
   'Heart rate from your watch': 'Puls von deiner Uhr',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'Nach dem Training bekommt jeder Satz den Puls, den deine Uhr gespeichert hat. Garmin, Fitbit, Galaxy Watch und Co. willkommen.',
   'Weigh-ins from other apps': 'Wiegungen aus anderen Apps',
@@ -5265,6 +5267,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{0} weniger als im {1}. Manche Monate sind so.",
   "{0} h {1} min": "{0} h {1} min",
   "{0} last night, from {1}": "{0} letzte Nacht, aus {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "Deine Schlafdauer bleibt auf diesem Gerät. Wenn du das Training mit einer Bewertung deines Schlafs startest, wird die Bewertung im Trainingstagebuch gespeichert und bei der Anmeldung synchronisiert.",
   "{0} more than {1}. Look at you.": "{0} mehr als im {1}. Sieh dich an.",
   "{0} vs {1} workouts": "{0} gegen {1} Workouts",
   "{0} day in the gym.": "{0} Tag im Studio.",

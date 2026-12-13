@@ -2794,6 +2794,8 @@ export default {
   'Performance report (PDF)': 'परफ़ॉर्मेंस रिपोर्ट (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'पिछले दिनों या हफ़्तों के चार्ट, टोटल और हर वर्कआउट।',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "आयात किए गए स्वास्थ्य डेटा को सिंक करना",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "वर्कआउट की हृदय गति, वज़न की रीडिंग और दूसरे ऐप से आयात की गई गतिविधियाँ आपके लॉग में दर्ज होती हैं। BudBoost में साइन इन करने पर ये आपके खाते में सिंक होती हैं, ताकि आप इन्हें अपने दूसरे डिवाइस पर देख सकें।",
   'Heart rate from your watch': 'आपकी घड़ी से धड़कन',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'वर्कआउट के बाद हर सेट को वह धड़कन मिलती है जो आपकी घड़ी ने सहेजी। Garmin, Fitbit, Galaxy Watch और बाकी सबका स्वागत है।',
   'Weigh-ins from other apps': 'दूसरे ऐप्स से वज़न',
@@ -5245,6 +5247,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "{1} से {0} कम। कुछ महीने ऐसे ही होते हैं।",
   "{0} h {1} min": "{0} घं {1} मि",
   "{0} last night, from {1}": "कल रात {0}, {1} से",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "नींद की अवधि इसी डिवाइस पर रहती है। अगर आप नींद की रेटिंग के साथ वर्कआउट शुरू करते हैं, तो रेटिंग आपके लॉग में दर्ज होती है और साइन इन करने पर सिंक होती है।",
   "{0} more than {1}. Look at you.": "{1} से {0} ज़्यादा। ज़रा देखो तो।",
   "{0} vs {1} workouts": "{0} बनाम {1} वर्कआउट",
   "{0} day in the gym.": "जिम में {0} दिन।",

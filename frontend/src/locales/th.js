@@ -2805,6 +2805,8 @@ export default {
   'Performance report (PDF)': 'รายงานผลการฝึก (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'กราฟ ยอดรวม และการฝึกทุกครั้งในช่วงวันหรือสัปดาห์ที่ผ่านมา',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "ซิงค์ข้อมูลสุขภาพที่นำเข้า",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "อัตราการเต้นของหัวใจระหว่างออกกำลังกาย บันทึกการชั่งน้ำหนัก และกิจกรรมที่นำเข้าจากแอปอื่นจะอยู่ในบันทึกของคุณ เมื่อเข้าสู่ระบบ BudBoost ข้อมูลเหล่านี้จะซิงค์กับบัญชีเพื่อให้คุณดูบนอุปกรณ์อื่นได้",
   'Heart rate from your watch': 'อัตราการเต้นของหัวใจจากนาฬิกา',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'หลังฝึก แต่ละเซ็ตจะได้อัตราการเต้นของหัวใจที่นาฬิกาบันทึกไว้ ยินดีต้อนรับ Garmin, Fitbit, Galaxy Watch และเพื่อน ๆ',
   'Weigh-ins from other apps': 'การชั่งน้ำหนักจากแอปอื่น',
@@ -5256,6 +5258,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "น้อยกว่า {1} อยู่ {0} บางเดือนก็เป็นแบบนี้",
   "{0} h {1} min": "{0} ชม. {1} นาที",
   "{0} last night, from {1}": "{0} เมื่อคืน จาก {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "ระยะเวลาการนอนหลับจะอยู่ในอุปกรณ์นี้ หากเริ่มออกกำลังกายพร้อมคะแนนการนอนหลับ คะแนนจะอยู่ในบันทึกของคุณและซิงค์เมื่อคุณเข้าสู่ระบบ",
   "{0} more than {1}. Look at you.": "มากกว่า {1} อยู่ {0} ดูตัวเองสิ",
   "{0} vs {1} workouts": "{0} ต่อ {1} ครั้ง",
   "{0} day in the gym.": "{0} วันที่ยิม",

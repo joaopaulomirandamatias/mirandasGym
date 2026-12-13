@@ -2798,6 +2798,8 @@ export default {
   'Performance report (PDF)': 'Отчёт о прогрессе (PDF)',
   'Charts, totals and every workout of the last days or weeks.': 'Графики, итоги и каждая тренировка за последние дни или недели.',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  'Syncing imported health data': 'Синхронизация импортированных данных о здоровье',
+  'Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.': 'Пульс во время тренировок, результаты взвешиваний и активности, импортированные из других приложений, сохраняются в журнале. Если вы войдёте в BudBoost, эти данные синхронизируются с вашим аккаунтом и будут доступны на других устройствах.',
   'Heart rate from your watch': 'Пульс с ваших часов',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': 'После тренировки каждый подход получает пульс, который сохранили ваши часы. Garmin, Fitbit, Galaxy Watch и компания, добро пожаловать.',
   'Weigh-ins from other apps': 'Взвешивания из других приложений',
@@ -5249,6 +5251,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "На {0} меньше, чем в месяце «{1}». Бывают такие месяцы.",
   "{0} h {1} min": "{0} ч {1} мин",
   "{0} last night, from {1}": "{0} прошлой ночью, из {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "Длительность сна хранится только на этом устройстве. Если вы начнёте тренировку с оценкой сна, оценка сохранится в журнале и синхронизируется при входе в аккаунт.",
   "{0} more than {1}. Look at you.": "На {0} больше, чем в месяце «{1}». Вот это да.",
   "{0} vs {1} workouts": "{0} против {1} тренировок",
   "{0} day in the gym.": "{0} день в зале.",

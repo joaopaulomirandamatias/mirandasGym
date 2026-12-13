@@ -2794,6 +2794,8 @@ export default {
   'Performance report (PDF)': '训练表现报告（PDF）',
   'Charts, totals and every workout of the last days or weeks.': '最近几天或几周的图表、总计和每次训练。',
   // --- reading back from Health Connect / Apple Health (v1.4.3) ---
+  "Syncing imported health data": "同步导入的健康数据",
+  "Workout heart rate, weigh-ins and activities imported from other apps go into your log. If you sign in to BudBoost, they sync to your account so you can see them on your other devices.": "训练时的心率、体重记录和从其他应用导入的活动都会记入你的日志。登录 BudBoost 后，这些数据会同步到你的账号，方便你在其他设备上查看。",
   'Heart rate from your watch': '来自手表的心率',
   'After a workout, each set gets the heart rate your watch saved. Garmin, Fitbit, Galaxy Watch and friends welcome.': '训练结束后，每组都会得到手表保存的心率。Garmin、Fitbit、Galaxy Watch 等等都欢迎。',
   'Weigh-ins from other apps': '来自其他应用的称重',
@@ -5245,6 +5247,7 @@ export default {
   "{0} fewer than {1}. Some months are like that.": "比{1}少 {0} 次。总有这样的月份。",
   "{0} h {1} min": "{0} 小时 {1} 分钟",
   "{0} last night, from {1}": "昨晚 {0}，来自 {1}",
+  "The sleep duration stays on this device. If you start the workout with a sleep rating, the rating goes into your log and syncs when you sign in.": "睡眠时长保存在这台设备上。如果开始训练时填写了睡眠评分，评分会记入日志，并在登录后同步。",
   "{0} more than {1}. Look at you.": "比{1}多 {0} 次。看看你。",
   "{0} vs {1} workouts": "{0} 对 {1} 次训练",
   "{0} day in the gym.": "在健身房 {0} 天。",
