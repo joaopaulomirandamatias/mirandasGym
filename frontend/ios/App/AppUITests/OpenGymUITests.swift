@@ -410,6 +410,11 @@ final class OpenGymUITests: XCTestCase {
 #if BUDBOOST_UPGRADE_QA
     private let upgradeWorkoutNote = "offline upgrade marker"
 
+    private func waitUntilGone(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: element)
+        return XCTWaiter.wait(for: [gone], timeout: timeout) == .completed
+    }
+
     private func openUpgradeHistory() {
         let stats = app.buttons["Stats"].firstMatch
         let releaseNotes = app.otherElements.matching(NSPredicate(
@@ -469,12 +474,27 @@ final class OpenGymUITests: XCTestCase {
         input.typeText("Bench press 37kg x 13 \(upgradeWorkoutNote)")
 
         let save = app.buttons["Save workout"].firstMatch
-        let done = app.toolbars.buttons["Done"].firstMatch
-        if !save.isHittable && done.exists && done.isHittable { done.tap() }
-        reveal(save)
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 15), .completed, "The entered set did not validate")
-        save.tap()
+
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            let done = app.toolbars.buttons["Done"].firstMatch
+            if done.exists && done.isHittable {
+                done.tap()
+            } else {
+                // The first tap can dismiss the keyboard without submitting the form.
+                reveal(save)
+                tap(save, "Save workout with the keyboard open")
+            }
+            XCTAssertTrue(waitUntilGone(keyboard, timeout: 10), "The keyboard stayed open")
+        }
+
+        if !waitUntilGone(save, timeout: 2) {
+            reveal(save)
+            tap(save, "Save workout after keyboard dismissal")
+        }
+        XCTAssertTrue(waitUntilGone(save, timeout: 10), "The workout form stayed open after saving")
         verifyUpgradeWorkout("Workout details before upgrade")
     }
 

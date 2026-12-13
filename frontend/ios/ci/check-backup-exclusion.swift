@@ -35,7 +35,10 @@ enum BackupExclusionQA {
         let exports = root.appendingPathComponent("External", isDirectory: true)
         let backups = documents.appendingPathComponent("openGym", isDirectory: true)
         let media = library.appendingPathComponent(BudBoostBackupExclusion.mediaDirectory, isDirectory: true)
-        for dir in [backups, support, group, exports, media] {
+        let webKit = library.appendingPathComponent(BudBoostBackupExclusion.webKitDirectory, isDirectory: true)
+        var webOrigin = webKit.appendingPathComponent("WebsiteData/Default/fixture-origin", isDirectory: true)
+        let webStorage = webOrigin.appendingPathComponent("LocalStorage", isDirectory: true)
+        for dir in [backups, support, group, exports, media, webStorage] {
             try manager.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
@@ -47,19 +50,21 @@ enum BackupExclusionQA {
         let stash = documents.appendingPathComponent("opengym-stash.json")
         let backup = backups.appendingPathComponent("opengym-backup-2030-01-02.json")
         let mediaIndex = media.appendingPathComponent("index.json")
+        let webStorageFile = webStorage.appendingPathComponent("localstorage.sqlite3")
         let unrelatedWidgetFile = group.appendingPathComponent("other.json")
         let manualExport = exports.appendingPathComponent("opengym-backup-2030-01-02.json")
         let original = Data("{\"revision\":1}".utf8)
         let new = Data("{\"revision\":2}".utf8)
-        let legacy = [watch, widget, health, state, stagedState, stash, backup, mediaIndex, unrelatedWidgetFile, manualExport]
+        let legacy = [watch, widget, health, state, stagedState, stash, backup, mediaIndex, webStorageFile, unrelatedWidgetFile, manualExport]
         for url in legacy { try original.write(to: url) }
+        try BudBoostBackupExclusion.exclude(webOrigin)
 
         let unrelated = [support, library, group, unrelatedWidgetFile, exports, manualExport]
         let oldFlags = try unrelated.map(BudBoostBackupExclusion.isExcluded)
         BudBoostBackupExclusion.prepare(documents: documents, library: library, support: support, appGroup: group)
 
         let noCloud = library.appendingPathComponent(BudBoostBackupExclusion.localDirectory, isDirectory: true)
-        for (url, label) in [(documents, "Documents"), (noCloud, "NoCloud"), (media, "Media"),
+        for (url, label) in [(documents, "Documents"), (noCloud, "NoCloud"), (media, "Media"), (webKit, "WebKit"),
                              (watch, "Watch"), (widget, "Widget")] {
             try require(try BudBoostBackupExclusion.isExcluded(url), label)
         }
@@ -71,6 +76,15 @@ enum BackupExclusionQA {
         try require(try BudBoostBackupExclusion.isExcluded(documents), "Documents after state replacement")
         try new.write(to: mediaIndex, options: .atomic)
         try require(try BudBoostBackupExclusion.isExcluded(media), "Media after index replacement")
+
+        // WebKit can re-enable backup on an origin and replace a storage file underneath it.
+        var originBackupPolicy = URLResourceValues()
+        originBackupPolicy.isExcludedFromBackup = false
+        try webOrigin.setResourceValues(originBackupPolicy)
+        try new.write(to: webStorageFile, options: .atomic)
+        try require(try BudBoostBackupExclusion.isExcluded(webKit), "WebKit parent after origin reset")
+        try require(excludedAtOrAbove(webStorageFile, stop: library), "Storage after origin reset and file replacement")
+        try require(try Data(contentsOf: webStorageFile) == new, "WebKit storage replaced bytes")
 
         try manager.removeItem(at: watch) // A fresh install has no watch queue yet.
         try BudBoostBackupExclusion.write(original, to: watch)
@@ -103,10 +117,12 @@ enum BackupExclusionQA {
 
     private static func simulator(data: URL, group: URL?, offlineUpgrade: Bool) throws {
         let library = data.appendingPathComponent("Library", isDirectory: true)
+        let webKit = library.appendingPathComponent(BudBoostBackupExclusion.webKitDirectory, isDirectory: true)
         var targets = [
             ("Documents", data.appendingPathComponent("Documents", isDirectory: true)),
             ("NoCloud", library.appendingPathComponent(BudBoostBackupExclusion.localDirectory, isDirectory: true)),
             ("Media", library.appendingPathComponent(BudBoostBackupExclusion.mediaDirectory, isDirectory: true)),
+            ("WebKit container", webKit),
         ]
         if offlineUpgrade {
             print("The offline upgrade checks the app container; the watch and widget require their own fixture")
@@ -127,9 +143,8 @@ enum BackupExclusionQA {
             print("\(label): \(status ? "excluded" : "missing or unexcluded")")
             failed = failed || !status
         }
-        // Capacitor's WKWebView uses WebKit's persistent local storage. Observe its own flag or
-        // an excluded ancestor, without reading data or printing the browser origin/path.
-        let webKit = library.appendingPathComponent("WebKit", isDirectory: true)
+        // Verify that the persistent local storage exists under the excluded parent, without
+        // reading its contents or printing any browser origin.
         let entries = FileManager.default.enumerator(at: webKit, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)
         var found = 0
         var excluded = 0

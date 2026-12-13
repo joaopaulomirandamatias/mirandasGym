@@ -1,10 +1,11 @@
 import Foundation
 import Darwin
 
-/// Protects BudBoost's own copies. HealthKit and WebKit manage their own storage.
+/// Protects BudBoost's own copies, including the app's WebKit data. HealthKit manages its own storage.
 enum BudBoostBackupExclusion {
     static let mediaDirectory = "opengym-media"
     static let localDirectory = "NoCloud"
+    static let webKitDirectory = "WebKit"
     static let watchFile = "watch-events.json"
     static let widgetFile = "widget.json"
     private static let stagingName = ".budboost-no-backup"
@@ -32,6 +33,9 @@ enum BudBoostBackupExclusion {
         prepareDirectory(documents, label: "Documents")
         prepareDirectory(library?.appendingPathComponent(mediaDirectory, isDirectory: true), label: "Media")
         prepareDirectory(library?.appendingPathComponent(localDirectory, isDirectory: true), label: "NoCloud")
+        // The WebView stores app data under this sandbox directory on iOS. WebKit can clear
+        // its own exclusion on an individual origin after it ages. Mark the stable parent.
+        prepareDirectory(library?.appendingPathComponent(webKitDirectory, isDirectory: true), label: "WebKit")
         protectExisting(support?.appendingPathComponent(watchFile), label: "Watch queue")
         if let appGroup {
             protectExisting(appGroup.appendingPathComponent(widgetFile), label: "Widget snapshot")
