@@ -64,6 +64,7 @@ import { BUD_BRANDING } from '../lib/brand.js'
 import { BUDBOOST_ANDROID_APK } from '../lib/budboost-download.js'
 import { NUDGE_COPY, NUDGE_TONES, toneOf } from '../lib/nudge.js'
 import ReminderPolicy, { ReminderDestination } from '../components/ReminderPolicy.jsx'
+import ReminderLockTest from '../components/ReminderLockTest.jsx'
 import { referencedFiles } from '../lib/media-refs.js'
 import { mediaStore } from '../lib/media-store.js'
 import { syncMedia, fetchToStore } from '../lib/media-sync.js'
@@ -1801,6 +1802,7 @@ function MobileReminderCard({ S, update, toast }) {
       {S.reminder?.on && <NudgeRows S={S} setReminder={setReminder} />}
       <CheckinReminderRow />
       <WrappedNotifyRow S={S} update={update} />
+      {BUD_BRANDING && paired && <div style={{ padding: '14px 16px' }}><ReminderLockTest native /></div>}
     </Section>
   )
 }
@@ -1851,6 +1853,7 @@ function PushCard({ S, update, toast }) {
   const [testing, setTesting] = useState(false)
   const testPending = useRef(false)
   const supported = pushSupported()
+  const lockTestEnabled = useStore(s => !!s.user && s.config?.pushLockScreenTest === true)
   const { setup, failed: setupFailed, retry: retrySetup } = usePushSetup(supported)
 
   // "On" means the server holds this browser's subscription, not merely that the browser has
@@ -1904,12 +1907,20 @@ function PushCard({ S, update, toast }) {
     }
   }
 
-  if (!supported) return <>
-    <Section title={t('Notifications')}>
-      <Row icon="bellSlash" iconTint="var(--grey)" title={t('Not supported in this browser.')} />
-    </Section>
-    <ReminderDestination />
-  </>
+  if (!supported) {
+    const agent = navigator.userAgent
+    const ios = /iPhone|iPad|iPod/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)
+    const safari = /Safari\//.test(agent) && !/CriOS|FxiOS|EdgiOS|OPiOS|DuckDuckGo/.test(agent)
+    const installTip = lockTestEnabled && ios && safari && !standalone()
+    return <>
+      <Section title={t('Notifications')}>
+        <Row icon="bellSlash" iconTint="var(--grey)" title={t('Not supported in this browser.')} />
+        {installTip && <Row icon="share" title="Compartilhar → Adicionar à Tela de Início"
+          subtitle="Abra o BudBoost pelo ícone da Tela de Início e ative as notificações para fazer o teste." />}
+      </Section>
+      <ReminderDestination />
+    </>
+  }
 
   return <>
     <Section
@@ -1943,8 +1954,9 @@ function PushCard({ S, update, toast }) {
       {on && <CheckinReminderRow />}
       {on && <WrappedNotifyRow S={S} update={update} />}
     </Section>
-    {on && <div style={{ marginTop: -12, marginBottom: 22 }}>
+    {on && <div style={{ display: 'grid', justifyItems: 'start', gap: 12, marginTop: -12, marginBottom: 22 }}>
       <Button size="sm" icon="bell" onClick={test} disabled={busy || testing} aria-busy={testing}>Testar neste navegador</Button>
+      {lockTestEnabled && <ReminderLockTest disabled={busy || testing} />}
     </div>}
     <ReminderDestination browserId={deviceId()} subscribed={on} verifyBrowser={busy ? undefined : async () => (await syncPushSubscription() ? deviceId() : undefined)} />
   </>

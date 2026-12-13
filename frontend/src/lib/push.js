@@ -191,3 +191,12 @@ export async function sendTestPush() {
   if (result?.ok !== true) throw new Error('Push test was not accepted')
   return result
 }
+
+export async function currentPushTestDevice() {
+  if (!pushSupported() || Notification.permission !== 'granted') return null
+  const worker = await readyWorker()
+  const { endpoint } = await worker.pushManager.getSubscription() || {}
+  if (typeof endpoint !== 'string' || !endpoint) return null
+  const id = deviceId()
+  return id ? { deviceId: id, endpoint } : null
+}

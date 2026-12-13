@@ -340,6 +340,10 @@ paths:
                     type: boolean
                     const: true
                     description: Present for signed-in callers when the server accepts in-app summary activity events.
+                  pushLockScreenTest:
+                    type: boolean
+                    const: true
+                    description: Present for an authenticated browser cookie when the server supports a delayed push test.
                   appAccessSync:
                     type: boolean
                     const: true
@@ -3469,6 +3473,67 @@ paths:
         '409': { description: No subscription for this browser on the caller's account. }
         '429': { description: The test notification rate limit was reached. }
         '502': { description: The push service did not accept the notification. }
+
+  /api/push/test-device/locked:
+    post:
+      tags: [push]
+      operationId: scheduleLockedPushTest
+      summary: Schedule a one-time browser push 20 seconds later
+      description: >-
+        Requires a browser cookie and the latest subscription endpoint for the caller's
+        browser device ID. Only that subscription is checked again before delivery.
+        The scheduled notification does not change reminder settings or measure delivery.
+        The test status is kept in memory for about five minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deviceId, endpoint]
+              properties:
+                deviceId: { type: string, minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+                endpoint: { type: string, description: This browser's existing PushSubscription endpoint. }
+      responses:
+        '202':
+          description: The test is scheduled, or the current session already has a test in progress on this browser.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LockedPushTest' }
+        '400': { description: Invalid browser or subscription. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { description: No matching subscription or another test already occupies the scheduler. }
+        '429': { description: The test notification rate limit was reached. }
+    parameters:
+      - in: query
+        name: id
+        description: Required for GET or DELETE. Use the opaque identifier returned when scheduling the test.
+        schema: { type: string }
+    get:
+      tags: [push]
+      operationId: getLockedPushTest
+      summary: Read the test status for the browser session that scheduled it
+      responses:
+        '200':
+          description: Current test status. An accepted subscription request does not prove display on the device.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LockedPushTest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: The test does not exist, has expired, or belongs to another session. }
+    delete:
+      tags: [push]
+      operationId: cancelLockedPushTest
+      summary: Cancel an unsent test for the browser session that scheduled it
+      responses:
+        '200':
+          description: Current state. If the send already started, the test keeps its actual status.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LockedPushTest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: The test does not exist, has expired, or belongs to another session. }
 
   /api/push/rest-timer:
     post:
@@ -9849,6 +9914,13 @@ components:
           example: { error: "that code is wrong, used or expired", code: "link-invalid" }
 
   schemas:
+    LockedPushTest:
+      type: object
+      required: [id, state, scheduledAt]
+      properties:
+        id: { type: string, description: Opaque ID scoped to the original signed-in browser session. }
+        state: { type: string, enum: [scheduled, sending, accepted, not-accepted, cancelled] }
+        scheduledAt: { type: integer, minimum: 0, description: Scheduled send time in epoch milliseconds. }
     ProgressDeliveryChannel:
       type: object
       required: [optOutAccounts, attempted, accepted, delivered, duplicateAccepts, costPerDelivery]

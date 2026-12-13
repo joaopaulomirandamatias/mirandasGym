@@ -89,6 +89,24 @@ describe('deviceId', () => {
   })
 })
 
+describe('the device for a lock-screen test', () => {
+  it('reads the current worker endpoint and device ID without changing registration', async () => {
+    const { currentPushTestDevice } = await import('./push.js')
+    localStorage.setItem('gym_device', 'dev_aaaaaaaa')
+    await expect(currentPushTestDevice()).resolves.toBeNull()
+    const previous = sub = makeSub(KEY)
+    await expect(currentPushTestDevice()).resolves.toEqual({ deviceId: 'dev_aaaaaaaa', endpoint: previous.endpoint })
+    sub = makeSub(KEY, 2)
+    await expect(currentPushTestDevice()).resolves.toEqual({ deviceId: 'dev_aaaaaaaa', endpoint: sub.endpoint })
+    Notification.permission = 'denied'
+    await expect(currentPushTestDevice()).resolves.toBeNull()
+    expect(previous.unsubscribe).not.toHaveBeenCalled()
+    expect(reg.pushManager.subscribe).not.toHaveBeenCalled()
+    expect(Notification.requestPermission).not.toHaveBeenCalled()
+    expect(calls).toEqual([])
+  })
+})
+
 describe('push setup owned by a signed-in action', () => {
   it('does not prompt for a stale action', async () => {
     const { enablePush, preparePush } = await import('./push.js')

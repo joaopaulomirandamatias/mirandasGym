@@ -59,10 +59,12 @@ test('GET /api/config: the login flags are public, the Coach block needs a sessi
   assert.equal(signedIn.allow_guest, false);
   assert.equal(signedIn.coach.enabled, true);
   assert.equal(signedIn.coach.provider, 'fixture');
+  assert.equal(signedIn.pushLockScreenTest, true);
 
   // The paired mobile app carries the same token in a header, and boot() reads this route with it.
   const paired = await config({ Authorization: `Bearer ${mint(UID)}` });
   assert.equal(paired.coach.provider, 'fixture');
+  assert.equal(paired.pushLockScreenTest, undefined);
 
   // A signature that does not verify is a stranger, not a session.
   const forged = await config({ Cookie: 'gymsid=u_cfg_1:99999999999999:0.notarealmac' });
@@ -110,6 +112,7 @@ test('a session always gets the key, so the client can tell "no Coach" from "not
   // with no Coach from an answer made for nobody, and re-asks on every sign-in forever.
   assert.deepEqual(await config({ Cookie: `gymsid=${mint(UID)}` }), {
     invite_only: true, allow_guest: false, signed_in: true, gzip_body: true, api_tokens: true, coach: null, appAccessSync: true, sync_timing: true, sync_recovery: true, buddySummaryActivity: true,
+    pushLockScreenTest: true,
   }, 'a valid session receives the plan sync flag even when Coach is disabled');
   assert.deepEqual(await config(), { invite_only: true, allow_guest: false, signed_in: false, sync_timing: true, sync_recovery: true }, 'a guest receives no session-only fields');
 });

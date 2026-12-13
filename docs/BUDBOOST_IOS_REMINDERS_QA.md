@@ -37,6 +37,16 @@ O workflow [BudBoost iOS Device Archive QA](../.github/workflows/budboost-ios-de
 
 ## Aceite em aparelho
 
+### Teste rápido com a tela bloqueada
+
+Abra **Configurações → Lembretes → Notificações → Testar com tela bloqueada**. Depois de confirmar o agendamento, bloqueie a tela e confira se apareceu **Lembrete de teste do BudBoost**. O teste é agendado para 20 segundos depois da confirmação de permissão. No Android sem permissão para alarmes exatos, o sistema pode entregá-lo mais tarde.
+
+No app instalado, o próprio aparelho agenda o aviso. No navegador, o servidor envia apenas para a inscrição que estava ativa nesse navegador ao agendar. Ao reabrir, o estado **Aceito pelo serviço** confirma o envio pelo Web Push. A chegada na tela bloqueada é conferida no aparelho. O botão **Cancelar teste** retira um teste que ainda está agendado. O teste não muda o destino preferido, o horário, a pausa ou os avisos de treino já agendados.
+
+Registre o aparelho, a versão do BudBoost, se era app instalado ou site adicionado à Tela de Início e o que apareceu na tela bloqueada. Depois, execute os cenários de treino, incentivo e check-in abaixo para validar as regras de agendamento e destino.
+
+### Instalação e regras de entrega
+
 O perfil `ios-testflight` usa o alvo App em Release e empacota a mídia do wger. O verificador do archive confere se a configuração de pacotes hospedados pela Apple acompanha a extensão de download. A compilação que usa pacotes hospedados adiciona a extensão e as chaves correspondentes pelo mesmo script. [Pacotes hospedados pela Apple](https://developer.apple.com/documentation/BackgroundAssets/downloading-apple-hosted-asset-packs)
 
 Depois de vincular a equipe Apple ao Expo, confira se o perfil do app inclui o grupo `group.com.mirandastech.budboost`. Confira também o identificador `com.mirandastech.budboost` e o número de build disponível no App Store Connect. Gere a versão no diretório `frontend` e informe o ID da build concluída em `BUDBOOST_IOS_BUILD_ID` quando houver autorização para enviar ao TestFlight. [App Groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) · [Distribuir no TestFlight](https://docs.expo.dev/submit/testflight/)

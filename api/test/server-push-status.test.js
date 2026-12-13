@@ -10,21 +10,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
 
-function mintSession(uid) {
-  const payload = `${uid}:${Date.now() + 86400000}:0`;
+function mintSession(uid, offset = 86400000, kind = '') {
+  const payload = `${uid}:${Date.now() + offset}:0${kind ? ':' + kind : ''}`;
   return payload + '.' + crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
 }
 const cookie = { Cookie: `gymsid=${mintSession('u_test_1')}` };
 const other = { Cookie: `gymsid=${mintSession('u_test_2')}` };
 const keys = { p256dh: 'p', auth: 'a' };
 
-async function startServer(t, subs = [], { mockDelivery = false } = {}) {
+async function startServer(t, subs = [], { mockDelivery = false, controlLockTest = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-pushstatus-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({
@@ -39,9 +41,31 @@ async function startServer(t, subs = [], { mockDelivery = false } = {}) {
       if (endpoint.endsWith('/unaccepted')) throw Object.assign(new Error('provider unavailable'), { statusCode: 503 });
     };
   `;
-  const args = mockDelivery ? ['--import', 'data:text/javascript,' + encodeURIComponent(deliveryStub)] : [];
+  const timerStub = `
+    const realSet = globalThis.setTimeout, realClear = globalThis.clearTimeout;
+    const now = Date.now, pending = new Set();
+    let elapsed = 0;
+    Date.now = () => now() + elapsed;
+    globalThis.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 20_000) return realSet(callback, delay, ...args);
+      const timer = { run: () => callback(...args), unref: () => timer };
+      pending.add(timer);
+      return timer;
+    };
+    globalThis.clearTimeout = timer => { if (!pending.delete(timer)) realClear(timer); };
+    process.on('message', command => {
+      if (command !== 'advance-lock-test') return;
+      elapsed += 21_000;
+      const current = [...pending];
+      pending.clear();
+      for (const timer of current) timer.run();
+      process.send('lock-test-advanced');
+    });
+  `;
+  const preload = (mockDelivery ? deliveryStub : '') + (controlLockTest ? timerStub : '');
+  const args = preload ? ['--import', 'data:text/javascript,' + encodeURIComponent(preload)] : [];
   const child = spawn(process.execPath, [...args, 'server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+    cwd: API, stdio: controlLockTest ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost' }
   });
   const h = { api: '', dataDir, log: '' };
@@ -52,6 +76,12 @@ async function startServer(t, subs = [], { mockDelivery = false } = {}) {
   // readiness signal — see boundPort in helpers.mjs for why the test does not pick one.
   h.port = await boundPort(child, () => h.log);
   h.api = `http://127.0.0.1:${h.port}`;
+  h.advanceLockTest = async () => {
+    const advanced = once(child, 'message');
+    child.send('advance-lock-test');
+    const [event] = await advanced;
+    assert.equal(event, 'lock-test-advanced');
+  };
   return h;
 }
 const readDb = h => JSON.parse(fs.readFileSync(path.join(h.dataDir, 'db.json'), 'utf8'));
@@ -87,6 +117,85 @@ test('a test notification uses the latest subscription of this browser and repor
   assert.equal(unaccepted.status, 502);
   assert.equal((await unaccepted.json()).code, 'push-test-unaccepted');
   assert.deepEqual(deliveries().map(item => item.endpoint), ['https://push.example/expected', 'https://push.example/unaccepted']);
+});
+
+test('a delayed lock-screen test uses the original browser subscription and exposes only its own status', async t => {
+  const subscription = (suffix, deviceId, userId = 'u_test_1') => ({
+    userId, deviceId, endpoint: `https://push.example/${suffix}`, keys,
+  });
+  const current = subscription('expected-lock-test', 'dev_locktest_1');
+  const stale = subscription('previous-lock-test', 'dev_locktest_1');
+  const unaccepted = subscription('unaccepted', 'dev_locktest_2');
+  const sameAccountElsewhere = { Cookie: `gymsid=${mintSession('u_test_1', 86000000)}` };
+  const h = await startServer(t, [stale, current, unaccepted, subscription('private', 'dev_locktest_3', 'u_test_2')],
+    { mockDelivery: true, controlLockTest: true });
+  const route = '/api/push/test-device/locked';
+  const send = (sub, auth = cookie) => post(h, route, { deviceId: sub.deviceId, endpoint: sub.endpoint }, auth);
+  const read = (id, headers = cookie, method = 'GET') =>
+    fetch(h.api + route + '?id=' + encodeURIComponent(id), { method, headers });
+  const deliveries = () => h.log.split('\n').filter(line => line.startsWith('push-fixture '))
+    .map(line => JSON.parse(line.slice('push-fixture '.length)));
+
+  const viewerConfig = await fetch(h.api + '/api/config', { headers: cookie }).then(response => response.json());
+  assert.equal(viewerConfig.pushLockScreenTest, true);
+  const anonymousConfig = await fetch(h.api + '/api/config').then(response => response.json());
+  assert.equal(anonymousConfig.pushLockScreenTest, undefined);
+  assert.equal((await send(current, {})).status, 401);
+  assert.equal((await send(current, { Authorization: 'Bearer ' + mintSession('u_test_1') })).status, 401);
+  assert.equal((await send(current, { Cookie: 'gymsid=' + mintSession('u_test_1', 86400000, 'b') })).status, 401);
+  assert.equal((await send(stale)).status, 409);
+  assert.equal((await send(current, other)).status, 409);
+  assert.equal((await post(h, route, { deviceId: current.deviceId, endpoint: current.endpoint, delay: 0 })).status, 400);
+
+  const before = Date.now();
+  const queued = await send(current);
+  assert.equal(queued.status, 202);
+  const job = await queued.json();
+  assert.equal(job.state, 'scheduled');
+  assert.ok(job.scheduledAt >= before + 20_000 && job.scheduledAt <= Date.now() + 20_000);
+  assert.deepEqual(Object.keys(job).sort(), ['id', 'scheduledAt', 'state']);
+  assert.deepEqual(await (await send(current)).json(), job);
+  assert.equal((await read(job.id, other)).status, 404);
+  assert.equal((await read(job.id, sameAccountElsewhere)).status, 404);
+  assert.equal((await read(job.id, sameAccountElsewhere, 'DELETE')).status, 404);
+  assert.equal((await send(current, sameAccountElsewhere)).status, 409);
+  assert.deepEqual(deliveries(), []);
+  await h.advanceLockTest();
+  assert.deepEqual(await (await read(job.id)).json(), { ...job, state: 'accepted' });
+  assert.deepEqual(deliveries(), [{
+    endpoint: current.endpoint,
+    body: { title: 'BudBoost', body: 'Lembrete de teste do BudBoost.', tag: 'budboost-lock-test' },
+  }]);
+
+  const pending = await (await send(current)).json();
+  assert.equal((await read(pending.id, cookie, 'DELETE')).status, 200);
+  const failed = await (await send(unaccepted)).json();
+  await h.advanceLockTest();
+  assert.equal((await (await read(pending.id)).json()).state, 'cancelled');
+  assert.equal((await (await read(failed.id)).json()).state, 'not-accepted');
+  assert.deepEqual(deliveries().map(item => item.endpoint), [current.endpoint, unaccepted.endpoint]);
+
+  const beforeUnsubscribe = await (await send(current)).json();
+  assert.equal((await post(h, '/api/push/unsubscribe', { endpoint: current.endpoint })).status, 200);
+  await h.advanceLockTest();
+  assert.equal((await (await read(beforeUnsubscribe.id)).json()).state, 'cancelled');
+  const beforeLogout = await (await send(unaccepted)).json();
+  const lateBody = JSON.stringify({ deviceId: unaccepted.deviceId, endpoint: unaccepted.endpoint });
+  const late = httpRequest(h.api + route, { method: 'POST', headers: {
+    ...cookie, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(lateBody), Expect: '100-continue',
+  } });
+  const receiving = once(late, 'continue');
+  const lateReply = once(late, 'response');
+  late.flushHeaders();
+  await receiving;
+  assert.equal((await post(h, '/api/logout', {})).status, 200);
+  late.end(lateBody);
+  const [response] = await lateReply;
+  response.resume();
+  assert.equal(response.statusCode, 401, 'a request whose body finishes after logout does not schedule a test');
+  await h.advanceLockTest();
+  assert.equal((await (await read(beforeLogout.id)).json()).state, 'cancelled');
+  assert.equal(deliveries().length, 2);
 });
 
 test('status tells whether the server holds the endpoint; subscribe is an upsert that keeps created and stores the device id', async t => {

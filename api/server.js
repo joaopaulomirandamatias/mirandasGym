@@ -52,6 +52,7 @@ import { ChallengeError } from './challenges/limits.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
+import { createPushLockTests } from './push-lock-test.js';
 import { reminderOf as checkinReminderOf, dueKeys as checkinDueKeys, dueKind as checkinDueKind, checkinPush } from './checkin-reminder.js';
 import { browserDeviceId as deviceIdOf, preferredReminderBrowser, reminderAllowedAt, reminderOccursOn, reminderQuietStartsWithin } from './reminder-policy.js';
 import { verifyError, isMisconfigured, originHint } from './verify-error.js';
@@ -1914,6 +1915,7 @@ function invalidateBuddyEmailDestination(uid, res) {
 // device links and live presence, and outside db.json their training history, any Coach
 // credential and their photos and videos. The admin's delete and the account's own both end here.
 function removeAccount(u) {
+  pushLockTests.stopUser(u.id);
   db.users = db.users.filter(x => x.id !== u.id);
   db.creds = (db.creds || []).filter(c => c.userId !== u.id);
   db.subs = (db.subs || []).filter(x => x.userId !== u.id);
@@ -2543,6 +2545,28 @@ setInterval(() => {
 // Every one of these makes the server send pushes, one per subscription of the account. A
 // person taps "send test" a few times and starts a rest after each set; a loop does neither.
 const PUSH_TESTS = createWindow({ max: 10, windowMs: 600000 });
+const pushLockTests = createPushLockTests();
+const pushLockReads = new Map();
+
+function pushLockCaller(req) {
+  const token = cookieToken(req);
+  const session = sessionUser(token);
+  if (!session || (session.kind !== 'c' && session.kind !== null)) return null;
+  const sessionKey = crypto.createHmac('sha256', SECRET).update('push-lock-test\0').update(token).digest('base64url');
+  return { ...session, uid: session.user.id, sessionKey };
+}
+
+const pushLockTarget = (uid, deviceId) => db.subs.findLast(sub => sub.userId === uid && sub.deviceId === deviceId);
+
+function pushLockTestStatus(req, res, cancel = false) {
+  const caller = pushLockCaller(req);
+  if (!caller) return json(res, 401, { error: 'not signed in' });
+  const id = new URL(req.url, 'http://localhost').searchParams.get('id');
+  const query = { uid: caller.uid, sessionKey: caller.sessionKey, id };
+  const result = cancel ? pushLockTests.stop(query) : pushLockTests.read(query);
+  if (!result) return json(res, 404, { code: 'push-lock-test-missing', error: 'Test not found.' });
+  return json(res, 200, result);
+}
 const REST_TIMER_SETS = createWindow({ max: 60, windowMs: 60000 });
 setInterval(() => { PUSH_TESTS.sweep(); REST_TIMER_SETS.sweep(); }, 600000).unref();
 function pushThrottled(res, win, user) {
@@ -3230,6 +3254,7 @@ const routes = {
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(BUDDY_ENABLED && uid && appAccess?.tier !== 'free' ? { buddyProgressAnalysis: true } : {}),
       ...(uid ? { appAccessSync: true, buddySummaryActivity: true } : {}),
+      ...(billingUid ? { pushLockScreenTest: true } : {}),
       ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
@@ -3414,6 +3439,11 @@ const routes = {
   'POST /api/logout': async (req, res) => {
     const user = readSession(req);
     if (user) audit(req, 'auth.logout', { user });
+    const pushCaller = pushLockCaller(req);
+    if (pushCaller) {
+      pushLockReads.delete(pushCaller.sessionKey);
+      pushLockTests.stopSession(pushCaller.uid, pushCaller.sessionKey);
+    }
     // OIDC_LOGOUT: where the browser goes next to end the provider's session too.
     const out = user && oidcApi ? oidcApi.logoutUrl(user) : null;
     json(res, 200, { ok: true, ...(out ? { provider_logout: out } : {}) }, { 'Set-Cookie': clearCookie });
@@ -3426,6 +3456,7 @@ const routes = {
   'POST /api/logout/all': async (req, res) => {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
+    pushLockTests.stopUser(user.id);
     user.sv = sessionVersion(user) + 1;
     // An unredeemed pairing code is a session-in-waiting for this account; it goes too, and so
     // does an unused device link.
@@ -4057,6 +4088,50 @@ const routes = {
     if (!accepted) return json(res, 502, { code: 'push-test-unaccepted', error: 'The push service did not accept the test notification.' });
     return json(res, 200, { ok: true });
   },
+
+  'POST /api/push/test-device/locked': async (req, res) => {
+    const caller = pushLockCaller(req);
+    if (!caller) return json(res, 401, { error: 'not signed in' });
+    // Single-browser logout clears the cookie but leaves other independently issued sessions
+    // alone. A request already reading its body must not queue a new test after that logout.
+    const reads = pushLockReads.get(caller.sessionKey) ?? { count: 0 };
+    pushLockReads.set(caller.sessionKey, reads);
+    reads.count++;
+    let body, current;
+    try {
+      body = await readBody(req, { limit: 4096 });
+      current = pushLockCaller(req);
+      if (pushLockReads.get(caller.sessionKey) !== reads || current?.user !== caller.user || current.sessionKey !== caller.sessionKey) {
+        return json(res, 401, { error: 'not signed in' });
+      }
+    } finally {
+      reads.count--;
+      if (!reads.count && pushLockReads.get(caller.sessionKey) === reads) pushLockReads.delete(caller.sessionKey);
+    }
+    const deviceId = deviceIdOf(body?.deviceId);
+    if (!record(body) || Object.keys(body).length !== 2 || !deviceId ||
+        typeof body.endpoint !== 'string' || body.endpoint.length > MAX_PUSH_ENDPOINT) {
+      return json(res, 400, { code: 'push-lock-test-invalid', error: 'A browser and its subscription are required.' });
+    }
+    if (pushThrottled(res, PUSH_TESTS, current.user)) return;
+    const { uid, user, sessionKey, exp } = current;
+    const sub = pushLockTarget(uid, deviceId);
+    if (!sub || sub.endpoint !== body.endpoint || pushEndpointError(sub.endpoint)) {
+      return json(res, 409, { code: 'push-test-subscription', error: 'No matching push subscription for this browser.' });
+    }
+    const version = sessionVersion(user);
+    const result = pushLockTests.start({ uid, sessionKey, deviceId,
+      validate: () => userById(uid) === user && !user.disabled && sessionVersion(user) === version && exp >= Date.now() &&
+        pushLockTarget(uid, deviceId) === sub,
+      deliver: () => sendPush(uid, { title: 'BudBoost', body: 'Lembrete de teste do BudBoost.', tag: 'budboost-lock-test' },
+        deviceId, 60, true),
+    });
+    if (!result) return json(res, 409, { code: 'push-lock-test-busy', error: 'A test is already in progress or scheduling is busy.' });
+    return json(res, 202, result);
+  },
+
+  'GET /api/push/test-device/locked': (req, res) => pushLockTestStatus(req, res),
+  'DELETE /api/push/test-device/locked': (req, res) => pushLockTestStatus(req, res, true),
 
   'POST /api/push/rest-timer': async (req, res) => {
     const user = readSession(req);
