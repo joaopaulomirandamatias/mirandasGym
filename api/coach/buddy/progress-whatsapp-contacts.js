@@ -244,9 +244,12 @@ export function createBuddyProgressWhatsAppContacts({
       const contacts = new Map(previous.contacts);
       const optedOut = [];
       for (const [uid, contact] of contacts) {
+        if (contact.address !== address) continue;
+        // Older records may have moved authorizedAt forward on a preference edit.
+        const enrolledAt = Math.min(contact.authorizedAt, contact.verifiedAt ?? contact.authorizedAt);
         // WhatsApp event timestamps have second precision. A later signup in a newer second
         // stays valid, even if an old opt-out arrives again after that signup.
-        if (contact.address !== address || Math.floor(contact.authorizedAt / 1000) * 1000 > cutoff) continue;
+        if (Math.floor(enrolledAt / 1000) * 1000 > cutoff) continue;
         contacts.delete(uid);
         if (contact.preference) optedOut.push(uid);
       }
@@ -302,7 +305,7 @@ export function createBuddyProgressWhatsAppContacts({
           period, covers(settings.cadence, period) ? contact.preference?.since[period] ?? at : null,
         ]));
         const preference = { ...settings, since };
-        const next = { ...contact, preference, authorizedAt: at };
+        const next = { ...contact, preference };
         const response = contactStatus(uid, next, at);
         if (JSON.stringify(preference) !== JSON.stringify(contact.preference)) updateContact(uid, next, at);
         return json(res, 200, response);

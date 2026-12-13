@@ -292,6 +292,42 @@ test('a cancellation without a verified matching receipt cannot block a later le
   assert.equal(f.consumeCalls.length, 1);
 });
 
+test('a linked cancellation survives lookup failure and blocks stale paid recovery after restart', async t => {
+  const f = fixture(t);
+  const token = 'receipt-cancelled-during-wallet-failure';
+  const paid = await f.receipt(token);
+  f.setWalletFailure(true);
+  assert.equal((await f.submit(token)).status, 503);
+  assert.equal(f.saved().purchases[0].status, 'settling');
+
+  f.verified.delete(token);
+  const cancelled = sku => ({ oneTimeProductNotification: { sku, notificationType: 2, purchaseToken: token } });
+  const delivery = { id: 'cancel-without-lookup' };
+  assert.equal((await f.rtdn(cancelled('other_fixture_pack'))).status, 200);
+  assert.equal(f.saved().purchases[0].cancellationPending, undefined);
+  assert.equal((await f.rtdn(cancelled(PRODUCT), delivery)).status, 503);
+  assert.equal(f.saved().purchases[0].cancellationPending, true);
+  assert.equal(f.saved().notices.includes(delivery.id), false);
+
+  f.restart();
+  f.verified.set(token, paid);
+  f.setWalletFailure(false);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 });
+  assert.equal((await f.submit(token)).status, 503);
+  assert.equal(f.total(), 0);
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(f.consumeCalls, []);
+  assert.equal(f.saved().notices.includes(delivery.id), false);
+
+  f.verified.set(token, { ...paid, purchaseStateContext: { purchaseState: 'CANCELLED' } });
+  assert.equal((await f.rtdn(cancelled(PRODUCT), delivery)).status, 200);
+  assert.equal(f.saved().notices.includes(delivery.id), true);
+  assert.deepEqual((await f.submit(token)).body, { status: 'revoked' });
+  assert.equal(f.total(), 0);
+  assert.deepEqual(f.effects.map(effect => effect.active), [false]);
+  assert.deepEqual(f.consumeCalls, []);
+});
+
 test('cancellation leaves an in-progress grant untouched until the same account and order are canonically revoked', async t => {
   const f = fixture(t, { consume() { throw new Error('uncertain consume response'); } });
   const token = 'receipt-cancelled-during-consumption';

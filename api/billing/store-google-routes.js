@@ -211,13 +211,18 @@ export function createGooglePlayBilling({ cfg, file, secret, wallet, readSession
         if (existing && existing.productId !== item.sku) return;
         const product = existing ? { productId: existing.productId, credits: existing.credits } : productOf(item.sku);
         if (!product) return;
+        const requireRevocation = item.notificationType === ONE_TIME_PRODUCT_CANCELED;
+        // A previously verified token and SKU can hold this cancellation even if Publisher
+        // is unavailable. New tokens still need a canonical lookup before recording anything.
+        if (requireRevocation && existing?.userId && !existing.cancellationPending) {
+          journal.save({ ...existing, cancellationPending: true });
+        }
         const data = await provider.lookupPurchase(token);
         if (!data) throw unavailable();
         if (data.testPurchaseContext?.fopType !== 'TEST') return;
         const uid = existing?.userId || [...cfg.accounts].find(candidate => holderMatches(accountId(candidate), data.obfuscatedExternalAccountId));
         if (!canRestore(uid)) return;
-        const result = await process(tokenKey, token, uid, product, { canonical: data,
-          requireRevocation: item.notificationType === ONE_TIME_PRODUCT_CANCELED });
+        const result = await process(tokenKey, token, uid, product, { canonical: data, requireRevocation });
         if (result.status === 'pending') throw unavailable();
       });
     }

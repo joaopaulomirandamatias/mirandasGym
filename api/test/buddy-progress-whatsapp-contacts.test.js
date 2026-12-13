@@ -269,6 +269,28 @@ test('authentic delayed SAIR revokes its own generation and cannot revoke a new 
   assert.equal(h.destination('ana'), null);
 });
 
+test('a delayed SAIR revokes the same verified number after preference edits', async t => {
+  for (const legacy of [false, true]) {
+    const h = setup(t);
+    assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+    await h.save('weekly');
+    h.advance(MINUTE);
+    const signedAt = h.now();
+    h.advance(MINUTE);
+    await h.save('monthly', 'ana', 'UTC');
+    if (legacy) {
+      const stored = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+      stored.contacts[0][1].authorizedAt = h.now();
+      fs.writeFileSync(h.file, JSON.stringify(stored));
+    }
+    h.reload();
+    assert.equal(h.destination('ana').cadence, 'monthly');
+    assert.equal(h.optOut(PHONE, { at: signedAt }), true);
+    assert.equal(h.destination('ana'), null);
+    assert.deepEqual((await h.get()).body, OFF);
+  }
+});
+
 test('invalidation sees committed preferences, and its failure never rolls back consent', async t => {
   const h = setup(t);
   const observed = [];
