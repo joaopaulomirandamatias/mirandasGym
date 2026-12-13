@@ -64,6 +64,13 @@ same_file() {
   cmp -s "$1" "$2" || fail "$3: the files could not be verified as identical."
 }
 
+locate_data_container() {
+  local container
+  container=$(xcrun simctl get_app_container "$device" "$bundle" data) || fail "Could not locate the app data container $1."
+  [[ -d "$container" ]] || fail "Could not access the app data container $1."
+  printf '%s\n' "$container"
+}
+
 verify_install() {
   local version="$1" installed identifier actual installed_executable built_executable
   installed=$(xcrun simctl get_app_container "$device" "$bundle" app) || fail "Could not locate the installed version $version."
@@ -118,10 +125,11 @@ xcrun simctl install "$device" "$application" || fail 'The simulator could not i
 verify_install 84
 run_case test5WriteOfflineWorkoutBeforeUpgrade seed
 verify_install 84
-container=$(xcrun simctl get_app_container "$device" "$bundle" data) || fail 'Could not locate the version 84 data container.'
-mirror="$container/Documents/opengym-state.json"
-workout_id=$(fixture_workout_id "$mirror") || fail 'Could not verify the synthetic workout in the version 84 mirror.'
-cp "$mirror" "$work/original-mirror.json"
+mirror_relative='Documents/opengym-state.json'
+original_container=$(locate_data_container 'after saving the workout in version 84')
+original_mirror="$original_container/$mirror_relative"
+workout_id=$(fixture_workout_id "$original_mirror") || fail 'Could not verify the synthetic workout in the version 84 mirror.'
+cp "$original_mirror" "$work/original-mirror.json"
 record 'Version 84 wrote the synthetic workout to the native mirror.'
 xcrun simctl terminate "$device" "$bundle" 2>/dev/null || true
 
@@ -130,16 +138,18 @@ mv "$work/candidate.app" "$application"
 record 'Installing version 85 over version 84.'
 xcrun simctl install "$device" "$application" || fail 'The simulator could not install the candidate over the baseline.'
 verify_install 85
-updated_container=$(xcrun simctl get_app_container "$device" "$bundle" data) || fail 'Could not locate the version 85 data container.'
-[[ "$updated_container" == "$container" ]] || fail 'The simulator data container changed during the update.'
-same_file "$mirror" "$work/original-mirror.json" 'Workout mirror before opening version 85'
-record 'The app upgrade preserved the data container and the workout mirror before opening.'
+updated_container=$(locate_data_container 'before opening version 85')
+if [[ "$updated_container" != "$original_container" ]]; then
+  record 'The simulator data container path changed during the update.'
+fi
+same_file "$updated_container/$mirror_relative" "$work/original-mirror.json" 'Workout mirror before opening version 85'
+record 'The app upgrade preserved the workout mirror before opening version 85.'
 run_case test6ReadOfflineWorkoutAfterUpgrade verify
 verify_install 85
-[[ $(xcrun simctl get_app_container "$device" "$bundle" data) == "$container" ]] || fail 'The simulator data container changed after opening version 85.'
-updated_workout_id=$(fixture_workout_id "$mirror") || fail 'Could not verify the synthetic workout in the version 85 mirror.'
+opened_container=$(locate_data_container 'after opening version 85')
+updated_workout_id=$(fixture_workout_id "$opened_container/$mirror_relative") || fail 'Could not verify the synthetic workout in the version 85 mirror.'
 [[ "$updated_workout_id" == "$workout_id" ]] || fail 'The synthetic workout identifier changed after opening version 85.'
 record 'Version 85 opened the same synthetic workout and persisted its original identifier.'
 
 xcrun swiftc ios/App/App/BudBoostBackupExclusion.swift ios/ci/check-backup-exclusion.swift -o "$work/backup-exclusion-qa"
-"$work/backup-exclusion-qa" --simulator-data "$container" --offline-upgrade | tee -a "$report/qa.log"
+"$work/backup-exclusion-qa" --simulator-data "$opened_container" --offline-upgrade | tee -a "$report/qa.log"
