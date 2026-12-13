@@ -725,15 +725,16 @@ export function createBuddyRoutes({
       if (!owned && active) return false;
       return sharedTopups.setGrant({ source, scopeId, ownerId: userId }, { orderId, credits, active }, { knownOnly: !owned });
     },
-    setGrant({ userId, orderId, credits, active, refundedCredits = 0, reduceOnly = false }) {
+    setGrant({ userId, orderId, credits, active, refundedCredits = 0, knownOnly = false, reduceOnly = false }) {
       if (!validUserId(userId) || typeof orderId !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(orderId) ||
           !Number.isSafeInteger(credits) || credits < 1 || credits > MAX_CREDITS || typeof active !== 'boolean' ||
-          !validCredits(refundedCredits) || refundedCredits > credits || typeof reduceOnly !== 'boolean') {
+          !validCredits(refundedCredits) || refundedCredits > credits || typeof knownOnly !== 'boolean' || typeof reduceOnly !== 'boolean') {
         throw new Error('invalid Buddy top-up');
       }
       if (!userById(userId)) return; // Never recreate a balance for a deleted account.
       const state = store.read(userId);
       const lot = topupOf(state, orderId);
+      if (knownOnly && !lot) return false;
       if (lot && lot.credits !== credits) throw new Error('Buddy top-up amount changed');
       const alreadyRefunded = lot?.refundedCredits ?? 0;
       if (reduceOnly && (!lot?.active || !active || alreadyRefunded > refundedCredits)) return false;

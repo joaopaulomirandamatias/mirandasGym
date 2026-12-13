@@ -44,11 +44,12 @@ function setup(t) {
   let writes = 0;
   const wallet = {
     eligible: uid => eligible.has(uid),
-    setGrant({ userId, orderId, credits, active, refundedCredits = 0, reduceOnly }) {
+    setGrant({ userId, orderId, credits, active, refundedCredits = 0, knownOnly, reduceOnly }) {
       writes++;
       if (walletFailure === 'before') throw new Error('temporary storage error');
       const state = walletState();
-      if (reduceOnly && (!state[orderId]?.active || (state[orderId].refundedCredits ?? 0) > refundedCredits)) return false;
+      if (knownOnly && !state[orderId]) return false;
+      if (reduceOnly && (!state[orderId]?.active || !active || (state[orderId].refundedCredits ?? 0) > refundedCredits)) return false;
       const lot = state[orderId] || { userId, credits, spent: 0 };
       assert.equal(lot.credits, credits);
       assert.equal(lot.userId, userId);
@@ -433,11 +434,37 @@ test('the real Buddy wallet preserves old lots and cancels a reservation that a 
   assert.equal(apple.refundedCredits, 2);
   assert.deepEqual(other, { orderId: 'other_order', credits: 5, spent: 0, active: true });
   assert.equal((await f.notify(f.notification('REFUND_REVERSED', purchase))).status, 200);
-  assert.equal(await balance(), 5);
-  f.pilot.add('alice');
-  assert.deepEqual(f.restart({ wallet: buddy.wallet }).retryUnfinished(), { attempted: 1, failed: 0 });
   assert.equal(await balance(), 7);
+
+  const fullRefund = f.receipt('alice', { revocationDate: NOW - 300 });
+  const refundNotice = f.notification('REFUND', fullRefund, { signedDate: NOW - 250 });
+  const reversal = f.notification('REFUND_REVERSED', purchase, { signedDate: NOW - 200 });
+  assert.equal((await f.notify(refundNotice)).status, 200);
+  assert.equal(await balance(), 5);
+  for (const notice of [reversal, refundNotice, reversal]) assert.equal((await f.notify(notice)).status, 200);
+  assert.equal(await balance(), 7);
+  assert.deepEqual(f.restart({ wallet: buddy.wallet }).retryUnfinished(), { attempted: 0, failed: 0 });
   assert.equal(store.read('alice').topups[0].spent, 1);
+  assert.deepEqual(store.read('alice').topups[1], other);
+});
+
+test('during a pause a reversal cannot create a lot where the wallet grant never completed', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000 });
+  f.failWallet('before');
+  assert.equal((await f.buy('alice', purchase)).status, 503);
+  f.failWallet(null);
+  f.pilot.delete('alice');
+  f.restart();
+  assert.equal((await f.notify(f.notification('REFUND', refund, { signedDate: NOW - 1000 }))).status, 200);
+  assert.equal((await f.notify(f.notification('REFUND_REVERSED', purchase))).status, 200);
+  assert.deepEqual(f.lots(), []);
+  assert.equal((await f.buy('alice', purchase)).status, 404);
+  assert.deepEqual(f.restart().retryUnfinished(), { attempted: 1, failed: 1 });
+  f.pilot.add('alice');
+  assert.deepEqual(f.restart().retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
 });
 
 test('retry after lost wallet acknowledgements restores grant and refund without duplicating credits', async t => {

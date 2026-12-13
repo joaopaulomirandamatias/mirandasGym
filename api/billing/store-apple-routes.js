@@ -83,11 +83,11 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     const active = !fullyRefunded(row);
     const refundedCredits = active ? Math.floor(row.credits * appleRefundPercentage(row.decision) / APPLE_FULL_REFUND) : 0;
     const grant = { userId: row.userId, orderId: `appstore_${row.id}`, credits: row.credits, active, refundedCredits };
-    if (active && !canRestore(row.userId)) {
-      if (!refundedCredits || !wallet.setGrant({ ...grant, reduceOnly: true })) return false;
-    } else {
-      wallet.setGrant(grant);
-    }
+    const userActive = accountExists(row.userId);
+    const knownOnly = !userActive || !cfg.accounts.has(row.userId);
+    // The pilot controls new grants. An authenticated reversal can restore an existing lot.
+    const applied = wallet.setGrant({ ...grant, knownOnly, reduceOnly: active && !userActive });
+    if (active && knownOnly && !applied) return false;
     journal.save({ ...row, pending: false });
     return true;
   }
