@@ -78,6 +78,7 @@
         "image": "latest",
         "buildType": "app-bundle",
         "gradleCommand": ":app:bundlePlayRelease",
+        "applicationArchivePath": "android/app/build/outputs/bundle/playRelease/BudBoost-Play.aab",
         "config": "android.yml",
         "env": {
           "ORG_GRADLE_PROJECT_budboostApplicationId": "com.mirandastech.budboost"
