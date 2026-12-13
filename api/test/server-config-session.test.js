@@ -2,7 +2,7 @@
    need (invite_only for the invite field, allow_guest for "continue without account") are public
    — there is nobody to authenticate at the point they are read. The Coach block is not: it names
    the provider this instance talks to, which is exactly what GET /api/coach/disclosure refuses to
-   answer without a session. */
+   answer without a session. The appAccessSync flag also requires a session. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
@@ -79,7 +79,7 @@ test('GET /api/config: signed_in says what GET /api/me would answer, and /api/me
   const both = async headers => {
     const cfg = await fetch(`${h.api}/api/config`, headers ? { headers } : undefined).then(r => r.json());
     const me = await fetch(`${h.api}/api/me`, headers ? { headers } : undefined);
-    return { signedIn: cfg.signed_in, me: me.status, body: await me.json() };
+    return { signedIn: cfg.signed_in, appAccessSync: cfg.appAccessSync, me: me.status, body: await me.json() };
   };
   const expired = (() => {   // a correctly signed cookie whose time is up
     const payload = `${UID}:${Date.now() - 1000}:0`;
@@ -96,6 +96,7 @@ test('GET /api/config: signed_in says what GET /api/me would answer, and /api/me
   for (const [who, headers, yes] of cases) {
     const r = await both(headers);
     assert.equal(r.signedIn, yes, `${who}: signed_in`);
+    assert.equal(r.appAccessSync, yes ? true : undefined, `${who}: appAccessSync requires a valid session`);
     assert.equal(r.me, yes ? 200 : 401, `${who}: /api/me status is what it always was`);
     if (yes) assert.equal(r.body.user.id, UID); else assert.deepEqual(r.body, { error: 'not signed in' });
   }
@@ -107,9 +108,10 @@ test('a session always gets the key, so the client can tell "no Coach" from "not
 
   // The client caches this answer for the page load. Without the key it cannot tell an instance
   // with no Coach from an answer made for nobody, and re-asks on every sign-in forever.
-  assert.deepEqual(await config({ Cookie: `gymsid=${mint(UID)}` }), { invite_only: true, allow_guest: false, signed_in: true, gzip_body: true, api_tokens: true, coach: null },
-    'signed in, no Coach configured: the key is there and it is null');
-  assert.deepEqual(await config(), { invite_only: true, allow_guest: false, signed_in: false }, 'and a stranger gets no key at all');
+  assert.deepEqual(await config({ Cookie: `gymsid=${mint(UID)}` }), {
+    invite_only: true, allow_guest: false, signed_in: true, gzip_body: true, api_tokens: true, coach: null, appAccessSync: true,
+  }, 'a valid session receives the plan sync flag even when Coach is disabled');
+  assert.deepEqual(await config(), { invite_only: true, allow_guest: false, signed_in: false }, 'a guest receives no session-only fields');
 });
 
 test('no Coach configured: no block for anyone, signed in or not', async t => {

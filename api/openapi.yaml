@@ -336,6 +336,10 @@ paths:
                     type: boolean
                     const: true
                     description: Present for a signed-in caller eligible for on-demand Buddy analysis.
+                  appAccessSync:
+                    type: boolean
+                    const: true
+                    description: Present only for an authenticated session on a server that supports plan updates through `GET /api/data/rev?appAccess=1`.
                   appAccess:
                     $ref: '#/components/schemas/BudBoostAppAccess'
                   billing:
@@ -2489,9 +2493,19 @@ paths:
         The `rev` that `GET /api/data` would return, without the document. Signed-in clients poll
         this while open and on every return to the foreground and fetch the document only when
         the number changed.
+
+        With `appAccess=1`, the caller also receives its current BudBoost plan and eligibility
+        for Buddy progress analysis. A payment, expiration, or reversal can change the plan
+        without changing `rev` or `wid`. The authenticated `GET /api/config` advertises support
+        with `appAccessSync`.
+      parameters:
+        - name: appAccess
+          in: query
+          schema: { type: string, const: '1' }
+          description: Include the access projection for the authenticated account.
       responses:
         '200':
-          description: The current revision (0 when the profile has no state yet).
+          description: The current revision (0 when the profile has no state yet) and the requested plan projection when available.
           content:
             application/json:
               schema:
@@ -2499,6 +2513,14 @@ paths:
                 properties:
                   rev: { type: integer }
                   wid: { type: string, description: 'The write id (`_wid`) of the stored document; absent before its first write.' }
+                  appAccess:
+                    description: Null when the account is outside the pilot or the pilot is disabled. Omitted when the projection was not requested, the server is older, or the billing journal could not be read.
+                    oneOf:
+                      - $ref: '#/components/schemas/BudBoostAppAccess'
+                      - type: 'null'
+                  buddyProgressAnalysis:
+                    type: boolean
+                    description: The current eligibility for on-demand analysis. Present with `appAccess`.
         '401': { $ref: '#/components/responses/Unauthorized' }
 
   /api/nudge-check:

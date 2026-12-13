@@ -3038,6 +3038,7 @@ const routes = {
       ...(readSession(req) ? { coach: coachConfig.publicConfig() } : {}),
       ...(BUDDY_ENABLED && readSession(req) ? { buddy: { enabled: true } } : {}),
       ...(BUDDY_ENABLED && uid && appAccess?.tier !== 'free' ? { buddyProgressAnalysis: true } : {}),
+      ...(uid ? { appAccessSync: true } : {}),
       ...(appAccess ? { appAccess } : {}),
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
@@ -3604,9 +3605,8 @@ const routes = {
     notePull(user);
     json(res, 200, { state: forClient(state), rev: state?._rev || 0 });
   },
-  // Just the revision: the client asks this every half minute while it is open and on every
-  // return to the foreground, and fetches the document only when the number moved — a signed-in
-  // device is meant to show what the server has, and this is what keeps that cheap.
+  // The client asks this every half minute while it is open and on every return to the foreground.
+  // An opted-in client also gets its current plan, whose changes live outside the workout document.
   // Cheap means the stat cache the reminder tick already uses: parsing a megabytes-long document
   // to read one number off it cost 31 ms per poll on a 2.4 MB state, all of it on the event loop.
   // Every write goes through atomicWrite's rename, so the cache can never hand out a stale rev.
@@ -3614,7 +3614,17 @@ const routes = {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     const doc = readStateCached(user.id);
-    json(res, 200, { rev: doc?._rev || 0, ...(doc?._wid ? { wid: doc._wid } : {}) });
+    const revision = { rev: doc?._rev || 0, ...(doc?._wid ? { wid: doc._wid } : {}) };
+    if (new URL(req.url, ORIGIN).searchParams.get('appAccess') === '1') {
+      try {
+        const appAccess = appAccessForPilot(user.id);
+        return json(res, 200, { ...revision, appAccess, buddyProgressAnalysis: BUDDY_ENABLED && appAccess?.tier !== 'free' });
+      } catch (error) {
+        // A temporary billing read failure must neither clear the cached plan nor stop workout sync.
+        if (!(error instanceof OrgError)) throw error;
+      }
+    }
+    json(res, 200, revision);
   },
 
   // The phone app's background check before a missed-day nudge or a workout-day reminder it

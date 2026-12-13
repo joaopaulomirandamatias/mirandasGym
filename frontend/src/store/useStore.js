@@ -62,6 +62,18 @@ function rememberAppAccess(session, config) {
   } catch { /* The config in memory still applies. */ }
   return access
 }
+
+const APP_ACCESS_FIELDS = ['userId', 'tier', 'exerciseCatalog', 'dailyExerciseLimit', 'historyDays', 'expiresAt']
+const sameAppAccess = (left, right) => left === right || APP_ACCESS_FIELDS.every(key => left?.[key] === right?.[key])
+
+function configWithAppAccess(config, appAccess, buddyProgressAnalysis) {
+  const next = { ...config }
+  if (appAccess) next.appAccess = appAccess
+  else delete next.appAccess
+  if (buddyProgressAnalysis) next.buddyProgressAnalysis = true
+  else delete next.buddyProgressAnalysis
+  return next
+}
 // Where the saved copy stands with the server: the revision it descends from, and its own `_ts`
 // at that moment. `rev` goes back to the server as `baseRev` on every push, so a write over a
 // document this device never saw is refused (409) instead of dropping another device's work;
@@ -434,6 +446,8 @@ export const useStore = create((set, get) => {
   let pushAgain = false    // a push asked for while one was in flight — run once more after it
   let pulling = null       // the GET in flight, so two resume signals make one request
   let configFetch = null   // the /api/config in flight for one account and server session
+  let appAccessRequest = 0
+  let lastAppAccess = null // the newest plan response accepted for this account and server
   let configServer = null  // where the cached config was read, including the phone's public origin
   let pushPending = false  // a change made before boot's pull — pushed once boot is through
   let forceNext = false    // the next push replaces the server copy outright (reset)
@@ -625,6 +639,7 @@ export const useStore = create((set, get) => {
   // The requests in flight belong to the session that is over: nobody waits on them any more.
   const openSession = () => {
     syncSession = { uid: get()?.user?.id ?? null, server: serverBase() }
+    lastAppAccess = null
     pushing = null
     pushAgain = false
     pulling = null
@@ -675,6 +690,35 @@ export const useStore = create((set, get) => {
     const { issue, revision, writeId, snapshot } = workoutAccessBlock
     return base?.rev === revision && base?.wid === writeId &&
       workoutAccessSnapshot(get().S, issue) === snapshot
+  }
+
+  const recordAppAccess = (version, appAccess, buddyProgressAnalysis) => {
+    if (lastAppAccess && version < lastAppAccess.version) return false
+    lastAppAccess = { version, appAccess, buddyProgressAnalysis }
+    const { config, storedAppAccess } = get()
+    const previous = config?.appAccess || storedAppAccess
+    if (!sameAppAccess(previous, appAccess) && appAccess?.dailyExerciseLimit == null &&
+        workoutAccessBlock?.issue.code === 'workout-daily-limit') {
+      workoutAccessBlock = null   // the previously rejected workout can now be sent by this sync
+    }
+    return true
+  }
+
+  const receiveAppAccess = (tok, version, result) => {
+    if (!Object.hasOwn(result, 'appAccess')) return
+    const { appAccess, buddyProgressAnalysis } = result
+    if (appAccess !== null && appAccess?.userId !== tok.uid) return
+    if (!recordAppAccess(version, appAccess, buddyProgressAnalysis)) return
+    const { config, storedAppAccess } = get()
+    const updateCache = !sameAppAccess(storedAppAccess, appAccess)
+    const updateConfig = config && (!sameAppAccess(config.appAccess, appAccess) ||
+      !!config.buddyProgressAnalysis !== !!buddyProgressAnalysis)
+    if (updateCache || updateConfig) {
+      set({
+        ...(updateCache ? { storedAppAccess: rememberAppAccess(tok, result) } : {}),
+        ...(updateConfig ? { config: configWithAppAccess(config, appAccess, buddyProgressAnalysis) } : {}),
+      })
+    }
   }
 
   initReminderSync(() => get().S)
@@ -848,13 +892,18 @@ export const useStore = create((set, get) => {
     // here, question and all; one already running is left to answer.
     if (adoptHold) { if (!adopting && adoptOwed()) get().resumeAdoption(); return }
     if (pulling) return pulling
-    const { base } = metaOf()
-    const blocked = sameBlockedWorkouts()
-    if (!base || (owes() && !blocked)) return get().pullState()
     const tok = currentSession()
+    const syncAccess = get().config?.appAccessSync === true || !!currentAppAccess(get())
+    if (!syncAccess && (!metaOf().base || (owes() && !sameBlockedWorkouts()))) return get().pullState()
+    const version = syncAccess ? ++appAccessRequest : 0
     try {
-      const { rev, wid } = await api('/api/data/rev')
+      const result = await api(syncAccess ? '/api/data/rev?appAccess=1' : '/api/data/rev')
       if (!isCurrent(tok)) return
+      if (syncAccess) receiveAppAccess(tok, version, result)
+      const { base } = metaOf()
+      const blocked = sameBlockedWorkouts()
+      if (!base || (owes() && !blocked)) return get().pullState()
+      const { rev, wid } = result
       if (rev !== base.rev || (base.wid && wid && wid !== base.wid)) return get().pullState()
       if (blocked) return
       confirmed(get().S)   // nothing moved on either side
@@ -1887,14 +1936,18 @@ export const useStore = create((set, get) => {
     async refreshConfig() {
       const session = currentSession()
       if (configFetch?.session === session) return configFetch.promise
-      const request = { session, promise: null }
+      const request = { session, promise: null, version: ++appAccessRequest }
       configFetch = request
       request.promise = (async () => {
         try {
           const publicServer = !session.uid ? BUDBOOST_SERVER : null
-          const c = publicServer ? await serverConfig(publicServer) : await api('/api/config')
+          let c = publicServer ? await serverConfig(publicServer) : await api('/api/config')
           if (!isCurrent(session)) return null
           if (c) {
+            if (session.uid && !recordAppAccess(request.version, c.appAccess ?? null, c.buddyProgressAnalysis)) {
+              // Keep the plan from a later revision poll without dropping the other settings.
+              c = configWithAppAccess(c, lastAppAccess.appAccess, lastAppAccess.buddyProgressAnalysis)
+            }
             configServer = publicServer || session.server
             rememberDefaultLang(c)
             set({ config: c, storedAppAccess: rememberAppAccess(session, c) })

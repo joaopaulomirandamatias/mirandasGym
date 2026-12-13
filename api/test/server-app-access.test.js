@@ -20,7 +20,7 @@ const revisionOf = snapshot => ({
   baseRev: snapshot.rev, ...(writeId(snapshot) ? { baseWid: writeId(snapshot) } : {}),
 });
 
-async function start(t, { initialFreeState, billingUnavailable = false, buddyEnabled = false } = {}) {
+async function start(t, { initialFreeState, billingUnavailable = false, buddyEnabled = false, pilotEnabled = true } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-app-access-'));
   const secret = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
@@ -41,7 +41,7 @@ async function start(t, { initialFreeState, billingUnavailable = false, buddyEna
     cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'budboost.test',
-      BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'free,paid,expired',
+      BUDBOOST_APP_ACCESS_PILOT: pilotEnabled ? '1' : '0', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'free,paid,expired',
       BUDDY_ENABLED: buddyEnabled ? '1' : '0', OPENAI_API_KEY: 'fixture-not-used-for-live-calls',
       BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_PUSH: '0',
       ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '1',
@@ -118,6 +118,39 @@ test('advertises progress analysis only to eligible signed-in profiles', async t
     assert.equal((await account(uid)).body.progressAnalysis.disclosure.provider, 'OpenAI');
   }
   assert.equal((await account('paid')).body.credits, 0);
+});
+
+test('an opted-in revision check returns only the authenticated account plan without changing the workout revision', async t => {
+  const h = await start(t, { buddyEnabled: true });
+  const revision = '/api/data/rev';
+  const probe = revision + '?appAccess=1';
+  assert.equal((await h.call('GET', probe)).status, 401);
+  assert.equal((await h.call('GET', '/api/config')).body.appAccessSync, undefined);
+  assert.equal((await h.put(h.cookie('paid'), [workout('saved', DAY, 'ex-a')])).status, 200);
+
+  for (const uid of ['paid', 'free', 'expired', 'outside']) {
+    const plain = await h.call('GET', revision, h.cookie(uid));
+    const config = await h.call('GET', '/api/config', h.cookie(uid));
+    assert.equal(config.body.appAccessSync, true);
+    assert.equal(plain.body.appAccess, undefined);
+    for (const headers of [h.cookie(uid), h.device(uid)]) {
+      const response = await h.call('GET', probe, headers);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(response.body, {
+        ...plain.body,
+        appAccess: config.body.appAccess ?? null,
+        buddyProgressAnalysis: config.body.buddyProgressAnalysis === true,
+      });
+    }
+  }
+});
+
+test('a disabled plan pilot sends explicit null to revision checks and keeps the account authenticated', async t => {
+  const h = await start(t, { pilotEnabled: false, buddyEnabled: true });
+  const response = await h.call('GET', '/api/data/rev?appAccess=1', h.device('paid'));
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, { rev: 0, appAccess: null, buddyProgressAnalysis: true });
 });
 
 test('equal revisions race safely and the rebased third completed exercise leaves no change', async t => {
@@ -204,6 +237,7 @@ test('unreadable billing leaves pilot workouts intact and other profiles usable'
   const config = await h.call('GET', '/api/config', web);
   assert.equal(config.status, 503);
   assert.equal(config.body.code, 'app-access-unavailable');
+  assert.deepEqual((await h.call('GET', '/api/data/rev?appAccess=1', web)).body, { rev: 0 });
   assert.equal((await h.put(web, [workout('entry', DAY, 'ex-a')])).status, 503);
   assert.equal((await h.get(web)).body.rev, 0);
   assert.equal((await h.put(h.cookie('outside'), [workout('entry', DAY, 'ex-a')])).status, 200);

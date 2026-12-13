@@ -102,6 +102,8 @@ Antes de abrir o primeiro checkout, configure as credenciais e os catálogos de 
 
 Para homologar também a passagem do Grátis para o Essencial, use o plano individual `essencial` do catálogo de teste e inclua a mesma conta em `ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS` e `BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS`. Com `credits` igual a zero, o ciclo confirmado libera o catálogo e o histórico completos. O plano `individual-teste` serve para verificar a assinatura com créditos do Buddy. [Critérios de acesso por plano](BUDDY_ACOMPANHAMENTO.md#piloto-de-acesso-por-plano)
 
+Depois de confirmar o pagamento no navegador, volte ao aplicativo já conectado e confira o catálogo e o histórico. O app consulta o plano junto com a revisão dos treinos, mesmo quando a revisão permanece igual. Se um treino ficou no aparelho por exceder a cota do Grátis, confira se ele chega ao servidor após a confirmação. Repita após o estorno ou vencimento e verifique que os treinos anteriores continuam salvos.
+
 No A4, confira se a conta principal do Sandbox tem o Split habilitado. Quando o recurso estiver desativado, o titular pode habilitá-lo em **Integrações → Segurança → Habilitar Split de pagamento** e confirmar pelo SMS ou Token App. A habilitação se aplica também às subcontas. O Asaas devolve `invalid_action` quando a criação do split exige essa ativação. [Habilitar o Split no Asaas](https://docs.asaas.com/docs/split-de-pagamentos)
 
 ```sh
