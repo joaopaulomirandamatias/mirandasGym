@@ -11,13 +11,15 @@ const optionalCount = value => value === null || count(value)
 
 function validReport(report) {
   if (!count(report?.generatedAt) || !Number.isFinite(new Date(report.generatedAt).getTime())) return false
-  const { participation, completion, rejectedPhotos, engagement } = report
+  const { participation, completion, rejectedPhotos, engagement, returnAfterNotice } = report
   const validParticipation = participation === null || (count(participation?.memberships) &&
     count(participation.joinedByInvite) && participation.joinedByInvite <= participation.memberships &&
     count(participation.withApprovedCheckin) && participation.withApprovedCheckin <= participation.memberships)
   const validCompletion = completion === null || (count(completion?.eligible) && count(completion.reached) &&
     completion.reached <= completion.eligible)
-  return validParticipation && validCompletion && optionalCount(rejectedPhotos) && optionalCount(engagement?.replies) &&
+  const validReturn = returnAfterNotice === undefined || returnAfterNotice === null ||
+    (count(returnAfterNotice.eligible) && count(returnAfterNotice.returned) && returnAfterNotice.returned <= returnAfterNotice.eligible)
+  return validParticipation && validCompletion && validReturn && optionalCount(rejectedPhotos) && optionalCount(engagement?.replies) &&
     optionalCount(engagement?.encouragements) && optionalCount(engagement?.peopleWithMutes)
 }
 
@@ -32,7 +34,7 @@ function Metric({ label, value }) {
 }
 
 function Results({ report }) {
-  const { participation, completion, rejectedPhotos, engagement } = report
+  const { participation, completion, rejectedPhotos, engagement, returnAfterNotice } = report
   const generated = new Date(report.generatedAt)
   return <>
     <p className="adm-hint" role="status">Dados gerados em <time dateTime={generated.toISOString()}>{date.format(generated)}</time>.</p>
@@ -58,6 +60,15 @@ function Results({ report }) {
       <Metric label="Incentivos em publicações" value={engagement.encouragements} />
       <Metric label="Pessoas que silenciaram colegas" value={engagement.peopleWithMutes} />
     </dl>
+
+    {returnAfterNotice !== undefined && <>
+      <h3 style={{ margin: '12px 0 4px' }}>Retorno após abrir aviso</h3>
+      <p className="adm-lead">Das aberturas dos últimos 30 dias, entram as janelas completas de sete dias. Uma janela tem retorno quando houve um check-in aprovado no mesmo desafio nesse prazo.</p>
+      <dl style={{ margin: 0 }}>
+        <Metric label="Janelas com retorno" value={returnAfterNotice === null ? null
+          : `${fmtNum(returnAfterNotice.returned)} de ${fmtNum(returnAfterNotice.eligible)}`} />
+      </dl>
+    </>}
   </>
 }
 

@@ -60,6 +60,31 @@ function useRequest(route, revision = 0, code) {
   return result?.route === route && result.revision === revision && result.code === code ? result : pending
 }
 
+function useChallengeOpenReceipt(params, setParams, userId) {
+  const ready = useStore(s => s.ready && !s.sync?.auth && !s.sync?.offline)
+  const handled = useRef(null)
+  const lastPosted = useRef(null)
+  useEffect(() => {
+    if (!ready || !params.has('recibo') || handled.current === params) return
+    const state = useStore.getState()
+    if (state.user?.id !== userId || !state.ready || state.sync?.auth || state.sync?.offline) return
+
+    const [receipt, duplicate] = params.getAll('recibo')
+    const id = params.get('id')
+    handled.current = params
+    const clean = new URLSearchParams(params)
+    clean.delete('recibo')
+    setParams(clean, { replace: true })
+
+    if (params.has('convite') || duplicate !== undefined || lastPosted.current === receipt ||
+        !/^[A-Za-z0-9_-]{1,80}$/.test(id ?? '') || !/^[A-Za-z0-9_-]{22,64}$/.test(receipt)) return
+    // Web Push opens within the browser's own app scope and the server verifies the member.
+    if (state.sync?.server !== location.origin + appBase().replace(/\/$/, '') || remoteAuth()) return
+    lastPosted.current = receipt
+    api(path('/alerts/open'), { method: 'POST', redirect: 'error', body: JSON.stringify({ id, receipt }) }).catch(() => {})
+  }, [params, ready, setParams, userId])
+}
+
 function useAction() {
   const active = useRef(false)
   const running = useRef(false)
@@ -807,6 +832,7 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
 
 function ChallengesForUser({ userId }) {
   const [params, setParams] = useSearchParams()
+  useChallengeOpenReceipt(params, setParams, userId)
   const code = params.get('convite')
   const id = params.get('id')
   const workout = params.get('treino')

@@ -218,6 +218,7 @@ function media(e) {
 // a "silent push", which Chrome counts against the site and eventually revokes. A body that is
 // not JSON still shows a notification.
 const challengePushId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value) ? value : null
+const challengeOpenReceipt = value => typeof value === 'string' && /^[A-Za-z0-9_-]{22,64}$/.test(value) ? value : null
 function dayFromPushDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
   const day = new Date(value + 'T00:00:00Z')
@@ -247,8 +248,9 @@ self.addEventListener('push', e => {
     const challengeWeekStart = challengePushWeek(data.challengeWeekStart)
     const challengeTag = 'budboost-challenge-' + challengeId
     const weeklyTag = challengeWeekStart && tag === challengeTag + '-week-' + challengeWeekStart
+    const receipt = challengeOpenReceipt(data.challengeOpenReceipt)
     const routeData = buddy || (challengeId && (tag === challengeTag || weeklyTag)
-      ? { challengeId, ...(weeklyTag ? { challengeWeekStart } : {}) }
+      ? { challengeId, ...(weeklyTag ? { challengeWeekStart } : {}), ...(receipt ? { challengeOpenReceipt: receipt } : {}) }
       : null)
     try { for (const n of await self.registration.getNotifications({ tag })) n.close() } catch {}
     await self.registration.showNotification(data.title || 'openGym', {
@@ -268,13 +270,16 @@ self.addEventListener('notificationclick', e => {
   const buddy = buddyProgressPush(data)
   const challengeId = data?.kind === BUDDY_PROGRESS_PUSH ? null : challengePushId(data?.challengeId)
   const weekStart = challengePushWeek(data?.challengeWeekStart)
-  const week = weekStart && e.notification.tag === `budboost-challenge-${challengeId}-week-${weekStart}` ? weekStart : null
+  const challengeTag = `budboost-challenge-${challengeId}`
+  const week = weekStart && e.notification.tag === `${challengeTag}-week-${weekStart}` ? weekStart : null
+  const receipt = challengeId && (week || e.notification.tag === challengeTag) ? challengeOpenReceipt(data?.challengeOpenReceipt) : null
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then(async clients => {
     if (buddy || challengeId) {
       const scope = self.registration.scope
       const params = buddy
         ? new URLSearchParams({ period: buddy.period, start: buddy.start })
         : new URLSearchParams({ id: challengeId, aba: week ? 'atividade' : 'avisos', ...(week ? { semana: week } : {}) })
+      if (receipt) params.set('recibo', receipt)
       const target = new URL((buddy ? './#/central?' : './#/desafios?') + params, scope).href
       const c = clients.find(client => 'focus' in client && client.url.startsWith(scope))
       if (c) {

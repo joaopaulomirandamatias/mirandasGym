@@ -109,6 +109,7 @@ test('challenge metrics expose the current aggregates only to the owner and refl
     completion: { eligible: 3, reached: 1 },
     rejectedPhotos: 3,
     engagement: { replies: 3, encouragements: 3, peopleWithMutes: 3 },
+    returnAfterNotice: null,
   });
   const target = await request('owner', `${METRICS}?challengeId=${token(101)}&userId=${member('c')}`);
   assert.equal(target.status, 200);
@@ -126,7 +127,7 @@ test('the challenge metrics endpoint hides small samples and checks ownership be
   const { generatedAt, ...metrics } = report.body;
   assert.ok(Number.isSafeInteger(generatedAt));
   assert.deepEqual(metrics, { participation: null, completion: null, rejectedPhotos: null,
-    engagement: { replies: null, encouragements: null, peopleWithMutes: null } });
+    engagement: { replies: null, encouragements: null, peopleWithMutes: null }, returnAfterNotice: null });
   const disabled = await server(t, { disabled: true });
   assert.equal((await disabled('admin')).status, 403);
   assert.equal((await disabled('owner')).status, 404);

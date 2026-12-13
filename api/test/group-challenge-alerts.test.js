@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createChallengeAlerts } from '../challenges/alerts.js';
+import { createNoticeReturns } from '../challenges/notice-returns.js';
 
 const group = 'group-fixture';
 const item = 'approved-checkin';
@@ -14,12 +15,15 @@ const allPushKinds = ['checkin-approved', 'achievement', 'reaction', 'comment'];
 const milestoneKind = 'collective-milestone';
 const at = hhmm => Date.parse(`${testDay}T${hhmm}:00Z`);
 
-async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' } = {}) {
+async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC', trackNotices = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'challenge-alerts-'));
+  const noticeFile = path.join(dataDir, 'challenges', 'notice-returns.json');
   const users = new Set([...members, ...extraUsers]);
   const blocked = new Set();
+  const blockedEpochs = new Map();
+  const relationship = (viewerId, authorId) => [viewerId, authorId].sort().join(':');
   const shareAccess = (viewerId, authorId) =>
-    users.has(viewerId) && users.has(authorId) && !blocked.has([viewerId, authorId].sort().join(':'));
+    users.has(viewerId) && users.has(authorId) && !blocked.has(relationship(viewerId, authorId));
   const following = new Set(['bia:ana']);
   const withdrawn = new Set();
   const earned = new Map([['ana', ['days7']]]);
@@ -27,12 +31,16 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
   const belowGoal = new Set();
   const weeklyRows = new Map();
   const checkinReactions = new Map();
+  const checkinAuthors = new Map();
   const reactionLookups = [];
   const profile = new Map();
   const preferred = new Map([['bia', 'browser-bia'], ['ana', 'browser-ana']]);
   const sends = [];
+  const noticeErrors = [];
   let app;
+  let notices;
   let now = at('16:00');
+  let epoch = 0;
   let enabled = true;
   let failPush = false;
   const acl = {
@@ -45,7 +53,16 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
     },
     context({ challengeId, viewerId }) {
       return groups.includes(challengeId) && users.has(viewerId)
-        ? { id: challengeId, title: 'Grupo QA', timeZone, achievements: earned.get(viewerId) ?? [] } : null;
+        ? { id: challengeId, title: 'Grupo QA', timeZone, epoch, achievements: earned.get(viewerId) ?? [] } : null;
+    },
+    noticeReturnContext({ challengeId, viewerId, actorIds, epoch: sourceEpoch }) {
+      return groups.includes(challengeId) && users.has(viewerId) && sourceEpoch <= epoch && actorIds.every(id =>
+        shareAccess(viewerId, id) && sourceEpoch >= (blockedEpochs.get(relationship(viewerId, id)) ?? 0))
+        ? { joinedAt: at('00:00'), epoch: sourceEpoch } : null;
+    },
+    noticeCheckinAuthor({ viewerId, checkinId }) {
+      const author = checkinAuthors.get(checkinId);
+      return author && shareAccess(viewerId, author) ? author : null;
     },
     weeklyContext({ challengeId, viewerId, weekStart, includeCandidates = true }) {
       if (!groups.includes(challengeId) || !users.has(viewerId)) return null;
@@ -65,7 +82,7 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
     },
     newsAudience({ challengeId, authorId, checkinId }) {
       if (!groups.includes(challengeId) || !users.has(authorId) || withdrawn.has(checkinId)) return null;
-      return { epoch: 0, members: [...users].filter(uid => uid !== authorId && shareAccess(uid, authorId))
+      return { epoch, members: [...users].filter(uid => uid !== authorId && shareAccess(uid, authorId))
         .map(id => ({ id, following: following.has(`${id}:${authorId}`) })) };
     },
     newsPeople({ challengeId, viewerId }) {
@@ -79,8 +96,10 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
   };
   function restart() {
     app?.stop();
+    notices = trackNotices ? createNoticeReturns({ dataDir, now: () => now }) : undefined;
     app = createChallengeAlerts({
       dataDir, social: acl, now: () => now, enabled: () => enabled,
+      noticeReturns: notices, onNoticeError: () => noticeErrors.push('unavailable'),
       readSession: req => req.headers.authorization && { id: req.headers.authorization },
       json(res, status, value, headers) {
         res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
@@ -124,6 +143,16 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
   }
   return {
     acl, call, dataDir, following, profile, preferred, restart, sends, withdrawn, earned, belowGoal, blocked, checkinReactions, reactionLookups,
+    checkinAuthors, noticeErrors, noticeFile,
+    noticeState: () => fs.existsSync(noticeFile) ? JSON.parse(fs.readFileSync(noticeFile, 'utf8'))
+      : { episodes: [], sources: [], tickets: [] },
+    blockNoticePair(viewer, author) {
+      const pair = relationship(viewer, author);
+      blocked.add(pair);
+      blockedEpochs.set(pair, ++epoch);
+      notices?.purge({ challengeId: group, userId: viewer, otherUserId: author });
+    },
+    unblockNoticePair: (viewer, author) => blocked.delete(relationship(viewer, author)),
     wall: options => call('', { ...options, resource: 'achievements' }),
     advance(hhmm, day = testDay) { now = Date.parse(`${day}T${hhmm}:00Z`); },
     reach(challengeId = group, recipients = [...members]) {
@@ -143,6 +172,7 @@ async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC' 
       const rows = weeklyRows.get(row.challengeId) ?? [];
       const followed = [...users].filter(uid => following.has(`${uid}:${row.actorId}`));
       weeklyRows.set(row.challengeId, [...rows, { ...row, followed, epoch: rows.length + 1 }]);
+      epoch = Math.max(epoch, rows.length + 1);
     },
     record(id, data = {}) {
       app.record({ id, kind: 'checkin-approved', challengeId: group, actorId: 'ana',
@@ -705,6 +735,164 @@ test('weekly notifications stop at the local window boundary and cannot be deliv
   await f.tick();
   assert.equal(f.sends.length, 1);
   assert.equal((await f.call()).status, 404);
+});
+
+test('individual opens measure a grouped notice once without treating bulk reads as openings', async t => {
+  const f = await fixture(t, { trackNotices: true, extraUsers: ['dani'] });
+  const react = userId => f.record(`reaction-${userId}`, { kind: 'reaction', actorId: userId, ownerId: 'bia' });
+  react('ana');
+  react('caio');
+  const first = (await f.call()).data.items[0];
+  assert.equal((await f.call('/read', { body: { all: true } })).status, 200);
+  assert.equal(f.noticeState().episodes.length, 0);
+  assert.equal((await f.call('/read', { body: { alertId: first.id } })).status, 200);
+  assert.deepEqual(f.noticeState().episodes.map(row => row.actorIds), [['ana', 'caio']]);
+
+  react('dani');
+  const newest = (await f.call()).data.items[0];
+  assert.notEqual(newest.id, first.id);
+  assert.equal((await f.call('/read', { body: { alertId: newest.id } })).status, 200);
+  assert.equal(f.noticeState().sources.length, 1);
+  assert.equal(f.noticeState().episodes.length, 1);
+});
+
+test('a new reaction can count even when paired with a visible legacy reaction', async t => {
+  const f = await fixture(t, { trackNotices: true });
+  f.record('legacy-reaction', { kind: 'reaction', ownerId: 'bia' });
+  const activity = path.join(f.dataDir, 'challenges', 'activity-alerts.json');
+  const saved = JSON.parse(fs.readFileSync(activity, 'utf8'));
+  delete saved.events[0].noticeEpoch;
+  fs.writeFileSync(activity, JSON.stringify(saved));
+  f.restart();
+
+  const read = async () => {
+    const { id } = (await f.call()).data.items[0];
+    assert.equal((await f.call('/read', { body: { alertId: id } })).status, 200);
+  };
+  await read();
+  assert.equal(f.noticeState().episodes.length, 0);
+  f.record('new-reaction', { kind: 'reaction', ownerId: 'bia', actorId: 'caio' });
+  await read();
+  assert.deepEqual(f.noticeState().episodes.map(row => row.actorIds), [['caio']]);
+});
+
+test('a push attempt creates only a receipt and a confirmed tap is bound to the challenge and account', async t => {
+  const otherGroup = 'other-challenge';
+  const f = await fixture(t, { trackNotices: true, groups: [group, otherGroup] });
+  await f.call('/preference', { method: 'PATCH', body: { delivery: 'immediate' } });
+  f.record('source');
+  await f.tick();
+  const { challengeOpenReceipt: receipt, ...payload } = f.sends[0].payload;
+  assert.match(receipt, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(Object.keys(payload).sort(), ['body', 'challengeId', 'tag', 'title']);
+  assert.equal(f.noticeState().tickets.length, 1);
+  assert.equal(f.noticeState().episodes.length, 0);
+  assert.ok(!JSON.stringify(f.noticeState()).includes(receipt));
+  f.restart();
+
+  const reply = { status: 200, data: { ok: true } };
+  assert.equal((await f.call('/open', { body: { receipt }, uid: null })).status, 401);
+  assert.equal((await f.call('/open', { body: { receipt }, headers: { 'x-revoke': '1' } })).status, 401);
+  assert.deepEqual(await f.call('/open', { uid: 'caio', body: { receipt } }), reply);
+  assert.deepEqual(await f.call('/open', { body: { id: otherGroup, receipt } }), reply);
+  assert.deepEqual(await f.call('/open', { body: { receipt: 'x'.repeat(43) } }), reply);
+  assert.equal(f.noticeState().tickets.length, 1);
+  assert.equal(f.noticeState().episodes.length, 0);
+
+  assert.deepEqual(await f.call('/open', { body: { receipt } }), reply);
+  assert.deepEqual(await f.call('/open', { body: { receipt } }), reply);
+  assert.equal(f.noticeState().tickets.length, 0);
+  assert.equal(f.noticeState().episodes.length, 1);
+  const { id } = (await f.call()).data.items[0];
+  assert.equal((await f.call('/read', { body: { alertId: id } })).status, 200);
+  assert.equal(f.noticeState().sources.length, 1);
+});
+
+test('regular and coalesced digests skip unverifiable older sources when issuing a receipt', async t => {
+  for (const withWeekly of [false, true]) {
+    await t.test(withWeekly ? 'weekly fallback' : 'next regular notice', async t => {
+      const f = await fixture(t, { trackNotices: true });
+      await f.call('/preference', { method: 'PATCH', body: { delivery: 'immediate', weeklySummary: withWeekly } });
+      f.advance('18:00', '2026-12-07');
+      f.record('pre-block-comment', { kind: 'comment', actorId: 'caio', ownerId: 'bia', commentId: 'old' });
+      f.blockNoticePair('bia', 'caio');
+      f.unblockNoticePair('bia', 'caio');
+      if (withWeekly) f.publishWeekly({ checkinId: 'weekly-only-valid-source' });
+      else f.record('verified-comment', { kind: 'comment', ownerId: 'bia', commentId: 'new' });
+
+      await f.tick();
+      assert.equal(f.sends.length, 1);
+      const { payload } = f.sends[0];
+      assert.equal(Object.hasOwn(payload, 'challengeWeekStart'), withWeekly);
+      const receipt = payload.challengeOpenReceipt;
+      assert.match(receipt, /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(f.noticeState().tickets[0].proof.kind, withWeekly ? 'weekly' : 'inbox');
+      assert.equal((await f.call('/open', { body: { receipt } })).status, 200);
+      assert.deepEqual(f.noticeState().episodes.map(row => row.actorIds), [['ana']]);
+    });
+  }
+});
+
+test('a blocked check-in author invalidates a direct notice after unblocking', async t => {
+  const f = await fixture(t, { trackNotices: true });
+  await f.call('/preference', { method: 'PATCH', body: { delivery: 'immediate' } });
+  f.checkinAuthors.set(item, 'caio');
+  f.record('direct-notice', { kind: 'comment', ownerId: 'bia', commentId: 'comment-one' });
+  await f.tick();
+  const receipt = f.sends[0].payload.challengeOpenReceipt;
+  assert.match(receipt, /^[A-Za-z0-9_-]{43}$/);
+  assert.deepEqual(f.noticeState().tickets[0].actorIds, ['ana', 'caio']);
+  const { id } = (await f.call()).data.items[0];
+  await f.call('/read', { body: { alertId: id } });
+  assert.equal(f.noticeState().episodes.length, 1);
+
+  f.blockNoticePair('bia', 'caio');
+  f.unblockNoticePair('bia', 'caio');
+  assert.deepEqual(await f.call('/open', { body: { receipt } }), { status: 200, data: { ok: true } });
+  assert.equal((await f.call('/read', { body: { alertId: id } })).status, 200);
+  assert.deepEqual(f.noticeState(), { version: 1, tickets: [], sources: [], episodes: [] });
+  f.record('new-direct-notice', { kind: 'comment', ownerId: 'bia', commentId: 'comment-two' });
+  const { id: freshId } = (await f.call()).data.items[0];
+  assert.equal((await f.call('/read', { body: { alertId: freshId } })).status, 200);
+  assert.equal(f.noticeState().episodes.length, 1);
+});
+
+test('weekly receipts recheck the original candidate without resending or accepting a replacement', async t => {
+  const f = await fixture(t, { trackNotices: true });
+  await f.call('/preference', { method: 'PATCH', body: { weeklySummary: true } });
+  f.publishWeekly({ checkinId: 'weekly-first' });
+  f.advance('18:00', '2026-12-07');
+  await f.tick();
+  const first = f.sends[0].payload.challengeOpenReceipt;
+  assert.match(first, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(f.noticeState().episodes.length, 0);
+  assert.equal((await f.call('/open', { body: { receipt: first } })).status, 200);
+  assert.equal(f.noticeState().episodes.length, 1, 'the already-sent week still accepts a valid tap');
+
+  f.publishWeekly({ checkinId: 'weekly-next', weekStart: '2026-12-07' });
+  f.advance('18:00', '2026-12-14');
+  await f.tick();
+  const second = f.sends[1].payload.challengeOpenReceipt;
+  assert.match(second, /^[A-Za-z0-9_-]{43}$/);
+  f.withdrawn.add('weekly-next');
+  f.publishWeekly({ checkinId: 'weekly-replacement', weekStart: '2026-12-07' });
+  assert.equal((await f.call('/open', { body: { receipt: second } })).status, 200);
+  assert.equal(f.noticeState().tickets.length, 0);
+  assert.equal(f.noticeState().episodes.length, 1);
+});
+
+test('the notice metrics store may fail without blocking push or an inbox read', async t => {
+  const f = await fixture(t, { trackNotices: true });
+  await f.call('/preference', { method: 'PATCH', body: { delivery: 'immediate' } });
+  fs.writeFileSync(f.noticeFile, '{');
+  f.record('still-deliver');
+  await f.tick();
+  assert.equal(f.sends.length, 1);
+  assert.ok(!Object.hasOwn(f.sends[0].payload, 'challengeOpenReceipt'));
+  const { id } = (await f.call()).data.items[0];
+  assert.equal((await f.call('/read', { body: { alertId: id } })).status, 200);
+  assert.equal((await f.call()).data.unreadCount, 0);
+  assert.ok(f.noticeErrors.length > 0);
 });
 
 test('push categories restore legacy defaults, validate a strict subset and persist canonical choices', async t => {

@@ -84,6 +84,7 @@ it('loads only on its own control and distinguishes a zero result from a suppres
   expect(value('Respostas publicadas')).toBe('6')
   expect(value('Incentivos em publicações')).toBe('Amostra insuficiente')
   expect(value('Pessoas que silenciaram colegas')).toBe('0')
+  expect(section().textContent).not.toContain('Retorno após abrir aviso')
   await poll()
   expect(mocks.load).toHaveBeenCalledTimes(1)
 
@@ -94,6 +95,20 @@ it('loads only on its own control and distinguishes a zero result from a suppres
   expect(section().textContent).toContain('Amostra insuficiente')
   expect(value('Metas coletivas atingidas')).toBe('Amostra insuficiente')
   expect(value('Fotos rejeitadas atualmente')).toBe('Amostra insuficiente')
+})
+
+it('shows notice returns only when the server reports the metric, including a real zero or a suppressed sample', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, returnAfterNotice: { eligible: 5, returned: 0 } })
+  await render()
+  await consult()
+  expect(section().textContent).toContain('Retorno após abrir aviso')
+  expect(section().textContent).toContain('janelas completas de sete dias')
+  expect(section().textContent).toContain('check-in aprovado no mesmo desafio')
+  expect(value('Janelas com retorno')).toBe('0 de 5')
+
+  mocks.load.mockResolvedValueOnce({ ...report, returnAfterNotice: null })
+  await consult()
+  expect(value('Janelas com retorno')).toBe('Amostra insuficiente')
 })
 
 it('requires the BudBoost brand, enabled challenges and present ownership', async () => {

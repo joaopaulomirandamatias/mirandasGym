@@ -34,7 +34,7 @@ export function announceComment(interaction, group, checkin, comment, parent) {
 }
 
 export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
-  notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, requirePublicationRules = () => true }) {
+  notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, onNoticeBlock, requirePublicationRules = () => true }) {
   const commentView = ({ id, userId, text, createdAt, parentId }) => ({ id, user: person(userId), text, createdAt,
     ...(parentId ? { parentId } : {}) });
 
@@ -104,7 +104,10 @@ export function createSocialRoutes({ guard, json, store, groupOf, openCheckin, r
       if (!group.members.some(member => member.userId === userId) || (operation === 'follow' && !viewer.canSeeMember(userId))) throw notFound();
       const changed = changeRelationship(group, user.id, userId, operation);
       const next = operation === 'block' ? withoutPairsBetween(changed, user.id, userId) : changed;
-      if (next !== group) store.save(next);
+      if (next !== group) {
+        store.save(next);
+        if (operation === 'block' && changed !== group) onNoticeBlock?.(group.id, user.id, userId);
+      }
       return json(res, 200, { relationships: relationshipsFor(viewerOf(next, user.id)) });
     }, jsonBody),
     'POST /api/challenges/reaction': guard('reaction', ({ user, res, body }) => {

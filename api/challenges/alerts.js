@@ -16,6 +16,7 @@ const MAX_PER_GROUP = 150;
 const MAX_PUSH_PER_TICK = 20;
 const KEY = /^[A-Za-z0-9_-]{1,80}$/;
 const isKey = value => typeof value === 'string' && KEY.test(value);
+const isNoticeReceipt = value => typeof value === 'string' && /^[A-Za-z0-9_-]{22,64}$/.test(value);
 const DELIVERY = new Set(['off', 'immediate', 'daily']);
 const PUSH_KINDS = Object.freeze(['checkin-approved', 'achievement', 'reaction', 'comment']);
 const NEWS_AUDIENCES = new Set(['following', 'group', 'interactions']);
@@ -166,7 +167,8 @@ const label = (event, viewerId) => {
 // and dispatch time, so removing a photo, reaction or membership affects old notices too.
 export function createChallengeAlerts({
   dataDir, json, readBody, readSession, userById, social, readState, browserTarget, sendPush,
-  enabled = () => true, now = Date.now, onError = () => {}, requirePublicationRules = () => true
+  enabled = () => true, now = Date.now, onError = () => {}, requirePublicationRules = () => true,
+  noticeReturns, onNoticeError = () => {}
 }) {
   const directory = path.join(dataDir, 'challenges');
   const file = path.join(directory, 'activity-alerts.json');
@@ -175,11 +177,17 @@ export function createChallengeAlerts({
   } });
   let storage;
   let dispatching = false;
+  let nextNoticePrune = 0;
   const state = () => storage ??= load(file);
   const policyFor = (challengeId, userId) => state().policies.find(p => p.challengeId === challengeId && p.userId === userId);
   const newPolicy = (challengeId, userId) => ({ challengeId, userId, delivery: 'off', readThrough: 0, pushCursor: 0, seen: [], shared: [] });
   const isMember = (challengeId, viewerId, includeAchievements = true) => isKey(challengeId)
     ? social.context({ challengeId, viewerId, includeAchievements }) : null;
+
+  function trackNotice(run) {
+    if (!noticeReturns) return undefined;
+    try { return run(); } catch { onNoticeError(); return undefined; }
+  }
 
   function commit(next) {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -224,6 +232,49 @@ export function createChallengeAlerts({
 
   const unread = (event, policy) => event.seq > policy.readThrough && !policy.seen.includes(event.seq);
   const groupingKey = event => event.kind === 'reaction' ? 'reaction:' + event.checkinId : event.id;
+  const noticeEpoch = event => event.newsEpoch ?? event.conversation?.epoch ?? event.noticeEpoch;
+
+  function noticeActors(rows, viewerId) {
+    const actors = new Set();
+    for (const event of rows) {
+      const checkinAuthor = event.checkinId && social.noticeCheckinAuthor?.({
+        challengeId: event.challengeId, viewerId, checkinId: event.checkinId
+      });
+      for (const actorId of [event.actorId, event.ownerId, checkinAuthor]) {
+        if (isKey(actorId) && actorId !== viewerId) actors.add(actorId);
+      }
+    }
+    return [...actors].sort();
+  }
+
+  function noticeContext(challengeId, userId, key, actorIds, epoch) {
+    if (!validSeq(epoch)) return null;
+    const context = social.noticeReturnContext?.({ challengeId, viewerId: userId, actorIds, epoch });
+    return context && { key, actorIds, ...context };
+  }
+
+  function inboxNotice(event, rows, userId) {
+    const { challengeId } = event;
+    const key = eventId('alert', groupingKey(event));
+    const epoch = noticeEpoch(event);
+    const selected = noticeContext(challengeId, userId, key, noticeActors([event], userId), epoch);
+    if (!selected || rows.length === 1) return selected;
+
+    const actors = new Set(selected.actorIds);
+    for (const row of rows) {
+      const siblingEpoch = noticeEpoch(row);
+      if (row === event || !validSeq(siblingEpoch) || siblingEpoch > epoch) continue;
+      const sibling = noticeContext(challengeId, userId, key, noticeActors([row], userId), siblingEpoch);
+      for (const actorId of sibling?.actorIds ?? []) actors.add(actorId);
+    }
+    return { ...selected, actorIds: [...actors].sort() };
+  }
+
+  function weeklyNotice(challengeId, userId, weekStart, candidate) {
+    const actorIds = isKey(candidate.actorId) ? [candidate.actorId] : [];
+    return noticeContext(challengeId, userId, eventId('weekly', weekStart), actorIds, candidate.epoch);
+  }
+
   function visibleEvents(rows, challengeId, userId, at) {
     return rows.filter(event => event.challengeId === challengeId && event.createdAt >= at - RETENTION && eventVisible(event, userId));
   }
@@ -298,9 +349,11 @@ export function createChallengeAlerts({
     const admission = NEWS_EVENTS.has(event.kind) ? newsRecipients(event, store)
       : CONVERSATION_EVENTS.has(event.kind) ? conversationRecipients(event) : { recipients: audience ?? [event.ownerId] };
     if (!admission) return store;
+    const recipients = [...new Set(admission.recipients.filter(uid => uid && uid !== event.actorId))];
+    if (!recipients.length) return store;
+    const epoch = trackNotice(() => isMember(event.challengeId, recipients[0], false)?.epoch);
     const entry = { ...event, ...admission, seq: store.seq + 1,
-      recipients: [...new Set(admission.recipients.filter(uid => uid && uid !== event.actorId))] };
-    if (!entry.recipients.length) return store;
+      recipients, ...(validSeq(epoch) ? { noticeEpoch: epoch } : {}) };
     const recent = store.events.filter(row => row.createdAt >= now() - RETENTION);
     const local = recent.filter(row => row.challengeId === entry.challengeId);
     const drop = new Set(local.slice(0, Math.max(0, local.length + 1 - MAX_PER_GROUP)).map(row => row.id));
@@ -366,8 +419,9 @@ export function createChallengeAlerts({
   }
 
   function record(event) {
-    if (!enabled()) return;
     if (event.kind === 'challenge-removed') {
+      trackNotice(() => noticeReturns.purge({ challengeId: event.challengeId }));
+      if (!enabled()) return;
       const current = state();
       const policies = current.policies.filter(row => row.challengeId !== event.challengeId);
       const events = current.events.filter(row => row.challengeId !== event.challengeId);
@@ -382,6 +436,7 @@ export function createChallengeAlerts({
       removeUser(event.actorId, event.challengeId);
       return;
     }
+    if (!enabled()) return;
     if (event.kind === COLLECTIVE_MILESTONE) {
       reconcileCollectiveMilestones(event.challengeId);
       return;
@@ -509,6 +564,7 @@ export function createChallengeAlerts({
       const policy = policyFor(id, userId) ?? newPolicy(id, userId);
       const rows = visibleEvents(state().events, id, userId, now());
       let updated;
+      let opened;
       if (body.all === true) updated = { ...policy, readThrough: state().seq, seen: [] };
       else {
         const item = rows.find(row => row.id === body.alertId);
@@ -517,8 +573,18 @@ export function createChallengeAlerts({
         const currentSeen = new Set(policy.seen);
         for (const row of siblings) currentSeen.add(row.seq);
         updated = { ...policy, seen: rows.filter(row => currentSeen.has(row.seq)).map(row => row.seq) };
+        opened = { item, siblings };
       }
       commit(withPolicy(state(), updated));
+      if (opened) trackNotice(() => {
+        const notice = inboxNotice(opened.item, opened.siblings, userId);
+        if (notice) noticeReturns.open({ challengeId: id, userId, ...notice });
+      });
+      return json(res, 200, { ok: true });
+    }, true),
+    'POST /api/challenges/alerts/open': guard('write', ({ id, userId, body, res }) => {
+      if (Object.keys(body).length !== 2 || !isNoticeReceipt(body.receipt)) throw badRequest();
+      trackNotice(() => noticeReturns.redeem({ challengeId: id, userId, receipt: body.receipt }, redeemNotice));
       return json(res, 200, { ok: true });
     }, true),
     'POST /api/challenges/alerts/share': guard('share', ({ id, user, userId, body, context, res }) => {
@@ -531,15 +597,19 @@ export function createChallengeAlerts({
     }, true)
   };
 
-  function weekToDeliver(policy, timeZone, at, kinds) {
+  function pushEligible(event, policy, kinds) {
+    const kind = pushKind(event);
+    return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) &&
+      newEnoughForPush(event, policy) && eventVisible(event, policy.userId);
+  }
+
+  function eligibleWeeklyCandidate(policy, weekStart, kinds, matches = () => true) {
     if (!policy.weeklySummary || !kinds.some(kind => kind === 'checkin-approved' || kind === 'achievement')) return null;
-    const weekStart = weeklyDeliveryWeek(at, timeZone);
-    if (!weekStart || (policy.weeklyPushWeek && policy.weeklyPushWeek >= weekStart)) return null;
     const weekly = social.weeklyContext?.({ challengeId: policy.challengeId, viewerId: policy.userId, weekStart });
     if (weekly?.weekStart !== weekStart || !Array.isArray(weekly.candidates)) return null;
     const audience = newsAudienceOf(policy);
-    const eligible = weekly.candidates.some(candidate => {
-      if (!validSeq(candidate?.epoch) || candidate.epoch <= policy.weeklyEnabledEpoch) return false;
+    return weekly.candidates.find(candidate => {
+      if (!validSeq(candidate?.epoch) || candidate.epoch <= policy.weeklyEnabledEpoch || !matches(candidate)) return false;
       const kind = pushKind(candidate);
       if (!kinds.includes(kind) || candidate.epoch <= (policy.weeklyKindSince?.[kind] ?? 0)) return false;
       if (candidate.kind === COLLECTIVE_MILESTONE) return true;
@@ -548,17 +618,55 @@ export function createChallengeAlerts({
       const mute = muteFor(policy, candidate.actorId);
       return !mute?.muted && candidate.epoch > (mute?.weeklySince ?? 0) &&
         (audience === 'group' || candidate.followedAtPublication === true);
-    });
-    return eligible ? weekStart : null;
+    }) ?? null;
+  }
+
+  function redeemNotice({ challengeId, userId, proof, actorIds }) {
+    const policy = policyFor(challengeId, userId);
+    if (!policy) return null;
+    const kinds = pushKindsOf(policy);
+    if (proof.kind === 'inbox') {
+      if (policy.delivery === 'off') return null;
+      const event = state().events.find(row => row.challengeId === challengeId && row.id === proof.eventId &&
+        row.createdAt >= now() - RETENTION && pushEligible(row, policy, kinds));
+      return event ? inboxNotice(event, [event], userId) : null;
+    }
+    const candidate = eligibleWeeklyCandidate(policy, proof.weekStart, kinds, item =>
+      item.kind === proof.candidateKind && item.epoch === proof.candidateEpoch &&
+      (item.actorId ? actorIds.length === 1 && item.actorId === actorIds[0] : actorIds.length === 0));
+    return candidate ? weeklyNotice(challengeId, userId, proof.weekStart, candidate) : null;
+  }
+
+  function issueNotice(challengeId, userId, { regular, weekly, week }) {
+    let notice;
+    let proof;
+    for (const event of regular) {
+      notice = inboxNotice(event, [event], userId);
+      if (notice) {
+        proof = { kind: 'inbox', eventId: event.id };
+        break;
+      }
+    }
+    if (!notice && weekly) {
+      notice = weeklyNotice(challengeId, userId, week, weekly);
+      proof = { kind: 'weekly', weekStart: week, candidateKind: weekly.kind, candidateEpoch: weekly.epoch };
+    }
+    if (!notice) return null;
+    const { actorIds, joinedAt, epoch } = notice;
+    return noticeReturns.issue({ challengeId, userId, proof, actorIds, joinedAt, epoch });
   }
 
   async function tick() {
     if (!enabled() || dispatching) return;
     dispatching = true;
     try {
+      const at = now();
+      if (at >= nextNoticePrune) {
+        nextNoticePrune = at + HOUR;
+        trackNotice(() => noticeReturns.prune());
+      }
       reconcileCollectiveMilestones();
       const store = state();
-      const at = now();
       const deliveries = [];
       const updates = new Map();
       const recentByGroup = new Map();
@@ -590,26 +698,24 @@ export function createChallengeAlerts({
         if (ttl < 1) continue;
         const zone = profile?.reminderPolicy?.quiet?.timeZone || profile?.reminder?.tz || context.timeZone;
         const local = candidates?.length ? localTime(at, zone) || localTime(at, context.timeZone) : null;
-        const regular = local && (policy.delivery !== 'daily' || (local.hour >= 18 && policy.pushDay !== local.day)) &&
-          candidates.some(event => {
-            const kind = pushKind(event);
-            return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) &&
-              newEnoughForPush(event, policy) && eventVisible(event, userId);
-          });
-        const week = weekToDeliver(policy, context.timeZone, at, kinds);
-        const weeklyTtl = week ? weeklyDeliveryTtl(at, context.timeZone, week, ttl) : 0;
+        const regular = local && (policy.delivery !== 'daily' || (local.hour >= 18 && policy.pushDay !== local.day))
+          ? candidates.filter(event => pushEligible(event, policy, kinds)) : [];
+        const week = policy.weeklySummary ? weeklyDeliveryWeek(at, context.timeZone) : null;
+        const weeklyEvent = week && (!policy.weeklyPushWeek || policy.weeklyPushWeek < week)
+          ? eligibleWeeklyCandidate(policy, week, kinds) : null;
+        const weeklyTtl = weeklyEvent ? weeklyDeliveryTtl(at, context.timeZone, week, ttl) : 0;
         const weekly = weeklyTtl > 0;
-        if (!regular && !weekly) continue;
+        if (!regular.length && !weekly) continue;
 
         let body = policy.delivery === 'daily' ? 'Seu resumo dos desafios está na caixa de avisos.' : 'Você tem novidade em um desafio.';
-        if (weekly) body = regular ? 'Seu resumo semanal está em Atividade. Confira também a caixa de avisos.' :
+        if (weekly) body = regular.length ? 'Seu resumo semanal está em Atividade. Confira também a caixa de avisos.' :
           'Seu resumo semanal está em Atividade.';
         latestPush.set(userId, at);
         updates.set(policy, { ...policy, lastPushAt: at,
-          ...(regular ? { pushCursor: store.seq, pushDay: local.day } : {}),
+          ...(regular.length ? { pushCursor: store.seq, pushDay: local.day } : {}),
           ...(weekly ? { weeklyPushWeek: week } : {}),
         });
-        deliveries.push({ userId, target, ttl: weekly ? weeklyTtl : ttl, payload: {
+        deliveries.push({ userId, target, ttl: weekly ? weeklyTtl : ttl, sources: { regular, weekly: weekly ? weeklyEvent : null, week }, payload: {
           title: 'BudBoost', body, challengeId,
           tag: weekly ? `budboost-challenge-${challengeId}-week-${week}` : `budboost-challenge-${challengeId}`,
           ...(weekly ? { challengeWeekStart: week } : {})
@@ -619,12 +725,16 @@ export function createChallengeAlerts({
       // Persist the attempt before contacting Web Push. Ambiguous transport failures must
       // not resend after a restart. All activity is still available in the inbox.
       commit({ ...store, policies: store.policies.map(policy => updates.get(policy) ?? policy) });
-      await Promise.allSettled(deliveries.map(async ({ userId, target, payload, ttl }) => sendPush(userId, payload, target, ttl)));
+      await Promise.allSettled(deliveries.map(async ({ userId, target, payload, sources, ttl }) => {
+        const receipt = trackNotice(() => issueNotice(payload.challengeId, userId, sources));
+        return sendPush(userId, receipt ? { ...payload, challengeOpenReceipt: receipt } : payload, target, ttl);
+      }));
     } catch (error) { onError(error); }
     finally { dispatching = false; }
   }
 
   function removeUser(userId, challengeId) {
+    trackNotice(() => noticeReturns.purge({ challengeId, userId }));
     const store = state();
     const inScope = row => !challengeId || challengeId === row.challengeId;
     const policies = store.policies.filter(row => !inScope(row) || row.userId !== userId)

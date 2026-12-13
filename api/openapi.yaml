@@ -3922,7 +3922,13 @@ paths:
         Participation requires at least three distinct accounts. Completion requires three
         eligible challenges and three distinct accounts. Rejection and engagement counts
         require three distinct accounts in the base. A nonzero activity count is hidden
-        when fewer than three distinct accounts performed that activity.
+        when fewer than three distinct accounts performed that activity. Return after notice
+        is measured in complete seven-day windows after an individual inbox opening or an
+        authenticated browser notification click. It counts a new check-in in the same
+        challenge only while that check-in is approved. The count uses currently eligible
+        memberships in groups with at least three active accounts. The whole result is
+        hidden if the base or a nonempty outcome has fewer than three distinct accounts.
+        Opening a list, marking all as read, and sending a notification do not start a window.
       responses:
         '200':
           description: Aggregate challenge snapshot. Null denotes an insufficient sample.
@@ -3930,7 +3936,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, participation, completion, rejectedPhotos, engagement]
+                required: [generatedAt, participation, completion, rejectedPhotos, engagement, returnAfterNotice]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: Snapshot generation time in epoch milliseconds. }
                   participation:
@@ -3958,6 +3964,14 @@ paths:
                       replies: { type: [integer, 'null'], minimum: 0 }
                       encouragements: { type: [integer, 'null'], minimum: 0 }
                       peopleWithMutes: { type: [integer, 'null'], minimum: 0 }
+                  returnAfterNotice:
+                    oneOf:
+                      - type: object
+                        required: [eligible, returned]
+                        properties:
+                          eligible: { type: integer, minimum: 3, description: Complete eligible observation windows. }
+                          returned: { type: integer, minimum: 0, description: Windows with a new check-in still approved in the same challenge. }
+                      - type: 'null'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
           description: The session does not belong to the instance owner.
@@ -8562,6 +8576,7 @@ paths:
       tags: [shared]
       operationId: markGroupChallengeAlertsRead
       summary: Mark one or all challenge alerts read
+      description: An individual alert opening can start one return measurement window. A bulk read does not start a window.
       requestBody:
         required: true
         content:
@@ -8574,6 +8589,42 @@ paths:
         '200': { description: Read state updated. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Challenge or alert unavailable. }
+
+  /api/challenges/alerts/open:
+    post:
+      tags: [shared]
+      operationId: openGroupChallengePushAlert
+      summary: Confirm that the signed-in recipient opened a challenge browser notification
+      description: >-
+        Accepts a short-lived opaque receipt from a notification click. The server checks
+        current membership, visibility and the receipt's intended recipient. A well-formed
+        receipt that is invalid, expired or already used yields the same successful response
+        without recording a new opening. The response does not disclose any receipt state.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, receipt]
+              additionalProperties: false
+              properties:
+                id: { type: string }
+                receipt: { type: string, pattern: '^[A-Za-z0-9_-]{22,64}$' }
+      responses:
+        '200':
+          description: Receipt processed. The response does not indicate whether it qualified.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                properties:
+                  ok: { const: true }
+        '400': { description: Invalid receipt format or request. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: Challenges are disabled or unavailable to this account. }
+        '429': { $ref: '#/components/responses/RateLimited' }
 
   /api/challenges/alerts/share:
     post:

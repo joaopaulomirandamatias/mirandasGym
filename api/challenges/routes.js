@@ -9,6 +9,7 @@ import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js'
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
 import { createWeeklySources, readWeeklyCursor, weeklyProjection, weeklyWindow } from './weekly.js';
 import { approvedDays, groupStatsFor, summarizeChallengeMetrics } from './metrics.js';
+import { NOTICE_RETURN_WINDOW } from './notice-returns.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -130,7 +131,7 @@ function durationOnDay(workout, day, timeZone) {
 }
 
 export function createChallengeRoutes({ dataDir, json, readBody, readSession, userById, readState, addressOf,
-  on = () => true, now = Date.now, onSocialEvent, requirePublicationRules = () => true, requireAdmin, audit }) {
+  on = () => true, now = Date.now, onSocialEvent, onNoticeBlock, requirePublicationRules = () => true, requireAdmin, audit }) {
   const store = createChallengeStore(dataDir, now);
   const weeklySources = createWeeklySources(dayAt);
   const budgets = createBudgets({ now, budgets: {
@@ -399,6 +400,20 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       (from === viewerId && to === authorId) || (from === authorId && to === viewerId))?.epoch ?? 0;
     return Math.max(joinedEpoch, authorEpoch, pairEpoch);
   }
+  function noticeContext(group, { viewerId, actorIds, epoch }, openedAt) {
+    const member = group.members.find(row => row.userId === viewerId);
+    if (!Number.isSafeInteger(member?.joinedAt) || member.joinedAt < 0 || member.joinedAt > openedAt ||
+        !Array.isArray(actorIds) || actorIds.length > LIMITS.maxMembers) return null;
+    if (phase(group, dayAt(openedAt, group.timeZone)) !== 'open' ||
+        phase(group, dayAt(openedAt + NOTICE_RETURN_WINDOW, group.timeZone)) !== 'open') return null;
+    const currentEpoch = group.newsEpoch ?? 0;
+    const boundary = epoch === undefined ? currentEpoch : epoch;
+    if (!Number.isSafeInteger(boundary) || boundary < (member.newsJoinedEpoch ?? 0) || boundary > currentEpoch) return null;
+    const viewer = viewerOf(group, viewerId);
+    if (!viewer.canSeeMember(viewerId) ||
+        !actorIds.every(id => viewer.canSeeMember(id) && boundary >= newsEpochBoundary(group, viewerId, id))) return null;
+    return { joinedAt: member.joinedAt, epoch: boundary };
+  }
   function canReadMilestone(group, viewerId) {
     return !!group?.collectiveMilestone?.recipients.includes(viewerId) && collectiveReached(group);
   }
@@ -406,6 +421,16 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     return weeklyWindow(group, dayAt(now(), group.timeZone), weekStart);
   }
   const social = {
+    noticeReturnContext({ challengeId, viewerId, actorIds, epoch }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      return group ? noticeContext(group, { viewerId, actorIds, epoch }, now()) : null;
+    },
+    noticeCheckinAuthor({ challengeId, viewerId, checkinId }) {
+      const group = currentSocialGroup(challengeId, viewerId);
+      if (!group) return null;
+      const checkin = group.checkins.find(row => row.id === checkinId);
+      return visibleThread(checkin, viewerOf(group, viewerId)) ? checkin.userId : null;
+    },
     checkinReactions({ challengeId, viewerId, checkinIds }) {
       const reactions = new Map();
       const group = currentSocialGroup(challengeId, viewerId);
@@ -516,7 +541,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
         if (group.individualGoalDays !== undefined && ownCount >= group.individualGoalDays) achievements.push('individual-goal');
         if (collectiveReached(group, { days })) achievements.push('collective-goal');
       }
-      return { id: group.id, title: group.title, timeZone: group.timeZone, achievements };
+      return { id: group.id, title: group.title, timeZone: group.timeZone, achievements, epoch: group.newsEpoch ?? 0 };
     },
   };
 
@@ -524,7 +549,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     ...createModerationRoutes({ requireAdmin, json, readBody, store, budgets, viewerOf, person, now, sendPhoto, interaction, audit }),
     ...createPairRoutes({ guard, json, store, groupOf, viewerOf, person, now, token, dayAt, phase, socialEvent }),
     ...createSocialRoutes({ guard, json, store, groupOf, openCheckin, requireOrganizer, viewerOf, canReadPhoto, person,
-      notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, requirePublicationRules }),
+      notFound, now, token, text, viewCheckin, relationshipsFor, publishIfChanged, interaction, onNoticeBlock, requirePublicationRules }),
     'GET /api/challenges': guard('read', ({ user, res }) => json(res, 200, {
       challenges: store.read().filter(g => joined(g, user.id) && alive(g.organizerId)).map(g => summary(g, user.id)), limits: LIMITS
     })),
@@ -731,5 +756,24 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     isEnded: (group, at) => phase(group, dayAt(at, group.timeZone)) === 'ended',
   });
 
-  return { routes, social, removeUser, metrics, stop: budgets.stop };
+  function noticeReturnMetrics(noticeReturns) {
+    if (!on()) return null;
+    const groups = new Map(store.read().filter(group => alive(group.organizerId)).map(group => [group.id, group]));
+    const counts = new Map();
+    return noticeReturns.report(({ challengeId, userId, joinedAt, epoch, actorIds, openedAt }) => {
+      const group = groups.get(challengeId);
+      if (!group || noticeContext(group, { viewerId: userId, actorIds, epoch }, openedAt)?.joinedAt !== joinedAt) return null;
+      if (!counts.has(challengeId)) {
+        counts.set(challengeId, new Set(group.members.map(({ userId }) => userId).filter(eligible)).size);
+      }
+      const end = openedAt + NOTICE_RETURN_WINDOW;
+      return {
+        activeAccounts: counts.get(challengeId),
+        returned: group.checkins.some(row => row.userId === userId && row.status === 'approved' &&
+          Number.isSafeInteger(row.createdAt) && row.createdAt > openedAt && row.createdAt <= end),
+      };
+    });
+  }
+
+  return { routes, social, removeUser, metrics, noticeReturnMetrics, stop: budgets.stop };
 }

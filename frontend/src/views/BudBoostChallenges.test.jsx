@@ -1,19 +1,20 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../components/CommunityRules.jsx', () => ({ publishWithRules: publish => publish(() => {}), CommunityRulesButton: () => null }))
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), apiBlob: vi.fn(), prepare: vi.fn(), confirm: vi.fn(), user: null, workouts: [], remote: null }))
+const mocks = vi.hoisted(() => ({ api: vi.fn(), apiBlob: vi.fn(), prepare: vi.fn(), confirm: vi.fn(), user: null, workouts: [], remote: null,
+  ready: false, sync: null }))
 vi.mock('../lib/api.js', () => ({ api: mocks.api, apiBlob: mocks.apiBlob, appBase: () => '/', remoteAuth: () => mocks.remote }))
 vi.mock('../lib/challenge-photo.js', () => ({ prepareChallengePhoto: mocks.prepare }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: mocks.confirm }))
 vi.mock('../store/useStore.js', () => {
-  const getState = () => ({ user: mocks.user, S: { workouts: mocks.workouts } })
+  const getState = () => ({ user: mocks.user, ready: mocks.ready, sync: mocks.sync, S: { workouts: mocks.workouts } })
   return { useStore: Object.assign(selector => selector(getState()), { getState }) }
 })
 
@@ -55,6 +56,8 @@ beforeEach(() => {
   mocks.user = member
   mocks.workouts = []
   mocks.remote = null
+  mocks.ready = true
+  mocks.sync = { server: location.origin }
   details = { challenge: group, checkins: [], ranking: [], nextOffset: null }
   mocks.api.mockImplementation(async (url, opts) => {
     if (url === '/api/challenges' && !opts) return { challenges: [group], limits }
@@ -71,6 +74,86 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   vi.restoreAllMocks()
+})
+
+describe('abertura de push do desafio', () => {
+  const endpoint = '/api/challenges/alerts/open'
+  const receipt = 'A'.repeat(43)
+  const query = `/desafios?id=${group.id}&aba=avisos`
+
+  function RouteProbe() {
+    const route = useLocation()
+    const navigation = useNavigationType()
+    return <span hidden data-route={route.pathname + route.search} data-navigation={navigation} />
+  }
+  const route = () => host.querySelector('[data-route]').dataset
+  const open = url => act(async () => {
+    root.render(<React.StrictMode><MemoryRouter initialEntries={[url]}>
+      <BudBoostChallenges /><RouteProbe />
+    </MemoryRouter></React.StrictMode>)
+  })
+  const allowAlerts = () => {
+    details = { ...details, activityAlerts: true }
+    const request = mocks.api.getMockImplementation()
+    mocks.api.mockImplementation(async (url, opts) => url.startsWith(`/api/challenges/alerts?id=${group.id}`)
+      ? { delivery: 'off', items: [], achievements: [] }
+      : request(url, opts))
+  }
+
+  it('waits for the account after login, replaces the fragment and confirms exactly once', async () => {
+    allowAlerts()
+    const destination = `${query}&recibo=${receipt}`
+    mocks.user = null
+    await open(destination)
+    expect(route().route).toBe(destination)
+    expect(sent(endpoint)).toEqual([])
+
+    mocks.user = member
+    mocks.ready = false
+    await open(destination)
+    expect(sent(endpoint)).toEqual([])
+    expect(route().route).toBe(destination)
+
+    mocks.ready = true
+    mocks.sync = { server: location.origin, auth: true }
+    await open(destination)
+    expect(sent(endpoint)).toEqual([])
+    expect(route().route).toBe(destination)
+
+    mocks.sync = { server: location.origin }
+    await open(destination)
+    expect(sent(endpoint)).toEqual([{ id: group.id, receipt }])
+    expect(mocks.api).toHaveBeenCalledWith(endpoint, expect.objectContaining({ method: 'POST', redirect: 'error' }))
+    expect(route().route).toBe(query)
+    expect(route().navigation).toBe('REPLACE')
+    expect(button('Avisos').getAttribute('aria-pressed')).toBe('true')
+    expect(mocks.api.mock.calls.every(([path]) => !path.includes(receipt))).toBe(true)
+    await open(destination)
+    expect(sent(endpoint)).toHaveLength(1)
+  })
+
+  it('keeps the requested weekly Activity when the receipt is refused', async () => {
+    const request = mocks.api.getMockImplementation()
+    mocks.api.mockImplementation((url, opts) => url === endpoint
+      ? Promise.reject(Object.assign(new Error('Recibo indisponível'), { status: 403 })) : request(url, opts))
+    const activity = `/desafios?id=${group.id}&aba=atividade&semana=2026-11-30`
+    await open(`${activity}&recibo=${receipt}`)
+    expect(sent(endpoint)).toEqual([{ id: group.id, receipt }])
+    expect(route().route).toBe(activity)
+    expect(button('Atividade').getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).not.toContain('Recibo indisponível')
+  })
+
+  it.each([['legacy', ''], ['malformed', '&recibo=invalid'], ['duplicate', `&recibo=${receipt}&recibo=${receipt}`],
+    ['paired server', `&recibo=${receipt}`], ['server mismatch', `&recibo=${receipt}`]])('keeps Avisos and skips receipts from a %s link', async (kind, suffix) => {
+    allowAlerts()
+    if (kind === 'paired server') mocks.remote = { base: 'https://other.example/' }
+    if (kind === 'server mismatch') mocks.sync = { server: 'https://other.example' }
+    await open(query + suffix)
+    expect(sent(endpoint)).toEqual([])
+    expect(route().route).toBe(query)
+    expect(button('Avisos').getAttribute('aria-pressed')).toBe('true')
+  })
 })
 
 describe('desafios em grupo', () => {

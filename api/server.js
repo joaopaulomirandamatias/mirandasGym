@@ -40,6 +40,7 @@ import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/pers
 import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { createChallengeAlerts } from './challenges/alerts.js';
+import { createNoticeReturns } from './challenges/notice-returns.js';
 import { ChallengeError } from './challenges/limits.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
@@ -2798,10 +2799,16 @@ function oauthRoutes() {
   };
 }
 
+const challengeNoticeReturns = createNoticeReturns({ dataDir: DATA });
+const noticeReturnsError = () => console.error('challenges: notice return metrics are unavailable');
 const groupChallenges = createChallengeRoutes({
   dataDir: DATA, json, readBody, readSession, userById, readState, addressOf: limitAddress, requireAdmin, audit,
   requirePublicationRules: communityRules.requireAccepted,
   on: () => GROUP_CHALLENGES,
+  onNoticeBlock(challengeId, userId, otherUserId) {
+    try { challengeNoticeReturns.purge({ challengeId, userId, otherUserId }); }
+    catch { noticeReturnsError(); }
+  },
   onSocialEvent: event => {
     try { challengeAlerts.record(event); }
     catch { console.error('challenges: could not record an activity alert'); }
@@ -2810,6 +2817,7 @@ const groupChallenges = createChallengeRoutes({
 const challengeAlerts = createChallengeAlerts({
   dataDir: DATA, json, readBody, readSession, userById, social: groupChallenges.social, readState: readStateCached,
   requirePublicationRules: communityRules.requireAccepted,
+  noticeReturns: challengeNoticeReturns, onNoticeError: noticeReturnsError,
   enabled: () => GROUP_CHALLENGES,
   browserTarget(uid, state) {
     const preferred = preferredReminderBrowser(state);
@@ -3947,7 +3955,11 @@ const routes = {
     if (!requireOwner(req, res)) return;
     if (!GROUP_CHALLENGES) return json(res, 404, { error: 'Os desafios em grupo estão desativados.', code: 'challenges-off' });
     try {
-      return json(res, 200, groupChallenges.metrics(challengeAlerts.currentNewsMutes()));
+      const metrics = groupChallenges.metrics(challengeAlerts.currentNewsMutes());
+      let returnAfterNotice = null;
+      try { returnAfterNotice = groupChallenges.noticeReturnMetrics(challengeNoticeReturns); }
+      catch { noticeReturnsError(); }
+      return json(res, 200, { ...metrics, returnAfterNotice });
     } catch (error) {
       if (error instanceof ChallengeError && error.status === 503) {
         return json(res, 503, { error: 'Não foi possível ler os indicadores dos desafios agora.', code: 'challenge-storage' });
