@@ -50,12 +50,30 @@ set -- "$products"/*.xctestrun
 [[ "$#" -eq 1 && -f "$1" ]]
 xctestrun="$1"
 
+record() {
+  printf '%s\n' "$1" | tee -a "$report/qa.log"
+}
+
+fail() {
+  record "$1" >&2
+  exit 1
+}
+
+same_file() {
+  [[ -f "$1" && -f "$2" ]] || fail "$3: one or both files are missing."
+  cmp -s "$1" "$2" || fail "$3: the files could not be verified as identical."
+}
+
 verify_install() {
-  local installed
-  installed=$(xcrun simctl get_app_container "$device" "$bundle" app)
-  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$installed/Info.plist") == "$bundle" ]]
-  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Info.plist") == "$1" ]]
-  cmp -s "$installed/BudBoost" "$application/BudBoost"
+  local version="$1" installed identifier actual installed_executable built_executable
+  installed=$(xcrun simctl get_app_container "$device" "$bundle" app) || fail "Could not locate the installed version $version."
+  identifier=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$installed/Info.plist") || fail "Could not read the installed bundle identifier."
+  actual=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$installed/Info.plist") || fail "Could not read the installed bundle version."
+  [[ "$identifier" == "$bundle" && "$actual" == "$version" ]] || fail "The installed bundle did not match the expected identifier and version $version."
+  installed_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$installed/Info.plist") || fail "Could not identify the installed executable for version $version."
+  built_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$application/Info.plist") || fail "Could not identify the built executable for version $version."
+  same_file "$installed/$installed_executable" "$application/$built_executable" "Executable comparison for version $version"
+  record "Installed version $version and executable verified."
 }
 
 run_case() {
@@ -64,8 +82,11 @@ run_case() {
     -resultBundlePath "$report/$output.xcresult" -parallel-testing-enabled NO \
     "-only-testing:AppUITests/OpenGymUITests/$name" 2>&1 | \
     awk '/^Test (Case|Suite) |^Executed |^\*\* TEST/ { print; fflush(); next }
-      /error:|Testing failed/ { print > "/dev/stderr" }' | tee -a "$report/qa.log"
-  grep -F "Test Case '-[AppUITests.OpenGymUITests $name]' passed" "$report/qa.log" >/dev/null
+      /error:|Testing failed/ { print > "/dev/stderr" }' | tee -a "$report/qa.log" || {
+      local codes=("${PIPESTATUS[@]}")
+      fail "XCTest $name returned xcodebuild=${codes[0]}, awk=${codes[1]}, tee=${codes[2]}."
+    }
+  grep -F "Test Case '-[AppUITests.OpenGymUITests $name]' passed" "$report/qa.log" >/dev/null || fail "XCTest did not record a pass for $name."
 }
 
 fixture_workout_id() {
@@ -93,27 +114,32 @@ printf 'Source before backup exclusion: %s (84)\nCandidate: %s (85)\n' \
 # XCTest installs its target from the generated products directory. Start with the real old build.
 mv "$application" "$work/candidate.app"
 ditto "$old_app" "$application"
-xcrun simctl install "$device" "$application"
+xcrun simctl install "$device" "$application" || fail 'The simulator could not install the baseline app.'
 verify_install 84
 run_case test5WriteOfflineWorkoutBeforeUpgrade seed
 verify_install 84
-container=$(xcrun simctl get_app_container "$device" "$bundle" data)
+container=$(xcrun simctl get_app_container "$device" "$bundle" data) || fail 'Could not locate the version 84 data container.'
 mirror="$container/Documents/opengym-state.json"
-workout_id=$(fixture_workout_id "$mirror")
+workout_id=$(fixture_workout_id "$mirror") || fail 'Could not verify the synthetic workout in the version 84 mirror.'
 cp "$mirror" "$work/original-mirror.json"
+record 'Version 84 wrote the synthetic workout to the native mirror.'
 xcrun simctl terminate "$device" "$bundle" 2>/dev/null || true
 
 mv "$application" "$work/installed-baseline.app"
 mv "$work/candidate.app" "$application"
-xcrun simctl install "$device" "$application"
+record 'Installing version 85 over version 84.'
+xcrun simctl install "$device" "$application" || fail 'The simulator could not install the candidate over the baseline.'
 verify_install 85
-[[ $(xcrun simctl get_app_container "$device" "$bundle" data) == "$container" ]]
-cmp -s "$mirror" "$work/original-mirror.json"
-printf 'The app upgrade preserved the data container and the workout mirror before opening.\n' | tee -a "$report/qa.log"
+updated_container=$(xcrun simctl get_app_container "$device" "$bundle" data) || fail 'Could not locate the version 85 data container.'
+[[ "$updated_container" == "$container" ]] || fail 'The simulator data container changed during the update.'
+same_file "$mirror" "$work/original-mirror.json" 'Workout mirror before opening version 85'
+record 'The app upgrade preserved the data container and the workout mirror before opening.'
 run_case test6ReadOfflineWorkoutAfterUpgrade verify
 verify_install 85
-[[ $(xcrun simctl get_app_container "$device" "$bundle" data) == "$container" ]]
-[[ $(fixture_workout_id "$mirror") == "$workout_id" ]]
+[[ $(xcrun simctl get_app_container "$device" "$bundle" data) == "$container" ]] || fail 'The simulator data container changed after opening version 85.'
+updated_workout_id=$(fixture_workout_id "$mirror") || fail 'Could not verify the synthetic workout in the version 85 mirror.'
+[[ "$updated_workout_id" == "$workout_id" ]] || fail 'The synthetic workout identifier changed after opening version 85.'
+record 'Version 85 opened the same synthetic workout and persisted its original identifier.'
 
 xcrun swiftc ios/App/App/BudBoostBackupExclusion.swift ios/ci/check-backup-exclusion.swift -o "$work/backup-exclusion-qa"
 "$work/backup-exclusion-qa" --simulator-data "$container" --offline-upgrade | tee -a "$report/qa.log"
