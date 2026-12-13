@@ -24,6 +24,12 @@ Exemplo de fechamento semanal no app. “Você registrou 4 treinos em 3 dias e a
 
 Dias ativos contam datas distintas com treino registrado. Sessões contam treinos salvos. A meta usa a unidade escolhida na configuração, como sessões ou dias ativos, e o texto identifica essa unidade. A semana segue a preferência da conta. O mensal usa o mês civil no fuso da pessoa. Identificar períodos em andamento e comparar intervalos equivalentes. Na evolução de um exercício, identificar a variante, a unidade e o período. Onde faltarem dados comparáveis, o Buddy confirma o que foi registrado e deixa a tendência em aberto.
 
+## Resumo ao salvar um treino
+
+O cartão do Buddy usa o registro que acabou de ser salvo. Ele mostra a duração, a quantidade de exercícios com pelo menos uma série efetiva concluída, as séries marcadas e os recordes da sessão. Cada exercício distinto conta uma vez, inclusive quando foi feito em mais de uma parte de um treino combinado. O cartão mostra o volume quando há carga e apresenta o tempo de cardio registrado. A distância aparece quando o treino tem um único exercício de cardio com distância registrada. As séries de cada exercício ficam disponíveis no histórico.
+
+As séries não marcadas ficam fora da contagem. O aquecimento entra no total de séries marcadas e fica fora da quantidade de séries efetivas. O aparelho calcula o resumo com o histórico disponível, mesmo sem conexão e sem consumir créditos. A prévia antes de salvar continua acompanhando as séries marcadas durante o treino.
+
 ## Revisão da rotina na Central Semanal
 
 Na agenda fixa, a Central compara a programação atual da semana com os treinos registrados. Ela distingue sessões feitas, parcialmente feitas, em aberto e agendadas. Também mostra registros fora da agenda. O app considera apenas o histórico disponível no plano da conta.

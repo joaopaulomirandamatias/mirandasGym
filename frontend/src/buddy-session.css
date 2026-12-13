@@ -20,3 +20,47 @@
 .buddy-session-recap strong {
   color: var(--label);
 }
+
+.buddy-session-recap--finished {
+  display: block;
+  padding: 12px;
+}
+
+.buddy-session-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-subhead);
+}
+
+.buddy-session-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 10px 0 0;
+}
+
+.buddy-session-facts > div {
+  padding: 8px;
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.buddy-session-facts dd {
+  margin: 2px 0 0;
+  color: var(--label);
+  font-size: var(--fs-subhead);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.finish-records {
+  text-align: start;
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.buddy-session-recap--finished .finish-records {
+  margin: 10px 0 0;
+}

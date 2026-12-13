@@ -19,9 +19,10 @@ import { autoGymHere } from './lib/gym-auto.js'
 import { withDayApart } from './lib/day-sessions.js'
 import { isoRun } from './lib/bidi.js'
 import { BUD_BRANDING } from './lib/brand.js'
+import buddyImage from '../public/buddy.webp?inline'
 import { workoutKcal } from './lib/active-energy.js'
 import { fmtDate, fmtClock, fmtDateRange, fmtNum, fmtPlate, exerciseNameText, fmtVol, fmtWeight, fmtDur, durPart, todayISO, isoOf, uid, exCount, routineCount, setsWorkCount, DAYN, DAYS, weekOrder, weekStartOf, weekKey, weekDayOffset, MONTHS_LONG, ACCENTS } from './lib/format.js'
-import { fmtSec, lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, effectiveRoutineIds, workoutDay, workoutVolume, sessionVolume, countsWarmups, setsDone, setsDoneActive, setUnitsTotal, lastBW, sessionSections, setLabel, defaultConfig, pickedExerciseConfig, cleanupSg, modeOf, effortOf, EFFORT, capEffort, stepEffort, isBw, isPerSide, sideReps, workSetsDone, applyIntensifierPlan, MAX_PLANNED_WARMUPS, NOTE_MAX, exLine } from './lib/history.js'
+import { fmtSec, lastEntryFor, bestWeightFor, bestWeightForEntry, buildSets, effectiveRoutineIds, workoutDay, workoutDuration, workoutVolume, sessionVolume, countsWarmups, setsDone, setsDoneActive, setUnitsTotal, lastBW, sessionSections, setLabel, defaultConfig, pickedExerciseConfig, cleanupSg, modeOf, effortOf, EFFORT, capEffort, stepEffort, isBw, isPerSide, sideReps, workSetsDone, applyIntensifierPlan, MAX_PLANNED_WARMUPS, NOTE_MAX, exLine } from './lib/history.js'
 import { usesBar, hasBarOverride, isNoBar, barTypeWeight, ownBarDefault, barPicks, withBarDefault, withStandardBars, defaultBarWeight, BAR_TYPES } from './lib/bar.js'
 import { plateSizesFor, isPlateSize, isStandardPlate, withoutPlateSize, DEFAULT_PAIRS, pairsOf, ownsPlates, withPlatePairs, withStandardPlates, withLoadKind, loadKindFor, baseWeightFor, dropGrid } from './lib/plates.js'
 import { toScale, rirOf, EFFORT_PRESETS, effortColor } from './lib/effort.js'
@@ -98,6 +99,8 @@ import { isPyramid, normalizePyramid, normalizePyramidRest, normalizePyramidWeig
 import { MOBILE, shareExport, shareExportBlob, nativePlatform } from './lib/mobile.js'
 import { loadHealth } from './lib/health-sync.js'
 import { speedUnitOf, toSpeed, fromSpeed } from './lib/speed.js'
+import { distUnitOf, fmtDist } from './lib/distance.js'
+import { entryCardio } from './lib/cardio-goals.js'
 import { clampIncline, inclineFits, INCLINE_MAX, INCLINE_STEP, clampLevel, levelFits, LEVEL_MAX } from './lib/incline.js'
 import { savedEntryRecords, repRecordTable, liveRecordsOn } from './lib/set-records.js'
 import { RecordBadge } from './components/SetRecord.jsx'
@@ -4870,7 +4873,7 @@ function countRecordedExercises(workout) {
 function BuddySessionRecap({ exerciseCount, setCount }) {
   if (!exerciseCount) return null
   return <div className="buddy-session-recap" data-buddy-session-recap>
-    <img src={import.meta.env.BASE_URL + 'buddy.webp'} width="36" height="36" alt="" />
+    <img src={buddyImage} width="36" height="36" alt="" />
     <div>
       <strong>Buddy</strong>
       <div>{exCount(exerciseCount)}{setCount == null ? '' : ` · ${setCount}`}</div>
@@ -4878,26 +4881,80 @@ function BuddySessionRecap({ exerciseCount, setCount }) {
   </div>
 }
 
+function FinishRecords({ prs, e1prs, unit }) {
+  if (!prs.length && !e1prs.length) return null
+  return <div className="finish-records">
+    {prs.map(id => <div key={id} className="small accent row" style={{ gap: 6, alignItems: 'flex-start' }}><Icon name="trophy" style={{ fontSize: 'var(--fs-footnote)', marginTop: 2, flex: 'none' }} /><span>{t('New PR:')} <span className={exerciseNameClass(EXIDX[id])}>{EXIDX[id] ? exerciseNameFor(EXIDX[id]) : id}</span></span></div>)}
+    {e1prs.map(p => <div key={p.id} className="small accent row" style={{ gap: 6, alignItems: 'flex-start' }}><Icon name="chartLine" style={{ fontSize: 'var(--fs-footnote)', marginTop: 2, flex: 'none' }} /><span>{t('Best estimated 1RM:')} <span className={exerciseNameClass(EXIDX[p.id])}>{EXIDX[p.id] ? exerciseNameFor(EXIDX[p.id]) : p.id}</span> · {fmtWeight(p.est, unit)}</span></div>)}
+  </div>
+}
+
+function BuddyFinishRecap({ w, exerciseCount, setCount, volume, prs, e1prs, st }) {
+  const duration = workoutDuration(w)
+  const weightRecords = new Set(prs)
+  const estimates = new Map()
+  for (const record of e1prs) {
+    if (!weightRecords.has(record.id) && record.est > (estimates.get(record.id)?.est ?? 0)) {
+      estimates.set(record.id, record)
+    }
+  }
+  const recordCount = weightRecords.size + estimates.size
+  let minutes = 0
+  let kilometres = 0
+  const cardioExercises = new Set()
+  for (const entry of w.entries) {
+    const { min, km } = entryCardio(entry)
+    if (min > 0 || km > 0) cardioExercises.add(entry.id)
+    if (Number.isFinite(min) && min > 0) minutes += min
+    if (Number.isFinite(km) && km > 0) kilometres += km
+  }
+  const cardioSummary = [
+    minutes >= 1 && fmtDur(minutes * 60_000),
+    minutes > 0 && minutes < 1 && fmtSec(Math.round(minutes * 60)),
+    // Distances from different activities are available in the detailed sets below.
+    cardioExercises.size === 1 && kilometres > 0 && isoRun(fmtDist(kilometres, distUnitOf(st))),
+  ].filter(Boolean).join(' · ')
+  return <section aria-label="Buddy" className="buddy-session-recap buddy-session-recap--finished" data-buddy-session-recap>
+    <div className="buddy-session-heading">
+      <img src={buddyImage} width="36" height="36" alt="" />
+      <strong>Buddy</strong>
+    </div>
+    <dl className="buddy-session-facts">
+      {Number.isFinite(duration) && duration > 0 && <div><dt>{t('Duration')}</dt><dd>{duration < 60_000 ? fmtSec(Math.floor(duration / 1000)) : fmtDur(duration)}</dd></div>}
+      <div><dt>{t('Exercises')}</dt><dd>{fmtNum(exerciseCount)}</dd></div>
+      <div><dt>{t('Sets')}</dt><dd>{setCount}</dd></div>
+      {Number.isFinite(volume) && volume > 0 && <div><dt>{t('Volume')}</dt><dd>{fmtVol(volume, st.unit)}</dd></div>}
+      {cardioSummary && <div><dt>{t('Cardio')}</dt><dd>{cardioSummary}</dd></div>}
+      {recordCount > 0 && <div><dt>{t('PRs')}</dt><dd>{fmtNum(recordCount)}</dd></div>}
+    </dl>
+    <FinishRecords prs={[...weightRecords]} e1prs={[...estimates.values()]} unit={st.unit} />
+  </section>
+}
+
 function FinishSummary({ w, prs, e1prs = [], additions = [], close }) {
   const st = useStore(s => s.S)
   const trained = loadOfWorkouts([w])
+  const exerciseCount = BUD_BRANDING ? countRecordedExercises(w) : 0
+  const setCount = setsWorkCount(setsDone(w), workSetsDone(w))
+  const volume = sessionVolume(w, st)
   return <div style={{ textAlign: 'center', padding: '8px 0' }}>
     {/* Sticky, so the summary can be left from the top however far it has been scrolled. */}
     <div className="fin-x"><button type="button" className="iconbtn" aria-label={t('Close')} onClick={() => closeThenNav(close, '/home')}><Icon name="xmark" /></button></div>
     <div style={{ fontSize: '2.75rem', display: 'flex', justifyContent: 'center', color: 'var(--acc-ink)', position: 'relative' }}><Icon name="trophy" /><SeasonDeco spot="finish" workout /></div>
     <h3 style={{ margin: '8px 0' }}>{t('Workout complete!')}</h3>
     <AutoEndedNote w={w} />
-    {BUD_BRANDING && <BuddySessionRecap exerciseCount={countRecordedExercises(w)} />}
-    <div className="tiles fin" style={{ textAlign: 'start' }}>
-      <div className="tile"><div className="l">{t('Duration')}</div><div className="v v-sm">{fmtDur(w.end - w.start)}</div></div>
-      <div className="tile"><div className="l">{t('Volume')}</div><div className="v v-sm">{fmtVol(sessionVolume(w, st), st.unit)}</div></div>
-      <div className="tile wide"><div className="l">{t('Sets')}</div><div className="v v-sm">{setsWorkCount(setsDone(w), workSetsDone(w))}</div></div>
-      <div className="tile narrow"><div className="l">{t('PRs')}</div><div className="v v-sm">{prs.length || '–'}</div></div>
-    </div>
-    {(prs.length > 0 || e1prs.length > 0) && <div style={{ textAlign: 'start', marginBottom: 12 }}>
-      {prs.map(id => <div key={id} className="small accent row" style={{ gap: 6, alignItems: 'flex-start' }}><Icon name="trophy" style={{ fontSize: 'var(--fs-footnote)', marginTop: 2, flex: 'none' }} /><span>{t('New PR:')} <span className={exerciseNameClass(EXIDX[id])}>{EXIDX[id] ? exerciseNameFor(EXIDX[id]) : id}</span></span></div>)}
-      {e1prs.map(p => <div key={p.id} className="small accent row" style={{ gap: 6, alignItems: 'flex-start' }}><Icon name="chartLine" style={{ fontSize: 'var(--fs-footnote)', marginTop: 2, flex: 'none' }} /><span>{t('Best estimated 1RM:')} <span className={exerciseNameClass(EXIDX[p.id])}>{EXIDX[p.id] ? exerciseNameFor(EXIDX[p.id]) : p.id}</span> · {fmtNum(p.est)} {st.unit}</span></div>)}
-    </div>}
+    {exerciseCount > 0
+      ? <BuddyFinishRecap w={w} exerciseCount={exerciseCount} setCount={setCount} volume={volume}
+          prs={prs} e1prs={e1prs} st={st} />
+      : <>
+          <div className="tiles fin" style={{ textAlign: 'start' }}>
+            <div className="tile"><div className="l">{t('Duration')}</div><div className="v v-sm">{fmtDur(w.end - w.start)}</div></div>
+            <div className="tile"><div className="l">{t('Volume')}</div><div className="v v-sm">{fmtVol(volume, st.unit)}</div></div>
+            <div className="tile wide"><div className="l">{t('Sets')}</div><div className="v v-sm">{setCount}</div></div>
+            <div className="tile narrow"><div className="l">{t('PRs')}</div><div className="v v-sm">{prs.length || '–'}</div></div>
+          </div>
+          <FinishRecords prs={prs} e1prs={e1prs} unit={st.unit} />
+        </>}
     <CircuitResults w={w} />
     {/* Done is one tap away right under the numbers: the body map, what's next and the photo
         corner sit below it for whoever wants them, nobody has to scroll to leave (Discord). */}
