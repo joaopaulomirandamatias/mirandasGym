@@ -51,6 +51,7 @@ import { muscleTargetsSheet } from '../components/WeeklySets.jsx'
 import { aboutYouSheet } from '../components/StrengthLevel.jsx'
 import { api, webauthnOK, passkeyRegister, passkeyError, IS_ANDROID } from '../lib/api.js'
 import { deviceId, pushSupported, enablePush, disablePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
+import { usePushSetup } from '../lib/use-push-setup.js'
 import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { wakeLockSupported } from '../lib/wakelock.js'
 import { t, tn, LANGS, EXERCISE_NAME_LANGS, baseLang, dateLocale } from '../lib/i18n.js'
@@ -1850,6 +1851,7 @@ function PushCard({ S, update, toast }) {
   const [testing, setTesting] = useState(false)
   const testPending = useRef(false)
   const supported = pushSupported()
+  const { setup, failed: setupFailed, retry: retrySetup } = usePushSetup(supported)
 
   // "On" means the server holds this browser's subscription, not merely that the browser has
   // one: a row the instance dropped (dead send, rebuilt db.json) left the switch on with nothing
@@ -1869,10 +1871,11 @@ function PushCard({ S, update, toast }) {
   }, [supported])
 
   const toggle = async v => {
+    if (v && !setup) return
     setBusy(true)
     try {
       if (!v) { await disablePush(); setOn(false); toast(t('Notifications off')) }
-      else { await enablePush(); setOn(true); toast(t('Notifications on')) }
+      else { await enablePush(setup); setOn(true); toast(t('Notifications on')) }
     } catch (e) { toast(e.message || t('Could not change notification settings')) }
     setBusy(false)
   }
@@ -1918,8 +1921,11 @@ function PushCard({ S, update, toast }) {
         : null}
     >
       <Row icon="bell" iconTint="var(--red)" title={t('Push notifications')} subtitle={t('Rest-timer alerts, even if openGym is closed.')}>
-        <Switch checked={on} disabled={busy || testing} onChange={toggle} />
+        <Switch checked={on} disabled={busy || testing || (!on && !setup)} onChange={toggle} />
       </Row>
+      {!on && setupFailed && <Row title={t('Could not change notification settings')}>
+        <Button size="sm" onClick={retrySetup}>{t('Retry')}</Button>
+      </Row>}
       {on && (
         <Row icon="calendar" iconTint="var(--orange)" title={t('Workout day reminder')}>
           <Switch checked={!!S.reminder?.on} onChange={() => update(s => { s.reminder = { ...(s.reminder || DEF.reminder), on: !s.reminder?.on, tz: localTZ() } })} />

@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
 import { localTZ } from '../lib/format.js'
-import { deviceId, enablePush, pushSupported, syncPushSubscription } from '../lib/push.js'
+import { deviceId, enablePush, pushSupported } from '../lib/push.js'
+import { usePushSetup } from '../lib/use-push-setup.js'
 import { useStore } from '../store/useStore.js'
 import { Button } from './ui.jsx'
 import './BuddyProgressNotificationSettings.css'
@@ -38,6 +39,7 @@ export default function BuddyProgressNotificationSettings({ userId, pt, monthlyA
   const activeWrite = useRef(null)
   const session = useRef(null)
   const supported = pushSupported()
+  const { setup, failed: setupFailed, retry: retrySetup } = usePushSetup(supported && Boolean(userId))
   const label = cadence => CADENCES[cadence][pt ? 0 : 1]
   const statusLabel = cadence => {
     if (!monthlyAllowed && cadence === 'monthly') return pt ? 'Mensal pausado no plano Grátis' : 'Monthly delivery paused on the Free plan'
@@ -68,7 +70,7 @@ export default function BuddyProgressNotificationSettings({ userId, pt, monthlyA
 
   async function save(cadence) {
     const isCurrent = session.current
-    if (!settings || !isCurrent?.() || activeWrite.current === isCurrent) return
+    if (!settings || !isCurrent?.() || activeWrite.current === isCurrent || (cadence !== 'off' && !setup)) return
     activeWrite.current = isCurrent
     setBusy(true)
     setProblem('')
@@ -78,10 +80,7 @@ export default function BuddyProgressNotificationSettings({ userId, pt, monthlyA
       if (verifying) {
         browser = deviceId()
         if (!supported || !browser) throw new Error('No browser destination')
-        // Request permission directly from the button gesture if the browser needs it.
-        const subscribed = Notification.permission === 'granted' && await syncPushSubscription(isCurrent)
-        if (!isCurrent()) return
-        if (!subscribed) await enablePush(isCurrent)
+        await enablePush(setup, isCurrent)
         if (!isCurrent()) return
         if (browser !== deviceId()) throw new Error('The browser destination changed')
         verifying = false
@@ -125,7 +124,7 @@ export default function BuddyProgressNotificationSettings({ userId, pt, monthlyA
             {CHOICES.filter(cadence => monthlyAllowed || cadence === 'weekly')
               .map(cadence => <option key={cadence} value={cadence}>{label(cadence)}</option>)}
           </select>
-          <Button type="button" size="sm" variant="tinted" disabled={busy} onClick={() => save(selectedCadence)}>
+          <Button type="button" size="sm" variant="tinted" disabled={busy || !setup} onClick={() => save(selectedCadence)}>
             {here ? (pt ? 'Salvar frequência' : 'Save frequency') : (pt ? 'Receber neste navegador' : 'Receive in this browser')}
           </Button>
         </>}
@@ -133,6 +132,10 @@ export default function BuddyProgressNotificationSettings({ userId, pt, monthlyA
           {pt ? 'Desativar' : 'Turn off'}
         </Button>}
       </div>
+      {supported && setupFailed && <>
+        <p role="alert" className="small">{pt ? 'Não foi possível preparar as notificações.' : 'Could not set up notifications.'}</p>
+        <Button type="button" size="sm" variant="ghost" onClick={retrySetup}>{pt ? 'Tentar novamente' : 'Retry'}</Button>
+      </>}
       {!supported && <p className="small muted">{pt
         ? 'Escolha um navegador com suporte a notificações para ativar os avisos.'
         : 'Use a browser that supports notifications to turn on alerts.'}</p>}

@@ -41,6 +41,7 @@ vi.mock('../lib/api.js', () => ({
   api: vi.fn(() => Promise.resolve({})), webauthnOK: () => false, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false,
 }))
 vi.mock('../lib/push.js', () => ({
+  preparePush: vi.fn(async () => ({ key: 'prepared' })),
   deviceId: () => 'settings-browser', pushSupported: () => true, syncPushSubscription: () => Promise.resolve(true),
   enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn(),
 }))

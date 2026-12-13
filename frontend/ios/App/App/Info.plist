@@ -107,12 +107,6 @@
 	<string>Used to save the pictures you make in BudBoost, like your workout card or a progress comparison, to Photos. BudBoost can only add pictures, never see your library.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used to record the sound of a video you take of an exercise you add yourself or of a set you film, and the voice clips you record for the rest timer.</string>
-	<key>BAAppGroupID</key>
-	<string>group.com.mirandastech.budboost</string>
-	<key>BAHasManagedAssetPacks</key>
-	<true/>
-	<key>BAUsesAppleHosting</key>
-	<true/>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>com.mirandastech.budboost.nudge-check</string>

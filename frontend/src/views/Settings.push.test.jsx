@@ -3,7 +3,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from './Settings.jsx'
-import { sendTestPush, syncPushSubscription } from '../lib/push.js'
+import { enablePush, preparePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -42,6 +42,7 @@ vi.mock('../lib/api.js', () => ({
 vi.mock('../lib/push.js', () => ({
   deviceId: () => 'settings-browser',
   pushSupported: () => true,
+  preparePush: vi.fn(async () => ({ key: 'prepared' })),
   enablePush: vi.fn(async () => {}),
   disablePush: vi.fn(async () => {}),
   sendTestPush: vi.fn(),
@@ -91,6 +92,8 @@ describe('Settings — what the Notifications switch shows when it opens', () =>
   afterEach(() => {
     if (originalWorker) Object.defineProperty(navigator, 'serviceWorker', originalWorker); else delete navigator.serviceWorker
     vi.mocked(syncPushSubscription).mockReset().mockImplementation(async () => true)
+    vi.mocked(preparePush).mockReset().mockResolvedValue({ key: 'prepared' })
+    vi.mocked(enablePush).mockClear()
   })
 
   it('on, when the server holds this browser\'s subscription', async () => {
@@ -140,6 +143,24 @@ describe('Settings — what the Notifications switch shows when it opens', () =>
     const clear = [...host.querySelectorAll('button')].find(el => el.textContent === 'Receber em todos os dispositivos')
     await act(async () => { clear.click() })
     expect(mocks.S.reminderPolicy).toEqual({ preferredBrowserId: null, pauseUntil: null })
+  })
+
+  it('retoma a preparação após uma falha sem pedir permissão até o próximo toque na opção', async () => {
+    vi.mocked(syncPushSubscription).mockResolvedValueOnce(false)
+    vi.mocked(preparePush).mockRejectedValueOnce(new Error('Offline'))
+    await mount()
+    const toggle = switchIn(rowTitled('Push notifications'))
+    expect(toggle.disabled).toBe(true)
+    const retry = buttonTitled('Retry')
+    expect(retry).toBeDefined()
+    await act(async () => { retry.click() })
+    expect(toggle.disabled).toBe(false)
+    expect(enablePush).not.toHaveBeenCalled()
+    await act(async () => {
+      toggle.click()
+      expect(enablePush).toHaveBeenCalledOnce()
+    })
+    expect(switchState()).toBe('true')
   })
 })
 

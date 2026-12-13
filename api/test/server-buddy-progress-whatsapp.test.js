@@ -6,7 +6,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { createBuddyProgressWhatsAppDelivery } from '../coach/buddy/progress-whatsapp-delivery.js';
 import { boundPort } from './helpers.mjs';
 
 const base = '/api/buddy/progress/whatsapp';
@@ -21,6 +20,34 @@ const numberId = '100000005678';
 const appSecret = 'a'.repeat(32);
 const verifyToken = 'b'.repeat(48);
 const sign = body => 'sha256=' + createHmac('sha256', appSecret).update(body).digest('hex');
+const evolutionOrigin = 'https://evolution.example.test';
+const evolutionInstance = 'budboost-fixture';
+const evolutionEndpoint = `${evolutionOrigin}/message/sendTemplate/${evolutionInstance}`;
+const messageId = 'wamid.SERVER_TICK_FIXTURE';
+const blockExternalFetch = 'globalThis.fetch = async () => { throw new Error("Unexpected provider call from WhatsApp fixture"); };';
+const controlledWorker = `
+  const realInterval = globalThis.setInterval;
+  let scheduled;
+  globalThis.setInterval = (callback, delay, ...args) => {
+    const timer = realInterval(callback, delay, ...args);
+    if (callback.name === 'tick' && delay === 60_000) {
+      if (scheduled) throw new Error('More than one progress scheduled worker');
+      clearInterval(timer);
+      scheduled = callback;
+    }
+    return timer;
+  };
+  process.on('message', async command => {
+    if (!command.progressTick) return;
+    if (scheduled) await scheduled();
+    process.send({ progressTick: !!scheduled });
+  });
+  globalThis.fetch = async (url, options) => {
+    if (String(url) !== ${JSON.stringify(evolutionEndpoint)}) throw new Error('Unexpected provider origin');
+    process.send({ notice: { method: options.method, body: JSON.parse(options.body) } });
+    return Response.json({ key: { id: ${JSON.stringify(messageId)} } }, { status: 201 });
+  };
+`;
 
 async function start(t, options = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-whatsapp-test-'));
@@ -31,6 +58,28 @@ async function start(t, options = {}) {
   }));
   let child;
   let url;
+  let clock = options.clock;
+  const controlled = clock !== undefined;
+  const notices = [];
+  function exchange(command) {
+    const [field] = Object.keys(command);
+    const running = child;
+    return new Promise((resolve, reject) => {
+      const response = message => {
+        if (!Object.hasOwn(message, field)) return;
+        running.off('message', response);
+        running.off('exit', exited);
+        resolve(message[field]);
+      };
+      const exited = () => {
+        running.off('message', response);
+        reject(new Error('WhatsApp fixture exited before acknowledging the worker'));
+      };
+      running.on('message', response);
+      running.once('exit', exited);
+      running.send(command);
+    });
+  }
   async function stop() {
     if (child && child.exitCode === null && child.signalCode === null) {
       const stopped = once(child, 'exit');
@@ -49,22 +98,25 @@ async function start(t, options = {}) {
       BUDDY_PROGRESS_WHATSAPP_META_NUMBER_ID: numberId,
       BUDDY_PROGRESS_WHATSAPP_META_APP_SECRET: appSecret,
       BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN: verifyToken,
-      BUDDY_PROGRESS_WHATSAPP_EVOLUTION_ORIGIN: 'https://evolution.example.test',
-      BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE: 'budboost-fixture',
+      BUDDY_PROGRESS_WHATSAPP_EVOLUTION_ORIGIN: evolutionOrigin,
+      BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE: evolutionInstance,
       BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY: 'fixture-only',
       BUDDY_PROGRESS_WHATSAPP_TEMPLATE: 'budboost_resumo',
       BUDDY_PROGRESS_WHATSAPP_LANGUAGE: 'pt_BR',
     };
     delete env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS;
     if (pilotAccounts !== undefined) env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS = pilotAccounts;
-    const blockExternalFetch = 'globalThis.fetch = async () => { throw new Error("Unexpected provider call from WhatsApp fixture"); };';
-    child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(blockExternalFetch), 'server.js'], {
-      cwd: new URL('../', import.meta.url), env, stdio: ['ignore', 'pipe', 'pipe'],
+    const support = controlled ? ['--import', './test/fake-clock.mjs'] : [];
+    const preloader = 'data:text/javascript,' + encodeURIComponent(controlled ? controlledWorker : blockExternalFetch);
+    child = spawn(process.execPath, [...support, '--import', preloader, 'server.js'], {
+      cwd: new URL('../', import.meta.url), env, stdio: ['ignore', 'pipe', 'pipe', ...(controlled ? ['ipc'] : [])],
     });
     let log = '';
     child.stdout.on('data', part => log += String(part));
     child.stderr.on('data', part => log += String(part));
+    if (controlled) child.on('message', message => { if (message.notice) notices.push(message.notice); });
     url = 'http://127.0.0.1:' + await boundPort(child, () => log);
+    if (controlled) assert.equal(await exchange({ now: clock }), clock);
   }
   t.after(async () => {
     await stop();
@@ -72,7 +124,7 @@ async function start(t, options = {}) {
   });
   await restart(options);
   function session(uid) {
-    const payload = uid + ':' + (Date.now() + 3_600_000) + ':0';
+    const payload = uid + ':' + ((clock ?? Date.now()) + 3_600_000) + ':0';
     return '__Host-gymsid=' + payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
   }
   async function call(method, route, { uid, body, signature, callerOrigin = origin } = {}) {
@@ -90,14 +142,21 @@ async function start(t, options = {}) {
       ? await response.json() : await response.text();
     return { status: response.status, data };
   }
-  return { call, dataDir, restart };
+  return {
+    call, dataDir, restart, notices,
+    tick: () => exchange({ progressTick: true }),
+    async at(now) {
+      assert.equal(await exchange({ now }), now);
+      clock = now;
+    },
+  };
 }
 
-function metaMessage(text, from = recipient.slice(1)) {
+function metaMessage(text, from = recipient.slice(1), at = Date.now()) {
   return JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: wabaId, changes: [{
     field: 'messages',
     value: { metadata: { phone_number_id: numberId }, messages: [{
-      id: 'wamid.TEST_01', from, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: text },
+      id: 'wamid.TEST_01', from, timestamp: String(Math.floor(at / 1000)), type: 'text', text: { body: text },
     }] },
   }] }] });
 }
@@ -170,49 +229,69 @@ test('pausing outgoing notices preserves the configured Meta callback for opt-ou
   assert.deepEqual(await call('POST', webhook, { body: optOut, signature: sign(optOut) }), { status: 200, data: { ok: true } });
 });
 
-test('signed receipts still settle known attempts after pausing or removing an account from the pilot', async t => {
-  const { call, dataDir, restart } = await start(t, { pilotAccounts: pilot });
+test('the scheduled worker sends once across a restart and accepts signed receipts while paused', { timeout: 15_000 }, async t => {
+  const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');
+  const deliveryOpens = Date.parse('2026-06-01T21:00:00Z');
+  const { call, dataDir, restart, notices, tick, at } = await start(t, { pilotAccounts: pilot, clock: enrollmentAt });
   const webhookEvent = body => call('POST', webhook, { body, signature: sign(body) });
   const issued = await call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } });
   assert.equal(issued.status, 202);
-  assert.equal((await webhookEvent(metaMessage(new URL(issued.data.challenge.url).searchParams.get('text')))).status, 200);
+  const code = new URL(issued.data.challenge.url).searchParams.get('text');
+  assert.equal((await webhookEvent(metaMessage(code, undefined, enrollmentAt))).status, 200);
+  assert.equal((await call('GET', base, { uid: pilot })).data.cadence, 'off');
   const timeZone = 'America/Sao_Paulo';
   assert.equal((await call('PUT', base, { uid: pilot, body: { cadence: 'weekly', timeZone } })).status, 200);
 
-  const messageId = 'wamid.BEFORE_PAUSE';
-  const secret = fs.readFileSync(path.join(dataDir, 'secret'), 'utf8');
-  const digestKey = createHmac('sha256', secret).update('budboost-progress-whatsapp-v1').digest();
-  const queue = createBuddyProgressWhatsAppDelivery({
-    dataDir, digestKey, enabled: () => true, userIds: () => [pilot],
-    destinationFor: () => ({ to: recipient, cadence: 'weekly', timeZone, since: { week: 0, month: null } }),
-    now: () => Date.parse('2026-06-01T21:00:00Z'),
-    readState: () => ({ weekStart: 1, workouts: [{ d: '2026-05-31' }] }),
-    deliver: async () => ({ outcome: 'accepted', messageId }),
-  });
-  await queue.tick();
+  const profile = { weekStart: 1, workouts: [{ id: 'w1', d: '2026-05-29' }] };
+  const saved = await call('PUT', '/api/data', { uid: pilot, body: { state: profile, baseRev: 0 } });
+  assert.equal(saved.status, 200);
+  await at(deliveryOpens - 1);
+  assert.equal(await tick(), true);
+  assert.deepEqual(notices, []);
+  await at(deliveryOpens);
+  assert.equal(await tick(), true);
+  assert.deepEqual(notices, [{
+    method: 'POST', body: { number: recipient.slice(1), name: 'budboost_resumo', language: 'pt_BR', components: [] },
+  }]);
   const journal = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
-  const attempts = () => new Map(JSON.parse(fs.readFileSync(journal, 'utf8')).accounts).get(pilot).attempts;
-  assert.equal(attempts()[0].status, 'accepted');
+  const readAttempt = () => new Map(JSON.parse(fs.readFileSync(journal, 'utf8')).accounts).get(pilot);
+  assert.equal(readAttempt().attemptedThrough.week, '2026-05-31');
+  assert.equal(readAttempt().attempts[0].status, 'accepted');
 
+  await restart({ pilotAccounts: pilot });
+  assert.equal(await tick(), true);
+  assert.equal(notices.length, 1);
   await restart({ enabled: false });
+  assert.equal(await tick(), false);
   assert.equal((await call('GET', base, { uid: pilot })).status, 404);
   const delivery = metaReceipt(messageId, 'delivered');
   assert.equal((await call('POST', webhook, { body: delivery })).status, 401);
   assert.equal((await webhookEvent(metaReceipt(messageId, 'delivered', '12025550113'))).status, 200);
   assert.equal((await webhookEvent(metaReceipt('wamid.UNKNOWN', 'delivered'))).status, 200);
-  assert.equal(attempts()[0].status, 'accepted');
+  assert.equal(readAttempt().attempts[0].status, 'accepted');
   assert.equal((await webhookEvent(delivery)).status, 200);
-  assert.equal(attempts()[0].status, 'delivered');
+  assert.equal(readAttempt().attempts[0].status, 'delivered');
 
   await restart({ pilotAccounts: outside });
   assert.equal((await call('GET', base, { uid: pilot })).status, 404);
   const read = metaReceipt(messageId, 'read');
   assert.equal((await webhookEvent(read)).status, 200);
-  assert.equal(attempts()[0].status, 'read');
-  assert.equal((await webhookEvent(metaMessage('SAIR'))).status, 200);
-  assert.deepEqual(attempts(), []);
+  assert.equal(readAttempt().attempts[0].status, 'read');
+  assert.equal((await webhookEvent(metaMessage('SAIR', undefined, deliveryOpens))).status, 200);
+  assert.deepEqual(readAttempt().attempts, []);
   assert.equal((await webhookEvent(read)).status, 200);
-  assert.deepEqual(attempts(), []);
+  assert.deepEqual(readAttempt().attempts, []);
+
+  await restart({ pilotAccounts: pilot });
+  assert.equal((await call('GET', base, { uid: pilot })).data.verified, false);
+  const nextProfile = { ...profile, workouts: [...profile.workouts, { id: 'w2', d: '2026-06-07' }] };
+  const updated = await call('PUT', '/api/data', {
+    uid: pilot, body: { state: nextProfile, baseRev: saved.data.rev, baseWid: saved.data.wid },
+  });
+  assert.equal(updated.status, 200);
+  await at(Date.parse('2026-06-08T21:00:00Z'));
+  assert.equal(await tick(), true);
+  assert.equal(notices.length, 1);
 });
 
 test('the pilot limits settings and enrollment while signed opt-out still revokes an excluded account', async t => {

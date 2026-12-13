@@ -47,7 +47,7 @@ export function observePayment(order, known, payment, event, period) {
   const adverse = ADVERSE_PAYMENT.has(event.type);
   const finalRefundPending = FINAL_REFUNDS.has(event.type) && status !== 'refunded';
   if (known?.finalRefundPending && status !== 'refunded' && !finalRefundPending) return null;
-  // Suspend a previously confirmed grant while a new reversal notification outruns the lookup.
+  // Hold the verified cycle while a reversal notification outruns the lookup, even before its first grant.
   // A later confirmed observation can restore a suspended grant, and never a settled refund.
   let awaitingReversal = false;
   if (finalRefundPending) {
@@ -55,7 +55,6 @@ export function observePayment(order, known, payment, event, period) {
     awaitingReversal = true;
   } else if (adverse && (status === 'paid' || status === 'pending')) {
     if (older) return null;
-    if (!known) return { retry: true };
     status = 'suspended';
     awaitingReversal = true;
   }

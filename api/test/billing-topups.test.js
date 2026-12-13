@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
+import { createAsaasInbox } from '../billing/asaas-inbox.js';
 import { buddyTopupAccounts, buddyTopupConfig, buddyTopupRecoveryConfig } from '../billing/topups-config.js';
 import { createBuddyTopups } from '../billing/topups-routes.js';
 
@@ -87,6 +88,8 @@ function setup(t, packs = [fixture]) {
     fs.rmSync(directory, { recursive: true, force: true });
   });
   s.reopen();
+  s.openInbox = () => createAsaasInbox({ file: path.join(directory, 'inbox.enc'), secret: 'topup-inbox-test-fixture',
+    now: () => s.now, process: notice => s.api.handleWebhook(notice) });
   s.call = async (method = 'GET', userId = 'ana', body, web = true) => {
     const res = {};
     await s.api.routes[method + endpoint]({ userId, web, body }, res);
@@ -684,6 +687,44 @@ test('a pending provider response holds only a verified grant with matching term
   assert.deepEqual([...s.grants.values()], [original]);
   assert.equal(s.changes, 3);
 });
+
+for (const source of ['individual', 'group']) {
+  test(`the inbox protects the first ${source} top-up when an older receipt follows a chargeback`, async t => {
+    const s = setup(t, [fixture, sharedPack]);
+    const shared = source === 'group';
+    const wallet = shared ? s.sharedGrants : s.grants;
+    if (shared) s.targets.set('ana', [groupTarget]);
+    assert.equal((await s.begin(shared ? purchase() : undefined)).status, 201);
+    const paid = s.payment({ externalReference: s.reference() });
+    s.lookup.set(id, paid);
+    const notice = (event, eventId, min) => normalizeAsaasWebhook({ event, id: eventId, dateCreated: at(min), payment: paid });
+    let inbox = s.openInbox();
+    inbox.accept(notice('PAYMENT_CHARGEBACK_REQUESTED', 'evt_newer_chargeback', 3));
+    inbox.accept(notice('PAYMENT_CONFIRMED', 'evt_older_receipt', 2));
+    assert.equal(await inbox.run(), 2);
+    assert.equal(await s.status(), 'suspended');
+    assert.equal(s.orders()[0].paymentId, id);
+    assert.equal([...wallet.values()][0].active, false);
+
+    s.reopen({ cfg: null });
+    inbox = s.openInbox();
+    assert.equal(await inbox.run(), 0);
+    assert.equal(await s.status(), 'suspended');
+    s.now += 5_000;
+    s.lookup.set(id, { ...paid, status: 'CHARGEBACK_REQUESTED' });
+    assert.equal(await inbox.run(), 1);
+    assert.equal([...wallet.values()][0].active, false);
+
+    s.lookup.set(id, paid);
+    assert.equal(inbox.accept(notice('PAYMENT_RESTORED', 'evt_latest_restoration', 4)), true);
+    assert.equal(await inbox.run(), 1);
+    assert.equal(await s.status(), 'paid');
+    assert.equal(wallet.size, 1);
+    assert.equal([...wallet.values()][0].active, true);
+    assert.equal([...wallet.values()][0].credits, fixture.credits);
+    assert.equal(shared ? s.sharedChanges : s.changes, 2);
+  });
+}
 
 test('a final top-up refund holds through a failed lookup, restart and lagging receipts', async t => {
   const s = setup(t);

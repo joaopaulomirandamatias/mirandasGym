@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
+import { createAsaasInbox } from '../billing/asaas-inbox.js';
 import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from '../billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from '../billing/buddy-subscriptions-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
@@ -111,8 +112,10 @@ function setup(t, overrides = {}) {
   function paymentHook(type, payment, at = '2026-01-31T12:00:00', key = `evt_${++nextEvent}`) {
     return subs.handleWebhook({ id: key, type, at, payment });
   }
+  const openInbox = () => createAsaasInbox({ file: path.join(dir, 'inbox.enc'), secret: 'subscription-inbox-test-fixture',
+    now, process: notice => subs.handleWebhook(notice) });
   return { call, get, start, cancel, consent, account, chat, setGroup, created, cancelled, cancelledCheckouts, payments, variants,
-    canonical, checkoutHook, paymentHook, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
+    canonical, checkoutHook, paymentHook, openInbox, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
     cycle: (...args) => subs.cycle(...args), appAccess: uid => subs.appAccess(uid),
     advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
     retryCancellations: () => subs.retryCancellations() };
@@ -440,6 +443,36 @@ test('chargebacks suspend a cycle while Asaas catches up and late receipts canno
   await restored('PAYMENT_RECEIVED', '16:00:00');
   assert.equal((await s.get()).subscriptions.individual.status, 'reversed');
   assert.equal((await s.account()).access, false);
+});
+
+test('an older receipt cannot activate Essencial while the first chargeback is pending in the inbox', async t => {
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, { catalog: [plan] });
+  assert.equal((await s.start(plan.id)).status, 201);
+  const paid = s.canonical();
+  const notice = (type, id, time) => ({ type, id, at: '2026-01-31T' + time, payment: paid });
+  let inbox = s.openInbox();
+  inbox.accept(notice('PAYMENT_CHARGEBACK_REQUESTED', 'evt_newer_chargeback', '11:02:00'));
+  inbox.accept(notice('PAYMENT_CONFIRMED', 'evt_older_receipt', '11:01:00'));
+  assert.equal(await inbox.run(), 2);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  assert.equal((await s.get()).subscriptions.individual.status, 'reversed');
+
+  s.initialize(new Set(['caio']));
+  inbox = s.openInbox();
+  assert.equal(await inbox.run(), 0);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  s.advance(5_000);
+  s.payments.set(paid.id, { ...paid, status: 'CHARGEBACK_REQUESTED' });
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'free');
+
+  s.payments.set(paid.id, paid);
+  assert.equal(inbox.accept(notice('PAYMENT_RESTORED', 'evt_latest_restoration', '11:03:00')), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 0);
+  assert.equal(s.appAccess('caio').tier, 'free');
 });
 
 test('a final recurring refund holds through a failed lookup, restart and lagging receipts', async t => {

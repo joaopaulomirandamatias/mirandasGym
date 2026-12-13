@@ -5,6 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
+import { createAsaasInbox } from '../billing/asaas-inbox.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from '../billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from '../billing/personal-split-routes.js';
 
@@ -110,7 +111,9 @@ function fixture(t) {
     id: checkoutId, externalReference: orderId, status: 'PAID', chargeTypes: ['RECURRENT'],
   } });
   const readOrders = () => JSON.parse(fs.readFileSync(ordersFile, 'utf8'));
-  return { call, create, pay, send, confirmCheckout, requests, restart, retryPaymentChecks: () => app.retryPaymentChecks(),
+  const openInbox = () => createAsaasInbox({ file: path.join(directory, 'inbox.enc'), secret: 'split-inbox-test-fixture',
+    now: () => now, process: notice => app.handleWebhook(notice) });
+  return { call, create, pay, send, openInbox, confirmCheckout, requests, restart, retryPaymentChecks: () => app.retryPaymentChecks(),
     get orderId() { return orderId; },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
     setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
@@ -195,6 +198,31 @@ test('a changed offer cannot resume or alter an existing checkout or its verifie
   const [charge] = (await f.call(trainer, 'GET', '/statement')).body.entries;
   assert.equal(charge.trainerNetCents, 4800);
   assert.equal(f.requests.filter(item => item.pathname === '/checkouts').length, 1);
+});
+
+test('the first verified split remains held while older reversal and receipt notices are processed', async t => {
+  const f = fixture(t);
+  assert.equal((await f.create()).status, 201);
+  const payment = f.pay();
+  const notice = (event, id, time) => normalizeAsaasWebhook({ event, id, dateCreated: '2027-01-20 ' + time, payment });
+  let inbox = f.openInbox();
+  inbox.accept(notice('PAYMENT_CHARGEBACK_REQUESTED', 'evt_newer_chargeback', '09:03:00'));
+  inbox.accept(notice('PAYMENT_REFUND_IN_PROGRESS', 'evt_older_reversal', '09:01:00'));
+  inbox.accept(notice('PAYMENT_RECEIVED', 'evt_older_receipt', '09:02:00'));
+  assert.equal(await inbox.run(), 3);
+  assert.equal(f.savedOrder().pendingChecks.pay_first.eventId, 'evt_newer_chargeback');
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+
+  f.restart([]);
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 0);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+  f.pay('pay_first', { status: 'CHARGEBACK_REQUESTED' });
+  f.setTime('2027-01-20T12:00:05Z');
+  assert.equal(await inbox.run(), 1);
+  const [charge] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.equal(charge.status, 'CHARGEBACK_REQUESTED');
+  assert.equal(charge.trainerNetCents, null);
 });
 
 test('only a verified first payment and matching recurring template are reconciled, with scoped statement and no duplicate', async t => {

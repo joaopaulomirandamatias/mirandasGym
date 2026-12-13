@@ -52,10 +52,17 @@ async function shareDeviceId(isCurrent) {
 
 // The worker is registered at boot; on https it is there within a moment, but a promise that
 // never settles must not hang a settings screen or the boot path — give it a bounded wait.
-const readyWorker = (ms = 8000) => Promise.race([
-  navigator.serviceWorker.ready,
-  new Promise((_, reject) => setTimeout(() => reject(new Error('Service worker not ready')), ms))
-])
+async function readyWorker(ms = 8000) {
+  let timer
+  try {
+    return await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Service worker not ready')), ms) })
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 // A browser prompt can outlive the session that opened it. An opt-in flow can stop new side
 // effects as soon as its owner changes. Existing callers use the same flow without this guard.
@@ -93,17 +100,25 @@ async function register(reg, key, sub, isCurrent) {
   }
 }
 
-export async function enablePush(isCurrent) {
-  if (!pushSupported()) throw new Error('Push notifications are not supported in this browser')
+export async function preparePush() {
+  const [reg, { key }] = await Promise.all([readyWorker(), api('/api/push/public-key')])
+  if (!key) throw new Error('The push service has no public key')
+  return { reg, key }
+}
+
+export async function enablePush({ reg, key }, isCurrent) {
   requireCurrentPushSession(isCurrent)
-  const perm = await Notification.requestPermission()
-  requireCurrentPushSession(isCurrent)
-  if (perm !== 'granted') throw new Error('Notifications permission was not granted')
-  const reg = await readyWorker()
-  requireCurrentPushSession(isCurrent)
-  const { key } = await api('/api/push/public-key')
-  requireCurrentPushSession(isCurrent)
-  const subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) })
+  let subscription
+  try {
+    // Safari requires subscribe itself to run in the tap handler. The public key and worker
+    // have already been loaded, so the browser can ask for permission on this call.
+    subscription = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) })
+  } catch (error) {
+    requireCurrentPushSession(isCurrent)
+    // An existing subscription with a different key must go through the normal key renewal.
+    if (error.name === 'InvalidStateError' && await syncPushSubscription(isCurrent)) return
+    throw error
+  }
   requireCurrentPushSession(isCurrent)
   await shareDeviceId(isCurrent)
   await register(reg, key, subscription, isCurrent)

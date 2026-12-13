@@ -9,12 +9,12 @@ const mocks = vi.hoisted(() => ({
   api: vi.fn(),
   id: vi.fn(),
   supported: vi.fn(),
+  prepare: vi.fn(),
   enable: vi.fn(),
-  sync: vi.fn(),
 }))
 vi.mock('../lib/api.js', async importOriginal => ({ ...await importOriginal(), api: mocks.api }))
 vi.mock('../lib/push.js', () => ({
-  deviceId: mocks.id, enablePush: mocks.enable, pushSupported: mocks.supported, syncPushSubscription: mocks.sync,
+  deviceId: mocks.id, enablePush: mocks.enable, preparePush: mocks.prepare, pushSupported: mocks.supported,
 }))
 vi.mock('../lib/format.js', async importOriginal => ({ ...await importOriginal(), localTZ: () => 'America/Belem' }))
 
@@ -22,6 +22,7 @@ const ENDPOINT = '/api/buddy/progress/notifications'
 const off = { cadence: 'off', deviceId: null, timeZone: null }
 const browser = 'browser_actual'
 const active = { cadence: 'monthly', deviceId: 'browser_other', timeZone: 'America/Belem' }
+const setup = { key: 'prepared' }
 let root, container
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -29,6 +30,7 @@ beforeEach(() => {
   vi.resetAllMocks()
   mocks.id.mockReturnValue(browser)
   mocks.supported.mockReturnValue(true)
+  mocks.prepare.mockResolvedValue(setup)
   mocks.api.mockResolvedValue(off)
   useStore.setState({ user: { id: 'user-a' } })
   vi.stubGlobal('Notification', { permission: 'default' })
@@ -70,27 +72,25 @@ describe('Buddy progress notification preferences', () => {
     expect(mocks.api.mock.calls).toEqual([[ENDPOINT]])
     expect(container.textContent).toContain('Desativados')
     expect(mocks.enable).not.toHaveBeenCalled()
-    expect(mocks.sync).not.toHaveBeenCalled()
     select('both')
     const preference = { cadence: 'both', deviceId: browser, timeZone: 'America/Belem' }
     mocks.api.mockResolvedValueOnce(preference)
     await click('Receber neste navegador')
-    expect(mocks.enable).toHaveBeenCalledWith(expect.any(Function))
-    expect(mocks.sync).not.toHaveBeenCalled()
+    expect(mocks.enable).toHaveBeenCalledWith(setup, expect.any(Function))
     expect(mocks.api.mock.calls).toEqual([[ENDPOINT], [ENDPOINT, { method: 'PUT', body: JSON.stringify(preference) }]])
     expect(mocks.enable.mock.invocationCallOrder[0]).toBeLessThan(mocks.api.mock.invocationCallOrder[1])
     expect(container.textContent).toContain('Semanais e mensais · Neste navegador')
   })
 
-  it('confirms a browser that already has permission and an existing subscription', async () => {
+  it('confirms a browser that already has permission in the save gesture', async () => {
     Notification.permission = 'granted'
-    mocks.sync.mockResolvedValue(true)
     mocks.api.mockResolvedValueOnce({ ...active, deviceId: browser }).mockResolvedValueOnce({ ...active, cadence: 'weekly', deviceId: browser })
     await mount()
     select('weekly')
-    await click('Salvar frequência')
-    expect(mocks.sync).toHaveBeenCalledWith(expect.any(Function))
-    expect(mocks.enable).not.toHaveBeenCalled()
+    await act(async () => {
+      findButton('Salvar frequência').click()
+      expect(mocks.enable).toHaveBeenCalledWith(setup, expect.any(Function))
+    })
     expect(container.textContent).toContain('Semanais · Neste navegador')
   })
 
@@ -130,7 +130,7 @@ describe('Buddy progress notification preferences', () => {
     await click('Desativar')
     expect(mocks.api.mock.calls).toEqual([[ENDPOINT], [ENDPOINT, { method: 'PUT', body: '{"cadence":"off"}' }]])
     expect(mocks.enable).not.toHaveBeenCalled()
-    expect(mocks.sync).not.toHaveBeenCalled()
+    expect(mocks.prepare).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Desativados')
   })
 
@@ -152,13 +152,25 @@ describe('Buddy progress notification preferences', () => {
     expect(container.textContent).toContain('Desativados')
   })
 
+  it('keeps the opt-in disabled until browser setup succeeds, without prompting on retry', async () => {
+    mocks.prepare.mockRejectedValueOnce(new Error('Offline'))
+    await mount()
+    const optIn = findButton('Receber neste navegador')
+    expect(optIn.disabled).toBe(true)
+    expect(container.querySelector('[role="alert"]').textContent).toContain('preparar as notificações')
+    await click('Tentar novamente')
+    expect(optIn.disabled).toBe(false)
+    expect(mocks.enable).not.toHaveBeenCalled()
+    expect(mocks.api.mock.calls).toEqual([[ENDPOINT]])
+  })
+
   it('discards a pending opt-in after switching accounts and even after switching back', async () => {
     let finish
     mocks.enable.mockImplementation(() => new Promise(resolve => { finish = resolve }))
     await mount()
     await click('Receber neste navegador')
     expect(findButton('Receber neste navegador').disabled).toBe(true)
-    const isCurrent = mocks.enable.mock.lastCall[0]
+    const isCurrent = mocks.enable.mock.lastCall[1]
     expect(isCurrent()).toBe(true)
     act(() => {
       useStore.setState({ user: { id: 'user-b' } })

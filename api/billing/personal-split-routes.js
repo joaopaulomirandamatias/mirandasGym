@@ -360,8 +360,8 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     let projected = projectPersonalSplit(scope, payment);
     const checked = orderBy(order.id);
     const seen = checked?.observedAt?.[paymentId];
-    const older = event.at && seen && event.at < seen;
     const pendingSince = checked?.pendingChecks?.[paymentId];
+    const older = event.at && [seen, pendingSince?.at].some(at => at && event.at < at);
     const finalRefund = finalRefundRequirement(event, prior, pendingSince);
     // A receipt or a transient reversal cannot replace a notice of a completed refund.
     // Resolve the original event against the accumulated refund amount in a verified payment.
@@ -389,7 +389,8 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         (event.type === 'PAYMENT_SPLIT_CANCELLED' && !['REFUNDED', 'CANCELLED'].includes(projected.splitStatus)));
     if (staleReversal || splitStillPending ||
         (CONFIRMATIONS.has(event.type) && !PAID.has(projected.status) && !reversed && !older)) {
-      if (prior || (splitStillPending && splitDoneNotice(event))) holdPayment(order, paymentId, event, seen, finalRefund);
+      const linkedReversal = staleReversal && payment.billingType === 'CREDIT_CARD' && centsMatch(payment.value, order.amountCents);
+      if (prior || linkedReversal || (splitStillPending && splitDoneNotice(event))) holdPayment(order, paymentId, event, seen, finalRefund);
       throw retry();
     }
     if (pendingSince && pendingSince.eventId !== event.id && !reversed && (!event.at || event.at <= pendingSince.at)) return;

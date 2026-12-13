@@ -213,7 +213,8 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       // Hold the grant until a retry sees the provider's state, unless a later receipt is known.
       if (ADVERSE.has(event.type) && (status === 'paid' || lookupUnconfirmed || chargeStateUnconfirmed)) {
         if (older) return;
-        if (!order.paymentId) throw retry();
+        order.checkoutId ||= checkoutId;
+        order.paymentId ||= payment.id;
         order.status = 'suspended';
         order.reversalPending = true;
         recordTime(order, event);

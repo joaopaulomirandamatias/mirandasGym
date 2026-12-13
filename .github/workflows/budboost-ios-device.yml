@@ -95,6 +95,18 @@ jobs:
           for key, value in expected.items():
               if info.get(key) != value:
                   raise SystemExit(f'{key}: expected {value!r}, got {info.get(key)!r}')
+          asset_keys = {'BAAppGroupID', 'BAHasManagedAssetPacks', 'BAUsesAppleHosting'}
+          downloader_info = app / 'Extensions/AnimationPacksDownloader.appex/Info.plist'
+          has_asset_keys = bool(asset_keys.intersection(info))
+          if has_asset_keys != downloader_info.is_file():
+              raise SystemExit('Apple-hosted asset settings and the embedded downloader must be present together')
+          if has_asset_keys:
+              downloader = read_plist(downloader_info)
+              group = info.get('BAAppGroupID')
+              if not group or downloader.get('BAAppGroupID') != group or any(
+                  info.get(key) is not True for key in asset_keys - {'BAAppGroupID'}
+              ):
+                  raise SystemExit('The app and its asset downloader have incompatible hosting settings')
           descriptions = {key for key in info if key.endswith('UsageDescription')}
           required = {'NSCameraUsageDescription', 'NSFaceIDUsageDescription', 'NSLocationWhenInUseUsageDescription'}
           missing = sorted(key for key in descriptions | required
@@ -126,6 +138,7 @@ jobs:
           print(f'Version: {info["CFBundleShortVersionString"]} ({info["CFBundleVersion"]})')
           print(f'Minimum iOS: {info["MinimumOSVersion"]}')
           print('Binary: arm64, iPhoneOS, StoreKit linked, archived without signing')
+          print(f'Apple-hosted assets: {"downloader embedded" if has_asset_keys else "no hosting settings"}')
           print(f'Bundled pt-BR permission descriptions: {len(descriptions)}')
           print(f'Bundled app privacy manifest matches the repository ({len(collected)} data type declarations)')
           print(f'Additional bundled privacy manifests: {len(other_manifests)}')

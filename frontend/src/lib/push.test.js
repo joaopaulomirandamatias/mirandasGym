@@ -91,32 +91,38 @@ describe('deviceId', () => {
 
 describe('push setup owned by a signed-in action', () => {
   it('does not prompt for a stale action', async () => {
-    const { enablePush } = await import('./push.js')
-    await expect(enablePush(() => false)).rejects.toThrow('session changed')
-    expect(Notification.requestPermission).not.toHaveBeenCalled()
-    expect(calls).toEqual([])
-  })
-
-  it('stops when the account changes while waiting for permission', async () => {
-    const { enablePush } = await import('./push.js')
-    let completePermission
-    let current = true
-    Notification.requestPermission.mockImplementation(() => new Promise(resolve => { completePermission = resolve }))
-    const pending = enablePush(() => current)
-    current = false
-    completePermission('granted')
-    await expect(pending).rejects.toThrow('session changed')
+    const { enablePush, preparePush } = await import('./push.js')
+    const setup = await preparePush()
+    await expect(enablePush(setup, () => false)).rejects.toThrow('session changed')
     expect(reg.pushManager.subscribe).not.toHaveBeenCalled()
-    expect(calls).toEqual([])
+    expect(posts()).toEqual([])
   })
 
-  it.each(['enablePush', 'syncPushSubscription'])('checks ownership after the worker becomes ready in %s', async method => {
-    const push = await import('./push.js')
+  it('prepares without a prompt and calls subscribe in the same turn as the gesture', async () => {
+    const { enablePush, preparePush } = await import('./push.js')
+    Notification.permission = 'default'
+    const setup = await preparePush()
+    expect(calls).toEqual([['/api/push/public-key', 'GET', null]])
+    expect(reg.pushManager.subscribe).not.toHaveBeenCalled()
+    let inGesture = true
+    reg.pushManager.subscribe.mockImplementationOnce(async () => {
+      if (!inGesture) throw new DOMException('The tap is over', 'NotAllowedError')
+      return makeSub(KEY)
+    })
+    const pending = enablePush(setup)
+    inGesture = false
+    await expect(pending).resolves.toBeUndefined()
+    expect(Notification.requestPermission).not.toHaveBeenCalled()
+    expect(posts()).toEqual(['https://push.example/e1'])
+  })
+
+  it('checks ownership after the worker becomes ready when syncing', async () => {
+    const { syncPushSubscription } = await import('./push.js')
     let completeWorker
     let current = true
     const ready = new Promise(resolve => { completeWorker = resolve })
     Object.defineProperty(navigator, 'serviceWorker', { value: { ready }, configurable: true })
-    const pending = push[method](() => current)
+    const pending = syncPushSubscription(() => current)
     await Promise.resolve()
     current = false
     completeWorker(reg)
@@ -126,18 +132,29 @@ describe('push setup owned by a signed-in action', () => {
   })
 
   it('keeps the completed browser subscription local when the action has expired', async () => {
-    const { enablePush } = await import('./push.js')
+    const { enablePush, preparePush } = await import('./push.js')
+    const setup = await preparePush()
     let completeSubscribe
     let current = true
     const created = makeSub(KEY)
     reg.pushManager.subscribe.mockImplementationOnce(() => new Promise(resolve => { completeSubscribe = resolve }))
-    const pending = enablePush(() => current)
-    await vi.waitFor(() => expect(completeSubscribe).toBeTypeOf('function'))
+    const pending = enablePush(setup, () => current)
     current = false
     completeSubscribe(created)
     await expect(pending).rejects.toThrow('session changed')
     expect(posts()).toEqual([])
     expect(created.unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it('uses the normal key renewal if the browser rejects an old subscription', async () => {
+    const { enablePush, preparePush } = await import('./push.js')
+    const setup = await preparePush()
+    sub = makeSub('AA')
+    const old = sub
+    reg.pushManager.subscribe.mockRejectedValueOnce(new DOMException('Key mismatch', 'InvalidStateError'))
+    await expect(enablePush(setup)).resolves.toBeUndefined()
+    expect(old.unsubscribe).toHaveBeenCalledTimes(1)
+    expect(posts()).toEqual(['https://push.example/e2'])
   })
 
   it('stops syncing before a lookup when reading the browser subscription outlives the action', async () => {
@@ -343,8 +360,8 @@ describe('the device id the worker re-registers with', () => {
   })
 
   it('and when the switch is turned on', async () => {
-    const { enablePush, deviceId } = await import('./push.js')
-    await enablePush()
+    const { enablePush, deviceId, preparePush } = await import('./push.js')
+    await enablePush(await preparePush())
     expect(stored).toEqual([['opengym-device', '/opengym-device-id', deviceId()]])
   })
 
@@ -387,11 +404,11 @@ describe('a subscription the server has under another account', () => {
   })
 
   it('turning the switch on goes the same way', async () => {
-    const { enablePush } = await import('./push.js')
+    const { enablePush, preparePush } = await import('./push.js')
     sub = makeSub(KEY)                                        // subscribe() hands back the one it has
     reg.pushManager.subscribe.mockImplementationOnce(async () => sub)
     subscribeAnswers.push(conflict())
-    await expect(enablePush()).resolves.toBeUndefined()
+    await expect(enablePush(await preparePush())).resolves.toBeUndefined()
     expect(posts()).toEqual(['https://push.example/e1', 'https://push.example/e2'])
     expect(sub.endpoint).toBe('https://push.example/e2')
   })
@@ -409,9 +426,9 @@ describe('a subscription the server has under another account', () => {
   })
 
   it('a retry that never reaches the server is not the server refusing, and leaves nothing behind', async () => {
-    const { enablePush } = await import('./push.js')
+    const { enablePush, preparePush } = await import('./push.js')
     subscribeAnswers.push(conflict(), new TypeError('Failed to fetch'))
-    const e = await enablePush().catch(x => x)
+    const e = await enablePush(await preparePush()).catch(x => x)
     expect(e).toBeInstanceOf(TypeError)
     expect(e.message).toBe('Failed to fetch')
     expect(e.refused).toBeUndefined()

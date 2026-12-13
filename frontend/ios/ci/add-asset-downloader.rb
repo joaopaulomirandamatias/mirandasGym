@@ -1,9 +1,8 @@
 # Adds the Background Assets downloader extension (ios/App/AnimationPacksDownloader) to
 # App.xcodeproj and embeds it in the app: the system runs it to fetch the Apple-hosted asset
 # packs of the exercise animations (App/AnimationPacksPlugin.swift). Unlike the UI tests
-# (add-ui-tests.rb) this is a real shipping target: run it once on a machine with the xcodeproj
-# gem (it ships with CocoaPods) and commit the project it writes. Running it again changes
-# nothing. Until the result is committed, CI runs it before every build (.github/workflows/ios.yml).
+# (add-ui-tests.rb) this is a shipping target. This script adds it and the matching app Info.plist
+# keys for builds that use the hosted asset packs (.github/workflows/ios.yml).
 #
 #   ruby frontend/ios/ci/add-asset-downloader.rb
 #
@@ -15,11 +14,26 @@ require 'xcodeproj'
 NAME = 'AnimationPacksDownloader'
 BUNDLE_ID = 'com.mirandastech.budboost.AnimationPacksDownloader'
 
+def configure_hosted_assets(dir)
+  info_path = File.join(dir, 'App', 'Info.plist')
+  app_info = Xcodeproj::Plist.read_from_path(info_path)
+  downloader_info = Xcodeproj::Plist.read_from_path(File.join(dir, NAME, 'Info.plist'))
+  hosted_assets = {
+    'BAAppGroupID' => downloader_info.fetch('BAAppGroupID'),
+    'BAHasManagedAssetPacks' => true,
+    'BAUsesAppleHosting' => true
+  }
+  return if hosted_assets.all? { |key, value| app_info[key] == value }
+
+  Xcodeproj::Plist.write_to_path(app_info.merge(hosted_assets), info_path)
+end
+
 dir = File.expand_path('../App', __dir__)
 proj = Xcodeproj::Project.open(File.join(dir, 'App.xcodeproj'))
 app = proj.targets.find { |t| t.name == 'App' }
 abort 'no App target' unless app
 if proj.targets.any? { |t| t.name == NAME }
+  configure_hosted_assets(dir)
   puts "#{NAME} is already in the project"
   exit 0
 end
@@ -62,4 +76,5 @@ file = embed.add_file_reference(ext.product_reference, true)
 file.settings = { 'ATTRIBUTES' => ['RemoveHeadersOnCopy'] }
 
 proj.save
+configure_hosted_assets(dir)
 puts "added #{NAME} (#{BUNDLE_ID}), embedded in App"
