@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, syncDir } from '../../durable.js';
 import { deriveKey, open, seal } from '../../integrations/crypto.js';
+import { projectActivity, pruneActivity } from './activity.js';
 
 export const REQUEST_AGE_MS = 24 * 60 * 60 * 1000;
 export const RESERVATION_MS = 30 * 1000;
@@ -25,6 +26,7 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
   // mounted data directory belongs to a single API writer.
   function write(uid, state) {
     try {
+      pruneActivity(state, now());
       if (fs.mkdirSync(dir, { recursive: true, mode: 0o700 })) syncDir(path.dirname(dir));
       atomicWrite(fileOf(uid), seal(key, JSON.stringify(state), aadOf(uid)), 0o600);
     } catch (cause) {
@@ -32,15 +34,29 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     }
   }
 
+  function decode(uid, encrypted) {
+    const plain = open(key, encrypted, aadOf(uid));
+    if (plain == null) throw new Error('could not open Buddy record');
+    const state = JSON.parse(plain);
+    if (state?.v !== 1) throw new Error('unsupported Buddy record');
+    return state;
+  }
+
   function readPersisted(uid) {
     try {
-      const plain = open(key, fs.readFileSync(fileOf(uid), 'utf8'), aadOf(uid));
-      if (plain == null) throw new Error('could not open Buddy record');
-      const state = JSON.parse(plain);
-      if (state?.v !== 1) throw new Error('unsupported Buddy record');
-      return state;
+      return decode(uid, fs.readFileSync(fileOf(uid), 'utf8'));
     } catch (cause) {
       if (cause.code === 'ENOENT') return empty();
+      throw new BuddyStorageError(cause);
+    }
+  }
+
+  async function readActivity(uid, at = now()) {
+    try {
+      const state = decode(uid, await fs.promises.readFile(fileOf(uid), 'utf8'));
+      return projectActivity(state, at);
+    } catch (cause) {
+      if (cause.code === 'ENOENT') return [];
       throw new BuddyStorageError(cause);
     }
   }
@@ -79,5 +95,5 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     }
   }
 
-  return { read, readPersisted, write, removeUser };
+  return { read, readPersisted, readActivity, write, removeUser };
 }

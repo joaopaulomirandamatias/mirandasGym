@@ -4,10 +4,16 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import BuddyChat from './BuddyChat.jsx'
 
-const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn(), locationState: null, search: '' }))
+const mocks = vi.hoisted(() => ({ api: vi.fn(), confirm: vi.fn(), nav: vi.fn(), locationState: null, search: '',
+  user: null, server: '', mobile: false }))
 vi.mock('../lib/api.js', () => ({ api: mocks.api, IS_APPLE: false, IS_ANDROID: false, BIO: '' }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: mocks.confirm }))
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.nav, useLocation: () => ({ state: mocks.locationState, search: mocks.search }) }))
+vi.mock('../store/useStore.js', () => {
+  const getState = () => ({ user: mocks.user, sync: { server: mocks.server } })
+  return { useStore: Object.assign(selector => selector ? selector(getState()) : getState(), { getState }) }
+})
+vi.mock('../lib/mobile.js', async original => ({ ...await original(), get MOBILE() { return mocks.mobile } }))
 
 const account = (overrides = {}) => ({
   enabled: true, access: true, plan: 'buddy', credits: 2, price: 1, consent: true, history: [],
@@ -31,6 +37,9 @@ beforeEach(() => {
   mocks.nav.mockReset()
   mocks.locationState = null
   mocks.search = ''
+  mocks.user = { id: 'first-account' }
+  mocks.server = 'https://budboost.test'
+  mocks.mobile = false
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -66,6 +75,85 @@ const analysisFacts = {
 }
 const authorization = () => host.querySelector('.buddy-analysis-card input[type=checkbox]')
 const authorizeAnalysis = () => act(async () => authorization().click())
+const votes = () => [...host.querySelectorAll('.buddy-feedback')]
+const voteButton = (index, text) => [...votes()[index].querySelectorAll('button')].find(node => node.textContent.trim() === text)
+const vote = (index, text) => act(async () => { voteButton(index, text).click() })
+const sentFeedback = () => mocks.api.mock.calls.filter(([endpoint]) => endpoint === '/api/buddy/feedback')
+  .map(([, options]) => JSON.parse(options.body))
+
+it.each([false, true])('can rate and remove a Buddy vote without credits or changes to other messages (mobile %s)', async mobile => {
+  mocks.mobile = mobile
+  const history = [
+    answer({ requestId: 'older', question: 'Histórico anterior' }),
+    answer({ requestId: 'eligible', question: 'Pergunta recente' }, { feedback: null }),
+    answer({ requestId: 'analysis', question: 'Meu progresso' }, { feedback: 'not-useful', progressReport: analysisFacts }),
+  ]
+  mocks.api.mockResolvedValueOnce(account({ history, credits: 0, access: false }))
+    .mockImplementation(async (_, { body }) => JSON.parse(body))
+  await mount()
+  expect(votes()).toHaveLength(2)
+  expect(votes()[0].textContent).toContain('Esta resposta ajudou?')
+  expect(voteButton(0, 'Sim').getAttribute('aria-pressed')).toBe('false')
+  await vote(0, 'Sim')
+  expect(mocks.api.mock.calls[1]).toEqual(['/api/buddy/feedback', { method: 'PUT', timeout: 10_000, body: '{"requestId":"eligible","rating":"useful"}' }])
+  expect(voteButton(0, 'Sim').getAttribute('aria-pressed')).toBe('true')
+  expect(voteButton(1, 'Não').getAttribute('aria-pressed')).toBe('true')
+  expect(votes()[0].querySelector('[role=status]').textContent).toBe('Avaliação salva.')
+
+  await vote(1, 'Sim')
+  await vote(0, 'Sim')
+  expect(sentFeedback()).toEqual([{ requestId: 'eligible', rating: 'useful' }, { requestId: 'analysis', rating: 'useful' },
+    { requestId: 'eligible', rating: null }])
+  expect(voteButton(0, 'Sim').getAttribute('aria-pressed')).toBe('false')
+  expect(voteButton(1, 'Sim').getAttribute('aria-pressed')).toBe('true')
+  expect(votes()[0].querySelector('[role=status]').textContent).toBe('Avaliação retirada.')
+  expect(host.textContent).toContain('0 créditos')
+  expect(host.textContent).toContain('Histórico anterior')
+  expect(sendCalls()).toEqual([])
+})
+
+it('prevents concurrent rating and preserves the existing vote if the request fails or expires', async () => {
+  const history = [answer({ requestId: 'rated', question: 'Pergunta avaliada' }, { feedback: 'useful' })]
+  let fail
+  mocks.api.mockResolvedValueOnce(account({ history })).mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    .mockRejectedValueOnce(apiError('feedback-not-found', 404))
+  await mount()
+  await vote(0, 'Não')
+  expect(votes()[0].querySelector('[role=group]').getAttribute('aria-busy')).toBe('true')
+  expect(voteButton(0, 'Sim').disabled).toBe(true)
+  expect(voteButton(0, 'Não').disabled).toBe(true)
+  await vote(0, 'Sim')
+  expect(sentFeedback()).toHaveLength(1)
+
+  await act(async () => { fail(new Error('rede indisponível')) })
+  expect(votes()[0].querySelector('[role=alert]').textContent).toContain('Não foi possível salvar a avaliação')
+  expect(voteButton(0, 'Sim').getAttribute('aria-pressed')).toBe('true')
+  await vote(0, 'Não')
+  expect(votes()[0].querySelector('[role=alert]').textContent).toContain('já não pode ser avaliada')
+  expect(voteButton(0, 'Sim').getAttribute('aria-pressed')).toBe('true')
+  expect(host.textContent).toContain('2 créditos')
+})
+
+it('discards a late vote when the chat moves to another server or account', async () => {
+  const history = [answer({ requestId: 'fixture', question: 'Pergunta original' }, { feedback: null })]
+  let resolve
+  mocks.api.mockResolvedValueOnce(account({ history })).mockReturnValueOnce(new Promise(done => { resolve = done }))
+    .mockResolvedValueOnce(account({ history: [{ ...history[0], question: 'Pergunta no segundo servidor' }] }))
+    .mockResolvedValueOnce(account({ history: [] }))
+  await mount()
+  await vote(0, 'Sim')
+  mocks.server = 'https://other.test'
+  await mount()
+  await act(async () => { resolve({ requestId: 'fixture', rating: 'useful' }) })
+  expect(host.textContent).toContain('Pergunta no segundo servidor')
+  expect(host.textContent).not.toContain('Pergunta original')
+  expect(voteButton(0, 'Sim').getAttribute('aria-pressed')).toBe('false')
+  expect(host.textContent).not.toContain('Avaliação salva.')
+
+  mocks.user = { id: 'second-account' }
+  await mount()
+  expect(votes()).toHaveLength(0)
+})
 
 it('opens the selected period without sending and asks for both authorizations before charging the chosen balance', async () => {
   mocks.search = analysisSearch
@@ -281,6 +369,7 @@ it('allows revocation during an in-flight response and confirms history deletion
   await click('Apagar histórico')
   expect(mocks.api.mock.calls).toHaveLength(3)
   expect(mocks.confirm).toHaveBeenCalledOnce()
+  expect(mocks.confirm.mock.calls[0][0].message).toContain('perguntas, respostas e avaliações')
   await act(async () => { mocks.confirm.mock.calls[0][0].onConfirm() })
   expect(mocks.api.mock.calls[3]).toEqual(['/api/buddy/history', { method: 'DELETE' }])
   expect(host.querySelector('[role=log]')).toBeNull()

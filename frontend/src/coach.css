@@ -113,6 +113,10 @@
 .buddy-analysis-facts dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(84px,1fr));gap:8px}
 .buddy-analysis-facts dt{color:var(--label-2);font-size:var(--fs-caption)}
 .buddy-analysis-facts dd{font-weight:700}
+.buddy-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;margin:6px 0 0 8px}
+.buddy-feedback-actions{gap:6px}
+.buddy-feedback-actions .btn{min-width:44px;min-height:44px}
+.buddy-feedback > [role=status],.buddy-feedback > [role=alert]{flex-basis:100%}
 .typing{display:flex;align-items:center;gap:5px;padding:14px 16px;min-width:64px}
 .typing i{width:8px;height:8px;border-radius:99px;background:var(--label-2);animation:typing 1.2s infinite ease-in-out}
 .typing i:nth-child(2){animation-delay:.15s}

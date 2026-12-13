@@ -6,6 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { answerBuddy } from '../coach/buddy/index.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
+import { createBuddyStore } from '../coach/buddy/store.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
@@ -119,9 +120,11 @@ test('one durable reservation and debit survive concurrent sends, retries, and r
   const s = setup(t, { answer: () => { signalStarted(); return new Promise(resolve => { provide = resolve; }); } });
   await s.provision({ credits: 1 });
   await s.consent();
+  const acceptedAt = s.now();
   const requestId = s.id();
   const pending = s.chat({ requestId });
   await started;
+  assert.deepEqual(await s.api.readActivity('ana'), [{ createdAt: s.now(), kind: 'chat', conversationStarted: true }]);
   assert.equal((await s.status()).credits, 0);
   assert.equal((await s.status()).spentCredits, 0);
   const endpoint = '/api/admin/buddy/access';
@@ -131,23 +134,35 @@ test('one durable reservation and debit survive concurrent sends, retries, and r
   assert.equal((await s.chat()).body.code, 'pending');
   assert.equal((await s.chat({ requestId, question: 'Outra pergunta' })).body.code, 'request-conflict');
   assert.equal((await s.provision({ credits: 7 })).body.code, 'pending');
+  s.advance(1);
   provide(answer);
 
   const res = await pending;
   assert.equal(res.status, 200);
   assert.equal(res.body.replayed, false);
   assert.equal(res.body.message.answer, answer.answer);
+  assert.equal(res.body.message.feedback, null);
   assert.equal((await s.status()).spentCredits, 1);
   assert.equal((await s.status()).history.length, 1);
   assert.deepEqual((await s.status('caio')).history, []);
   assert.equal((await s.chat({ requestId }, 'caio')).body.code, 'plan-required');
 
-  const restarted = s.on(s.make());
+  const afterRestart = s.make();
+  const restarted = s.on(afterRestart);
   const replay = await restarted('POST /api/buddy/chat', 'ana', { requestId, question });
   assert.equal(replay.status, 200);
   assert.deepEqual(replay.body, { ...res.body, replayed: true });
   assert.equal((await s.provision({ credits: 7, expectedSpentCredits: 0 })).body.code, 'balance-changed');
   assert.equal(s.calls.length, 1);
+  assert.deepEqual(await afterRestart.readActivity('ana'), [{
+    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, completedAt: s.now(),
+  }]);
+  assert.deepEqual(await afterRestart.readActivity('ana', acceptedAt), [{
+    createdAt: acceptedAt, kind: 'chat', conversationStarted: true,
+  }], 'a later completion must not appear in an earlier snapshot');
+  assert.deepEqual(await afterRestart.readActivity('ana', s.now() + 30 * DAY), [{
+    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, completedAt: s.now(),
+  }], 'a completion in the window survives an earlier start');
 });
 
 test('errors refund credits and filter the provider details from responses and history', async t => {
@@ -185,6 +200,116 @@ const analysisFacts = {
 };
 const askProgress = (s, progressReport = analysisWeek, requestId = s.id(), uid = 'ana') =>
   s.call('POST /api/buddy/chat', uid, { requestId, progressReport });
+
+test('conversation starts use gaps between accepted chat turns, excluding rejected sends and progress analyses', async t => {
+  let result = answer;
+  const s = setup(t, {
+    answer: () => result,
+    routes: { readTrainingState: () => ({ workouts: analysisWorkouts }) },
+  });
+  const start = s.now();
+  assert.equal((await s.chat()).body.code, 'plan-required');
+  assert.deepEqual(await s.api.readActivity('ana'), []);
+  await s.provision();
+  await s.consent();
+  assert.equal((await s.chat()).status, 200);
+  s.advance(29 * 60_000);
+  result = { ok: false, code: 'timeout' };
+  assert.equal((await s.chat()).status, 504);
+  s.advance(1);
+  result = answer;
+  const analysis = await askProgress(s);
+  assert.equal(analysis.status, 200);
+  assert.equal(analysis.body.message.feedback, null);
+  assert.equal((await s.call('PUT /api/buddy/feedback', 'ana', {
+    requestId: analysis.body.message.requestId, rating: 'useful',
+  })).status, 200);
+  s.advance(30 * 60_000 - 1);
+  assert.equal((await s.chat()).status, 200);
+  assert.deepEqual(await s.api.readActivity('ana'), [
+    { createdAt: start, kind: 'chat', conversationStarted: true, completedAt: start },
+    { createdAt: start + 29 * 60_000, kind: 'chat', conversationStarted: false },
+    { createdAt: start + 29 * 60_000 + 1, kind: 'analysis', conversationStarted: false,
+      completedAt: start + 29 * 60_000 + 1, rating: 'useful' },
+    { createdAt: s.now(), kind: 'chat', conversationStarted: true, completedAt: s.now() },
+  ]);
+});
+
+test('a user can change or remove feedback for their tracked answer without funding, consent or another provider call', async t => {
+  const s = setup(t);
+  await s.provision();
+  await s.consent();
+  const requestId = s.id();
+  assert.equal((await s.chat({ requestId })).body.message.feedback, null);
+  assert.equal((await s.status()).history[0].feedback, null);
+  const submit = (rating, uid = 'ana', extra = {}, call = s.call) =>
+    call('PUT /api/buddy/feedback', uid, { requestId, rating, ...extra });
+
+  assert.equal((await submit('useful', 'unknown')).status, 401);
+  assert.equal((await submit('useful', 'caio')).status, 404);
+  assert.equal((await submit('useful', 'ana', { userId: 'caio' })).status, 400);
+  assert.equal((await submit('useful', 'ana', { requestId: 'invalid' })).status, 400);
+  assert.equal((await submit('good')).status, 400);
+  const switchedSession = s.on(s.make({ readBody: async req => { req.userId = 'caio'; return req.body; } }));
+  assert.equal((await submit('useful', 'ana', {}, switchedSession)).status, 401);
+
+  for (const rating of ['useful', 'useful', 'not-useful']) {
+    assert.deepEqual((await submit(rating)).body, { requestId, rating });
+  }
+  const replay = await s.chat({ requestId });
+  assert.equal(replay.body.replayed, true);
+  assert.equal(replay.body.message.feedback, 'not-useful');
+  assert.equal((await s.status()).history[0].feedback, 'not-useful');
+  assert.equal((await s.api.readActivity('ana'))[0].rating, 'not-useful');
+  assert.equal((await s.status()).spentCredits, 1);
+  await s.provision({ plan: 'none', credits: 0 });
+  await s.consent({ accepted: false });
+  const noFunding = s.on(s.make({ memberCycle: () => assert.fail('feedback must not consult funding'),
+    paidIndividualCycle: () => assert.fail('feedback must not consult funding') }));
+  assert.deepEqual((await submit(null, 'ana', {}, noFunding)).body, { requestId, rating: null });
+  assert.equal((await s.status()).history[0].feedback, null);
+  assert.equal(Object.hasOwn((await s.api.readActivity('ana'))[0], 'rating'), false);
+  assert.equal(s.calls.length, 1);
+});
+
+test('legacy history stays readable, expired metadata is hidden and pruned on write, and clear starts a new cohort', async t => {
+  const s = setup(t);
+  await s.provision();
+  await s.consent();
+  const store = createBuddyStore({ dir: s.dir, secret: 'test-secret-for-encryption', now: s.now });
+  const old = await s.chat();
+  const legacy = store.readPersisted('ana');
+  delete legacy.activity;
+  store.write('ana', legacy);
+  assert.deepEqual(await s.api.readActivity('ana'), []);
+  assert.equal(Object.hasOwn((await s.status()).history[0], 'feedback'), false);
+  const rate = requestId => s.call('PUT /api/buddy/feedback', 'ana', { requestId, rating: 'useful' });
+  assert.equal((await rate(old.body.message.requestId)).status, 404);
+
+  s.advance(100);
+  const tracked = await s.chat();
+  assert.equal((await rate(tracked.body.message.requestId)).status, 200);
+  s.advance(30 * DAY);
+  assert.equal((await s.api.readActivity('ana')).length, 1, 'the lower boundary is inclusive');
+  s.advance(1);
+  const [file] = fs.readdirSync(s.dir).map(name => path.join(s.dir, name));
+  const bytes = fs.readFileSync(file);
+  assert.deepEqual(await s.api.readActivity('ana'), []);
+  assert.deepEqual(fs.readFileSync(file), bytes, 'reading metrics never prunes or writes');
+  assert.equal((await rate(tracked.body.message.requestId)).status, 404);
+  await s.consent();
+  assert.equal(Object.hasOwn(store.readPersisted('ana'), 'activity'), false);
+  assert.equal(Object.hasOwn((await s.status()).history[1], 'feedback'), false);
+
+  const current = await s.chat();
+  assert.equal((await rate(current.body.message.requestId)).status, 200);
+  assert.equal((await s.call('DELETE /api/buddy/history')).status, 200);
+  assert.deepEqual(await s.api.readActivity('ana'), []);
+  assert.equal((await rate(current.body.message.requestId)).status, 404);
+  await s.provision();
+  assert.equal((await s.chat()).status, 200);
+  assert.equal((await s.api.readActivity('ana'))[0].conversationStarted, true);
+});
 
 test('progress analysis requires its own disclosure and validates the selection before booking a credit', async t => {
   const s = setup(t, { routes: { readTrainingState: uid => uid === 'ana' ? { workouts: analysisWorkouts } : null } });
@@ -1155,6 +1280,7 @@ test('the encrypted record is private on disk, fails closed and is removed with 
   assert.equal(raw.includes(answer.answer), false);
   assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   fs.writeFileSync(file, 'corrupted');
+  await assert.rejects(s.api.readActivity('ana'), { message: 'Buddy storage unavailable' });
   const stderr = t.mock.method(console, 'error', () => {});
   assert.equal((await s.chat()).body.code, 'storage-error');
   assert.equal(s.calls.length, 1);
@@ -1164,6 +1290,7 @@ test('the encrypted record is private on disk, fails closed and is removed with 
   assert.deepEqual(fs.readdirSync(s.dir), []);
   assert.equal((await s.status()).credits, 0);
   assert.deepEqual((await s.status()).history, []);
+  assert.deepEqual(await s.api.readActivity('ana'), []);
 });
 
 test('rejects expired, future, malformed and oversized inputs and enforces the durable daily limit', async t => {

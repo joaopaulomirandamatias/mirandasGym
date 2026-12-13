@@ -12,6 +12,7 @@ import { useAppleStoreAvailable } from '../lib/apple-store.js'
 import { useGooglePlayStoreAvailable } from '../lib/google-play-store.js'
 import { MOBILE } from '../lib/mobile.js'
 import { confirmSheet } from '../sheets.jsx'
+import { useStore } from '../store/useStore.js'
 import '../coach.css'
 
 const ENDPOINT = '/api/buddy'
@@ -53,6 +54,7 @@ const post = (path, payload) => api(ENDPOINT + path, { method: 'POST', body: JSO
 const numberFormat = new Intl.NumberFormat('pt-BR')
 const creditsText = value => `${numberFormat.format(value)} ${value === 1 ? 'crédito' : 'créditos'}`
 const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
+const feedbackOptions = [['useful', 'Sim'], ['not-useful', 'Não']]
 
 function withBalances(account, result, source) {
   if (Array.isArray(result.fundingOptions)) {
@@ -122,7 +124,22 @@ function AnalysisFacts({ report, onOpen }) {
   </section>
 }
 
-function Exchange({ message, onOpen }) {
+function ResponseFeedback({ selected, onVote, status, disabled }) {
+  const label = useId()
+  return <div className="buddy-feedback">
+    <span id={label} className="small muted">Esta resposta ajudou?</span>
+    <div className="row buddy-feedback-actions" role="group" aria-labelledby={label} aria-busy={status?.pending || undefined}>
+      {feedbackOptions.map(([rating, text]) => <Button key={rating} type="button" size="sm"
+        variant={selected === rating ? 'tinted' : 'plain'} aria-pressed={selected === rating} disabled={disabled}
+        onClick={() => onVote(selected === rating ? null : rating)}>{text}</Button>)}
+    </div>
+    {status?.pending && <span className="small muted" role="status">Salvando avaliação…</span>}
+    {status?.notice && <span className="small muted" role="status">{status.notice}</span>}
+    {status?.error && <span className="small" role="alert">{status.error}</span>}
+  </div>
+}
+
+function Exchange({ message, onOpen, onFeedback, feedbackStatus, feedbackDisabled }) {
   const sources = (message.sources || []).map(sourceLink).filter(Boolean)
   return <Fragment>
     <div className="msg user">
@@ -145,11 +162,21 @@ function Exchange({ message, onOpen }) {
       {Number.isFinite(message.createdAt) && <time className="msg-t" dateTime={new Date(message.createdAt).toISOString()}>
         {formatDate.format(message.createdAt)}
       </time>}
+      {(message.feedback === null || feedbackOptions.some(([rating]) => rating === message.feedback)) &&
+        <ResponseFeedback selected={message.feedback} onVote={rating => onFeedback(message.requestId, rating)}
+          status={feedbackStatus} disabled={feedbackDisabled} />}
     </div>
   </Fragment>
 }
 
-export default function BuddyChat({ canManageSubscriptions = false, storeConfig } = {}) {
+export default function BuddyChat(props) {
+  const userId = useStore(s => s.user?.id)
+  const server = useStore(s => s.sync?.server)
+  if (!userId) return null
+  return <BuddyChatForAccount key={JSON.stringify([server, userId])} {...props} userId={userId} server={server} />
+}
+
+function BuddyChatForAccount({ canManageSubscriptions = false, storeConfig, userId, server }) {
   const { state, search, key: locationKey } = useLocation()
   const nav = useNavigate()
   const canUseAppleStore = useAppleStoreAvailable(storeConfig)
@@ -163,6 +190,7 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
   const [busy, setBusy] = useState('load')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [feedbackStatus, setFeedbackStatus] = useState(null)
   const lock = useRef(null)
   const mounted = useRef(false)
   const end = useRef(null)
@@ -189,6 +217,7 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     const next = validatedAccount(await api(ENDPOINT, { cache: 'no-store' }))
     if (!current()) return
     setAccount(next)
+    setFeedbackStatus(null)
     if (pending && next.history.some(message => message.requestId === pending.requestId)) {
       setRetry(null)
       if (pending.progressReport) setAnalysisAcceptance(null)
@@ -202,6 +231,27 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     void load()
     return () => { mounted.current = false; lock.current = null }
   }, [load])
+
+  const onFeedback = (requestId, rating) => run('feedback', async current => {
+    const sameSession = () => {
+      const live = useStore.getState()
+      return current() && live.user?.id === userId && live.sync?.server === server
+    }
+    if (!sameSession()) return
+    setFeedbackStatus({ requestId, pending: true })
+    try {
+      const result = await api(ENDPOINT + '/feedback', { method: 'PUT', timeout: 10_000, body: JSON.stringify({ requestId, rating }) })
+      if (!sameSession()) return
+      if (result?.requestId !== requestId || result.rating !== rating) throw new Error('Invalid Buddy feedback')
+      setAccount(previous => ({ ...previous, history: previous.history.map(message => message.requestId === requestId
+        ? { ...message, feedback: rating } : message) }))
+      setFeedbackStatus({ requestId, notice: rating === null ? 'Avaliação retirada.' : 'Avaliação salva.' })
+    } catch (cause) {
+      if (!sameSession()) return
+      const error = cause?.status === 404 ? 'Esta resposta já não pode ser avaliada.' : 'Não foi possível salvar a avaliação. Tente novamente.'
+      setFeedbackStatus({ requestId, error })
+    }
+  })
 
   const onConsent = accepted => run('privacy', async current => {
     try {
@@ -250,13 +300,14 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
   const deleteHistory = () => confirmSheet({
     danger: true,
     title: 'Apagar histórico do Buddy?',
-    message: 'As perguntas e respostas serão removidas da sua conta em todos os dispositivos.',
+    message: 'As perguntas, respostas e avaliações serão removidas da sua conta em todos os dispositivos.',
     confirmText: 'Apagar histórico',
     cancelText: 'Cancelar',
     onConfirm: () => run('privacy', async current => {
       const next = validatedAccount(await api(ENDPOINT + '/history', { method: 'DELETE' }))
       if (!current()) return
       setAccount(next)
+      setFeedbackStatus(null)
       setRetry(null)
       setDraft('')
       setAnalysisAcceptance(null)
@@ -455,7 +506,8 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     </section>}
     {account?.history.length > 0 && <section aria-label="Histórico da conversa" style={{ marginBlockEnd: 16 }}>
       <div className="msgs" role="log" aria-label="Mensagens">
-        {account.history.map(message => <Exchange key={message.requestId} message={message} onOpen={nav} />)}
+        {account.history.map(message => <Exchange key={message.requestId} message={message} onOpen={nav} onFeedback={onFeedback}
+          feedbackStatus={feedbackStatus?.requestId === message.requestId ? feedbackStatus : null} feedbackDisabled={!!busy} />)}
       </div>
       <div ref={end} />
     </section>}

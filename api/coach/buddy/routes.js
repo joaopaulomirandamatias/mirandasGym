@@ -9,6 +9,7 @@ import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js'
 import { createSponsorStore } from './sponsor-store.js';
 import { createBuddyFriends, groupCycle } from './friends-store.js';
 import { createSharedTopupStore } from './shared-topups.js';
+import { activityEntry, finishActivity, isBuddyRating, presentHistory, presentMessage, startActivity } from './activity.js';
 
 const MINUTE = 60 * 1000;
 const MAX_CLOCK_AHEAD_MS = 5 * MINUTE;
@@ -44,6 +45,8 @@ const ERRORS = {
   'not-signed-in': [401, 'Entre para usar o Buddy.'],
   'buddy-off': [503, 'O Buddy está indisponível nesta instância.'],
   'invalid-request': [400, 'Envie uma pergunta válida e um identificador de mensagem válido.'],
+  'invalid-feedback': [400, 'Informe uma resposta e uma avaliação válidas.'],
+  'feedback-unavailable': [404, 'Esta resposta não está disponível para avaliação.'],
   'stale-request': [400, 'O identificador da mensagem expirou ou o relógio do aparelho está adiantado.'],
   'invalid-consent': [400, 'Informe se você aceita enviar mensagens ao provedor.'],
   'consent-changed': [409, 'Leia o aviso atualizado antes de aceitar.'],
@@ -303,7 +306,7 @@ export function createBuddyRoutes({
       ...(supportsProgress ? { personalization: { enabled: hasProgressConsent(state), disclosure: PROGRESS_DISCLOSURE } } : {}),
       ...(supportsProgress && progressAnalysisAllowed(uid) === true
         ? { progressAnalysis: { disclosure: PROGRESS_REPORT_DISCLOSURE } } : {}),
-      history: state.history, limits, disclosure: DISCLOSURE
+      history: presentHistory(state, now()), limits, disclosure: DISCLOSURE
     };
   }
 
@@ -473,9 +476,29 @@ export function createBuddyRoutes({
       const state = store.read(uid);
       cancelPending(state);
       state.history = [];
+      delete state.activity;
       store.write(uid, state);
       inFlight.get(uid)?.abort();
       return json(res, 200, account(req, uid, state));
+    }),
+
+    'PUT /api/buddy/feedback': handle(async (req, res, uid) => {
+      const body = await readBody(req);
+      if (!authorized(req, uid)) return fail(res, 'not-signed-in');
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 2 ||
+          typeof body.requestId !== 'string' || !ID.test(body.requestId) || !(body.rating === null || isBuddyRating(body.rating))) {
+        return fail(res, 'invalid-feedback');
+      }
+      const { requestId, rating } = body;
+      const state = store.readPersisted(uid);
+      const entry = activityEntry(state, requestId, now());
+      if (!entry || !state.history.some(message => message.requestId === requestId)) return fail(res, 'feedback-unavailable');
+      if ((entry.rating ?? null) !== rating) {
+        if (rating === null) delete entry.rating;
+        else entry.rating = rating;
+        store.write(uid, state);
+      }
+      return json(res, 200, { requestId, rating });
     }),
 
     'POST /api/buddy/chat': handle(async (req, res, uid) => {
@@ -509,7 +532,8 @@ export function createBuddyRoutes({
         const message = state.history.find(item => item.requestId === requestId);
         if (!message) return fail(res, 'history-cleared');
         const source = old.sponsor?.kind === 'group' ? 'group' : old.sponsor && old.sponsor.kind !== 'subscription' ? 'trainer' : 'individual';
-        return json(res, 200, { message, ...replyBalance(uid, state, source), replayed: true });
+        return json(res, 200, { message: presentMessage(message, activityEntry(state, requestId, time)),
+          ...replyBalance(uid, state, source), replayed: true });
       }
 
       if (selection && progressAnalysisAllowed(uid) !== true) return fail(res, 'progress-report-plan-required');
@@ -553,6 +577,7 @@ export function createBuddyRoutes({
       if (!reserved) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
       state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending',
         ...progressFlag, ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) });
+      startActivity(state, requestId, isAnalysis ? 'analysis' : 'chat', time);
       try { store.write(uid, state); }
       catch (error) {
         if (sponsor) ledger.settle(sponsor, uid, requestId, false);
@@ -611,7 +636,9 @@ export function createBuddyRoutes({
 
       const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time,
         ...progressFlag, ...(progressReport ? { progressReport } : {}) };
-      finish(request, 'done', now());
+      const completedAt = now();
+      finish(request, 'done', completedAt);
+      finishActivity(current, requestId, completedAt);
       if (sponsor) current.sponsorReceipt = { ...sponsor, requestId };
       else if (lot) lot.spent += PRICE;
       else {
@@ -622,7 +649,8 @@ export function createBuddyRoutes({
       current.history = [...current.history, message].slice(-MAX_HISTORY_EXCHANGES);
       store.write(uid, current);
       if (sponsor) settleReceipt(uid, current);
-      return json(res, 200, { message, ...replyBalance(uid, current, source), replayed: false });
+      return json(res, 200, { message: presentMessage(message, activityEntry(current, requestId, completedAt)),
+        ...replyBalance(uid, current, source), replayed: false });
     }, { chat: true }),
 
     'GET /api/admin/buddy/access': handle((req, res) => {
@@ -752,6 +780,7 @@ export function createBuddyRoutes({
   return {
     routes,
     wallet,
+    readActivity: store.readActivity,
     groupSubscriptionTarget: friends.canSubscribe,
     ownsGroupSubscription: friends.ownsGroup,
     removeUser(uid) {

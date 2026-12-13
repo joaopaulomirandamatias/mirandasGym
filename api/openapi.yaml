@@ -7253,11 +7253,48 @@ paths:
       summary: Clear the signed-in account’s Buddy history
       responses:
         '200':
-          description: Updated account status and empty history. Pending messages are cancelled.
+          description: Updated account status and empty history. Pending messages are cancelled and the account’s chat activity and feedback are cleared.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddyAccount' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /api/buddy/feedback:
+    put:
+      tags: [coach]
+      operationId: setBuddyReplyFeedback
+      summary: Set or remove the current account's rating of a Buddy reply
+      description: >-
+        A rating is optional and can be changed. Only a completed reply eligible for
+        measurement and still present in the signed-in account's history can be rated.
+        A null rating removes a previous choice. Repeating the same operation is safe.
+        No provider call or credit debit is made.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, rating]
+              properties:
+                requestId: { type: string, description: Request identifier of the reply as returned by the account or chat endpoint. }
+                rating: { enum: [useful, not-useful, null] }
+      responses:
+        '200':
+          description: Current rating for the reply in this account.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [requestId, rating]
+                properties:
+                  requestId: { type: string }
+                  rating: { enum: [useful, not-useful, null] }
+        '400': { description: The request identifier or rating is invalid. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { description: No reply eligible for feedback in the current account's history. }
+        '503': { description: Buddy storage is temporarily unavailable. }
 
   /api/buddy/chat:
     post:
@@ -7408,6 +7445,51 @@ paths:
           description: The target account or group does not exist (`not-found` or `group-not-found`).
         '409':
           description: Revision or cycle changed (`group-changed`), an account is assigned to another current group (`group-member-assigned`), the limit is below recorded or pending usage (`group-below-use`), or closing is blocked by an active subscription or top-up balance (`group-billing-active`, `group-topups-active`).
+
+  /api/admin/buddy-metrics:
+    get:
+      tags: [admin]
+      operationId: adminBuddyMetrics
+      summary: 'Owner: aggregate Buddy activity and optional reply ratings'
+      description: >-
+        Reports a fixed 30-day window across existing accounts, with no account or date
+        filters. A conversation starts when the first regular question is accepted,
+        or when a regular question is accepted after at least 30 minutes without another.
+        Completed replies count regular chat. The usefulness block counts current optional
+        ratings of replies completed in the window, including progress analyses. Only
+        aggregates are returned. Each block requires three distinct accounts in its base
+        and for each nonzero count. Clearing chat history removes that account's activity
+        and ratings from future reports. No credit balance or provider is queried.
+      responses:
+        '200':
+          description: Aggregate Buddy snapshot. Null denotes an insufficient sample.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generatedAt, from, partial, usage, usefulness]
+                properties:
+                  generatedAt: { type: integer, minimum: 0, description: End of the window and time of the snapshot in epoch milliseconds. }
+                  from: { type: integer, minimum: 0, description: Start of the window in epoch milliseconds. }
+                  partial: { type: boolean, description: Some activity records could not be read. }
+                  usage:
+                    oneOf:
+                      - type: object
+                        required: [conversationsStarted, repliesCompleted]
+                        properties:
+                          conversationsStarted: { type: integer, minimum: 0 }
+                          repliesCompleted: { type: integer, minimum: 0 }
+                      - type: 'null'
+                  usefulness:
+                    oneOf:
+                      - type: object
+                        required: [rated, useful]
+                        properties:
+                          rated: { type: integer, minimum: 3 }
+                          useful: { type: integer, minimum: 0 }
+                      - type: 'null'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: The session does not belong to the instance owner. }
 
   /api/admin/buddy/access:
     get:
@@ -9826,6 +9908,9 @@ components:
         question: { type: string }
         answer: { type: string }
         createdAt: { type: integer, description: UTC milliseconds. }
+        feedback:
+          enum: [useful, not-useful, null]
+          description: Present only while the reply accepts feedback. Null means the account has not rated it.
         usedTrainingProgress: { type: boolean, const: true, description: Present only if the request included weekly progress with the provider. }
         progressReport:
           $ref: '#/components/schemas/BuddyProgressAnalysisFacts'

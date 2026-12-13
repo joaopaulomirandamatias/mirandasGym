@@ -16,6 +16,7 @@ import * as coachConfig from './coach/config.js';
 import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
 import { createBuddyRoutes } from './coach/buddy/routes.js';
+import { createBuddyMetrics } from './coach/buddy/metrics.js';
 import { createBuddyProgressNotices } from './coach/buddy/progress-notices.js';
 import { createBuddyProgressEmailContacts } from './coach/buddy/progress-email-contacts.js';
 import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-delivery.js';
@@ -2966,6 +2967,10 @@ const buddyApi = createBuddyRoutes({
   paidGroupCycle: (uid, groupId) => buddySubscriptions.cycle(uid, 'group', groupId),
   paidGroupLocked: (uid, groupId) => buddySubscriptions.groupLocked(uid, groupId)
 });
+const buddyMetrics = createBuddyMetrics({
+  accountIds: () => db.users.map(({ id }) => id),
+  readActivity: (uid, at) => buddyApi.readActivity(uid, at)
+});
 const buddyTopups = createBuddyTopups({
   cfg: topupsConfig, recoveryCfg: topupsRecoveryConfig, file: topupsFile,
   readSession: readBillingBrowserSession,
@@ -3947,6 +3952,13 @@ const routes = {
   'GET /api/admin/training-metrics': async (req, res) => {
     if (!requireOwner(req, res)) return;
     const metrics = await trainingMetrics();
+    if (!requireOwner(req, res)) return;
+    json(res, 200, metrics);
+  },
+
+  'GET /api/admin/buddy-metrics': async (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const metrics = await buddyMetrics();
     if (!requireOwner(req, res)) return;
     json(res, 200, metrics);
   },
