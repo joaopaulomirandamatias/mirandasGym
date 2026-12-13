@@ -163,7 +163,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     if (event.at && (!order.observedAt || event.at > order.observedAt)) order.observedAt = event.at;
   }
 
-  function observe(orderId, event, payment, checkoutId) {
+  function observe(orderId, event, payment, checkoutId, { lookupUnconfirmed = false } = {}) {
     const retryNeeded = updateOrder(orderId, (order, orders) => {
       if (order.paymentId && order.paymentId !== payment.id) return;
       if (order.paymentConflict) return;
@@ -185,7 +185,8 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
           ? 'refunded' : 'payment-review';
         return;
       }
-      if (!validPack && !(order.paymentId && (status === 'suspended' || status === 'refunded' || finalNotice || order.finalRefundPending))) {
+      if (!validPack && !(order.paymentId && (status === 'suspended' || status === 'refunded' || finalNotice ||
+          order.finalRefundPending || lookupUnconfirmed))) {
         if (!order.paymentId) {
           order.checkoutId ||= checkoutId;
           order.status = 'review';
@@ -206,25 +207,23 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         grant(order, false);
         return;
       }
+      const older = event.at && order.observedAt && event.at < order.observedAt;
+      const chargeStateUnconfirmed = !!order.paymentId && validPack && status === null;
+      // An authenticated adverse notice for a verified charge can get ahead of the lookup.
+      // Hold the grant until a retry sees the provider's state, unless a later receipt is known.
+      if (ADVERSE.has(event.type) && (status === 'paid' || lookupUnconfirmed || chargeStateUnconfirmed)) {
+        if (older) return;
+        if (!order.paymentId) throw retry();
+        order.status = 'suspended';
+        order.reversalPending = true;
+        recordTime(order, event);
+        return VERIFY_AGAIN;
+      }
       if (!status) {
         if (RECEIPTS.has(event.type) || ADVERSE.has(event.type) || event.type === 'CHECKOUT_PAID') throw retry();
         return;
       }
-      const older = event.at && order.observedAt && event.at < order.observedAt;
       if (status === 'paid') {
-        // The lookup can lag a reversal webhook. An older adverse event after a confirmed
-        // restoration is harmless. Hold a verified grant during a new discrepancy without
-        // recording the event as settled, so its retry can finish the reconciliation.
-        if (ADVERSE.has(event.type)) {
-          if (older) return;
-          if (order.paymentId) {
-            order.status = 'suspended';
-            order.reversalPending = true;
-            recordTime(order, event);
-            return VERIFY_AGAIN;
-          }
-          throw retry();
-        }
         const unresolved = order.reversalPending && (!event.at || !order.observedAt || event.at <= order.observedAt);
         if (order.status === 'suspended' && (older || unresolved || !RECEIPTS.has(event.type))) return;
       }
@@ -364,9 +363,16 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         observe(order.id, event, { id: target.id, reference: order.id }, order.checkoutId);
         return;
       }
+      const knownCharge = order.paymentId === target.id && order.checkoutId && !target.invalidReference &&
+        sameCheckout(order, target.checkoutId || order.checkoutId, target.reference);
+      const verifiedDeletion = !lookupError && event.type === 'PAYMENT_DELETED';
+      if (ADVERSE.has(event.type) && knownCharge && !verifiedDeletion) {
+        observe(order.id, event, { id: target.id, reference: order.id }, order.checkoutId, { lookupUnconfirmed: true });
+        return;
+      }
       if (lookupError) throw lookupError;
       // A confirmed 404 after a deletion only affects a charge already verified for this order.
-      if (event.type !== 'PAYMENT_DELETED' || order.paymentId !== target.id || !order.checkoutId) throw retry();
+      if (!verifiedDeletion || order.paymentId !== target.id || !order.checkoutId) throw retry();
       observe(order.id, event, { id: target.id, reference: order.id, deleted: true }, order.checkoutId);
       return;
     }

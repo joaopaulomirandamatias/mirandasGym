@@ -607,6 +607,84 @@ test('chargeback and pending refunds hold credits until an authoritative clean p
   assert.equal(s.changes, 4);
 });
 
+for (const { target, event, providerStatus } of [
+  { event: 'PAYMENT_CHARGEBACK_REQUESTED', providerStatus: 'CHARGEBACK_REQUESTED' },
+  { target: groupTarget, event: 'PAYMENT_REFUND_IN_PROGRESS', providerStatus: 'REFUND_IN_PROGRESS' },
+]) {
+  test(`${event} holds the original grant when lookup fails, including during a paused restart`, async t => {
+    const s = setup(t, [fixture, sharedPack]);
+    const wallet = target ? s.sharedGrants : s.grants;
+    const changes = () => target ? s.sharedChanges : s.changes;
+    if (target) s.targets.set('ana', [target]);
+    assert.equal((await s.begin(target ? purchase(target) : undefined)).status, 201);
+    s.lookup.set(id, s.payment());
+    await s.paymentEvent('PAYMENT_RECEIVED', 'evt_initial_receipt', 1);
+    const original = [...wallet.values()][0];
+    assert.equal(original.active, true);
+
+    s.lookupUnavailable = true;
+    await assert.rejects(s.paymentEvent(event, 'evt_other_checkout', 2, { checkoutSession: 'another_checkout' }));
+    await assert.rejects(s.paymentEvent(event, 'evt_other_reference', 2, { externalReference: 'another_order' }));
+    assert.equal(await s.status(), 'paid');
+    assert.deepEqual([...wallet.values()], [original]);
+    const reversal = () => s.paymentEvent(event, 'evt_pending_reversal', 4);
+    await assert.rejects(reversal(), /confirmation pending/);
+    assert.equal(await s.status(), 'suspended');
+    assert.deepEqual([...wallet.values()], [{ ...original, active: false }]);
+    assert.equal(changes(), 2);
+
+    s.reopen({ cfg: null });
+    s.lookupUnavailable = false;
+    await s.paymentEvent('PAYMENT_RECEIVED', 'evt_stale_receipt', 3);
+    assert.equal(await s.status(), 'suspended');
+    assert.equal([...wallet.values()][0].active, false);
+    s.lookup.set(id, s.payment({ status: providerStatus }));
+    await reversal();
+    await reversal();
+    assert.equal(changes(), 2);
+
+    s.lookup.set(id, s.payment({ status: 'RECEIVED' }));
+    await s.paymentEvent('PAYMENT_RESTORED', 'evt_restored_receipt', 6);
+    s.lookupUnavailable = true;
+    await s.paymentEvent(event, 'evt_delayed_adversity', 5);
+    assert.equal(await s.status(), 'paid');
+    assert.deepEqual([...wallet.values()], [original]);
+    assert.equal(changes(), 3);
+  });
+}
+
+test('a pending provider response holds only a verified grant with matching terms', async t => {
+  const s = setup(t);
+  await s.begin();
+  const event = (id, min) => s.paymentEvent('PAYMENT_CHARGEBACK_REQUESTED', id, min);
+  s.lookup.set(id, s.payment({ status: 'PENDING' }));
+  await assert.rejects(event('evt_initial_pending', 1), /confirmation pending/);
+  assert.equal(s.orders()[0].paymentId, undefined);
+  assert.equal(s.grants.size, 0);
+
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_verified_receipt', 2);
+  const original = [...s.grants.values()][0];
+  assert.equal(original.active, true);
+  s.lookup.set(id, s.payment({ status: 'PENDING', value: 7 }));
+  await event('evt_mismatched_amount', 3);
+  assert.equal(await s.status(), 'paid');
+  assert.deepEqual([...s.grants.values()], [original]);
+
+  s.lookup.set(id, s.payment({ status: 'PENDING' }));
+  await assert.rejects(event('evt_verified_pending', 4), /confirmation pending/);
+  assert.equal(await s.status(), 'suspended');
+  assert.deepEqual([...s.grants.values()], [{ ...original, active: false }]);
+
+  s.lookup.set(id, s.payment({ status: 'RECEIVED' }));
+  await s.paymentEvent('PAYMENT_RESTORED', 'evt_newer_restoration', 6);
+  s.lookup.set(id, s.payment({ status: 'PENDING' }));
+  await event('evt_older_pending', 5);
+  assert.equal(await s.status(), 'paid');
+  assert.deepEqual([...s.grants.values()], [original]);
+  assert.equal(s.changes, 3);
+});
+
 test('a final top-up refund holds through a failed lookup, restart and lagging receipts', async t => {
   const s = setup(t);
   await s.begin();

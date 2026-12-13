@@ -510,7 +510,10 @@ function localReminderCancellations(doc, date, done, nudge, { zone, candidates }
     if (preferBrowser || !reminderOccursOn(doc, kind, local.weekday) || !reminderAllowedAt(doc, local.at, zone)) return true;
     if (kind === 'checkin') return checkinDueKeys(doc, date).length === 0;
     if (kind === 'nudge') return !doc.reminder?.on || !doc.reminder?.nudge || !nudge;
-    return !doc.reminder?.on || done;
+    if (!doc.reminder?.on || done) return true;
+    // Match the native scheduler's view of the reminder day, including rest overrides and queue pins.
+    try { return !effectiveRoutineId(doc, date, date); }
+    catch { return false; } // An unreadable legacy plan should not cancel a pending alert.
   }).map(({ kind }) => kind);
 }
 

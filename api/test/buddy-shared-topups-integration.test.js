@@ -29,6 +29,7 @@ for (const source of ['group', 'trainer']) {
     };
     let checkout;
     let state = 'CONFIRMED';
+    let lookupUnavailable = false;
     const provider = {
       async createCheckout(order) {
         checkout = order;
@@ -36,6 +37,7 @@ for (const source of ['group', 'trainer']) {
       },
       async lookupPayment(id) {
         assert.equal(id, 'pay_sandbox');
+        if (lookupUnavailable) throw new Error('simulated Asaas lookup outage');
         return { id, status: state, checkoutId: 'sandbox-checkout', reference: checkout.reference,
           amountCents: 501, billingType: 'CREDIT_CARD', detached: true, refundedAmountCents: state === 'REFUNDED' ? 501 : 0 };
       },
@@ -50,10 +52,11 @@ for (const source of ['group', 'trainer']) {
       sharedTopupConsumer: uid => accounts.has(uid),
       answer: async () => ({ ok: true, answer: 'Comece com uma caminhada.', sources: [] }),
     });
-    const startBilling = () => createBuddyTopups({
-      cfg, file: path.join(dir, 'orders.json'), readSession, readBody, json, wallet: buddy.wallet, now, provider,
+    const startBilling = (sales = cfg) => createBuddyTopups({
+      cfg: sales, file: path.join(dir, 'orders.json'), readSession, readBody, json, wallet: buddy.wallet, now, provider,
     });
     let billing = startBilling();
+    t.after(() => billing.stop());
     const call = async (module, route, uid, body) => {
       const res = {};
       await module.routes[route]({ uid, body, url: route.split(' ')[1] }, res);
@@ -71,10 +74,12 @@ for (const source of ['group', 'trainer']) {
     assert.equal((await call(billing, `GET ${TOPUPS}`, 'member')).status, 404);
     const created = await call(billing, `POST ${TOPUPS}`, 'owner', { source, targetKey: target.targetKey, packId: 'extra' });
     assert.equal(created.status, 201);
-    const paymentEvent = (event, type) => billing.handleWebhook({
-      id: event, type, at: TIME, payment: { id: 'pay_sandbox', checkoutId: 'sandbox-checkout', reference: checkout.reference },
+    const paymentEvent = (event, type, seconds = 0) => billing.handleWebhook({
+      id: event, type, at: new Date(TIME + seconds * 1000).toISOString().slice(0, 19),
+      payment: { id: 'pay_sandbox', checkoutId: 'sandbox-checkout', reference: checkout.reference },
     });
     assert.equal(await paymentEvent('confirmed', 'PAYMENT_CONFIRMED'), true);
+    billing.stop();
     billing = startBilling();
     assert.equal(await paymentEvent('confirmed-replay', 'PAYMENT_CONFIRMED'), true);
 
@@ -89,8 +94,27 @@ for (const source of ['group', 'trainer']) {
     assert.equal((await funding()).extraCredits, 2);
     assert.equal((await begin()).status, 200);
     assert.equal((await funding()).extraCredits, 1);
+
+    lookupUnavailable = true;
+    const chargeback = () => paymentEvent('chargeback', 'PAYMENT_CHARGEBACK_REQUESTED', 2);
+    await assert.rejects(chargeback(), /confirmation pending/);
+    billing.stop();
+    billing = startBilling(null);
+    assert.equal((await funding()).credits, 0);
+    const blocked = await begin();
+    assert.equal(blocked.status, 402);
+    assert.equal(blocked.body.code, 'insufficient-credits');
+
+    lookupUnavailable = false;
+    state = 'CHARGEBACK_REQUESTED';
+    assert.equal(await chargeback(), true);
+    assert.equal((await funding()).credits, 0);
+    state = 'CONFIRMED';
+    assert.equal(await paymentEvent('restored', 'PAYMENT_RESTORED', 3), true);
+    assert.equal((await funding()).extraCredits, 1);
+
     state = 'REFUNDED';
-    assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED'), true);
+    assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED', 4), true);
     assert.equal((await funding()).credits, 0);
     assert.equal((await call(buddy, 'GET /api/buddy', 'member')).body.history.length, 2);
   });

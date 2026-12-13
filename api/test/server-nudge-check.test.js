@@ -9,13 +9,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
-const mintSession = uid => {
-  const payload = `${uid}:${Date.now() + 86400000}:0`;
+const mintSession = (uid, at = Date.now(), kind) => {
+  const payload = `${uid}:${at + 86400000}:0` + (kind ? `:${kind}` : '');
   return payload + '.' + crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
 };
 const ANA = 'u_ana', BEA = 'u_bea';
@@ -28,7 +29,7 @@ const state = {
   reminder: { on: true, nudge: true, time: '08:00' },
 };
 
-async function startServer(t) {
+async function startServer(t, { clock } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-nudgecheck-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   const now = new Date().toISOString();
@@ -36,8 +37,9 @@ async function startServer(t) {
     users: [{ id: ANA, name: 'Ana', created: now }, { id: BEA, name: 'Bea', created: now }], creds: [], subs: [], invites: [],
   }));
   fs.writeFileSync(path.join(dataDir, `state-${ANA}.json`), JSON.stringify(state));
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+  const args = clock === undefined ? ['server.js'] : ['--import', './test/fake-clock.mjs', 'server.js'];
+  const child = spawn(process.execPath, args, {
+    cwd: API, stdio: ['ignore', 'pipe', 'pipe', ...(clock === undefined ? [] : ['ipc'])],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost' },
   });
   const h = { log: '' };
@@ -45,6 +47,11 @@ async function startServer(t) {
   child.stderr.on('data', d => h.log += d);
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   const api = `http://127.0.0.1:${await boundPort(child, () => h.log)}`;
+  if (clock !== undefined) {
+    const applied = once(child, 'message');
+    child.send({ now: clock });
+    assert.equal((await applied)[0].now, clock);
+  }
   h.check = async (date, headers = { Authorization: `Bearer ${mintSession(ANA)}` }, query = []) => {
     const params = new URLSearchParams(query);
     if (date != null) params.append('date', date);
@@ -55,6 +62,14 @@ async function startServer(t) {
     const target = path.join(dataDir, `state-${id}.json`);
     fs.writeFileSync(`${target}.new`, JSON.stringify(profile));
     fs.renameSync(`${target}.new`, target);
+  };
+  h.put = async (headers, profile, before) => {
+    const response = await fetch(`${api}/api/data`, {
+      method: 'PUT', headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state: profile, baseRev: before.rev, baseWid: before.wid }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
   };
   return h;
 }
@@ -136,6 +151,52 @@ test('iOS checks each scheduled kind for synced pause, quiet hours, weekdays and
   const ana = await h.check(date, undefined, { timeZone: 'UTC', checkinAt });
   assert.deepEqual(JSON.parse(bea.text).cancel, ['checkin']);
   assert.deepEqual(JSON.parse(ana.text).cancel, []);
+});
+
+test('a rest day synced by the same account cancels its pending workout and nudge only', async t => {
+  const date = '2026-06-08';
+  const tomorrow = '2026-06-09';
+  const clock = Date.parse(date + 'T17:30:00Z');
+  const h = await startServer(t, { clock });
+  const web = { Cookie: `gymsid=${mintSession(ANA, clock, 'c')}`, Origin: 'http://localhost:8080' };
+  const native = { Authorization: `Bearer ${mintSession(ANA, clock, 'b')}` };
+  const profile = {
+    ...state, dayPlan: {}, dayNotes: {}, workouts: [{ id: 'latest', d: '2026-06-07' }],
+    reminder: { on: true, time: '18:00', tz: 'UTC', nudge: true },
+    checkinReminder: { on: true, time: '18:30', tz: 'UTC', items: { weight: { every: 1, since: '2026-06-07' } } },
+  };
+  const ask = async day => {
+    const result = await h.check(day, native, {
+      timeZone: 'UTC', workoutAt: Date.parse(day + 'T18:00:00Z'),
+      nudgeAt: Date.parse(day + 'T20:00:00Z'), checkinAt: Date.parse(day + 'T18:30:00Z'),
+    });
+    assert.equal(result.status, 200);
+    return JSON.parse(result.text);
+  };
+
+  const original = await h.put(web, profile, { rev: state._rev });
+  assert.deepEqual((await ask(date)).cancel, []);
+  const resting = await h.put(web, { ...profile, dayPlan: { [date]: 'rest' } }, original);
+  assert.deepEqual(await ask(date), { date, done: false, nudge: false, rev: resting.rev, cancel: ['workout', 'nudge'] });
+  assert.deepEqual((await ask(tomorrow)).cancel, []);
+  assert.deepEqual(JSON.parse((await h.check(date, native)).text), { date, done: false, nudge: false, rev: resting.rev });
+
+  const noMondayRoutine = { ...profile, week: { ...profile.week, 1: [] } };
+  const cleared = await h.put(web, noMondayRoutine, resting);
+  assert.deepEqual((await ask(date)).cancel, ['workout', 'nudge']);
+  assert.deepEqual((await ask(tomorrow)).cancel, []);
+
+  await h.put(web, { ...profile, reminderPolicy: { preferredBrowserId: 'pwa-browser' } }, cleared);
+  assert.deepEqual((await ask(date)).cancel, ['workout', 'nudge', 'checkin']);
+});
+
+test('an unreadable legacy routine list does not cancel a native workout reminder by itself', async t => {
+  const h = await startServer(t);
+  const { date, workoutAt } = upcomingDay();
+  h.write(ANA, { ...state, routines: { push: state.routines[0] } });
+  const response = await h.check(date, undefined, { timeZone: 'UTC', workoutAt });
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.text).cancel, []);
 });
 
 test('policy input is time-zone bound, bounded in time and limited to one value per kind', async t => {

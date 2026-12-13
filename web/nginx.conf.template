@@ -13,6 +13,12 @@ map $request_uri $api_request_uri {
     "~^\Q${BASE_PATH}\E(?<api_request_rest>/.*)$" $api_request_rest;
 }
 
+# Railway terminates TLS for the public BudBoost domain. Leave other hosts to their operators.
+map $host $transport_security {
+    default "";
+    budboost.com.br "max-age=604800";
+}
+
 server {
     listen ${NGINX_PORT};
     # No nginx version in the Server header or on its own error pages.
@@ -24,18 +30,18 @@ server {
     # http://host:8080/api/, which is not an address behind an https reverse proxy.
     absolute_redirect off;
 
-    # Sent on every response below. NOTE: an `add_header` inside a location replaces the whole
-    # inherited set rather than adding to it, so the two locations further down that set their
-    # own Cache-Control have to repeat these. The Content-Security-Policy is CONTENT_SECURITY_POLICY
+    # An `add_header` inside a location replaces the inherited set. Locations that set their
+    # own cache or resource headers repeat the applicable security headers. CONTENT_SECURITY_POLICY
     # (default in web/Dockerfile): scripts only from this origin plus the one inline script in
     # index.html, by its hash, so an injected <script> or handler does not run, and frames only from
     # youtube-nocookie.com (an exercise's video, after a tap). Referrer-Policy stays same-origin: the
-    # player asks for the origin as its referrer itself (YouTubeVideo.jsx). TLS and HSTS stay
-    # the reverse proxy's job (see SECURITY.md).
+    # player asks for the origin as its referrer itself (YouTubeVideo.jsx). The public BudBoost
+    # domain also sets HSTS (see SECURITY.md).
     add_header X-Frame-Options "DENY" always;
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "same-origin" always;
     add_header Content-Security-Policy "${CONTENT_SECURITY_POLICY}" always;
+    add_header Strict-Transport-Security $transport_security always;
 
     # API → backend container.
     # `^~` so this prefix beats the regex locations below: without it a request for a path such
@@ -119,6 +125,7 @@ server {
     location @mcp_off {
         default_type application/json;
         add_header Cache-Control "no-store" always;
+        add_header Strict-Transport-Security $transport_security always;
         return 503 '{"jsonrpc":"2.0","error":{"code":-32000,"message":"MCP is not running on this openGym server (docs/MCP_REMOTE.md)"},"id":null}';
     }
 
@@ -182,6 +189,7 @@ server {
     location ~* /assets/[^/]+-[A-Za-z0-9_-]+\.(js|css)$ {
         rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
         add_header Cache-Control "public, max-age=31536000, immutable";
+        add_header Strict-Transport-Security $transport_security always;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "same-origin" always;
@@ -194,6 +202,7 @@ server {
         # looked for the file under the prefix on disk. Same identity-when-empty rewrite here.
         rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
         add_header Cache-Control "no-cache, must-revalidate";
+        add_header Strict-Transport-Security $transport_security always;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "same-origin" always;
@@ -205,6 +214,7 @@ server {
         rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
         try_files $uri =404;
         add_header Access-Control-Allow-Origin "*" always;
+        add_header Strict-Transport-Security $transport_security always;
         add_header Cache-Control "no-cache, must-revalidate";
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
@@ -221,6 +231,7 @@ server {
     location ^~ ${BASE_PATH}/exercise-media/ {
         rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
         add_header Cross-Origin-Resource-Policy "same-origin" always;
+        add_header Strict-Transport-Security $transport_security always;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "same-origin" always;
@@ -228,6 +239,7 @@ server {
         location ~* \.(png|jpg|jpeg|gif|webp|avif|mp4)$ {
             rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
             add_header Cache-Control "public, max-age=2592000, immutable";
+            add_header Strict-Transport-Security $transport_security always;
             add_header Cross-Origin-Resource-Policy "same-origin" always;
             add_header X-Frame-Options "DENY" always;
             add_header X-Content-Type-Options "nosniff" always;
@@ -240,6 +252,7 @@ server {
     location ~* ^\Q${BASE_PATH}\E/(?:budboost-(?:mark|wordmark)|icon-(?:180|512))\.png$ {
         rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
         add_header Cache-Control "no-cache, must-revalidate";
+        add_header Strict-Transport-Security $transport_security always;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "same-origin" always;
@@ -254,6 +267,7 @@ server {
         # looked for the file under the prefix on disk. Same identity-when-empty rewrite here.
         rewrite ^\Q${BASE_PATH}\E/(.*)$ /$1 break;
         add_header Cache-Control "public, max-age=2592000, immutable";
+        add_header Strict-Transport-Security $transport_security always;
         add_header X-Frame-Options "DENY" always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header Referrer-Policy "same-origin" always;

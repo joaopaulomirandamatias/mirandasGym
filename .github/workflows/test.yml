@@ -455,6 +455,15 @@ jobs:
           # 30-listen-on-ipv6.sh: nginx listens on IPv6 too, not only on the rendered IPv4 line
           docker exec web grep -q 'listen \[::\]:80;' /etc/nginx/conf.d/default.conf
           curl -fsS http://localhost:8080/api/config | grep -q '"invite_only"'
+          local_headers=$(curl -fsSI http://localhost:8080/)
+          if grep -qi '^strict-transport-security:' <<< "$local_headers"; then
+            echo 'The local host unexpectedly sends Strict-Transport-Security.' >&2
+            exit 1
+          fi
+          for path in / /index.html /api/config; do
+            headers=$(curl -fsS -D - -o /dev/null -H 'Host: budboost.com.br' "http://localhost:8080$path")
+            test "$(grep -ciE '^strict-transport-security: max-age=604800[[:space:]]*$' <<< "$headers")" = 1
+          done
           # Without the mcp container, /mcp says so in JSON instead of nginx's 502 page.
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/mcp)" = 503
           curl -s -X POST http://localhost:8080/mcp | grep -q 'MCP is not running'
