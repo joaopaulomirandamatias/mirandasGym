@@ -136,3 +136,21 @@ test('aborts and returns a timeout even if the injected fetch never settles', as
   assert.deepEqual(await send(message), { outcome: 'transient', code: 'timeout' });
   assert.equal(signal.aborted, true);
 });
+
+test('honors revocation before sending and interrupts a still-open Resend request', async () => {
+  let requestSignal;
+  const send = transport((_url, options) => {
+    requestSignal = options.signal;
+    return new Promise(() => {});
+  });
+  const controller = new AbortController();
+  const pending = send(message, { signal: controller.signal });
+  assert.equal(requestSignal.aborted, false);
+  controller.abort();
+  assert.deepEqual(await pending, { outcome: 'permanent', code: 'cancelled' });
+  assert.equal(requestSignal.aborted, true);
+
+  requestSignal = undefined;
+  assert.deepEqual(await send(message, { signal: controller.signal }), { outcome: 'permanent', code: 'cancelled' });
+  assert.equal(requestSignal, undefined);
+});

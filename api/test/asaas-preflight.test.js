@@ -103,6 +103,62 @@ test('the catalog preflight distinguishes individual packs from both shared dest
   assert.equal(complete.ready, true);
 });
 
+const essentialPlan = { id: 'essencial', label: 'Essencial de teste', kind: 'individual', credits: 0, amountCents: 990 };
+
+test('the Grátis → Essencial check requires an individual zero-credit plan without changing A3', async () => {
+  const options = { origin, pilots: ['A3', 'ESSENCIAL'], fetchImpl: sandboxFixture([registration(allEvents)]) };
+  const configured = { ...env, BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'learner_fixture' };
+  const plans = [
+    JSON.parse(env.ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS)[0],
+    { ...essentialPlan, kind: 'group', credits: 10 },
+    { ...essentialPlan, credits: 60 },
+  ];
+  for (const plan of plans) {
+    const result = await runAsaasPreflight({ ...options, env: {
+      ...configured, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([plan]),
+    } });
+    assert.equal(result.ready, false);
+    assert.deepEqual(result.pilots.A3, { catalog: 'valido', webhook: 'conferido' });
+    assert.equal(result.pilots.ESSENCIAL.catalog, 'plano-essencial-sem-creditos-ausente');
+  }
+
+  const result = await runAsaasPreflight({ ...options, env: {
+    ...configured, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([essentialPlan]),
+  } });
+  assert.equal(result.ready, true);
+  assert.deepEqual(result.pilots.ESSENCIAL, {
+    catalog: 'valido', webhook: 'conferido', appAccess: { status: 'conferido', sharedAccounts: 1 },
+  });
+  assert.ok(!JSON.stringify(result).includes('learner_fixture'));
+});
+
+test('the Essencial account must be in two valid explicit lists', async () => {
+  const options = { origin, pilots: ['ESSENCIAL'], fetchImpl: sandboxFixture([registration(allEvents)]) };
+  const configured = { ...env, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([essentialPlan]) };
+  const cases = [
+    [undefined, 'learner_fixture', 'lista-ausente-ou-invalida'],
+    ['*', 'learner_fixture', 'lista-ausente-ou-invalida'],
+    ['learner_fixture,', 'learner_fixture', 'lista-ausente-ou-invalida'],
+    ['learner_fixture', '', 'assinaturas-nao-verificadas'],
+    ['learner_fixture', '*', 'assinaturas-nao-verificadas'],
+    ['other_fixture', 'learner_fixture', 'sem-conta-em-comum'],
+  ];
+  for (const [accessList, subscriptionList, status] of cases) {
+    const result = await runAsaasPreflight({ ...options, env: {
+      ...configured, BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: accessList, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: subscriptionList,
+    } });
+    assert.equal(result.ready, false);
+    assert.deepEqual(result.pilots.ESSENCIAL.appAccess, { status, sharedAccounts: 0 });
+  }
+
+  const result = await runAsaasPreflight({ ...options, env: {
+    ...configured, ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: 'learner_fixture,learner_fixture,another_fixture',
+    BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'learner_fixture,other_fixture',
+  } });
+  assert.equal(result.ready, true);
+  assert.equal(result.pilots.ESSENCIAL.appAccess.sharedAccounts, 1);
+});
+
 test('all pilots require a v3 registration with evidence of a configured token', async () => {
   const cases = [
     [[registration(allEvents, { hasAuthToken: false })], 'token-ausente'],

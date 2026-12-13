@@ -100,7 +100,7 @@ O diário manual usa um arquivo separado. O checkout web e a conciliação autom
 
 Antes de abrir o primeiro checkout, configure as credenciais e os catálogos de teste em um ambiente privado e confira a configuração em modo de leitura. Informe a origem HTTPS do BudBoost e selecione os pilotos. A1 corresponde ao pacote de vagas do Personal, A2 à recarga individual do Buddy, A3 à assinatura Buddy, A4 ao acompanhamento com split e A6 à recarga compartilhada. Os exemplos dos catálogos A1, A2, A3 e A6 ficam em `.env.example`.
 
-Para homologar também a passagem do Grátis para o Essencial, use o plano individual `essencial` do catálogo de teste e inclua a mesma conta nas listas dos dois pilotos. Com `credits` igual a zero, o ciclo confirmado libera o catálogo e o histórico completos. O plano `individual-teste` serve para verificar a assinatura com créditos do Buddy. [Critérios de acesso por plano](BUDBOOST_ACOMPANHAMENTO.md#piloto-de-acesso-por-plano)
+Para homologar também a passagem do Grátis para o Essencial, use o plano individual `essencial` do catálogo de teste e inclua a mesma conta em `ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS` e `BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS`. Com `credits` igual a zero, o ciclo confirmado libera o catálogo e o histórico completos. O plano `individual-teste` serve para verificar a assinatura com créditos do Buddy. [Critérios de acesso por plano](BUDDY_ACOMPANHAMENTO.md#piloto-de-acesso-por-plano)
 
 No A4, confira se a conta principal do Sandbox tem o Split habilitado. Quando o recurso estiver desativado, o titular pode habilitá-lo em **Integrações → Segurança → Habilitar Split de pagamento** e confirmar pelo SMS ou Token App. A habilitação se aplica também às subcontas. O Asaas devolve `invalid_action` quando a criação do split exige essa ativação. [Habilitar o Split no Asaas](https://docs.asaas.com/docs/split-de-pagamentos)
 
@@ -111,6 +111,12 @@ node api/billing/asaas-preflight.js https://budboost.com.br A1 A2 A3 A4 A6
 O comando verifica os catálogos e lista a configuração do webhook no Sandbox. Para A4, confere também a carteira emissora e se cada cliente indicado nas ofertas pode ser consultado com a credencial do Sandbox. O relatório de clientes mostra apenas estados e contagens. Para verificar os eventos, considera registros no endereço exato do webhook, com fila ativa, API versão 3 e token cadastrado. A verificação funciona com as flags desligadas. A entrega ao BudBoost, a correspondência do token e a conciliação são verificadas no checkout hospedado com os cartões oficiais de teste. [Listagem de webhooks](https://docs.asaas.com/reference/listar-webhooks) · [Consulta de cliente](https://docs.asaas.com/reference/recuperar-um-unico-cliente) · [Cartões de teste do Sandbox](https://docs.asaas.com/docs/testando-pagamento-com-cart%C3%A3o-de-cr%C3%A9dito)
 
 No relatório do A4, `customers` conta os cadastros distintos do catálogo. `confirmed`, `missing` e `deleted` mostram os resultados confirmados pelo Asaas. `unverified` mostra o que resta verificar se a consulta for interrompida, inclusive quando o Sandbox limita a frequência das chamadas.
+
+Para conferir a configuração do Essencial antes do ciclo, selecione a checagem dedicada. Ela usa os mesmos eventos de assinatura do A3 e também exige um plano individual Essencial com zero créditos e ao menos uma conta de teste presente nas duas listas. `appAccess.sharedAccounts` informa apenas a quantidade de contas em comum. O preflight verifica a configuração candidata mesmo com as flags desligadas. O aceite do ciclo exige pagar no Sandbox, confirmar a liberação no BudBoost e verificar a sincronização no aparelho.
+
+```sh
+node api/billing/asaas-preflight.js https://budboost.com.br ESSENCIAL
+```
 
 ### Recargas compartilhadas do Buddy
 

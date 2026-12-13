@@ -93,11 +93,13 @@ export function createProgressEmailTransport({ apiKey, from, fetchImpl = globalT
     try {
       return await classify(await fetchImpl(SEND_URL, { ...options, signal }));
     } catch {
-      return { outcome: 'transient', code: signal.aborted ? 'timeout' : 'network' };
+      return { outcome: 'transient', code: 'network' };
     }
   }
 
-  return async function deliver({ to, subject, text, idempotencyKey, trackReceipt = false } = {}) {
+  return async function deliver({ to, subject, text, idempotencyKey, trackReceipt = false } = {}, { signal } = {}) {
+    const cancelled = { outcome: 'permanent', code: 'cancelled' };
+    if (signal?.aborted) return cancelled;
     const recipient = normalizeEmail(to);
     if (!recipient || CONTROL.test(to) || typeof subject !== 'string' || subject.length > 256 ||
         !subject.trim() || CONTROL.test(subject) || typeof text !== 'string' || text.length > 8192 || !text.trim() ||
@@ -114,18 +116,23 @@ export function createProgressEmailTransport({ apiKey, from, fetchImpl = globalT
 
     const controller = new AbortController();
     let timer;
-    const deadline = new Promise(resolve => {
-      timer = setTimeout(() => {
+    let onAbort;
+    const interrupted = new Promise(resolve => {
+      const finish = result => {
+        resolve(result);
         controller.abort();
-        resolve({ outcome: 'transient', code: 'timeout' });
-      }, timeoutMs);
+      };
+      onAbort = () => finish(cancelled);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      timer = setTimeout(() => finish({ outcome: 'transient', code: 'timeout' }), timeoutMs);
     });
     try {
-      return await Promise.race([deadline, send({
+      return await Promise.race([interrupted, send({
         method: 'POST', headers, redirect: 'manual', body: JSON.stringify(body)
       }, controller.signal)]);
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
     }
   };
 }

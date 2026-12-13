@@ -1771,7 +1771,6 @@ async function removeEmail(req, res, user, body) {
 function invalidateBuddyEmailDestination(uid, res) {
   try {
     buddyProgressEmailContacts.invalidate(uid);
-    buddyProgressEmailDelivery.invalidate(uid);
     return true;
   } catch {
     console.error('buddy: could not invalidate email destination');
@@ -2815,6 +2814,7 @@ const buddyEmailVerificationBudget = createWindow({ max: 30, windowMs: 60_000 })
 const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
   dataDir: DATA, json, readBody, readSession, userById, emailFor: uid => userById(uid)?.email,
   digestKey: buddyEmailDigestKey, enabled: buddyEmailEnabled, accountAllowed: buddyEmailAccountAllowed,
+  onPreferenceChange: uid => buddyProgressEmailDelivery.recheckDestination(uid),
   async sendVerification({ email, code, idempotencyKey }) {
     if (buddyEmailVerificationBudget.take('verification')) throw new Error('Verification budget exhausted');
     const result = await buddyEmailTransport({
@@ -2830,7 +2830,7 @@ const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
   destinationFor: buddyProgressEmailContacts.destinationFor,
   readState: readStateCached, readSummary: stateSummary,
-  enabled: buddyEmailEnabled, allowMonth: buddyFullProgressAllowed, deliver: message => buddyEmailTransport(message),
+  enabled: buddyEmailEnabled, allowMonth: buddyFullProgressAllowed, deliver: (message, options) => buddyEmailTransport(message, options),
   receiptsEnabled: () => !!buddyEmailWebhook,
   onError: () => console.error('buddy: progress email delivery could not finish'),
 });

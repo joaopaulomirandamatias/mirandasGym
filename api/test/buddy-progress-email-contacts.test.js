@@ -14,7 +14,7 @@ const START = Date.parse('2026-12-06T16:00:00Z');
 const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
 const OFF_STATUS = { emailMasked: 'a…@e…', verified: false, cadence: 'off', timeZone: null, includeTotals: false };
 
-function fixture(t, { send, accountAllowed } = {}) {
+function fixture(t, { send, accountAllowed, onPreferenceChange } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-contacts-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-email-contacts.json');
@@ -54,6 +54,7 @@ function fixture(t, { send, accountAllowed } = {}) {
       req.duringRead?.();
       return req.body;
     },
+    onPreferenceChange: uid => onPreferenceChange?.(h, uid),
     json: (res, status, body) => { res.status = status; res.body = body; },
     sendVerification: async delivery => {
       deliveries.push(delivery);
@@ -70,6 +71,19 @@ const confirm = (f, code, options) => f.call('POST ' + PATH + '/verify/confirm',
 const put = (f, body = WEEKLY, options) => f.call('PUT ' + PATH, { ...options, body });
 const off = (f, options) => f.call('DELETE ' + PATH, options);
 const lastCode = f => f.deliveries.at(-1).code;
+
+test('preference updates notify the queue after persisting consent and opt-out', async t => {
+  const observed = [];
+  const f = fixture(t, { onPreferenceChange(h, uid) { observed.push([uid, h.destination(uid)]); } });
+  await start(f);
+  await confirm(f, lastCode(f));
+  await put(f, { ...WEEKLY, includeTotals: true });
+  await put(f, { ...WEEKLY, includeTotals: false });
+  await off(f);
+  assert.deepEqual(observed.map(([uid, destination]) => [uid, destination?.cadence, !!destination?.totalsConsent]), [
+    ['ana', 'weekly', true], ['ana', 'weekly', false], ['ana', undefined, false],
+  ]);
+});
 
 test('GET requires owner, sends nothing and defaults to off with no on-disk record', async t => {
   const f = fixture(t);

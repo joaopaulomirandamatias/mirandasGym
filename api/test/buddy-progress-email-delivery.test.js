@@ -50,6 +50,7 @@ function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled } = {}) 
     tick: () => worker.tick(),
     onStatus: event => worker.onStatus(event),
     invalidate: uid => worker.invalidate(uid),
+    recheckDestination: uid => worker.recheckDestination(uid),
     remove: uid => worker.removeUser(uid),
     reads: () => reads,
     restart: (origin = ORIGIN) => { worker = createBuddyProgressEmailDelivery({ ...dependencies, origin }); },
@@ -61,9 +62,9 @@ function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled } = {}) 
     destinationFor: uid => users.has(uid) ? destinations.get(uid) : null,
     readState: uid => { reads++; return profiles.get(uid); },
     readSummary: summary ? uid => summary(profiles.get(uid)) : undefined,
-    deliver: async message => {
+    deliver: async (message, { signal }) => {
       deliveries.push(message);
-      return send(h, message);
+      return send(h, message, signal);
     },
     onError: (...args) => errors.push(args),
   };
@@ -385,31 +386,67 @@ test('changing the verified inbox or cadence cancels pending work without replay
 });
 
 test('unsubscribe and deletion win while a transport response is in flight', async t => {
-  const f = fixture(t, { send: h => {
+  let optOutSignal;
+  const f = fixture(t, { send: (h, _message, signal) => {
+    optOutSignal = signal;
     h.destinations.delete('ana');
-    h.invalidate('ana');
+    h.recheckDestination('ana');
     return transient();
   } });
   f.destinations.set('ana', noticeDestination());
   await f.tick();
+  assert.equal(optOutSignal.aborted, true);
   assert.equal(f.snapshot()[0][1].pending, null);
   f.restart();
   f.advance(MINUTE);
   await f.tick();
   assert.equal(f.deliveries.length, 1);
 
-  const deleted = fixture(t, { send: h => {
+  let deletionSignal;
+  const deleted = fixture(t, { send: (h, _message, signal) => {
+    deletionSignal = signal;
     h.users.delete('ana');
     h.remove('ana');
     return transient();
   } });
   deleted.destinations.set('ana', noticeDestination());
   await deleted.tick();
+  assert.equal(deletionSignal.aborted, true);
   assert.deepEqual(deleted.snapshot(), []);
   deleted.restart();
   deleted.advance(MINUTE);
   await deleted.tick();
   assert.equal(deleted.deliveries.length, 1);
+});
+
+test('revoking totals interrupts the detailed request but leaves a link-only request eligible', async t => {
+  for (const includeTotals of [true, false]) {
+    let signal;
+    let complete;
+    const f = fixture(t, { send(_h, _message, activeSignal) {
+      signal = activeSignal;
+      return new Promise(resolve => { complete = resolve; });
+    } });
+    f.destinations.set('ana', noticeDestination(includeTotals ? { totalsConsent: CONSENT } : {}));
+    const tick = f.tick();
+    try {
+      assert.equal(f.snapshot()[0][1].pending.totals !== undefined, includeTotals);
+      f.destinations.set('ana', noticeDestination());
+      f.recheckDestination('ana');
+      assert.equal(signal.aborted, includeTotals);
+      assert.equal(f.snapshot()[0][1].pending === null, includeTotals);
+    } finally {
+      complete?.(transient());
+      await tick;
+    }
+    if (includeTotals) {
+      f.restart();
+      f.advance(MINUTE);
+      await f.tick();
+      assert.equal(f.deliveries.length, 1);
+    }
+    assert.deepEqual(f.errors, []);
+  }
 });
 
 test('does not backfill closed periods after opt-in or count empty and current periods', async t => {

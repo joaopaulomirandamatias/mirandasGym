@@ -99,7 +99,7 @@ function contactStatus({ email }, record) {
 /** The login address identifies a destination. Only a completed inbox challenge verifies it. */
 export function createBuddyProgressEmailContacts({
   dataDir, json, readBody, readSession, userById, emailFor, sendVerification, digestKey,
-  now = Date.now, enabled = () => true, accountAllowed = () => true, onError = () => {},
+  now = Date.now, enabled = () => true, accountAllowed = () => true, onPreferenceChange = () => {}, onError = () => {},
 }) {
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
     throw new TypeError('Buddy progress email digest key missing');
@@ -163,6 +163,7 @@ export function createBuddyProgressEmailContacts({
 
   function invalidate(uid) {
     updateContact(uid, null, now());
+    onPreferenceChange(uid);
   }
 
   function removeUser(uid) {
@@ -219,6 +220,7 @@ export function createBuddyProgressEmailContacts({
         const preference = { cadence, timeZone, since, ...(totalsConsent ? { totalsConsent } : {}) };
         if (JSON.stringify(preference) !== JSON.stringify(contact.preference)) {
           updateContact(context.uid, { ...contact, preference }, at);
+          onPreferenceChange(context.uid);
         }
         return json(res, 200, contactStatus(context, { ...contact, preference }));
       } catch { return unavailable(res); }

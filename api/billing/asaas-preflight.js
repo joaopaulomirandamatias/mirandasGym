@@ -1,4 +1,5 @@
 import { pathToFileURL } from 'node:url';
+import { appAccessPilotAccounts, isEssencialPlanId } from './app-access.js';
 import { AsaasError, asaasBillingWebhookEvents, createAsaasSandbox } from './asaas.js';
 import { buddySubscriptionConfig } from './buddy-subscriptions-config.js';
 import { personalBillingConfig } from './config.js';
@@ -8,12 +9,14 @@ import { buddyTopupConfig } from './topups-config.js';
 const PATH = '/api/billing/asaas/webhook';
 const PASS = 'conferido';
 const TOPUPS = { flag: 'ASAAS_BUDDY_TOPUPS_SANDBOX', read: buddyTopupConfig };
+const SUBSCRIPTIONS = { flag: 'ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX', read: buddySubscriptionConfig, recurring: true };
 const PILOTS = {
   A1: { flag: 'ASAAS_PERSONAL_SANDBOX', read: personalBillingConfig, recurring: true },
   A2: { ...TOPUPS, sources: ['individual'] },
-  A3: { flag: 'ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX', read: buddySubscriptionConfig, recurring: true },
+  A3: SUBSCRIPTIONS,
   A4: { flag: 'ASAAS_PERSONAL_SPLIT_SANDBOX', read: personalSplitConfig, recurring: true, split: true },
   A6: { ...TOPUPS, sources: ['group', 'trainer'] },
+  ESSENCIAL: { ...SUBSCRIPTIONS, appAccess: true },
 };
 
 function webhookConfig(rows) {
@@ -62,12 +65,23 @@ async function checkCustomers(provider, offers, issuerVerified) {
   return { ...report, status: report.missing || report.deleted ? 'cadastros-indisponiveis' : PASS };
 }
 
+function checkAppAccessPilot(env, subscriptionAccounts) {
+  let accessAccounts;
+  try { accessAccounts = appAccessPilotAccounts({ ...env, BUDBOOST_APP_ACCESS_PILOT: '1' }); }
+  catch { return { status: 'lista-ausente-ou-invalida', sharedAccounts: 0 }; }
+  if (!subscriptionAccounts) return { status: 'assinaturas-nao-verificadas', sharedAccounts: 0 };
+  const sharedAccounts = [...subscriptionAccounts].filter(account => accessAccounts.has(account)).length;
+  return { status: sharedAccounts ? PASS : 'sem-conta-em-comum', sharedAccounts };
+}
+
 /** Validate candidate catalogs and check the authenticated Sandbox configuration with GETs only. */
 export async function runAsaasPreflight({ origin, pilots, env = process.env, fetchImpl } = {}) {
   const site = typeof origin === 'string' && URL.parse(origin);
   const chosen = Array.isArray(pilots) && [...new Set(pilots)];
   if (!site || site.protocol !== 'https:' || site.username || site.password || site.href !== `${site.origin}/` ||
-      !chosen?.length || chosen.some(pilot => !Object.hasOwn(PILOTS, pilot))) throw new Error('Informe a origem HTTPS e os pilotos A1, A2, A3, A4 ou A6.');
+      !chosen?.length || chosen.some(pilot => !Object.hasOwn(PILOTS, pilot))) {
+    throw new Error('Informe a origem HTTPS e os pilotos A1, A2, A3, A4, A6 ou ESSENCIAL.');
+  }
 
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
   const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
@@ -84,6 +98,13 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
     const missingSources = catalogSources ? pilot.sources.filter(source => !catalogSources.has(source)) : [];
     report.pilots[name] = { catalog: !config ? 'ausente-ou-invalido' : missingSources.length ? 'destinos-ausentes' : 'valido',
       webhook: 'nao-verificado', ...(missingSources.length ? { missingSources } : {}) };
+    if (pilot.appAccess) {
+      const entry = report.pilots[name];
+      entry.appAccess = checkAppAccessPilot(env, config?.accounts);
+      if (config && !config.catalog.some(plan => plan.kind === 'individual' && isEssencialPlanId(plan.id) && plan.credits === 0)) {
+        entry.catalog = 'plano-essencial-sem-creditos-ausente';
+      }
+    }
   }
   if (keyStatus !== 'presente' || tokenStatus !== 'presente') return report;
 
@@ -115,6 +136,7 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
     if (offers) report.pilots.A4.customers = await checkCustomers(provider, offers, status === PASS);
   }
   report.ready = Object.values(report.pilots).every(entry => entry.catalog === 'valido' && entry.webhook === PASS &&
+    (entry.appAccess === undefined || entry.appAccess.status === PASS) &&
     (entry.issuerWallet === undefined || (entry.issuerWallet === PASS && entry.customers?.status === PASS)));
   return report;
 }
@@ -126,7 +148,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result, null, 2));
     if (!result.ready) process.exitCode = 1;
   } catch {
-    console.error('Uso: node api/billing/asaas-preflight.js <origem HTTPS> <A1|A2|A3|A4|A6> [...]');
+    console.error('Uso: node api/billing/asaas-preflight.js <origem HTTPS> <A1|A2|A3|A4|A6|ESSENCIAL> [...]');
     process.exitCode = 2;
   }
 }

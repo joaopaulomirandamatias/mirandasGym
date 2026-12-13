@@ -133,6 +133,7 @@ export function createBuddyProgressEmailDelivery({
   const file = path.join(dataDir, 'buddy-progress-email-deliveries.json');
   let state;
   let dispatching = false;
+  let inFlight;
   const accounts = () => state ??= load(file);
   const digest = (purpose, ...parts) => createHmac('sha256', digestKey)
     .update(JSON.stringify(['buddy-progress-email-delivery', purpose, ...parts])).digest('hex');
@@ -146,11 +147,13 @@ export function createBuddyProgressEmailDelivery({
   }
 
   function invalidate(uid) {
+    if (inFlight?.uid === uid) inFlight.controller.abort();
     const row = accounts().get(uid);
     if (row?.pending) commit(uid, { ...row, pending: null });
   }
 
   function removeUser(uid) {
+    if (inFlight?.uid === uid) inFlight.controller.abort();
     commit(uid, null);
   }
 
@@ -202,6 +205,12 @@ export function createBuddyProgressEmailDelivery({
     return destination?.address === job.address && destination.timeZone === job.timeZone &&
       (!job.totals || destination.totalsConsent === job.totals.consent) &&
       job.periods.every(({ period, since }) => cadenceCoversPeriod(destination.cadence, period) && destination.since?.[period] === since);
+  }
+
+  function recheckDestination(uid) {
+    const destination = currentDestination(uid);
+    const pending = accounts().get(uid)?.pending;
+    if (!destination || (pending && !matchingDestination(destination, pending))) invalidate(uid);
   }
 
   function deliveryKey(uid, job) {
@@ -269,18 +278,25 @@ export function createBuddyProgressEmailDelivery({
     const record = { ...accounts().get(uid), attemptedThrough: marked, pending: claimed };
     commit(uid, record);
 
+    const controller = new AbortController();
+    inFlight = { uid, controller };
     let response;
     try {
       const { subject, text, idempotencyKey, trackReceipt } = claimed;
-      response = await deliver({ to: current.email, subject, text, idempotencyKey, ...(trackReceipt ? { trackReceipt } : {}) });
+      response = await deliver(
+        { to: current.email, subject, text, idempotencyKey, ...(trackReceipt ? { trackReceipt } : {}) },
+        { signal: controller.signal },
+      );
     } catch {
-      onError('send');
+      if (!controller.signal.aborted) onError('send');
       response = { outcome: 'transient' };
+    } finally {
+      inFlight = null;
     }
     // A webhook, opt-out or account removal may already have closed this attempt.
     // An update to a different receipt leaves the active claim in place.
     const row = accounts().get(uid);
-    if (row?.pending !== claimed) return true;
+    if (controller.signal.aborted || row?.pending !== claimed) return true;
     try {
       if (claimed.trackReceipt && response?.outcome === 'sent') {
         if (validMessageId(response.messageId)) {
@@ -352,5 +368,5 @@ export function createBuddyProgressEmailDelivery({
     finally { dispatching = false; }
   }
 
-  return { tick, onStatus, invalidate, removeUser };
+  return { tick, onStatus, invalidate, recheckDestination, removeUser };
 }
