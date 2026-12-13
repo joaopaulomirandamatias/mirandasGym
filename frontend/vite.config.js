@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { lazyAssets, stampSw } from './scripts/sw-stamp.mjs'
+import { checkExerciseTutorials } from './scripts/check-exercise-tutorials.mjs'
 import { mobileViewport } from './src/lib/viewport-zoom.js'
 import exerciseTutorials from './src/lib/budboost-exercise-tutorials.json' with { type: 'json' }
 
@@ -21,6 +22,7 @@ const media = process.env.MEDIA_TARGET
 const mediaFlag = process.env.VITE_BUDBOOST_CATALOGUE_MEDIA
 const wgerMediaEnabled = mediaFlag === 'wger'
 const catalogueMediaEnabled = mediaFlag !== '0' && !wgerMediaEnabled
+const tutorialsMode = mediaFlag === '0' ? 'disabled' : process.env.VITE_MOBILE === '1' ? 'mobile' : 'web'
 const catalogueMedia = {
   name: 'opengym-catalogue-media',
   configureServer(server) {
@@ -48,22 +50,23 @@ const catalogueMediaMode = {
       injectTo: 'head',
     }]
   },
+  buildStart() {
+    if (tutorialsMode === 'disabled') return
+    const problems = checkExerciseTutorials()
+    if (problems.length) this.error(problems.join('\n'))
+  },
   generateBundle() {
-    if (mediaFlag === '0') return
-    for (const [id, stem] of Object.entries(exerciseTutorials)) {
-      for (const extension of ['mp4', 'webp']) {
-        if (!existsSync(new URL(`./public/budboost-exercises/${stem}.${extension}`, import.meta.url))) {
-          this.error(`Exercise tutorial ${id} is missing ${stem}.${extension}`)
-        }
-      }
-    }
-    if (process.env.VITE_MOBILE !== '1') {
+    if (tutorialsMode === 'web') {
       this.emitFile({ type: 'asset', fileName: 'budboost-exercises/tutorials-v1.json', source: JSON.stringify(exerciseTutorials) })
     }
   },
   writeBundle(options) {
-    if (!wgerMediaEnabled && options.dir) rmSync(join(options.dir, 'budboost-wger'), { recursive: true, force: true })
-    if (mediaFlag === '0' && options.dir) rmSync(join(options.dir, 'budboost-exercises'), { recursive: true, force: true })
+    if (!options.dir) return
+    if (!wgerMediaEnabled) rmSync(join(options.dir, 'budboost-wger'), { recursive: true, force: true })
+    const directory = join(options.dir, 'budboost-exercises')
+    if (tutorialsMode === 'disabled') rmSync(directory, { recursive: true, force: true })
+    const problems = checkExerciseTutorials(directory, { mode: tutorialsMode })
+    if (problems.length) this.error(problems.join('\n'))
   },
 }
 

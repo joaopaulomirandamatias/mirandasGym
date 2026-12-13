@@ -9,13 +9,15 @@
  *   - the flavour tag the mobile build writes into index.html (vite.config.js, `opengym-flavor`),
  *   - every script and stylesheet index.html loads, present beside it,
  *   - a stamped service worker (no `__BUILD__` left in sw.js),
- *   - every exercise still and animation the bundle asks for, by name (check-app-media.mjs, #962).
+ *   - every catalogue still and animation the bundle asks for, by name (check-app-media.mjs, #962),
+ *   - the approved exercise tutorials, including their exact bytes after the native copy.
  *
  * Usage: node scripts/check-mobile-bundle.mjs [frontend dir]   — exit code 1 on any problem. */
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { checkAppMedia, loadCatalogue } from './check-app-media.mjs'
+import { checkExerciseTutorials } from './check-exercise-tutorials.mjs'
 
 const COPIES = [
   'dist',
@@ -43,9 +45,17 @@ export function checkMobileBundle(root) {
   return copies.flatMap(checkCopy)
 }
 
-/** The exercise media of every copy, against the catalogue (check-app-media.mjs). */
+/** The catalogue assets and approved tutorials in every built copy. */
 export function checkMobileMedia(root, exdb) {
-  return COPIES.map(rel => join(root, rel)).filter(existsSync).flatMap(dir => checkAppMedia(dir, exdb))
+  return COPIES.map(rel => join(root, rel)).filter(existsSync).flatMap(dir => {
+    const index = join(dir, 'index.html')
+    const html = existsSync(index) ? readFileSync(index, 'utf8') : ''
+    const mediaDisabled = /<meta\s+name="budboost-catalogue-media"\s+content="none"/.test(html)
+    return [
+      ...checkAppMedia(dir, exdb),
+      ...checkExerciseTutorials(join(dir, 'budboost-exercises'), { mode: mediaDisabled ? 'disabled' : 'mobile' }),
+    ]
+  })
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

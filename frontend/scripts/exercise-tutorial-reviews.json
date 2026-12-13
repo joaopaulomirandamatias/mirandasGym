@@ -1,0 +1,24 @@
+{
+  "0274-crunch-floor": {
+    "exerciseId": "0274",
+    "source": {
+      "fileId": "1YRG3azuaj0OxfU_54VusCpLOJE535b_Q",
+      "modifiedAt": "2026-12-12T22:51:20.456Z",
+      "sha256": "0b97cd39697a3e82f7db92030e6769a656bb47a133798b04b154f58d38840a87"
+    },
+    "videoSha256": "b4136291d2ff82af96df396289a8aa170d479246197f0e6575393aa66b9ff96d",
+    "posterSha256": "cd62892ac8461964e00f4c4b288f9132cf2cd494bcffe74b262ae6939999939c",
+    "cardSha256": "d80bc742c3bb751e52b119bd52f75e790f42e9b606ea6167d7040b509fe208ba"
+  },
+  "0405-seated-dumbbell-press": {
+    "exerciseId": "0405",
+    "source": {
+      "fileId": "1VzAKIREpkuwsSzPVfM4wOgPSk56iABsX",
+      "modifiedAt": "2026-12-12T23:52:41.706Z",
+      "sha256": "8e4858c50ce5c3e81afdcb3a2682cb29e59504960dcaefa7a018f7fb2884c8d7"
+    },
+    "videoSha256": "9f3863c09d5bdebd1c7363cb67f16982f557ad0cf6e6894be7bb658b64375b1b",
+    "posterSha256": "523e81bec1cf4d8e696d7fd02336b13732dd1ce720be7ddbe707dc4f597ae783",
+    "cardSha256": "d28c732f2c903228e87441b3ec2de42a2df9ee13c8d05148f34318cd9e116606"
+  }
+}

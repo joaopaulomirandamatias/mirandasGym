@@ -60,6 +60,7 @@ PLIST_VERSION=$(python3 -c "import plistlib,sys;print(plistlib.load(open(sys.arg
 
 rm -rf "$APP/public"
 cp -R "$PUBLIC" "$APP/public"
+node "$FRONT/scripts/check-exercise-tutorials.mjs" mobile "$APP/public/budboost-exercises"
 cp "$FRONT/ios/App/App/capacitor.config.json" "$APP/capacitor.config.json"
 cp "$PROFILE" "$APP/embedded.mobileprovision"
 

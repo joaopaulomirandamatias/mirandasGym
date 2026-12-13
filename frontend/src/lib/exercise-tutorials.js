@@ -1,6 +1,7 @@
 import { appBase } from './app-base.js'
 import { BUDBOOST_SERVER } from './budboost.js'
 import bundled from './budboost-exercise-tutorials.json'
+import { validTutorialEntry } from './exercise-tutorial-entry.js'
 
 const PATH = 'budboost-exercises/'
 const REFRESH_MS = 5 * 60_000
@@ -27,8 +28,7 @@ async function readPublished() {
     if (!published || typeof published !== 'object' || Array.isArray(published)) return
     // The manifest supplies only filenames in the official media directory, never URLs.
     const entries = Object.entries(published)
-    if (entries.every(([id, stem]) => typeof stem === 'string' &&
-      /^\d{4,5}$/.test(id) && /^\d{4,5}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(stem) && stem.startsWith(`${id}-`))) {
+    if (entries.every(([id, stem]) => validTutorialEntry(id, stem))) {
       remote = Object.fromEntries(entries)
     }
   } catch { /* Keep the last valid list or the bundled tutorials when the app is offline. */ }
