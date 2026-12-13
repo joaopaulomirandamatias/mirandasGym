@@ -2,7 +2,7 @@
 
 ## Piloto Android
 
-O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A tela exige uma sessão de app pareado, permissão no piloto e a variante Play instalada pela loja. O piloto inicia desligado. O aceite de ponta a ponta com uma conta licenciada para testes continua pendente.
+O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A tela exige uma sessão de app pareado, permissão no piloto e a variante Play. A distribuição padrão exige uma instalação pela loja. O piloto inicia desligado. O aceite de ponta a ponta com uma conta licenciada para testes continua pendente.
 
 ### Configuração do servidor
 
@@ -20,6 +20,8 @@ O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A t
 | `GOOGLE_PLAY_STORE_PUSH_SUBSCRIPTION` | Nome completo da assinatura Pub/Sub no formato `projects/…/subscriptions/…`. |
 
 Configure a entrega autenticada em `POST /api/billing/store/google-play/rtdn`. O servidor confere assinatura, conta de serviço, audiência e assinatura Pub/Sub antes de aplicar um evento. As chamadas de verificação de compra usam a conta de serviço do servidor. [Autenticação de push](https://docs.cloud.google.com/pubsub/docs/authenticate-push-subscriptions) · [Notificações do Play](https://developer.android.com/google/play/billing/rtdn-reference)
+
+Para cada recarga, configure uma única opção de compra regular com preço na região do testador. O BudBoost exibe esse preço e espera uma opção regular por produto. [Opções de compra e ofertas do Google Play](https://developer.android.com/google/play/billing/one-time-product-multi-purchase-options-offers)
 
 O diário cifrado fica sob `billing/google-play/` no volume de dados. Quando o Google Play confirma que um pedido vinculado ainda aguarda pagamento, o servidor registra o produto e a quantidade de créditos da oferta. A API retoma esse pedido ao iniciar e novamente durante a execução. Após a confirmação do pagamento, o titular ainda autorizado recebe a quantidade registrada, inclusive se a oferta mudar ou sair do catálogo. O preço continua definido pelo Play. A exclusão da conta remove o vínculo com a compra mesmo com o piloto desligado e conserva identificadores protegidos que impedem um crédito duplicado. [Ciclo de compra no Google Play](https://developer.android.com/google/play/billing/lifecycle/one-time)
 
@@ -82,7 +84,21 @@ No diretório `frontend`, o perfil a seguir gera `BudBoost-Android-emulador.apk`
 eas build --platform android --profile android-emulator
 ```
 
-O APK serve para testar a conta BudBoost, a sincronização e os recursos do app no Android. Os diálogos de compra e a verificação pelo Google Play são exercitados com o AAB assinado na faixa interna.
+O APK serve para testar a conta BudBoost, a sincronização e os recursos do app no Android. Para reproduzir a instalação de distribuição e o fluxo de compra, use o AAB assinado na faixa interna.
+
+## APK local para teste de licença do Google Play
+
+Quando o BudBoost e o produto consumível estiverem configurados no Play Console, o testador de licença pode testar uma versão nova instalada localmente com o mesmo pacote, sem enviar esse APK ao Google. A configuração inicial na loja é uma etapa separada. O roteiro do Console pede uma versão em faixa de teste ou de produção e produtos publicados. [Ambiente de teste do Google Play Billing](https://developer.android.com/google/play/billing/test/setup?hl=pt-br) · [Licenciamento de teste no Play Console](https://support.google.com/googleplay/android-developer/answer/6062777?hl=pt-BR)
+
+Execute a partir de `frontend`, com o JDK 21 e o Android SDK disponíveis.
+
+```sh
+VITE_BUDBOOST_ACCOUNT=1 npm run build:mobile
+cd android
+./gradlew :app:assemblePlayDebug -PbudboostApplicationId=com.mirandastech.budboost -PbudboostPlayLicenseTest=true
+```
+
+O APK de depuração sai em `app/build/outputs/apk/play/debug/`. Como ele usa o mesmo pacote com outra assinatura, instale-o em um aparelho separado ou em um emulador com a imagem **Google Play**. Entre com a conta Google licenciada e com uma conta BudBoost do piloto. Confirme que o diálogo da loja identifica o pagamento como teste antes de prosseguir. A API ainda exige uma compra confirmada como teste pelo Google e vinculada à conta BudBoost. A prova final da instalação pela faixa interna continua separada. [Contas e pagamentos de teste](https://developer.android.com/google/play/billing/test/setup?hl=pt-br)
 
 ## Piloto iOS
 

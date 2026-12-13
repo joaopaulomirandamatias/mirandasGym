@@ -54,7 +54,7 @@ public class BuddyPlayBillingPlugin extends Plugin {
 
     @PluginMethod
     public void availability(PluginCall call) {
-        call.resolve(new JSObject().put("available", installedFromPlay()));
+        call.resolve(new JSObject().put("available", billingAvailable()));
     }
 
     @PluginMethod
@@ -192,21 +192,26 @@ public class BuddyPlayBillingPlugin extends Plugin {
         })));
     }
 
-    private boolean installedFromPlay() {
+    private boolean billingAvailable() {
+        String installer = null;
         try {
             PackageManager packages = getContext().getPackageManager();
             String own = getContext().getPackageName();
-            String installer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            installer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 ? packages.getInstallSourceInfo(own).getInstallingPackageName() : packages.getInstallerPackageName(own);
-            return PLAY_STORE.equals(installer);
         } catch (PackageManager.NameNotFoundException | SecurityException ex) {
-            return false;
+            // A missing installer is handled by the same policy as an unknown installer.
         }
+        return allowsInstallSource(installer, BuildConfig.DEBUG, BuildConfig.PLAY_LICENSE_TEST);
+    }
+
+    static boolean allowsInstallSource(String installer, boolean debuggable, boolean licenseTest) {
+        return PLAY_STORE.equals(installer) || (debuggable && licenseTest);
     }
 
     private void withClient(PluginCall call, Runnable run) {
         main.post(() -> {
-            if (destroyed || !installedFromPlay()) {
+            if (destroyed || !billingAvailable()) {
                 call.reject("Play Billing is unavailable", "play-unavailable");
                 return;
             }

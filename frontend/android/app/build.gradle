@@ -1,6 +1,11 @@
 apply plugin: 'com.android.application'
 
 def budboostApplicationId = providers.gradleProperty('budboostApplicationId')
+def playLicenseTest = providers.gradleProperty('budboostPlayLicenseTest').orNull == 'true'
+if (playLicenseTest && (gradle.startParameter.taskNames != [':app:assemblePlayDebug'] ||
+        budboostApplicationId.orNull != 'com.mirandastech.budboost')) {
+    throw new GradleException('budboostPlayLicenseTest requires :app:assemblePlayDebug and the BudBoost Play application ID.')
+}
 
 android {
     namespace = "ch.duartesantos.opengym"
@@ -10,6 +15,7 @@ android {
     }
     defaultConfig {
         applicationId budboostApplicationId.getOrElse('ch.duartesantos.opengym')
+        buildConfigField "boolean", "PLAY_LICENSE_TEST", "false"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 66
@@ -42,7 +48,12 @@ android {
             // Test build installs side-by-side with the real app: its own applicationId, so both
             // can live on one device. The name/icon label is overridden by the debug resource
             // overlay in src/debug/res. The release build (the "real" app) is untouched.
-            applicationIdSuffix ".test"
+            // Google Play license tests require the exact package registered in the store.
+            if (playLicenseTest) {
+                buildConfigField "boolean", "PLAY_LICENSE_TEST", "true"
+            } else {
+                applicationIdSuffix ".test"
+            }
         }
     }
     // Library files the app never reads at runtime. DebugProbesKt.bin is the coroutines debug
