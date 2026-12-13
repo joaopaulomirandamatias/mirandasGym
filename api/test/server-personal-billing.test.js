@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createHmac, randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { boundPort } from './helpers.mjs';
+
+test('a pending Personal checkout activates the original paid cycle on a paused restart without a second webhook', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-personal-http-'));
+  const now = Date.parse('2026-01-31T13:00:00Z');
+  const secret = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex');
+  const origin = 'https://budboost.test';
+  const plan = { id: 'personal', label: 'Personal 2 vagas', amountCents: 990, seats: 2, buddyCredits: 20 };
+  const checkoutId = 'checkout_personal_fixture';
+  const paymentId = 'pay_personal_fixture';
+  const subscriptionId = 'sub_personal_fixture';
+  const webhook = '/api/billing/asaas/webhook';
+  const route = '/api/billing/personal';
+  const put = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
+  const accounts = ['ana', 'caio'].map(id => ({ id, name: id }));
+  put('db.json', { users: accounts, creds: [], subs: [], invites: [] });
+  put('org.json', { v: 1, trainers: accounts.map(({ id }) => ({ userId: id, since: 1 })) });
+
+  const shim = path.join(dir, 'provider.mjs');
+  const checkoutFile = path.join(dir, 'provider-checkout.json');
+  const linked = path.join(dir, 'provider-subscription-linked');
+  fs.writeFileSync(shim, `
+    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    const [checkoutFile, linked, checkoutId, paymentId, subscriptionId] =
+      ${JSON.stringify([checkoutFile, linked, checkoutId, paymentId, subscriptionId])};
+    Date.now = () => ${now};
+    globalThis.fetch = async (url, options) => {
+      const parsed = new URL(url);
+      if (parsed.origin !== 'https://api-sandbox.asaas.com') throw Error('Network disabled in Personal fixture.');
+      if (parsed.pathname === '/v3/checkouts' && options.method === 'POST') {
+        const order = JSON.parse(options.body);
+        if (order.chargeTypes.join() !== 'RECURRENT' || order.billingTypes.join() !== 'CREDIT_CARD' ||
+            order.items[0].value !== ${plan.amountCents / 100}) throw Error('Checkout mismatch.');
+        writeFileSync(checkoutFile, JSON.stringify(order), { flag: 'wx' });
+        return Response.json({ id: checkoutId });
+      }
+      if (options.method !== 'GET') throw Error('Unexpected provider mutation.');
+      const order = JSON.parse(readFileSync(checkoutFile, 'utf8'));
+      const payment = { id: paymentId, status: 'CONFIRMED', checkoutSession: checkoutId,
+        subscription: existsSync(linked) ? subscriptionId : null, externalReference: order.externalReference,
+        dueDate: order.subscription.nextDueDate, billingType: 'CREDIT_CARD', value: order.items[0].value, refunds: null };
+      if (parsed.pathname === '/v3/payments' && parsed.searchParams.get('checkoutSession') === checkoutId) {
+        return Response.json({ data: [payment], hasMore: false });
+      }
+      if (parsed.pathname === '/v3/payments/' + paymentId) return Response.json(payment);
+      if (parsed.pathname === '/v3/subscriptions/' + subscriptionId && existsSync(linked)) {
+        return Response.json({ id: subscriptionId, status: 'ACTIVE', externalReference: order.externalReference,
+          cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: order.items[0].value });
+      }
+      throw Error('Unexpected provider request.');
+    };
+  `);
+
+  let child, closed, address;
+  async function stop() {
+    if (!child) return;
+    child.kill();
+    await closed;
+    child = null;
+  }
+  t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  async function start(enabled) {
+    await stop();
+    child = spawn(process.execPath, ['--import', shim, 'server.js'], {
+      cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', TRAINERS: 'on',
+        ASAAS_PERSONAL_SANDBOX: enabled, ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'ana',
+        ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify([plan]),
+        ASAAS_SANDBOX_API_KEY: 'sandbox-fixture', ASAAS_SANDBOX_WEBHOOK_TOKEN: token },
+    });
+    closed = once(child, 'close');
+    let log = '';
+    child.stdout.on('data', data => { log += data; });
+    child.stderr.on('data', data => { log += data; });
+    address = `http://127.0.0.1:${await boundPort(child, () => log)}`;
+  }
+
+  async function call(endpoint, { uid, body, headers } = {}) {
+    const payload = `${uid}:${now + 60_000}:0`;
+    const signed = payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
+    const response = await fetch(address + endpoint, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      headers: { Origin: origin, 'Content-Type': 'application/json', ...(uid ? { Cookie: `__Host-gymsid=${signed}` } : {}), ...headers } });
+    return { status: response.status, body: await response.json() };
+  }
+  const owner = { uid: 'ana' };
+  const buy = () => call(route, { ...owner, body: { planId: plan.id } });
+  const journal = () => JSON.parse(fs.readFileSync(path.join(dir, 'billing', 'asaas-sandbox.json'), 'utf8'));
+
+  await start('1');
+  const order = await buy();
+  assert.equal(order.status, 201);
+  assert.equal(order.body.checkout.status, 'ready');
+  const notice = { id: 'evt_personal_paid', event: 'CHECKOUT_PAID',
+    checkout: { id: checkoutId, status: 'PAID', chargeTypes: ['RECURRENT'] } };
+  const paid = () => call(webhook, { body: notice, headers: { 'asaas-access-token': token } });
+  assert.equal((await paid()).status, 503);
+  const pending = (await call(route, owner)).body;
+  assert.equal(pending.checkout.status, 'reconciling');
+  assert.equal(pending.plan.limit, 0);
+  assert.equal(journal().orders[0].checkoutPaid, true);
+  assert.deepEqual(journal().events, []);
+
+  await stop();
+  fs.writeFileSync(linked, '');
+  await start('0');
+  let recovered = await call(route, owner);
+  for (let attempts = 0; attempts < 50 && recovered.body.plan?.limit === 0; attempts++) {
+    await delay(20);
+    recovered = await call(route, owner);
+  }
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.plans, []);
+  assert.equal(recovered.body.plan.limit, 2);
+  assert.equal(recovered.body.renewal.orderId, order.body.checkout.orderId);
+  assert.equal(recovered.body.renewal.status, 'active');
+  assert.equal(recovered.body.plan.buddyCredits, 20);
+  assert.equal((await buy()).status, 404);
+  assert.equal((await call(route, { uid: 'caio' })).status, 404);
+
+  const settled = journal();
+  assert.deepEqual(settled.events, []);
+  assert.equal(settled.orders[0].subscriptionId, subscriptionId);
+  assert.deepEqual(settled.orders[0].payments.map(({ id, paid }) => [id, paid]), [[paymentId, true]]);
+  for (let retries = 0; retries < 2; retries++) assert.equal((await paid()).status, 200);
+  assert.deepEqual(journal().orders, settled.orders);
+});

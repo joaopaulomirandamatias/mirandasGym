@@ -82,9 +82,10 @@ function fixture(t) {
   let app;
   function restart(offers) {
     app?.stop();
-    const active = offers ? personalSplitConfig({ ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) },
-      'https://budboost.example') : cfg;
-    app = createPersonalSplitRoutes({ cfg: active, provider, ordersFile, ledgerFile: path.join(directory, 'ledger'),
+    let active = cfg;
+    if (offers) active = offers.length ? personalSplitConfig({ ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) },
+      'https://budboost.example') : null;
+    app = createPersonalSplitRoutes({ cfg: active, recoveryCfg: active || cfg, provider, ordersFile, ledgerFile: path.join(directory, 'ledger'),
       readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
       json: (_res, status, body) => ({ status, body }), now: () => now,
       userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
@@ -109,7 +110,8 @@ function fixture(t) {
     id: checkoutId, externalReference: orderId, status: 'PAID', chargeTypes: ['RECURRENT'],
   } });
   const readOrders = () => JSON.parse(fs.readFileSync(ordersFile, 'utf8'));
-  return { call, create, pay, send, confirmCheckout, requests, restart, get orderId() { return orderId; },
+  return { call, create, pay, send, confirmCheckout, requests, restart, retryPaymentChecks: () => app.retryPaymentChecks(),
+    get orderId() { return orderId; },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
     setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
     setPaidSplit(value) { paidSplit = value; }, setCheckoutCancel(fn) { checkoutCancel = fn; },
@@ -119,6 +121,11 @@ function fixture(t) {
       saved.orders.find(order => order.id === orderId).checkoutCancelSent = true;
       fs.writeFileSync(ordersFile, JSON.stringify(saved));
       restart();
+    },
+    seedLegacyPaidCheckout() {
+      const saved = readOrders();
+      delete saved.orders.find(order => order.id === orderId).checkoutPaymentCheck;
+      fs.writeFileSync(ordersFile, JSON.stringify(saved));
     },
     setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
     setSubscriptionStatus(value) { subscriptionStatus = value; }, setSubscriptionDeleted() { subscriptionDeleted = true; },
@@ -543,7 +550,26 @@ test('settlement notice waits until the payment lookup exposes the split', async
   assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries[0].trainerNetCents, 4800);
 });
 
-test('a split-only settlement verifies stale payment details with a single paid split lookup per delivery', async t => {
+test('a paid checkout resumes after restart using the same charge, including old paid orders', async t => {
+  for (const legacy of [false, true]) {
+    const f = fixture(t);
+    await f.create();
+    await assert.rejects(f.confirmCheckout(), /verification pending/);
+    assert.equal((await f.call(learner)).body.orders[0].status, 'pending');
+    if (legacy) f.seedLegacyPaidCheckout();
+    f.pay();
+    f.restart([]);
+    await f.retryPaymentChecks();
+    const entry = (await f.call(trainer, 'GET', '/statement')).body.entries;
+    assert.deepEqual(entry.map(row => [row.paymentId, row.trainerNetCents]), [['pay_first', 4800]]);
+    assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+    const lookups = f.requests.length;
+    await f.retryPaymentChecks();
+    assert.equal(f.requests.length, lookups);
+  }
+});
+
+test('a split-only settlement verifies stale payment details and resumes the original notice after restart', async t => {
   const f = fixture(t);
   await f.create();
   const payment = f.pay('pay_first', { status: 'CONFIRMED',
@@ -559,7 +585,9 @@ test('a split-only settlement verifies stale payment details with a single paid 
 
   f.setPaidSplit({ id: splitId, walletId: recipient, percentualValue: 50, status: 'DONE', totalValue: 48,
     payment: { id: payment.id, externalReference: f.orderId } });
-  await notice();
+  f.restart([]);
+  await f.retryPaymentChecks();
+  assert.equal(splitLookups().length, 2);
   await notice();
   assert.equal(splitLookups().length, 2);
   const row = await readStatement();

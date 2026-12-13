@@ -28,7 +28,7 @@ const checkoutMatches = (order, id, resource) => !!id && !resource.invalidRefere
 export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, groupTarget = () => null,
   ownsGroup = () => false, canCheckout = () => true, now = Date.now, provider, onError = () => {} }) {
   if (!recoveryCfg) return { routes: {}, canManage: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
-    async handleWebhook() { return false; }, removeUser() {}, stop() {} };
+    async handleWebhook() { return false; }, async retryCancellations() {}, removeUser() {}, stop() {} };
 
   const asaas = provider || createAsaasSandbox(recoveryCfg);
   const store = createBillingStore(file);
@@ -458,8 +458,13 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         catch { onError('Could not complete a pending Sandbox Buddy subscription cancellation.'); }
       }
       for (const order of store.read().orders.filter(item => item.checkoutPaymentPending)) {
-        try { await reconcileCheckoutPayments(order); }
+        if (processingEvent) break;
+        const current = store.read().orders.find(item => item.id === order.id);
+        if (!current?.checkoutPaymentPending || !current.checkoutId) continue;
+        processingEvent = true;
+        try { await reconcileCheckoutPayments(current); }
         catch { onError('Could not verify the payment of a Sandbox Buddy checkout.'); }
+        finally { processingEvent = false; }
       }
       const pendingCheckouts = store.read().orders.filter(order => order.checkoutCancelRequested && canCancelCheckout(order));
       for (const order of pendingCheckouts) {

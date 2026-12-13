@@ -2891,6 +2891,7 @@ const personalSplit = createPersonalSplitRoutes({
   },
   onError: message => console.error(message)
 });
+void personalSplit.retryPaymentChecks();
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, pilotAccounts: billingConfig?.accounts || personalBillingAccounts(process.env),
   file: personalBillingFile, readBody, json,
@@ -2903,6 +2904,7 @@ const personalBilling = createPersonalBilling({
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
   }
 });
+void personalBilling.retryPendingCheckouts();
 const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
   readTrainingState: readStateCached,
@@ -2931,6 +2933,7 @@ const buddySubscriptions = createBuddySubscriptions({
   canCheckout: () => BUDDY_ENABLED,
   onError: message => console.error(message)
 });
+void buddySubscriptions.retryCancellations();
 
 function readStoreSession(req) {
   const session = sessionOf(req);

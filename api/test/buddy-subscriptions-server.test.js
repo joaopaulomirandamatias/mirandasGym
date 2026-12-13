@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
 import { boundPort } from './helpers.mjs';
 
 test('the recurring-only pilot exposes the catalog to eligible web sessions and authenticates the common webhook', async t => {
@@ -109,6 +110,11 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
         assert.equal(url.pathname, '/v3/payments/' + payment.id);
         return Response.json(payment);
       }
+      if (options.method === 'GET' && url.pathname === '/v3/payments') {
+        assert.equal(url.searchParams.get('checkoutSession'), checkoutId);
+        const payment = JSON.parse(readFileSync(paymentFile, 'utf8'));
+        return Response.json({ data: payment.checkoutSession === checkoutId ? [payment] : [] });
+      }
       if (options.method === 'GET' && url.pathname === '/v3/subscriptions/' + subscriptionId) {
         const checkout = JSON.parse(readFileSync(checkoutFile, 'utf8'));
         return Response.json({ id: subscriptionId, status: 'ACTIVE', cycle: 'MONTHLY',
@@ -184,6 +190,22 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   assert.equal(unlinked.body.code, 'billing-retry-event');
   assert.equal((await access(owner)).tier, 'free');
   assert.equal(await credits(), 0);
+
+  const checkout = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
+  const paidCheckout = { id: 'evt_paid_checkout', event: 'CHECKOUT_PAID', dateCreated: '2026-12-05T12:00:00',
+    checkout: { id: checkoutId, externalReference: checkout.externalReference, status: 'PAID', chargeTypes: ['RECURRENT'] } };
+  const notified = await call('/api/billing/asaas/webhook', { 'asaas-access-token': token }, paidCheckout);
+  assert.equal(notified.status, 503);
+  const linked = { ...JSON.parse(fs.readFileSync(paymentFile, 'utf8')), checkoutSession: checkoutId };
+  fs.writeFileSync(paymentFile, JSON.stringify(linked));
+  await start('2026-12-05', 'ana', '0');
+  let restored = await access(bearer);
+  for (let attempt = 0; attempt < 60 && restored.tier !== 'essential'; attempt++) {
+    await wait(25);
+    restored = await access(bearer);
+  }
+  assert.equal(restored.tier, 'essential');
+  assert.equal(await credits(), plan.credits);
   assert.equal((await pay('2026-12-05', { first: true })).status, 200);
   const initial = (await get(owner)).body.subscriptions.individual;
   assert.equal(initial.status, 'active');

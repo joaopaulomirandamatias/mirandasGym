@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
 import { boundPort } from './helpers.mjs';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -160,8 +161,16 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
   assert.equal(needsLink.status, 503);
   assert.equal(needsLink.body.code, 'billing-retry-event');
   assert.deepEqual((await statementOf('trainer')).body.entries, []);
-  assert.equal((await call('student', BASE)).body.orders[0].status, 'ready');
+  assert.equal((await call('student', BASE)).body.orders[0].status, 'review');
   fs.writeFileSync(linkReady, '');
+  await start('2027-01-20', [nextOffer], '0');
+  let recovered = await statementOf('trainer');
+  for (let attempts = 0; attempts < 50 && !recovered.body.entries?.length; attempts++) {
+    await delay(15);
+    recovered = await statementOf('trainer');
+  }
+  assert.equal(recovered.status, 200);
+  assert.deepEqual(recovered.body.entries.map(entry => [entry.paymentId, entry.trainerNetCents]), [['pay_test', 4800]]);
   assert.equal((await signedWebhook(event)).status, 200);
   assert.equal((await signedWebhook(event)).status, 200);
   assert.equal((await signedWebhook({ id: 'evt_checkout_after_split', event: 'CHECKOUT_PAID',
@@ -171,7 +180,7 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
   assert.equal(statement.length, 1);
   assert.equal(statement[0].trainerNetCents, 4800);
   assert.equal((await statementOf('student')).status, 404);
-  assert.deepEqual((await statementOf('other-trainer')).body.entries, []);
+  assert.equal((await statementOf('other-trainer')).status, 404);
 
   await start('2027-02-20', [nextOffer], '0');
   assert.equal((await call('student', '/api/config')).body.billing.personalSplitSandbox, true);

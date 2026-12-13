@@ -7,6 +7,7 @@ const CHECKOUT_MINUTES = 20;
 const CHECKOUT_MS = CHECKOUT_MINUTES * 60_000;
 const HOURS_2 = 2 * 60 * 60_000;
 const MAX_EVENTS = 3000;
+const CHECKOUT_RETRY_BATCH = 8;
 const OWN_ORDER_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const SUSPENDED = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS',
@@ -18,6 +19,7 @@ const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_REST
 const PAYMENT_EVENTS = new Set([...RECEIPTS, ...ADVERSE, 'PAYMENT_OVERDUE']);
 const openCheckout = order => !order.subscriptionId && ['creating', 'ready', 'review'].includes(order.status);
 const canCancelCheckout = order => !!order.checkoutId && !order.checkoutPaid && openCheckout(order);
+const needsCheckoutRecovery = order => !!order?.userId && order.checkoutPaid === true && !!order.checkoutId && !order.subscriptionId;
 const CHECKOUT_STATUS = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID', 'PAID'],
   ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.paid && payment.expiresAt > at);
@@ -555,11 +557,46 @@ export function createPersonalBilling({
     finally { retrying = false; }
   }
 
-  const sweep = asaas && setInterval(() => { void retryCancellations(); }, 5 * 60_000).unref();
+  let checkoutRecovery;
+  let checkoutOffset = 0;
+  async function recoverPaidCheckouts() {
+    try {
+      const pending = store.read().orders.filter(needsCheckoutRecovery);
+      if (!pending.length) return;
+      const start = checkoutOffset % pending.length;
+      for (let offset = 0; offset < Math.min(pending.length, CHECKOUT_RETRY_BATCH); offset++) {
+        if (processingEvent) return;
+        const index = (start + offset) % pending.length;
+        checkoutOffset = index + 1;
+        const order = orderBy(pending[index].id);
+        if (!needsCheckoutRecovery(order)) continue;
+        processingEvent = true;
+        try {
+          const linked = await checkoutPayment(order);
+          const payment = await asaas.lookupPayment(linked.id);
+          if (!payment || payment.id !== linked.id || !sameCheckoutPayment(order, payment)) {
+            throw new Error('sandbox checkout is awaiting payment confirmation');
+          }
+          const current = orderBy(order.id);
+          if (current) await reconcileCycle(current, { type: 'CHECKOUT_PAID' }, payment);
+        } catch { console.warn('Could not verify a pending Sandbox Personal checkout payment'); }
+        finally { processingEvent = false; }
+      }
+    } catch { console.warn('Could not read pending Sandbox Personal checkout payments'); }
+  }
+  async function retryPendingCheckouts() {
+    if (!asaas) return;
+    return (checkoutRecovery ||= recoverPaidCheckouts().finally(() => { checkoutRecovery = null; }));
+  }
+
+  const sweep = asaas && setInterval(() => {
+    void retryCancellations();
+    void retryPendingCheckouts();
+  }, 5 * 60_000).unref();
   if (!cfg) {
     delete routes['POST /api/billing/personal'];
   }
   if (!asaas) delete routes['POST /api/billing/asaas/webhook'];
-  return { routes, available, testAccount, seatPlan, hasActiveCycle, ownsRenewal, ownsCheckout, removeUser,
+  return { routes, available, testAccount, seatPlan, hasActiveCycle, ownsRenewal, ownsCheckout, removeUser, retryPendingCheckouts,
     stop() { clearInterval(sweep); budgets.stop(); } };
 }

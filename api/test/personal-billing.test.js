@@ -91,6 +91,7 @@ function fixture(t, catalog = plans, accounts = [uid]) {
     createCalls, cancelCalls, checkoutCancelCalls,
     seatPlan: id => current.seatPlan(id), testAccount: id => current.testAccount(id),
     ownsRenewal: id => current.ownsRenewal(id), ownsCheckout: id => current.ownsCheckout(id), removeUser: id => current.removeUser(id),
+    retryPendingCheckouts: () => current.retryPendingCheckouts(),
     setCancelWait(handler) { cancelWait = handler; },
     setCheckoutCancelWait(handler) { checkoutCancelWait = handler; },
     setCreateWait(handler) { createWait = handler; },
@@ -327,8 +328,16 @@ test('a paid status from the cancellation response waits for payment proof and k
   assert.equal((await f.status()).body.checkout.status, 'reconciling');
   f.subscription();
   f.payment('pay_initial', { checkoutId: checkout.id });
-  await f.pay('PAYMENT_CONFIRMED', 'confirmed', 'pay_initial', { checkoutSession: checkout.id });
+  f.boot({ cfg: null });
+  const lookup = f.mock.lookupPayment;
+  f.mock.lookupPayment = async id => ({ ...await lookup(id), checkoutId: 'another-checkout' });
+  await f.retryPendingCheckouts();
+  assert.equal((await f.status()).body.plan.limit, 0);
+  assert.equal((await f.status()).body.checkout.status, 'reconciling');
+  f.mock.lookupPayment = lookup;
+  await f.retryPendingCheckouts();
   assert.equal((await f.status()).body.renewal.status, 'active');
+  assert.equal((await f.status()).body.plan.limit, 2);
   assert.deepEqual(f.cancelCalls, []);
 });
 
