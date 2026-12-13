@@ -30,8 +30,13 @@ Na agenda fixa, a Central compara a programação atual da semana com os treinos
 
 Quando uma rotina ficou em aberto e há uma data livre na semana, o Buddy pode sugerir um encaixe para aquela sessão. Ele considera os dias em que a pessoa costuma registrar a rotina nas quatro semanas completas anteriores. É possível revisar a data ou abrir a adaptação por tempo e equipamento. Depois da confirmação, o app verifica se a data continua disponível e registra o ajuste para aquele dia.
 
+## Volta ao treino na Central Semanal
+
+A Central oferece um caminho de volta para quem já registrou um treino e está há pelo menos 14 dias sem um novo registro com série concluída. O cartão abre a adaptação do treino ou o plano e oferece um atalho para rever a meta semanal. Durante um treino ativo, a Central oferece a continuação da sessão.
+
+A pessoa pode adiar por 7 ou 14 dias ou ocultar a sugestão até registrar um treino. A escolha fica na conta e vale para a pausa atual. O cartão funciona na Central, com os lembretes e a programação semanal sob controle da pessoa.
+
 ## Ideias para depois do piloto
-- **Volta ao treino.** Depois de uma pausa, oferecer uma maneira de retomar a rotina e rever a meta, com frequência controlada pela pessoa.
 - **Calendário e marcos pessoais.** Exibir constância, duração e evolução dos exercícios escolhidos, com metas como quatro semanas ativas ou dez horas acumuladas. Horas e repetição de dias aparecem como métricas diferentes.
 - **Acompanhamento do personal.** Organizar a revisão semanal por aluno, com metas e treinos autorizados para compartilhamento. As conversas com o Buddy e os contatos pessoais continuam privados.
 - **Resumo a pedido pelo WhatsApp.** Depois de validar os envios, avaliar comandos como “Minha semana” e “Meu próximo treino”. Vincular o número à conta e abrir detalhes no aplicativo.

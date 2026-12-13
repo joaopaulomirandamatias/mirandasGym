@@ -119,5 +119,7 @@ export interface State {
   recap?: boolean
   /** The recap its × put away, by its key ('w:YYYY-MM-DD' or 'm:YYYY-MM'). */
   recapSeen?: string | null
+  /** Return suggestion for the last saved workout day. A null date hides it for that break. */
+  buddyReturn?: { lastDay: ISODate; until: ISODate | null }
   [key: string]: unknown
 }

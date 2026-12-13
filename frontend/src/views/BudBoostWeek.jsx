@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
+import { useUI } from '../store/useUI.js'
 import { fmtChatTimestamp, fmtDate, fmtDateRange, fmtNum, isoOf, todayISO, weekKey, weekStartOf } from '../lib/format.js'
 import { daySessions } from '../lib/day-sessions.js'
 import { excusedOn } from '../lib/day-notes.js'
@@ -10,7 +11,9 @@ import { getLang, t, useLang } from '../lib/i18n.js'
 import { previewSheet, startOrPreview } from '../components/StartSheets.jsx'
 import { queueOf } from '../lib/queue.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { buddyReturnDay, buddyReturnPreference } from '../lib/buddy-return.js'
 import Buddy from '../components/Buddy.jsx'
+import BuddyReturn from '../components/BuddyReturn.jsx'
 import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings.jsx'
 import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
 import BuddyProgressWhatsAppSettings from '../components/BuddyProgressWhatsAppSettings.jsx'
@@ -138,6 +141,7 @@ function chooseNextStep(active, { next, restToday, hasPlan }, ready, today, pt) 
 
 export default function BudBoostWeek() {
   const S = useStore(state => state.S)
+  const profileId = useStore(state => state.user?.id)
   const appAccess = useStore(currentAppAccess)
   const monthlyAllowed = appAccess?.tier !== 'free'
   const progressNoticeUser = useStore(state => state.config?.buddyProgressPush === true ? state.user?.id : null)
@@ -158,6 +162,20 @@ export default function BudBoostWeek() {
   const { sessions, firstDay, lastDay, progress, restToday } = summary
   const ready = (S.routines || []).filter(readyRoutine)
   const step = chooseNextStep(S.active, summary, ready, today, pt)
+  const returnDay = buddyReturnDay(S, today)
+  const canAdapt = !S.active && !restToday && ready.length > 0
+  const returnPreference = delay => {
+    const store = useStore.getState()
+    const preference = store.user?.id === profileId && buddyReturnPreference(store.S, todayISO(), returnDay, delay)
+    const toast = useUI.getState().toast
+    if (!preference) {
+      return toast(pt ? 'A sugestão mudou. Confira a Central novamente.' : 'The suggestion changed. Check your week again.')
+    }
+    store.update(state => { state.buddyReturn = preference })
+    toast(delay === null
+      ? (pt ? 'Sugestão ocultada até o próximo treino registrado.' : 'Suggestion hidden until your next logged workout.')
+      : (pt ? `Sugestão adiada por ${delay} dias.` : `Suggestion put off for ${delay} days.`))
+  }
   const openNext = () => {
     const ids = step.routines.map(routine => routine.id)
     if (step.action === 'resume') return nav('/workout')
@@ -193,11 +211,12 @@ export default function BudBoostWeek() {
         titleProps={{ role: 'heading', 'aria-level': 2 }} />
       {restToday && !S.active && <p className="small muted">{pt ? 'O descanso de hoje está mantido.' : 'Today remains a rest day.'}</p>}
       <Button variant="primary" icon={step.action === 'start' || step.action === 'resume' ? 'play' : 'calendar'} onClick={openNext}>{step.label}</Button>
-      {!S.active && !restToday && ready.length > 0 && <Button icon="clock" onClick={() => {
+      {canAdapt && !returnDay && <Button icon="clock" onClick={() => {
         const id = step.routines[0]?.id
         nav('/adapt-workout' + (id ? '?routineId=' + encodeURIComponent(id) : ''))
       }}>{pt ? 'Adaptar treino ao meu dia' : 'Fit a workout into my day'}</Button>}
     </section>
+    {returnDay && <BuddyReturn pt={pt} routineId={step.routines[0]?.id} canAdapt={canAdapt} onPreference={returnPreference} />}
     <BuddyRoutineReview S={S} today={today} appAccess={appAccess} pt={pt} />
     <BuddyProgressReport key={`${noticePeriod}:${noticeStart}`} S={S} today={today} pt={pt}
       noticePeriod={noticePeriod} noticeStart={noticeStart} />

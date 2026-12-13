@@ -105,3 +105,5 @@ O APK de depuração sai em `app/build/outputs/apk/play/debug/`. Como ele usa o 
 ## Piloto iOS
 
 A recarga de créditos já tem integração StoreKit 2 e verificação do Sandbox no servidor. O roteiro do iPhone detalha a vinculação da compra, estornos, recuperação e o que verificar em TestFlight. [Piloto StoreKit](BUDBOOST_STOREKIT.md)
+
+No perfil `ios-testflight`, o Expo EAS lê as permissões de assinatura pelo link simbólico `frontend/ios/App/App.entitlements`. O link aponta para `frontend/ios/App/App/App.entitlements`, o mesmo arquivo que o Xcode usa para App Groups, HealthKit, NFC e domínios associados. [Permissões de assinatura no Expo](https://docs.expo.dev/build-reference/ios-capabilities/)
