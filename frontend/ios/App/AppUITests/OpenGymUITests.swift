@@ -444,8 +444,12 @@ final class OpenGymUITests: XCTestCase {
     private func verifyUpgradeWorkout(_ attachmentName: String) {
         let row = button(startingWith: "Freestyle")
         tap(row, "the saved workout")
-        let exercise = app.buttons.matching(NSPredicate(
-            format: "label CONTAINS %@ AND label CONTAINS %@", "37×13", upgradeWorkoutNote
+        let dialog = app.otherElements["Freestyle, web dialog"].firstMatch
+        XCTAssertTrue(dialog.waitForExistence(timeout: 15), "The saved workout details did not open")
+        // WebKit can expose the exercise row as Other even though the markup uses a button.
+        let exercise = dialog.descendants(matching: .any).matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            "Barbell Bench Press", "37×13", upgradeWorkoutNote
         )).firstMatch
         XCTAssertTrue(exercise.waitForExistence(timeout: 20), "The saved 37 kg × 13 set and its note were missing")
         let evidence = XCTAttachment(string: exercise.label)
