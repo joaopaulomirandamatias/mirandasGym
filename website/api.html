@@ -4637,11 +4637,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox packs for eligible balances and checkout status for the signed-in buyer.<span class="r-sig"><a href="#schema-BuddyTopupBilling">BuddyTopupBilling</a></span></span>
+    <span class="p-desc">Sandbox packs for eligible balances and checkout status for the signed-in buyer. Existing orders can be read during a pause in new checkouts while Sandbox recovery is configured.<span class="r-sig"><a href="#schema-BuddyTopupBilling">BuddyTopupBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox disabled or the web account lacks access.</span>
+    <span class="p-desc">Sandbox checkout and recovery are unavailable or the web account lacks an eligible balance or an existing order.</span>
   </div>
     </div>
   </div>
@@ -4679,7 +4679,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Pending checkout for this pack.</span>
+    <span class="p-desc">Pending checkout for this destination at the recorded price and credit amount.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s2">201</span>
@@ -7971,7 +7971,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="m get">GET</span>
     <span class="ep-path"><code>/api/billing/personal</code></span>
     <span class="ep-chev" aria-hidden="true"></span>
-    <span class="ep-sum">Read sandbox seat plans and the current checkout for the caller</span>
+    <span class="ep-sum">Read the caller's seat cycle, their existing orders and any available Sandbox plans</span>
   </summary>
   <div class="ep-body">
 
@@ -7982,11 +7982,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. When a hosted checkout exists, its snapshot includes the BudBoost <code>orderId</code> and <code>canCancel</code>. On cancellation the checkout may be <code>cancelling</code>, with no payable URL. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits.<span class="r-sig">object</span></span>
+    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. When a hosted checkout exists, its snapshot includes the BudBoost <code>orderId</code> and <code>canCancel</code>. On cancellation the checkout may be <code>cancelling</code>, with no payable URL. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits. Pausing new checkouts leaves the paid seat cycle available to its eligible owner.<span class="r-sig">object</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox disabled or account lacks access.</span>
+    <span class="p-desc">The account lacks access to checkout or to an existing Personal order.</span>
   </div>
     </div>
   </div>
@@ -8014,7 +8014,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Existing checkout for the same plan.</span>
+    <span class="p-desc">Existing checkout for the same plan at the recorded price, seat count and Buddy credit allowance.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s2">201</span>
@@ -8052,7 +8052,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Cancel the caller's Personal seat renewal in the Asaas Sandbox</span>
   </summary>
   <div class="ep-body">
-<p>Asks the provider to stop renewal for the caller's subscription. An already paid and eligible cycle remains available until expiration. A transient provider failure keeps the cancellation available for retry. The caller can retry with the same BudBoost order ID.</p>
+<p>Asks the provider to stop renewal for the caller's subscription. An already paid and eligible cycle remains available until expiration. A transient provider failure keeps the cancellation available for retry. The caller can retry with the same BudBoost order ID, including during a pause in new checkouts while Sandbox recovery is configured.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -8306,11 +8306,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox disabled.</span>
+    <span class="p-desc">Sandbox checkout and recovery are unavailable.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">Retry after transient reconciliation or storage failure.</span>
+    <span class="p-desc">Retry after transient reconciliation or storage failure, including when a verified payment is awaiting its initial checkout or subscription association.</span>
   </div>
     </div>
   </div>
@@ -13862,6 +13862,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">topupReviewPending</span>
     <span class="p-type">always true</span>
     <span class="p-desc">The signed-in web buyer has at least one confirmed shared payment awaiting review.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">topupOrderAvailable</span>
+    <span class="p-type">always true</span>
+    <span class="p-desc">The signed-in web buyer can view their existing Sandbox top-up order, including during a pause in new checkouts.</span>
   </div>
   <div class="prow">
     <span class="p-name">personalization</span>

@@ -133,6 +133,8 @@ A6 usa o mesmo checkout e webhook do A2. A checagem de A6 verifica se o catálog
 
 Se o destino deixou de existir antes da confirmação, **Recargas de teste** mostra o pagamento confirmado em análise, separado de qualquer checkout novo. Confira a cobrança no Asaas para conciliar o pedido original. Após a resolução ou o estorno, ela sai da lista de pagamentos em análise. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout) · [Eventos de cobrança e estorno](https://docs.asaas.com/docs/webhook-para-cobrancas)
 
+Para testar a pausa das recargas A2 e A6, abra um checkout e desligue a flag de novas compras. Preserve o diário e as credenciais do Sandbox. Confirme que o pedido anterior ainda é conciliado no saldo escolhido, mesmo se o pagamento ou o estorno chegar durante a pausa. Se a consulta ao Asaas ainda estiver sem o vínculo inicial de um pagamento reconhecido, a API pede reentrega. A lista de contas autorizadas continua definindo quem pode usar recargas compartilhadas com vínculo e cota ativos. [Reentrega de webhooks](https://docs.asaas.com/docs/fila-pausada)
+
 Para homologar a exclusão da conta em A2 e A6, use uma conta descartável e abra o checkout antes de excluí-la. Confira no Sandbox se o checkout conhecido foi encerrado. Se o pagamento for confirmado durante a exclusão, confira a referência do pedido no diário interno e o estado `payment-review`. O diário perde o vínculo com a conta BudBoost, o destino e a URL. Reentregar o aviso mantém uma única conferência, sem conceder créditos ou iniciar estorno automático. A limpeza local também funciona com o piloto desligado.
 
 ### Assinaturas Individual e Grupo do Buddy
@@ -144,6 +146,8 @@ Para conferir o encerramento do piloto, retire a conta titular da lista de novas
 ### Assinatura de vagas do Personal
 
 No A1, abra **Configurações → Conta → Assinatura do Personal** com a conta titular. Use **Cancelar checkout** para encerrar uma tentativa de pagamento conhecida ou **Cancelar renovação** para encerrar cobranças futuras de uma assinatura vinculada. Confira o estado no Asaas, as vagas do ciclo pago até o vencimento e a ausência de nova cobrança. Em caso de falha de comunicação, confirme se a tentativa permanece em conferência e se o mesmo pedido pode ser concluído. Se o pagamento do checkout tiver acabado de ser confirmado, confira a conciliação antes de abrir outra tentativa. [Cancelar checkout](https://docs.asaas.com/reference/cancelar-um-checkout) · [Remover assinatura](https://docs.asaas.com/reference/remover-assinatura)
+
+Para pausar novas contratações no A1, mantenha o diário de pedidos. Com as credenciais do Sandbox, o titular continua podendo cancelar uma renovação ou um checkout aberto, e a API continua conciliando cobranças e estornos. A consulta local mantém as vagas do último ciclo confirmado até o vencimento, sujeitas à validade do pagamento e ao vínculo com o Personal. Teste também se o painel apresenta zero vagas após vencimento ou estorno de um plano gerenciado.
 
 ### Repasse do Personal
 

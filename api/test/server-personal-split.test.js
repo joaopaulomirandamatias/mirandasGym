@@ -103,8 +103,8 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
     child.stderr.on('data', data => { log += data; });
     port = await boundPort(child, () => log);
   }
-  const mint = uid => {
-    const payload = `${uid}:${Date.UTC(2027, 2, 1)}:0`;
+  const mint = (uid, kind) => {
+    const payload = `${uid}:${Date.UTC(2027, 2, 1)}:0${kind ? ':' + kind : ''}`;
     return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
   };
   const call = async (uid, route, body, extra = {}) => {
@@ -117,7 +117,9 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
   const signedWebhook = event => call(null, WEBHOOK, event, { 'asaas-access-token': token });
   const statementOf = trainer => call(trainer, BASE + '/statement');
   const buy = (uid, offerId = offer.id) => call(uid, BASE + '/checkout', { offerId });
-  const bearer = { Authorization: 'Bearer ' + mint('student') };
+  const pairedSession = mint('student', 'b');
+  const bearer = { Authorization: 'Bearer ' + pairedSession };
+  const pairedCookie = { Cookie: '__Host-gymsid=' + pairedSession };
   await start('2027-01-20', [offer, nextOffer], '0');
   assert.equal((await call('student', BASE)).status, 404);
   assert.equal((await call('student', '/api/config')).body.billing, undefined);
@@ -126,6 +128,9 @@ test('Personal split keeps browser-scoped orders, retryable events and the train
   assert.equal((await call('other', '/api/config')).body.billing, undefined);
   assert.equal((await call('student', '/api/config')).body.billing.personalSplitSandbox, true);
   assert.equal((await call(null, BASE, null, bearer)).status, 404);
+  assert.equal((await call(null, BASE, null, pairedCookie)).status, 404);
+  assert.equal((await call(null, '/api/config', null, pairedCookie)).body.billing, undefined);
+  assert.equal((await call(null, BASE, null, { Cookie: '__Host-gymsid=' + mint('student', 'c') })).status, 200);
   assert.deepEqual((await call('unlinked', BASE)).body.offers, []);
   assert.equal((await buy('unlinked', 'without-link')).status, 404);
   const created = await buy('student');

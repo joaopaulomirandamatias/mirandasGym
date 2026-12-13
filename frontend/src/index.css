@@ -510,6 +510,8 @@ h4.sec{
   background:var(--surface);border-radius:var(--r-card);
   padding:16px;margin-bottom:12px;
 }
+.billing-order-card{display:grid;gap:10px}
+.billing-order-card>.btn{justify-self:start}
 .card .big{font-size:1.875rem;font-weight:600;letter-spacing:-.026em;line-height:1.1}
 /* Arrange your own Home and Stats (components/PageLayout.jsx, #1119). A folded card is one line
    with its name; open, the line stays as the card's header so the same tap closes it. */

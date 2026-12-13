@@ -147,6 +147,16 @@ test('only a confirmed paid Personal cycle and an active private link provide Bu
   f.org.answer(uid, outsider.id, true);
   assert.equal(access.memberCycle('outsider'), null, 'outside the sandbox allowlist even with an active seat');
   assert.equal((await f.status('student')).status, 404, 'a student allowed to spend credits cannot start a checkout');
+  f.boot({ cfg: null });
+  assert.equal(f.org.trainerSeats(uid).limit, 2);
+  assert.equal((await f.status()).body.plan.buddyCredits, undefined);
+  assert.equal(access.ownerCycle(uid), null);
+  assert.equal(access.memberCycle('student'), null);
+  f.boot({ cfg: null, pilotAccounts: new Set([uid, 'student', 'u_other']) });
+  assert.equal(access.ownerCycle(uid).buddyCredits, 20);
+  assert.deepEqual(access.memberCycle('student'), cycle);
+  assert.equal(f.seatPlan('u_other'), null, 'a sandbox participant without a managed cycle keeps the legacy arrangement');
+  f.boot();
   f.payment('initial', { checkoutId: checkout.id, status: 'REFUND_IN_PROGRESS' });
   await f.pay('PAYMENT_REFUND_IN_PROGRESS', 'refund', 'initial');
   assert.equal(access.memberCycle('student'), null);
@@ -160,6 +170,60 @@ test('only a confirmed paid Personal cycle and an active private link provide Bu
   assert.deepEqual(access.personalMembers(uid), []);
   const { grantId, ...ownerCycle } = cycle;
   assert.deepEqual(access.ownerCycle(uid), ownerCycle);
+});
+
+test('a replaced checkout offer cannot be resumed at stale terms', async t => {
+  const f = fixture(t);
+  const original = (await f.start()).body.checkout;
+  assert.equal(typeof original.url, 'string');
+  const cfg = { accounts: new Set([uid]), returnUrl: 'https://budboost.test/#/trainer/billing' };
+  for (const offer of [null, { amountCents: 1990 }, { seats: 3 }, { buddyCredits: 20 }]) {
+    f.boot({ cfg: { ...cfg, catalog: offer ? [{ ...plans[0], ...offer }] : [{ ...plans[0], id: 'new' }] } });
+    const status = (await f.status()).body;
+    assert.deepEqual(status.checkout, { orderId: original.orderId, planId: plans[0].id, status: 'ready', canCancel: true });
+    assert.equal(status.canStartCheckout, false);
+    assert.equal((await f.start()).status, offer ? 409 : 400);
+    assert.equal(f.createCalls.length, 1);
+  }
+  f.boot({ cfg: { ...cfg, catalog: [{ ...plans[0], label: 'Novo nome' }] } });
+  assert.equal((await f.start()).body.checkout.url, original.url);
+  assert.equal((await f.cancelCheckout(original.orderId)).status, 200);
+});
+
+test('a recognizable first payment waits for canonical checkout and subscription linkage', async t => {
+  const f = fixture(t);
+  await f.start();
+  const { id: checkoutId } = f.checkout();
+  f.subscription();
+  const notice = () => f.pay('PAYMENT_CONFIRMED', 'first-payment', 'pay_initial', { checkoutSession: checkoutId });
+  f.payment('pay_initial', { checkoutId, subscriptionId: null, amountCents: 1890 });
+  assert.equal((await notice()).status, 200, 'a different amount is discarded');
+  f.payment('pay_initial', { checkoutId, subscriptionId: null, reference: 'another-order' });
+  assert.equal((await notice()).status, 200, 'a different order reference is discarded');
+  f.payment('pay_initial', { checkoutId, subscriptionId: null });
+  assert.equal((await notice()).status, 503);
+  assert.equal((await f.status()).body.plan.limit, 0);
+  f.payment('pay_initial', { reference: 'another-order' });
+  assert.equal((await notice()).status, 200);
+  f.payment('pay_initial', { reference: f.checkout().externalReference });
+  assert.equal((await notice()).status, 503);
+  f.payment('pay_initial', { checkoutId });
+  assert.equal((await notice()).status, 200);
+  assert.equal((await f.status()).body.plan.limit, 2);
+});
+
+test('an expired paused-pilot cycle keeps a zero seat limit for its owner', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('initial', { checkoutId: checkout.id });
+  assert.equal((await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout)).status, 200);
+  f.boot({ cfg: null });
+  assert.equal(f.org.trainerSeats(uid).limit, 2);
+  f.setTime('2026-02-28T03:00:00Z');
+  assert.equal(f.org.trainerSeats(uid).limit, 0);
+  assert.equal(f.org.trainerSeats('u_other'), null);
 });
 
 test('a browser cannot activate seats or create duplicate simultaneous checkouts', async t => {

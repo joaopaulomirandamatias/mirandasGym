@@ -80,7 +80,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
 })
 
-it.each(['personalRenewal', 'personalCheckout'])('opens billing management from Account for %s without a trainer role', flag => {
+it.each(['personalRenewal', 'personalCheckout', 'personalActiveCycle'])('opens billing management from Account for %s', flag => {
   mocks.brand = true
   mocks.config = { billing: { [flag]: true } }
   const renewalRow = page => [...page.querySelectorAll('.lrow')].find(row =>

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
-import { buddyTopupConfig, buddyTopupRecoveryConfig } from '../billing/topups-config.js';
+import { buddyTopupAccounts, buddyTopupConfig, buddyTopupRecoveryConfig } from '../billing/topups-config.js';
 import { createBuddyTopups } from '../billing/topups-routes.js';
 
 const origin = 'https://budboost.example';
@@ -113,6 +113,8 @@ test('top-up sandbox config is explicitly enabled with its own HTTPS checkout ca
   assert.equal(createBuddyTopups({ cfg: null }).hasTargetReview('ana'), false);
   assert.equal(buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX: '0' }, origin), null);
   const disabled = { ...env, ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: '[' };
+  assert.deepEqual([...buddyTopupAccounts(disabled)], ['ana', 'caio']);
+  assert.deepEqual([...buddyTopupAccounts({ ...disabled, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: 'ana,bad uid' })], []);
   assert.deepEqual(buddyTopupRecoveryConfig(disabled), { apiKey: env.ASAAS_SANDBOX_API_KEY, webhookToken: env.ASAAS_SANDBOX_WEBHOOK_TOKEN });
   assert.equal(buddyTopupRecoveryConfig({ ...env, ASAAS_SANDBOX_API_KEY: '$aact_prod_fixture' }), null);
   assert.equal(buddyTopupRecoveryConfig({ ...env, ASAAS_SANDBOX_WEBHOOK_TOKEN: '' }), null);
@@ -166,7 +168,7 @@ test('one shared checkout can be reused only by its buyer for the same pack and 
   s.targets.set('ana', [groupTarget, trainerTarget]);
   const started = await s.begin(purchase());
   assert.equal(started.status, 201);
-  assert.deepEqual(started.body.checkout, { packId: sharedPack.id, source: 'group', status: 'ready',
+  assert.deepEqual(started.body.checkout, { packId: sharedPack.id, packLabel: sharedPack.label, source: 'group', status: 'ready',
     url: `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}` });
   assert.deepEqual(started.body.destinations[0], { source: 'individual', packs: [fixture] });
   assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), true);
@@ -185,6 +187,24 @@ test('one shared checkout can be reused only by its buyer for the same pack and 
   s.now += 23 * 60_000;
   assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), false);
   assert.equal((await s.call()).body.checkout.url, undefined);
+});
+
+test('a pack with changed price or credits cannot resume a checkout and the original grant keeps its amount', async t => {
+  const s = setup(t);
+  const started = await s.begin();
+  assert.ok(started.body.checkout.url);
+  for (const terms of [{ amountCents: 999 }, { credits: 99 }]) {
+    s.reopen({ cfg: buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([{ ...fixture, ...terms }]) }, origin) });
+    const { body } = await s.call();
+    assert.equal(body.checkout.status, 'ready');
+    assert.equal(body.checkout.url, undefined);
+    assert.equal(body.canStartCheckout, false);
+    assert.equal((await s.begin()).body.code, 'billing-checkout-pending');
+  }
+  s.lookup.set(id, s.payment());
+  assert.equal(await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_original_terms', 1), true);
+  assert.equal([...s.grants.values()][0].credits, fixture.credits);
+  assert.equal(s.calls.filter(call => call.request.pathname === '/v3/checkouts').length, 1);
 });
 
 test('shared credits settle idempotently in the original wallet, including re-delivery after a crash and later refunds', async t => {
@@ -244,7 +264,7 @@ test('losing the target during checkout hides the URL and a later verified payme
   assert.equal(start.status, 409);
   assert.equal(start.body.code, 'billing-target-changed');
   const held = (await s.call()).body.checkout;
-  assert.deepEqual(held, { packId: sharedPack.id, source: 'group', status: 'ready' });
+  assert.deepEqual(held, { packId: sharedPack.id, packLabel: sharedPack.label, source: 'group', status: 'ready' });
   assert.equal((await s.begin(purchase())).body.code, 'billing-target-changed');
 
   const replacement = { source: 'group', scopeId: 'replacement-group', targetKey: 'replacement-target' };
@@ -264,6 +284,14 @@ test('losing the target during checkout hides the URL and a later verified payme
   assert.equal(s.api.groupLocked('ana', groupTarget.scopeId), false);
   assert.equal(s.api.groupLocked('ana', replacement.scopeId), false);
   assert.equal(s.sharedGrants.size, 0);
+  s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
+  const paused = await s.call();
+  assert.deepEqual(paused.body.targetReview, reviewing.targetReview);
+  assert.equal(paused.body.canStartCheckout, false);
+  assert.equal(s.api.hasTargetReview('ana'), true);
+  assert.equal((await s.call('GET', 'caio')).status, 404);
+  assert.equal((await s.call('GET', 'ana', undefined, false)).status, 404);
+  s.reopen();
   await s.paymentEvent('PAYMENT_RECEIVED', 'evt_later_receipt', 2);
   assert.deepEqual((await s.call()).body.targetReview, reviewing.targetReview);
   assert.equal(s.sharedGrants.size, 0);
@@ -333,7 +361,8 @@ test('only the approved web account starts an avulso checkout and input cannot s
 
   const started = await s.begin({ packId: fixture.id, credits: 100_000, amountCents: 1 });
   assert.equal(started.status, 201);
-  assert.deepEqual(started.body.checkout, { packId: fixture.id, status: 'ready', url: `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}` });
+  assert.deepEqual(started.body.checkout, { packId: fixture.id, packLabel: fixture.label, status: 'ready',
+    url: `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}` });
   assert.deepEqual((await s.call('GET', 'caio')).body.checkout, null);
   const body = s.calls[0].body;
   assert.deepEqual(body.chargeTypes, ['DETACHED']);
@@ -409,7 +438,7 @@ test('an older unresolved confirmation takes precedence over a newer checkout li
   await assert.rejects(s.checkoutEvent('CHECKOUT_PAID', 'evt_old_awaiting_lookup', 2));
   const { body } = await s.call();
   assert.equal(body.canStartCheckout, false);
-  assert.deepEqual(body.checkout, { packId: fixture.id, status: 'pending' });
+  assert.deepEqual(body.checkout, { packId: fixture.id, packLabel: fixture.label, status: 'pending' });
   assert.equal((await s.begin()).body.code, 'billing-checkout-pending');
   assert.equal(s.grants.size, 0);
 });
@@ -429,6 +458,30 @@ test('only the exact single card charge and amount referenced by the checkout ca
       assert.notEqual(await s.status(), 'paid');
     });
   }
+});
+
+test('retries a missing canonical checkout link only for a payment with matching identity and terms', async t => {
+  const s = setup(t);
+  await s.begin();
+  for (const mismatch of [{ value: 7.64 }, { billingType: 'PIX' }, { subscription: 'sub_other' },
+    { externalReference: 'different-order' }, { checkoutSession: 'wrong_checkout' }]) {
+    s.lookup.set(id, s.payment({ checkoutSession: null, ...mismatch }));
+    assert.equal(await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_mismatch_' + Object.keys(mismatch)[0], 1), true);
+    assert.equal(s.grants.size, 0);
+  }
+  const receipt = () => s.paymentEvent('PAYMENT_CONFIRMED', 'evt_waiting_checkout', 2);
+  s.lookup.set(id, s.payment({ checkoutSession: null }));
+  await assert.rejects(receipt, /confirmation pending/);
+  assert.equal(s.grants.size, 0);
+  s.lookup.set(id, s.payment());
+  assert.equal(await receipt(), true);
+  assert.equal(await s.status(), 'paid');
+  assert.equal([...s.grants.values()][0].credits, fixture.credits);
+
+  s.lookup.set(id, s.payment({ checkoutSession: null, status: 'REFUNDED', refunds: [{ value: 7.65, status: 'DONE' }] }));
+  assert.equal(await s.paymentEvent('PAYMENT_REFUNDED', 'evt_bound_refund', 3), true);
+  assert.equal(await s.status(), 'refunded');
+  assert.equal([...s.grants.values()][0].active, false);
 });
 
 test('does not arbitrarily select between two payments with the same checkout', async t => {
@@ -604,7 +657,8 @@ test('a disabled pilot erases the link locally without credentials, then resumes
   assert.equal(await s.checkoutEvent('CHECKOUT_PAID', 'evt_no_credentials', 1), false);
 
   s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
-  assert.deepEqual(s.api.routes, {});
+  assert.equal((await s.call()).status, 404);
+  assert.equal((await s.begin()).status, 404);
   assert.deepEqual(s.api.sources('ana'), []);
   s.cancelHook = () => Response.json({ id: 'another-checkout', status: 'CANCELED' });
   await s.api.retryRemovedCheckouts();

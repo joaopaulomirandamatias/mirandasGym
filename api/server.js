@@ -24,9 +24,9 @@ import { createBuddyProgressEmailWebhook } from './coach/buddy/progress-email-we
 import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
 import { progressPilotAccounts } from './coach/buddy/progress-pilot-accounts.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
-import { personalBillingConfig } from './billing/config.js';
+import { personalBillingAccounts, personalBillingConfig, personalBillingRecoveryConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
-import { buddyTopupConfig, buddyTopupRecoveryConfig } from './billing/topups-config.js';
+import { buddyTopupAccounts, buddyTopupConfig, buddyTopupRecoveryConfig } from './billing/topups-config.js';
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
@@ -935,6 +935,10 @@ function sessionUser(tok) {
 }
 function readSession(req) {
   return sessionOf(req)?.user || null;
+}
+function readBillingBrowserSession(req) {
+  const session = sessionOf(req);
+  return session && !session.bearer && (session.kind === 'c' || session.kind === null) ? session.user : null;
 }
 // Guard for /api/admin/* — resolves the caller and 401/403s if they aren't an admin.
 function requireAdmin(req, res) {
@@ -2854,11 +2858,14 @@ if (buddyProgressWhatsApp.enabled()) setInterval(buddyProgressWhatsApp.tick, 60_
 let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
+const personalBillingFile = path.join(DATA, 'billing', 'asaas-sandbox.json');
+const personalRecoveryConfig = billingConfig || (fs.existsSync(personalBillingFile) ? personalBillingRecoveryConfig(process.env) : null);
 let topupsConfig;
 try { topupsConfig = buddyTopupConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
 const topupsFile = path.join(DATA, 'billing', 'buddy-topups-sandbox.json');
 const topupsRecoveryConfig = topupsConfig || (fs.existsSync(topupsFile) ? buddyTopupRecoveryConfig(process.env) : null);
+const topupConsumers = topupsConfig?.accounts ?? buddyTopupAccounts(process.env);
 let subscriptionConfig;
 try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy subscription sandbox configuration is invalid'); }
@@ -2874,7 +2881,7 @@ const personalSplit = createPersonalSplitRoutes({
   cfg: splitConfig, recoveryCfg: splitRecoveryConfig, ordersFile: splitOrdersFile,
   ledgerFile: path.join(DATA, 'billing', 'personal-split-ledger-sandbox.json'),
   json, readBody, userById,
-  readSession: req => cookieToken(req) ? readSession(req) : null,
+  readSession: readBillingBrowserSession,
   linkFor(learnerId, trainerId) {
     const learner = userById(learnerId);
     const trainer = userById(trainerId);
@@ -2885,8 +2892,10 @@ const personalSplit = createPersonalSplitRoutes({
   onError: message => console.error(message)
 });
 const personalBilling = createPersonalBilling({
-  cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
-  webhookCfg: billingConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitRecoveryConfig,
+  cfg: billingConfig, pilotAccounts: billingConfig?.accounts || personalBillingAccounts(process.env),
+  file: personalBillingFile, readBody, json,
+  readSession: readBillingBrowserSession,
+  webhookCfg: personalRecoveryConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitRecoveryConfig,
   handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
     await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {
@@ -2899,10 +2908,11 @@ const buddyApi = createBuddyRoutes({
   readTrainingState: readStateCached,
   progressAnalysisAllowed: buddyFullProgressAllowed,
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
-  topupsOffered: (req, uid) => !!cookieToken(req) && buddyTopups.sources(uid).includes('individual'),
-  topupSourcesOffered: (req, uid) => cookieToken(req) ? buddyTopups.sources(uid) : [],
-  topupReviewPending: (req, uid) => !!cookieToken(req) && buddyTopups.hasTargetReview(uid),
-  sharedTopupConsumer: uid => topupsConfig?.accounts.has(uid) === true,
+  topupsOffered: (req, uid) => readBillingBrowserSession(req)?.id === uid && buddyTopups.sources(uid).includes('individual'),
+  topupSourcesOffered: (req, uid) => readBillingBrowserSession(req)?.id === uid ? buddyTopups.sources(uid) : [],
+  topupReviewPending: (req, uid) => readBillingBrowserSession(req)?.id === uid && buddyTopups.hasTargetReview(uid),
+  topupOrderAvailable: (req, uid) => readBillingBrowserSession(req)?.id === uid && buddyTopups.canViewOrder(uid),
+  sharedTopupConsumer: uid => topupConsumers.has(uid),
   sharedTopupGroupLocked: (uid, scopeId) => buddyTopups.groupLocked(uid, scopeId),
   paidIndividualCycle: uid => buddySubscriptions.cycle(uid, 'individual'),
   paidGroupCycle: (uid, groupId) => buddySubscriptions.cycle(uid, 'group', groupId),
@@ -2910,15 +2920,12 @@ const buddyApi = createBuddyRoutes({
 });
 const buddyTopups = createBuddyTopups({
   cfg: topupsConfig, recoveryCfg: topupsRecoveryConfig, file: topupsFile,
-  readSession(req) {
-    if (!cookieToken(req)) return null;
-    return readSession(req);
-  },
+  readSession: readBillingBrowserSession,
   readBody, json, wallet: buddyApi.wallet
 });
 const buddySubscriptions = createBuddySubscriptions({
   cfg: subscriptionConfig, recoveryCfg: subscriptionRecoveryConfig, file: subscriptionFile, readBody, json,
-  readSession: req => cookieToken(req) ? readSession(req) : null,
+  readSession: readBillingBrowserSession,
   groupTarget: buddyApi.groupSubscriptionTarget, ownsGroup: buddyApi.ownsGroupSubscription,
   canCheckout: () => BUDDY_ENABLED,
   onError: message => console.error(message)
@@ -2995,11 +3002,13 @@ const routes = {
       if (e instanceof OrgError) return json(res, e.status, { error: e.message, code: e.code });
       throw e;
     }
-    const personalSandbox = personalBilling.available(uid);
-    const personalRenewal = !!cookieToken(req) && personalBilling.ownsRenewal(uid);
-    const personalCheckout = !!cookieToken(req) && personalBilling.ownsCheckout(uid);
-    const buddySubscriptionsSandbox = !!cookieToken(req) && buddySubscriptions.canManage(uid);
-    const personalSplitSandbox = !!cookieToken(req) && personalSplit.available(uid);
+    const billingUid = readBillingBrowserSession(req)?.id;
+    const personalSandbox = personalBilling.available(billingUid);
+    const personalRenewal = personalBilling.ownsRenewal(billingUid);
+    const personalCheckout = personalBilling.ownsCheckout(billingUid);
+    const personalActiveCycle = personalBilling.hasActiveCycle(billingUid);
+    const buddySubscriptionsSandbox = !!billingUid && buddySubscriptions.canManage(billingUid);
+    const personalSplitSandbox = !!billingUid && personalSplit.available(billingUid);
     const storeUser = readStoreSession(req);
     const googlePlayStorePilot = googlePlayStore.available(storeUser?.id);
     const appleStorePilot = appleStore.available(storeUser?.id);
@@ -3049,9 +3058,10 @@ const routes = {
       ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
       ...(buddyProgressWhatsApp.available(uid) ? { buddyProgressWhatsApp: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
-      ...(personalSandbox || personalRenewal || personalCheckout || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
+      ...(personalSandbox || personalRenewal || personalCheckout || personalActiveCycle || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
         ...(personalCheckout ? { personalCheckout: true } : {}),
+        ...(personalActiveCycle ? { personalActiveCycle: true } : {}),
         ...(buddySubscriptionsSandbox ? { buddySubscriptionsSandbox: true } : {}),
         ...(personalSplitSandbox ? { personalSplitSandbox: true } : {}), ...(googlePlayStorePilot ? { googlePlayStorePilot: true } : {}),
         ...(appleStorePilot ? { appleStorePilot: true } : {})

@@ -287,6 +287,11 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
     : account?.topups?.canBuy ? ['individual'] : []
   const topupSource = topupSources.includes(activeFunding?.source) ? activeFunding.source : null
   const topupInReview = account?.topupReviewPending === true
+  const canBuyTopup = topupSources.length > 0
+  const canOpenTopups = canBuyTopup || topupInReview || account?.topupOrderAvailable === true
+  const topupsLabel = topupInReview ? 'Consultar recargas em análise'
+    : topupSource ? 'Recargas de teste'
+    : canBuyTopup ? 'Escolher saldo para recarregar' : 'Consultar recargas'
   const balances = activeFunding && [activeFunding.monthlyCredits, activeFunding.extraCredits]
   const showBalances = activeFunding?.source !== 'individual' && balances?.every(value => Number.isSafeInteger(value) && value >= 0) &&
     balances[0] + balances[1] === activeFunding.credits
@@ -408,10 +413,10 @@ export default function BuddyChat({ canManageSubscriptions = false, storeConfig 
         {creditsText(account.topups.available)} de recargas individuais guardados até sua conta individual voltar a ter acesso ao Buddy.
       </p>}
     </section>}
-    {!MOBILE && (canManageSubscriptions || topupSources.length > 0 || topupInReview) && <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
+    {!MOBILE && (canManageSubscriptions || canOpenTopups) && <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
       {canManageSubscriptions && <Button type="button" onClick={() => nav('/buddy/subscriptions')}>Assinaturas de teste</Button>}
-      {(topupSources.length > 0 || topupInReview) && <Button type="button" onClick={() => nav('/buddy/credits' + (topupSource && !topupInReview ? `?saldo=${topupSource}` : ''))}>
-        {topupInReview ? 'Consultar recargas em análise' : topupSource ? 'Recargas de teste' : 'Escolher saldo para recarregar'}
+      {canOpenTopups && <Button type="button" onClick={() => nav('/buddy/credits' + (topupSource && !topupInReview ? `?saldo=${topupSource}` : ''))}>
+        {topupsLabel}
       </Button>}
     </div>}
     {canUseGooglePlay && <Button type="button" icon="plus" onClick={() => nav('/buddy/google-play')}>Recargas pelo Google Play</Button>}

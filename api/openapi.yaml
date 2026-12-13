@@ -345,9 +345,10 @@ paths:
                   billing:
                     type: object
                     properties:
-                      personalSandbox: { type: boolean, const: true }
-                      personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a Personal renewal it owns and can still cancel. }
-                      personalCheckout: { type: boolean, const: true, description: Present for a signed-in browser account with a pending Personal checkout it owns and can still cancel. }
+                      personalSandbox: { type: boolean, const: true, description: Present for a signed-in browser account eligible to start a Personal Sandbox checkout. }
+                      personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a renewable Personal subscription it owns. }
+                      personalCheckout: { type: boolean, const: true, description: Present for a signed-in browser account with a pending Personal checkout it owns. }
+                      personalActiveCycle: { type: boolean, const: true, description: Present for a signed-in browser account with a confirmed and active Personal seat cycle. }
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for browser accounts that can start a Sandbox checkout or manage their own existing orders. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present to browser accounts named in offers or linked to their own existing Personal split orders. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
@@ -8536,7 +8537,8 @@ paths:
     get:
       tags: [trainers]
       operationId: sandboxPersonalBilling
-      summary: Read sandbox seat plans and the current checkout for the caller
+      summary: Read the caller's seat cycle, their existing orders and any available Sandbox plans
+      security: [{ cookieAuth: [] }]
       responses:
         '200':
           description: >-
@@ -8545,16 +8547,18 @@ paths:
             and `canCancel`. On cancellation the checkout may be `cancelling`, with no payable URL.
             Renewal is null or includes the BudBoost `orderId`, `canCancel` and one of
             `active`, `inactive`, `cancelling` or `cancelled`. An owner without the Personal role
-            can manage their renewal with an empty catalog and no trainer benefits.
+            can manage their renewal with an empty catalog and no trainer benefits. Pausing new
+            checkouts leaves the paid seat cycle available to its eligible owner.
           content:
             application/json:
               schema: { type: object }
         '404':
-          description: Sandbox disabled or account lacks access.
+          description: The account lacks access to checkout or to an existing Personal order.
     post:
       tags: [trainers]
       operationId: sandboxPersonalCheckout
       summary: Start a hosted Asaas Sandbox subscription checkout
+      security: [{ cookieAuth: [] }]
       requestBody:
         required: true
         content:
@@ -8566,7 +8570,7 @@ paths:
                 planId: { type: string }
       responses:
         '200':
-          description: Existing checkout for the same plan.
+          description: Existing checkout for the same plan at the recorded price, seat count and Buddy credit allowance.
         '201':
           description: A checkout was created. This does not confirm payment.
         '400':
@@ -8585,10 +8589,12 @@ paths:
       tags: [trainers]
       operationId: sandboxCancelPersonalRenewal
       summary: Cancel the caller's Personal seat renewal in the Asaas Sandbox
+      security: [{ cookieAuth: [] }]
       description: >-
         Asks the provider to stop renewal for the caller's subscription. An already paid and
         eligible cycle remains available until expiration. A transient provider failure keeps the
-        cancellation available for retry. The caller can retry with the same BudBoost order ID.
+        cancellation available for retry. The caller can retry with the same BudBoost order ID,
+        including during a pause in new checkouts while Sandbox recovery is configured.
       requestBody:
         required: true
         content:
@@ -8614,6 +8620,7 @@ paths:
       tags: [trainers]
       operationId: sandboxCancelPersonalCheckout
       summary: Cancel the caller's pending Personal checkout in the Asaas Sandbox
+      security: [{ cookieAuth: [] }]
       description: >-
         Ends an unpaid hosted checkout whose provider ID is already known. If the payment was
         already confirmed by the provider, the checkout remains in reconciliation. A request
@@ -8647,12 +8654,12 @@ paths:
       security: [{ cookieAuth: [] }]
       responses:
         '200':
-          description: Sandbox packs for eligible balances and checkout status for the signed-in buyer.
+          description: Sandbox packs for eligible balances and checkout status for the signed-in buyer. Existing orders can be read during a pause in new checkouts while Sandbox recovery is configured.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddyTopupBilling' }
         '404':
-          description: Sandbox disabled or the web account lacks access.
+          description: Sandbox checkout and recovery are unavailable or the web account lacks an eligible balance or an existing order.
     post:
       tags: [coach]
       operationId: sandboxBuddyTopupCheckout
@@ -8670,7 +8677,7 @@ paths:
                 source: { type: string, enum: [individual, group, trainer], default: individual }
                 targetKey: { type: string, description: Opaque checkout target from the catalog. Required for Group and Personal balances. }
       responses:
-        '200': { description: Pending checkout for this pack. }
+        '200': { description: Pending checkout for this destination at the recorded price and credit amount. }
         '201': { description: Checkout created and awaiting confirmed payment. }
         '400': { description: Invalid pack or checkout target. }
         '404': { description: Sandbox disabled or the web account lacks access. }
@@ -9025,9 +9032,9 @@ paths:
         '401':
           description: Invalid webhook token.
         '404':
-          description: Sandbox disabled.
+          description: Sandbox checkout and recovery are unavailable.
         '503':
-          description: Retry after transient reconciliation or storage failure.
+          description: Retry after transient reconciliation or storage failure, including when a verified payment is awaiting its initial checkout or subscription association.
 
 components:
   securitySchemes:
@@ -9515,6 +9522,7 @@ components:
           description: Most recent relevant order for this buyer.
           properties:
             packId: { type: string }
+            packLabel: { type: string, description: Pack label recorded when the buyer opened the checkout. }
             source: { type: string, enum: [group, trainer], description: Present for shared balances. }
             status: { type: string }
             url: { type: string, format: uri, description: Hosted Asaas Sandbox link while the buyer can resume the same checkout. }
@@ -9755,6 +9763,10 @@ components:
           type: boolean
           const: true
           description: The signed-in web buyer has at least one confirmed shared payment awaiting review.
+        topupOrderAvailable:
+          type: boolean
+          const: true
+          description: The signed-in web buyer can view their existing Sandbox top-up order, including during a pause in new checkouts.
         personalization:
           type: object
           required: [enabled, disclosure]

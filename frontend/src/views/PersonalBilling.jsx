@@ -125,8 +125,8 @@ export default function PersonalBilling() {
         onClick={() => nav(backTo)}><Icon name="chevronLeft" /></button>
       <h1>Assinatura de teste</h1>
     </div>
-    <section className="card">
-      <p>Use dados de teste no Sandbox do Asaas. O BudBoost confirma a cobrança antes de liberar o pacote.</p>
+    <section className="card billing-order-card">
+      {(status?.canStartCheckout || link) && <p>Use dados de teste no Sandbox do Asaas. O BudBoost confirma a cobrança antes de liberar o pacote.</p>}
       {active && <p>{status.plan.limit} vagas válidas até {date.format(status.plan.expiresAt)}.</p>}
       {pool?.unavailable && <p role="status">O saldo do Buddy está temporariamente indisponível.</p>}
       {pool && !pool.unavailable && <p>

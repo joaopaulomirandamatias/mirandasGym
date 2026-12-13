@@ -136,7 +136,8 @@ function progressSelection(value) {
 export function createBuddyRoutes({
   dir, secret, json, readBody, readSession, requireAdmin, userById, audit, enabled = false,
   memberCycle = () => null, ownerCycle = () => null, personalMembers = () => [], topupsOffered = () => false,
-  topupSourcesOffered, topupReviewPending = () => false, sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
+  topupSourcesOffered, topupReviewPending = () => false, topupOrderAvailable = () => false,
+  sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
   readTrainingState, paidIndividualCycle = () => null, paidGroupCycle = () => null, paidGroupLocked = () => false,
   progressAnalysisAllowed = () => true, answer = answerBuddy, now = Date.now
 }) {
@@ -269,9 +270,10 @@ export function createBuddyRoutes({
     ...(choice.extra?.hasLots && choice.extra.eligible(uid) ? { monthlyCredits: choice.monthlyCredits, extraCredits: choice.extraCredits } : {}) });
 
   function purchaseOptions(req, uid) {
-    const result = { sources: [], reviewPending: false };
+    const result = { sources: [], reviewPending: false, orderAvailable: false };
     try {
       result.reviewPending = topupReviewPending(req, uid);
+      result.orderAvailable = topupOrderAvailable(req, uid);
       if (enabled) {
         const offered = topupSourcesOffered ? topupSourcesOffered(req, uid) : topupsOffered(req, uid) ? ['individual'] : [];
         result.sources = FUNDING_ORDER.filter(source => offered.includes(source));
@@ -285,7 +287,7 @@ export function createBuddyRoutes({
 
   function account(req, uid, state) {
     const { source, cycle, credits, balance, options, unavailable, expiresAt } = funding(uid, state);
-    const { sources: topupSources, reviewPending } = purchaseOptions(req, uid);
+    const { sources: topupSources, reviewPending, orderAvailable } = purchaseOptions(req, uid);
     const canBuy = source === 'individual' && topupSources.includes('individual');
     return {
       enabled, plan: source === 'individual' ? 'buddy' : state.plan, access: source !== null,
@@ -297,6 +299,7 @@ export function createBuddyRoutes({
       ...(canBuy || state.topups?.length > 0 ? { topups: { available: (balance || personalBalance(state)).extra, canBuy } } : {}),
       ...(topupSourcesOffered && topupSources.length ? { topupSources } : {}),
       ...(reviewPending ? { topupReviewPending: true } : {}),
+      ...(orderAvailable ? { topupOrderAvailable: true } : {}),
       ...(supportsProgress ? { personalization: { enabled: hasProgressConsent(state), disclosure: PROGRESS_DISCLOSURE } } : {}),
       ...(supportsProgress && progressAnalysisAllowed(uid) === true
         ? { progressAnalysis: { disclosure: PROGRESS_REPORT_DISCLOSURE } } : {}),

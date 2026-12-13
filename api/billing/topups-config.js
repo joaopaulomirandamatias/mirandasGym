@@ -9,14 +9,20 @@ export function buddyTopupRecoveryConfig(env) {
     ? { apiKey, webhookToken } : null;
 }
 
+export function buddyTopupAccounts(env) {
+  const accounts = (env.ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS || '').split(',').map(value => value.trim()).filter(Boolean);
+  if (accounts.length > 25 || accounts.some(uid => !ACCOUNT.test(uid))) return new Set();
+  return new Set(accounts);
+}
+
 export function buddyTopupConfig(env, origin) {
   if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
   const credentials = buddyTopupRecoveryConfig(env);
-  const accounts = (env.ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS || '').split(',').map(value => value.trim()).filter(Boolean);
+  const accounts = buddyTopupAccounts(env);
   const packs = JSON.parse(env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS || '[]');
   const site = URL.parse(origin);
   if (!site || site.protocol !== 'https:' || site.username || site.password || !credentials ||
-      !accounts.length || accounts.length > 25 || accounts.some(uid => !ACCOUNT.test(uid)) ||
+      !accounts.size ||
       !Array.isArray(packs) || !packs.length || packs.length > 8) {
     throw new Error('invalid Buddy top-up sandbox configuration');
   }
@@ -34,5 +40,5 @@ export function buddyTopupConfig(env, origin) {
       ...(pack.sources === undefined ? {} : { sources: pack.sources }) };
   });
   if (new Set(catalog.map(pack => pack.id)).size !== catalog.length) throw new Error('duplicate Buddy top-up sandbox pack');
-  return { ...credentials, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/buddy/credits', site).href };
+  return { ...credentials, accounts, catalog, returnUrl: new URL('/#/buddy/credits', site).href };
 }

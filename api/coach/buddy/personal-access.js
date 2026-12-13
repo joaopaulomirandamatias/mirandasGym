@@ -1,5 +1,6 @@
 export function personalBuddyAccess(billing, org) {
   function ownerCycle(uid) {
+    if (!billing.testAccount(uid)) return null;
     const cycle = billing.seatPlan(uid);
     return cycle?.buddyCredits > 0 ? { ...cycle, ownerId: uid } : null;
   }

@@ -11,11 +11,12 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { boundPort } from './helpers.mjs';
+import { billingCycle, billingDay } from '../billing/store.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
-const mint = uid => {
-  const payload = `${uid}:${Date.now() + 86400000}:0`;
+const mint = (uid, kind) => {
+  const payload = `${uid}:${Date.now() + 86400000}:0${kind ? `:${kind}` : ''}`;
   return payload + '.' + crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
 };
 const USERS = [
@@ -52,6 +53,10 @@ async function start(t, env = {}, orders = []) {
         if (url.pathname === '/v3/checkouts/checkout_fixture_personal/cancel' && options?.method === 'POST') {
           console.log('Personal Sandbox fixture confirmed checkout cancellation');
           return Response.json({ id: 'checkout_fixture_personal', status: 'CANCELED' });
+        }
+        if (url.pathname === '/v3/payments/pay_fixture_personal' && options?.method === 'GET') {
+          return Response.json({ id: 'pay_fixture_personal', subscription: 'sub_fixture_personal', status: 'REFUNDED',
+            value: 9.90, billingType: 'CREDIT_CARD', refunds: [{ value: 9.90, status: 'DONE' }] });
         }
       }
       throw new Error('Unexpected Sandbox fixture request');
@@ -94,6 +99,11 @@ test('the billing sandbox applies its account and webhook checks through the nor
   assert.equal((await call(null, 'GET', '/api/config')).body.billing, undefined);
   assert.equal((await call('u_lea', 'GET', '/api/billing/personal')).status, 404);
   assert.equal((await call('u_marco', 'GET', '/api/config')).body.billing.personalSandbox, true);
+  for (const paired of [{ Authorization: `Bearer ${mint('u_marco', 'b')}` }, { Cookie: `gymsid=${mint('u_marco', 'b')}` }]) {
+    assert.equal((await call(null, 'GET', '/api/config', null, paired)).body.billing, undefined);
+    assert.equal((await call(null, 'GET', '/api/billing/personal', null, paired)).status, 404);
+    assert.equal((await call(null, 'POST', '/api/billing/personal', { planId: 'test' }, paired)).status, 404);
+  }
   assert.equal((await call('u_marco', 'GET', '/api/billing/personal')).body.plan.limit, 0);
   assert.equal((await call('u_marco', 'POST', '/api/billing/personal', { planId: 'other' })).status, 400);
   assert.equal((await call(null, 'POST', webhook, { event: 'UNKNOWN_TEST_EVENT' })).status, 401);
@@ -125,6 +135,8 @@ test('an existing browser subscriber can find and cancel their renewal without a
   assert.equal(JSON.stringify(result.body).includes(order.subscriptionId), false);
   assert.equal((await call('u_lea', 'POST', '/api/billing/personal/cancel', { orderId: order.id })).status, 404);
   assert.equal((await call(null, 'POST', '/api/billing/personal/cancel', { orderId: order.id })).status, 404);
+  assert.equal((await call(null, 'POST', '/api/billing/personal/cancel', { orderId: order.id },
+    { Authorization: `Bearer ${mint('u_marco')}` })).status, 404);
   const stopped = await call('u_marco', 'POST', '/api/billing/personal/cancel', { orderId: order.id });
   assert.equal(stopped.status, 200);
   assert.deepEqual(stopped.body.renewal, { orderId: order.id, status: 'cancelled', canCancel: false });
@@ -160,12 +172,58 @@ test('only the browser account that opened a hosted checkout can find and cancel
   assert.equal(JSON.stringify(snapshot.body).includes(order.checkoutId), false);
   assert.equal((await call('u_lea', 'POST', cancel, body)).status, 404);
   assert.equal((await call(null, 'POST', cancel, body)).status, 404);
+  assert.equal((await call(null, 'POST', cancel, body, { Authorization: `Bearer ${mint('u_marco')}` })).status, 404);
   const stopped = await call('u_marco', 'POST', cancel, body);
   assert.equal(stopped.status, 200);
   assert.deepEqual(stopped.body.checkout, { orderId: order.id, planId: plan.id, status: 'cancelled', canCancel: false });
   assert.equal((await call('u_marco', 'POST', cancel, body)).status, 200);
   assert.equal((await call('u_marco', 'GET', '/api/config')).body.billing, undefined);
   assert.equal(fixture.log.split('Personal Sandbox fixture confirmed checkout cancellation').length - 1, 1);
+});
+
+test('Personal seats and owner management survive a paused pilot on its own journal', async t => {
+  const token = 'temporary-test-token'.repeat(2);
+  const env = { ORIGIN: 'https://budboost.test', ASAAS_PERSONAL_SANDBOX: '0', ASAAS_SANDBOX_API_KEY: 'sandbox-fixture',
+    ASAAS_SANDBOX_WEBHOOK_TOKEN: token, ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '0', ASAAS_PERSONAL_SPLIT_SANDBOX: '0' };
+  const plan = { id: 'test', label: 'Teste', seats: 2, amountCents: 990, buddyCredits: 20 };
+  const day = billingDay(Date.now());
+  const cycle = { id: 'pay_fixture_personal', ...billingCycle(day), paid: true, status: 'paid' };
+  const paidOrder = { id: crypto.randomUUID(), userId: 'u_marco', plan, status: 'paid', day,
+    subscriptionId: 'sub_fixture_personal', subscriptionEnded: false, payments: [cycle] };
+  const refund = { id: 'refund-test', event: 'PAYMENT_REFUNDED', payment: { id: cycle.id, subscription: paidOrder.subscriptionId } };
+  const billing = '/api/billing/personal';
+  const webhook = '/api/billing/asaas/webhook';
+
+  for (const connected of [true, false]) {
+    const h = await start(t, connected ? env : { ...env, ASAAS_SANDBOX_API_KEY: '', ASAAS_SANDBOX_WEBHOOK_TOKEN: '' }, [paidOrder]);
+    const { call } = h;
+    assert.equal((await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_marco', free: true })).status, 200);
+    assert.equal((await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_tim', free: true })).status, 200);
+    assert.deepEqual((await call('u_marco', 'GET', '/api/config')).body.billing, { personalRenewal: true, personalActiveCycle: true });
+    const mobile = { Authorization: `Bearer ${mint('u_marco')}` };
+    assert.equal((await call(null, 'GET', '/api/config', null, mobile)).body.billing, undefined);
+    assert.equal((await call(null, 'GET', '/api/trainer', null, mobile)).body.seats.limit, 2);
+    assert.equal((await call('u_tim', 'GET', '/api/trainer')).body.seats, null);
+    const info = await call('u_marco', 'GET', billing);
+    assert.equal(info.body.plan.limit, 2);
+    assert.equal(info.body.plan.buddyCredits, undefined);
+    assert.deepEqual(info.body.plans, []);
+    assert.equal((await call('u_marco', 'POST', billing, { planId: plan.id })).status, 404);
+    assert.equal((await call('u_lea', 'POST', `${billing}/cancel`, { orderId: paidOrder.id })).status, 404);
+    const cancellation = await call('u_marco', 'POST', `${billing}/cancel`, { orderId: paidOrder.id });
+    assert.equal(cancellation.status, connected ? 200 : 503);
+    assert.equal((await call('u_marco', 'GET', billing)).body.renewal.status, connected ? 'cancelled' : 'cancelling');
+    assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.limit, 2);
+    if (connected) {
+      assert.deepEqual((await call('u_marco', 'GET', '/api/config')).body.billing, { personalActiveCycle: true });
+      assert.equal((await call(null, 'POST', webhook, refund)).status, 401);
+      assert.equal((await call(null, 'POST', webhook, refund, { 'asaas-access-token': token })).status, 200);
+      assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.limit, 0);
+      assert.equal((await call('u_marco', 'GET', billing)).status, 404);
+    } else {
+      assert.equal((await call(null, 'POST', webhook, refund, { 'asaas-access-token': token })).status, 404);
+    }
+  }
 });
 
 test('the whole road: gym, trainer, code, consent, confirm, change, disconnect, log, export, delete', async t => {

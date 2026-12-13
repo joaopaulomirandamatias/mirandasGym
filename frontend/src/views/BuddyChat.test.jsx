@@ -380,6 +380,15 @@ it('lets the buyer return to a payment under review after losing all eligible de
   expect(mocks.nav).toHaveBeenCalledExactlyOnceWith('/buddy/credits')
 })
 
+it('opens a saved top-up without offering a new checkout during a pause', async () => {
+  mocks.api.mockResolvedValueOnce(account({ access: false, credits: 0, fundingOptions: [], topupOrderAvailable: true }))
+  await mount()
+  expect(button('Recargas de teste')).toBeUndefined()
+  expect(button('Escolher saldo para recarregar')).toBeUndefined()
+  await click('Consultar recargas')
+  expect(mocks.nav).toHaveBeenCalledExactlyOnceWith('/buddy/credits')
+})
+
 it('keeps the old individual checkout and explains a stored balance when individual access lapses', async () => {
   mocks.api.mockResolvedValueOnce(account({ topups: { available: 10, canBuy: true } }))
     .mockResolvedValueOnce(account({ access: false, credits: 0, topups: { available: 10, canBuy: false }, fundingOptions: [] }))

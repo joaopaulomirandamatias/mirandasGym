@@ -94,10 +94,13 @@ export default function BuddyCredits() {
   const checkoutLabel = isFundingSource(checkoutSource) ? fundingLabels[checkoutSource] : null
   const checkoutDestination = destinations.find(item => item.source === checkoutSource)
   const packId = typeof checkout?.packId === 'string' && /^[a-z0-9-]{1,36}$/.test(checkout.packId) ? checkout.packId : null
-  const checkoutPack = checkoutDestination?.packs.find(pack => pack.id === packId)?.label || packId
+  const storedPackLabel = typeof checkout?.packLabel === 'string' ? checkout.packLabel.trim() : ''
+  const checkoutPack = storedPackLabel || checkoutDestination?.packs.find(pack => pack.id === packId)?.label
   const code = checkout?.status
-  const status = Object.hasOwn(statusText, code) ? statusText[code] : null
-  const readyLink = code === 'ready' && !loading && !error && checkoutDestination && asaasSandboxLink(checkout.url)
+  const paymentLink = code === 'ready' && checkoutDestination && asaasSandboxLink(checkout.url)
+  const status = code === 'ready' && !paymentLink ? 'Checkout anterior em andamento.'
+    : Object.hasOwn(statusText, code) ? statusText[code] : null
+  const readyLink = !loading && !error && paymentLink
   const otherCheckout = readyLink && intent && checkoutSource !== intent
   const link = !otherCheckout && readyLink
   const targetReview = data?.targetReview
@@ -110,8 +113,8 @@ export default function BuddyCredits() {
         aria-label="Voltar ao Buddy"><Icon name="chevronLeft" /></Link>
       <h1>Recargas de teste do Buddy</h1>
     </header>
-    <section className="card">
-      <p>Use dados de teste no Asaas Sandbox. A recarga é liberada depois da confirmação do pagamento.</p>
+    <section className="card billing-order-card">
+      {(data?.canStartCheckout || link) && <p>Use dados de teste no Asaas Sandbox. A recarga é liberada depois da confirmação do pagamento.</p>}
       {checkoutLabel && <p>Destino da recarga <strong>{checkoutLabel}</strong></p>}
       {checkoutLabel && checkoutPack && <p>Pacote <strong>{checkoutPack}</strong></p>}
       {status && <p role="status">{status}</p>}

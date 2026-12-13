@@ -69,6 +69,21 @@ it('hides an untrusted checkout destination and explains access restrictions', a
   expect(host.querySelector('[role=alert]').textContent).toContain('Esta conta não tem acesso')
 })
 
+it('keeps the original checkout status visible when new payments are paused', async () => {
+  api.mockResolvedValueOnce(sandbox({ packs: [], canStartCheckout: false,
+    checkout: { source: 'group', packId: 'group-pack', packLabel: 'Recarga de amigos', status: 'ready' } }))
+    .mockResolvedValueOnce(sandbox({ packs: [], canStartCheckout: false,
+      checkout: { source: 'group', packId: 'group-pack', status: 'refunded' } }))
+  await render()
+  expect(host.textContent).toContain('Checkout anterior em andamento.')
+  expect(host.textContent).toContain('Destino da recarga Grupo de amigos')
+  expect(host.textContent).toContain('Pacote Recarga de amigos')
+  expect(button('Criar checkout de teste')).toBeUndefined()
+  expect(checkout()).toBeUndefined()
+  await click('Atualizar situação')
+  expect(host.textContent).toContain('Recarga estornada.')
+})
+
 it.each([group, trainer])('uses the authorized catalog and only submits the opaque key for $source', async destination => {
   const destinations = [individual, group, trainer]
   const [pack] = destination.packs

@@ -1,16 +1,27 @@
 const ACCOUNT = /^[\w-]{1,64}$/;
 const PLAN = /^[a-z0-9-]{1,36}$/;
 
-export function personalBillingConfig(env, origin) {
-  if (env.ASAAS_PERSONAL_SANDBOX !== '1') return null;
+export function personalBillingRecoveryConfig(env) {
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
   const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
+  return apiKey && !/\s|^\$aact_prod_/i.test(apiKey) && /^[^\r\n]{32,4096}$/.test(webhookToken || '')
+    ? { apiKey, webhookToken } : null;
+}
+
+export function personalBillingAccounts(env) {
   const accounts = env.ASAAS_PERSONAL_SANDBOX_ACCOUNTS?.split(',').map(value => value.trim()).filter(Boolean) || [];
+  return accounts.length <= 25 && accounts.every(uid => ACCOUNT.test(uid)) ? new Set(accounts) : new Set();
+}
+
+export function personalBillingConfig(env, origin) {
+  if (env.ASAAS_PERSONAL_SANDBOX !== '1') return null;
+  const credentials = personalBillingRecoveryConfig(env);
+  const accounts = personalBillingAccounts(env);
   const plans = JSON.parse(env.ASAAS_PERSONAL_SANDBOX_PLANS || '[]');
   const site = new URL(origin);
   if (site.protocol !== 'https:' ||
-      site.username || site.password || !apiKey || webhookToken?.length < 32 || !webhookToken ||
-      accounts.length === 0 || accounts.length > 25 || accounts.some(uid => !ACCOUNT.test(uid)) ||
+      site.username || site.password || !credentials ||
+      accounts.size === 0 ||
       !Array.isArray(plans) || plans.length === 0 || plans.length > 8) {
     throw new Error('invalid personal billing sandbox configuration');
   }
@@ -25,5 +36,5 @@ export function personalBillingConfig(env, origin) {
     return { id, label: label.trim(), seats, amountCents, ...(buddyCredits === undefined ? {} : { buddyCredits }) };
   });
   if (new Set(catalog.map(plan => plan.id)).size !== catalog.length) throw new Error('duplicate sandbox billing plan');
-  return { apiKey, webhookToken, accounts: new Set(accounts), catalog, returnUrl: new URL('/#/trainer/billing', site).href };
+  return { ...credentials, accounts, catalog, returnUrl: new URL('/#/trainer/billing', site).href };
 }
