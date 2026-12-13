@@ -312,3 +312,65 @@ test('invalidation sees committed preferences, and its failure never rolls back 
   assert.deepEqual(h.issues, ['invalidate', 'invalidate']);
   assert.equal(h.destination('ana'), null);
 });
+
+test('observes off, unlink and an effective SAIR only after removing an active preference', async t => {
+  const h = setup(t);
+  const observations = [];
+  const onOptOut = uid => {
+    const stored = new Map(JSON.parse(fs.readFileSync(h.file, 'utf8')).contacts);
+    observations.push({ uid, present: stored.has(uid) });
+    if (observations.length === 1) throw new Error('private observation failure');
+    if (observations.length === 2) return Promise.reject(new Error('private observation rejection'));
+  };
+  h.reload({ onOptOut });
+
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.equal((await h.save('weekly')).status, 200);
+  assert.deepEqual((await h.save('off', 'ana', null)).body, OFF);
+  assert.deepEqual((await h.save('off', 'ana', null)).body, OFF);
+  assert.equal(h.optOut(PHONE), false);
+
+  h.advance(MINUTE);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.equal((await h.save('both')).status, 200);
+  assert.deepEqual((await h.reset()).body, OFF);
+  assert.deepEqual((await h.reset()).body, OFF);
+
+  const oldSignedTime = h.now();
+  assert.equal(h.verify(OTHER_PHONE, h.codeOf(await h.request('bia', OTHER_PHONE))), true);
+  assert.equal(h.optOut(OTHER_PHONE, { at: oldSignedTime }), true);
+  h.advance(MINUTE);
+  assert.equal(h.verify(OTHER_PHONE, h.codeOf(await h.request('bia', OTHER_PHONE))), true);
+  assert.equal((await h.save('monthly', 'bia')).status, 200);
+  h.reload({ onOptOut });
+  assert.equal(h.optOut(OTHER_PHONE, { at: oldSignedTime }), false);
+  h.allowed.delete('bia');
+  assert.equal(h.optOut(OTHER_PHONE), true);
+  assert.equal(h.optOut(OTHER_PHONE), false);
+
+  h.advance(MINUTE);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request('caio'))), true);
+  assert.equal((await h.save('both', 'caio')).status, 200);
+  h.remove('caio');
+  assert.deepEqual(observations, [{ uid: 'ana', present: false }, { uid: 'ana', present: false }, { uid: 'bia', present: false }]);
+  assert.deepEqual(h.issues, ['metrics', 'metrics']);
+});
+
+test('an uncommitted opt-out does not emit an observation', async t => {
+  const h = setup(t);
+  const observations = [];
+  h.reload({ onOptOut: uid => observations.push(uid) });
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.equal((await h.save('weekly')).status, 200);
+
+  const dataDir = path.dirname(h.file);
+  const moved = dataDir + '-moved';
+  fs.renameSync(dataDir, moved);
+  try { assert.equal((await h.save('off', 'ana', null)).status, 503); }
+  finally { fs.renameSync(moved, dataDir); }
+
+  assert.equal(h.destination('ana')?.cadence, 'weekly');
+  assert.deepEqual(observations, []);
+  assert.equal(h.optOut(PHONE), true);
+  assert.deepEqual(observations, ['ana']);
+});

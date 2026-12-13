@@ -43,20 +43,34 @@ function fixture(t, overrides = {}) {
 }
 
 test('closes the local calendar periods, coalesces coincident dates and persists a claim before transport', async t => {
-  const f = fixture(t);
+  const observed = [];
+  const f = fixture(t, { onDelivery: (uid, event) => observed.push({ uid, ...event, stored: f.row().attempts.at(-1) }) });
   f.at(closedAt - 1);
   await f.queue.tick();
   assert.equal(f.calls.length, 0);
   assert.equal(fs.existsSync(f.file), false);
 
   let claim;
-  f.send(() => { claim = f.row(); return accepted; });
+  f.send(() => {
+    claim = f.row();
+    assert.deepEqual(observed.map(event => event.status), ['attempted']);
+    return accepted;
+  });
   f.at(closedAt);
   await f.queue.tick();
   assert.deepEqual(claim.attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
   assert.deepEqual(claim.attempts.map(item => item.status), ['ambiguous']);
   assert.deepEqual(f.calls.map(call => call.request), [{ to }]);
   assert.deepEqual(f.row().attempts.map(item => item.status), ['accepted']);
+  const [attempted, acknowledged] = observed;
+  const attemptKey = claim.attempts[0].key;
+  assert.match(attemptKey, /^[0-9a-f]{64}$/);
+  assert.deepEqual(attempted, { uid: 'ana', attemptKey, status: 'attempted', stored: claim.attempts[0], periods: [
+    { period: 'week', start: '2026-05-25', through: '2026-05-31' },
+    { period: 'month', start: '2026-05-01', through: '2026-05-31' },
+  ] });
+  assert.deepEqual(acknowledged, { uid: 'ana', attemptKey, status: 'accepted', stored: f.row().attempts[0],
+    messageKey: f.row().attempts[0].message });
   const contents = fs.readFileSync(f.file, 'utf8');
   for (const privateValue of [to, messageId, 'treino confidencial', 'notas privadas']) assert.equal(contents.includes(privateValue), false);
   assert.equal(fs.statSync(f.file).mode & 0o777, 0o600);
@@ -64,6 +78,7 @@ test('closes the local calendar periods, coalesces coincident dates and persists
   await f.queue.tick();
   await f.make().tick();
   assert.equal(f.calls.length, 1);
+  assert.equal(observed.length, 2);
   assert.deepEqual(f.errors, []);
 });
 
@@ -81,6 +96,8 @@ test('retains monthly cadence while plan access restricts the month and never re
   await restarted.tick();
   assert.equal(f.calls.length, 2);
   assert.deepEqual(f.row().attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+  assert.equal(f.row().attempts[0].at, f.row().attempts[1].at);
+  assert.notEqual(f.row().attempts[0].key, f.row().attempts[1].key);
 });
 
 test('rechecks the verified plan after preparing the dates and claims only the allowed week', async t => {
@@ -146,7 +163,8 @@ test('uses the lightweight summary only to shortlist and rereads the full workou
 });
 
 test('classifies permanent refusal and uncertain delivery without attempting those periods again after a restart', async t => {
-  const f = fixture(t);
+  const observed = [];
+  const f = fixture(t, { onDelivery: (uid, event) => observed.push({ uid, ...event }) });
   f.contacts.set('caio', destination({ to: other }));
   f.profiles.set('caio', profile(savedWorkout));
   f.send(({ to: phone }) => {
@@ -157,9 +175,14 @@ test('classifies permanent refusal and uncertain delivery without attempting tho
   const persisted = f.state();
   assert.equal(persisted.get('ana').attempts[0].status, 'rejected');
   assert.equal(persisted.get('caio').attempts[0].status, 'ambiguous');
+  assert.deepEqual(observed.map(({ uid, status }) => [uid, status]), [
+    ['ana', 'attempted'], ['ana', 'rejected'], ['caio', 'attempted'],
+  ]);
+  assert.deepEqual(observed[1], { uid: 'ana', attemptKey: observed[0].attemptKey, status: 'rejected' });
   assert.deepEqual(f.errors, ['send']);
   await f.make().tick();
   assert.equal(f.calls.length, 2);
+  assert.equal(observed.length, 3);
 });
 
 test('a restart before acknowledgement sees the on-disk claim and never dispatches it again', async t => {
@@ -177,7 +200,8 @@ test('a restart before acknowledgement sees the on-disk claim and never dispatch
 });
 
 test('uses only an early status from the matching destination and discards unacknowledged provider IDs', async t => {
-  const f = fixture(t);
+  const observed = [];
+  const f = fixture(t, { onDelivery: (_, event) => observed.push(event) });
   const events = [];
   f.send(() => {
     events.push(f.queue.onStatus({ messageId, status: 'read' }));
@@ -192,11 +216,14 @@ test('uses only an early status from the matching destination and discards unack
   await f.queue.tick();
   assert.deepEqual(events, [false, false, true, true, true, true, true, false]);
   assert.deepEqual(f.row().attempts.map(item => item.status), ['delivered']);
+  assert.deepEqual(observed.map(({ status }) => status), ['attempted', 'accepted', 'delivered']);
+  assert.ok(observed.slice(1).every(event => event.messageKey === f.row().attempts[0].message));
   assert.equal(f.queue.onStatus({ messageId: 'wamid.unrelated-1', status: 'read', from: to }), false);
 });
 
 test('matches post-restart receipts by provider ID and observes monotonic status, including refusal', async t => {
-  const f = fixture(t);
+  const observed = [];
+  const f = fixture(t, { onDelivery: (_, event) => observed.push(event) });
   await f.queue.tick();
   const restarted = f.make();
   assert.equal(restarted.onStatus(null), false);
@@ -214,6 +241,9 @@ test('matches post-restart receipts by provider ID and observes monotonic status
   assert.equal(restarted.onStatus({ messageId, status: 'FAILED', from: to }), true);
   assert.equal(restarted.onStatus({ messageId, status: 'DELIVERED', from: to }), true);
   assert.equal(f.row().attempts[0].status, 'read');
+  assert.deepEqual(observed.map(({ status }) => status), ['attempted', 'accepted', 'failed', 'delivered']);
+  assert.ok(observed.every(event => event.attemptKey === f.row().attempts[0].key));
+  assert.ok(observed.slice(1).every(event => event.messageKey === f.row().attempts[0].message));
 });
 
 test('a paused queue rejects receipts when the current verified number differs from the attempt', async t => {
@@ -249,7 +279,8 @@ test('keeps an earlier status received during a new outbound request and records
 });
 
 test('opt-out aborts an in-flight call, clears recipient correlation, and keeps the completed period claimed', async t => {
-  const f = fixture(t);
+  const observed = [];
+  const f = fixture(t, { onDelivery: (_, event) => observed.push(event.status) });
   let finish;
   f.send(() => new Promise(resolve => { finish = resolve; }));
   const pending = f.queue.tick();
@@ -264,6 +295,7 @@ test('opt-out aborts an in-flight call, clears recipient correlation, and keeps 
   assert.equal(f.queue.onStatus({ messageId, status: 'read', from: to }), false);
   await f.make().tick();
   assert.equal(f.calls.length, 1);
+  assert.deepEqual(observed, ['attempted']);
 });
 
 test('account removal leaves no retained status even if the in-flight request returns after deletion', async t => {
@@ -282,15 +314,69 @@ test('account removal leaves no retained status even if the in-flight request re
 });
 
 test('reports a receipt persistence failure so the signed callback can be retried', async t => {
-  const f = fixture(t);
+  const observed = [];
+  const f = fixture(t, { onDelivery: (_, event) => observed.push(event.status) });
   await f.queue.tick();
   const snapshot = fs.readFileSync(f.file);
   fs.writeFileSync(f.file, '{');
   const restarted = f.make();
   const receipt = { messageId, status: 'delivered', from: to };
   assert.throws(() => restarted.onStatus(receipt), /receipt storage unavailable/);
+  assert.deepEqual(observed, ['attempted', 'accepted']);
   fs.writeFileSync(f.file, snapshot);
   assert.equal(restarted.onStatus(receipt), true);
   assert.equal(f.row().attempts[0].status, 'delivered');
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(observed, ['attempted', 'accepted', 'delivered']);
+});
+
+test('preserves legacy acknowledgements without inventing telemetry for their attempts', async t => {
+  const observed = [];
+  const f = fixture(t);
+  await f.queue.tick();
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  delete saved.accounts[0][1].attempts[0].key;
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  const restarted = f.make({ onDelivery: (_, event) => observed.push(event) });
+  assert.equal(restarted.onStatus({ messageId, status: 'delivered', from: to }), true);
+  assert.equal(f.row().attempts[0].status, 'delivered');
+  assert.deepEqual(observed, []);
+});
+
+test('an observation that throws or rejects cannot affect outbound delivery or reception', async t => {
+  const observed = [];
+  const f = fixture(t, { onDelivery: (_, { status }) => {
+    observed.push(status);
+    if (status === 'attempted') throw new Error('telemetry unavailable');
+    return Promise.reject(new Error('telemetry unavailable'));
+  } });
+  await f.queue.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.row().attempts[0].status, 'accepted');
+  assert.equal(f.queue.onStatus({ messageId, status: 'delivered', from: to }), true);
+  assert.equal(f.queue.onStatus({ messageId, status: 'read', from: to }), true);
+  assert.equal(f.row().attempts[0].status, 'read');
+  assert.deepEqual(observed, ['attempted', 'accepted', 'delivered']);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a lost acknowledgement write does not report provider acceptance or associate a later receipt', async t => {
+  const observed = [];
+  const f = fixture(t, { onDelivery: (_, event) => observed.push(event.status) });
+  const dataDir = path.dirname(f.file);
+  const moved = dataDir + '-moved';
+  f.send(() => {
+    fs.renameSync(dataDir, moved);
+    return accepted;
+  });
+  try { await f.queue.tick(); }
+  finally { if (fs.existsSync(moved)) fs.renameSync(moved, dataDir); }
+
+  assert.deepEqual(f.errors, ['store']);
+  assert.deepEqual(observed, ['attempted']);
+  assert.equal(f.row().attempts[0].status, 'ambiguous');
+  const restarted = f.make();
+  assert.equal(restarted.onStatus({ messageId, status: 'delivered', from: to }), false);
+  await restarted.tick();
   assert.equal(f.calls.length, 1);
 });

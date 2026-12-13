@@ -150,7 +150,8 @@ function retryDelay(result, attempts) {
 // Optional counts are bound to the consent that existed when the first attempt was recorded.
 export function createBuddyProgressEmailDelivery({
   dataDir, origin, digestKey, userIds, destinationFor, readState, readSummary, deliver,
-  now = Date.now, enabled = () => true, allowMonth = () => true, receiptsEnabled = () => false, onError = () => {},
+  now = Date.now, enabled = () => true, allowMonth = () => true, receiptsEnabled = () => false,
+  onDelivery = () => {}, onError = () => {},
 }) {
   const base = canonicalOrigin(origin);
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
@@ -194,6 +195,15 @@ export function createBuddyProgressEmailDelivery({
     return digest('receipt-message', uid, jobKey, messageId.toLowerCase());
   }
 
+  function trackDelivery(uid, attemptKey, status, { periods, messageId } = {}) {
+    try {
+      const messageKey = validMessageId(messageId) ? digest('metrics-message', uid, messageId.toLowerCase()) : null;
+      const activity = { attemptKey, status, ...(periods ? { periods } : {}), ...(messageKey ? { messageKey } : {}) };
+      void Promise.resolve(onDelivery(uid, activity)).catch(() => {});
+    }
+    catch { /* Delivery cannot depend on metrics. */ }
+  }
+
   function saveReceiptHistory(uid, row, history) {
     const receipts = [], awaitingReceipts = [];
     for (const [position, receipt] of history.slice(-MAX_RECEIPTS).entries()) {
@@ -222,6 +232,7 @@ export function createBuddyProgressEmailDelivery({
     const { jobKey, messageId, status, occurredAt } = event || {};
     if (!validDigest(jobKey) || !validMessageId(messageId) || typeof status !== 'string' ||
         !Object.hasOwn(STATUS_ORDER, status) || !validProgressEpoch(occurredAt)) return false;
+    const deliveryStatus = status === 'delivered' ? 'delivered' : 'failed';
 
     for (const [uid, row] of accounts()) {
       const history = receiptHistory(row);
@@ -235,10 +246,13 @@ export function createBuddyProgressEmailDelivery({
             (occurredAt === receipt.occurredAt && STATUS_ORDER[status] <= STATUS_ORDER[receipt.status]))) return true;
         saveReceiptHistory(uid, row, history.map(entry =>
           entry === receipt ? { jobKey, messageHash: hash, status, occurredAt } : entry));
+        trackDelivery(uid, jobKey, deliveryStatus, { messageId });
         return true;
       }
       if (row.pending?.trackReceipt === true && row.pending.idempotencyKey === jobKey && canonicalJob(uid, row.pending)) {
-        finishWithReceipt(uid, row, { jobKey, messageHash: messageHash(uid, jobKey, messageId), status, occurredAt });
+        const hash = messageHash(uid, jobKey, messageId);
+        finishWithReceipt(uid, row, { jobKey, messageHash: hash, status, occurredAt });
+        trackDelivery(uid, jobKey, deliveryStatus, { messageId });
         return true;
       }
     }
@@ -339,6 +353,10 @@ export function createBuddyProgressEmailDelivery({
 
     const controller = new AbortController();
     inFlight = { uid, controller };
+    const jobKey = claimed.idempotencyKey;
+    trackDelivery(uid, jobKey, 'attempted', {
+      periods: claimed.periods.map(({ period, start, through }) => ({ period, start, through })),
+    });
     let response;
     try {
       const { subject, text, idempotencyKey, trackReceipt } = claimed;
@@ -359,8 +377,9 @@ export function createBuddyProgressEmailDelivery({
     try {
       if (claimed.trackReceipt && response?.outcome === 'sent') {
         if (validMessageId(response.messageId)) {
-          const jobKey = claimed.idempotencyKey;
-          finishWithReceipt(uid, row, { jobKey, messageHash: messageHash(uid, jobKey, response.messageId), status: 'accepted', occurredAt: null });
+          const hash = messageHash(uid, jobKey, response.messageId);
+          finishWithReceipt(uid, row, { jobKey, messageHash: hash, status: 'accepted', occurredAt: null });
+          trackDelivery(uid, jobKey, 'accepted', { messageId: response.messageId });
           return true;
         }
         response = { outcome: 'invalid-response' };
@@ -370,8 +389,16 @@ export function createBuddyProgressEmailDelivery({
       if (!matchingDestination(currentDestination(uid), claimed)) invalidate(uid);
       else if (nextAt < claimed.startedAt + IDEMPOTENCY_WINDOW && jobAllowed(uid, claimed)) {
         commit(uid, { ...row, pending: { ...claimed, nextAt } });
-      } else if (claimed.attempts > 1 || RETRYABLE.has(response?.outcome)) finishWithoutResponse(uid, row);
-      else commit(uid, { ...row, pending: null });
+      } else {
+        if (claimed.attempts > 1 || RETRYABLE.has(response?.outcome)) finishWithoutResponse(uid, row);
+        else commit(uid, { ...row, pending: null });
+        if (response?.outcome === 'sent') {
+          trackDelivery(uid, jobKey, 'accepted', { messageId: response.messageId });
+        } else if (claimed.attempts === 1 && response?.outcome === 'permanent' && response.code === 'provider-refused') {
+          // After an ambiguous attempt, a later refusal cannot confirm what the provider did before.
+          trackDelivery(uid, jobKey, 'rejected');
+        }
+      }
     } catch { onError('store'); }
     return true;
   }

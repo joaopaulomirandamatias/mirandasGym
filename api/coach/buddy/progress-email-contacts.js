@@ -99,7 +99,8 @@ function contactStatus({ email }, record) {
 /** The login address identifies a destination. Only a completed inbox challenge verifies it. */
 export function createBuddyProgressEmailContacts({
   dataDir, json, readBody, readSession, userById, emailFor, sendVerification, digestKey,
-  now = Date.now, enabled = () => true, accountAllowed = () => true, onPreferenceChange = () => {}, onError = () => {},
+  now = Date.now, enabled = () => true, accountAllowed = () => true, onPreferenceChange = () => {},
+  onOptOut = () => {}, onError = () => {},
 }) {
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
     throw new TypeError('Buddy progress email digest key missing');
@@ -161,8 +162,13 @@ export function createBuddyProgressEmailContacts({
     commit({ ...previous, contacts }, at);
   }
 
-  function invalidate(uid) {
+  function invalidate(uid, { recordOptOut = false } = {}) {
+    const wasActive = recordOptOut && !!store().contacts.get(uid)?.preference;
     updateContact(uid, null, now());
+    if (wasActive) {
+      try { void Promise.resolve(onOptOut(uid)).catch(() => {}); }
+      catch { /* Revoking consent cannot depend on metrics. */ }
+    }
     onPreferenceChange(uid);
   }
 
@@ -205,7 +211,7 @@ export function createBuddyProgressEmailContacts({
         const contact = currentContact(context, store());
         const { cadence, timeZone, includeTotals } = settings;
         if (cadence === 'off') {
-          invalidate(context.uid);
+          invalidate(context.uid, { recordOptOut: true });
           return json(res, 200, contactStatus(context, null));
         }
         if (!validEpoch(contact?.verifiedAt)) return json(res, 409, { code: 'buddy-progress-email-verification-required' });
@@ -229,7 +235,7 @@ export function createBuddyProgressEmailContacts({
       const context = owner(req, res);
       if (!context) return;
       try {
-        invalidate(context.uid);
+        invalidate(context.uid, { recordOptOut: true });
         return json(res, 200, contactStatus(context, null));
       } catch { return unavailable(res); }
     },

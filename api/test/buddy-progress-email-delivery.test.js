@@ -26,7 +26,7 @@ const noticeDestination = (overrides = {}) => ({
 });
 const workout = d => ({ d, name: 'private training record', weight: 85, entries: [{ notes: 'private medical note' }] });
 
-function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled } = {}) {
+function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled, onDelivery } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-queue-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-email-deliveries.json');
@@ -66,6 +66,7 @@ function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled } = {}) 
       deliveries.push(message);
       return send(h, message, signal);
     },
+    onDelivery: (uid, activity) => onDelivery?.(h, uid, activity),
     onError: (...args) => errors.push(args),
   };
   h.restart();
@@ -129,6 +130,136 @@ test('a timeout retries with identical text, destination and idempotency key aft
   assert.equal(f.deliveries.length, 2);
   assert.deepEqual(f.deliveries[0], f.deliveries[1]);
   assert.equal(f.snapshot()[0][1].pending, null);
+});
+
+test('tracks persisted attempts, acceptance and correlated provider receipts with stable opaque message identity', async t => {
+  const events = [];
+  const providerId = '12345678-abcd-4000-8000-0000000000ab';
+  const f = fixture(t, {
+    receiptsEnabled: () => true,
+    send: h => h.deliveries.length === 1 ? transient() : { outcome: 'sent', messageId: providerId.toUpperCase() },
+    onDelivery(h, uid, event) {
+      const [[, row]] = h.snapshot();
+      events.push({ uid, event, attempts: row.pending?.attempts, receipt: row.receipts?.at(-1)?.status, sends: h.deliveries.length });
+    },
+  });
+  f.destinations.set('ana', noticeDestination({ totalsConsent: CONSENT }));
+  await f.tick();
+  f.restart();
+  f.advance(MINUTE);
+  await f.tick();
+  const [first] = f.deliveries;
+  const { idempotencyKey: attemptKey } = first;
+  const attempted = { attemptKey, status: 'attempted', periods: [
+    { period: 'week', start: '2026-05-25', through: '2026-05-31' },
+    { period: 'month', start: '2026-05-01', through: '2026-05-31' },
+  ] };
+  const messageKey = events[2].event.messageKey;
+  assert.match(messageKey, /^[a-f0-9]{64}$/);
+  assert.deepEqual(events, [
+    { uid: 'ana', event: attempted, attempts: 1, receipt: undefined, sends: 0 },
+    { uid: 'ana', event: attempted, attempts: 2, receipt: undefined, sends: 1 },
+    { uid: 'ana', event: { attemptKey, status: 'accepted', messageKey }, attempts: undefined, receipt: 'accepted', sends: 2 },
+  ]);
+
+  f.flag(false);
+  f.restart();
+  const delivered = deliveryEvent(first, { messageId: providerId });
+  assert.equal(f.onStatus(delivered), true);
+  assert.equal(f.onStatus(delivered), true);
+  assert.equal(f.onStatus({ ...delivered, messageId: messageId(2) }), false);
+  assert.equal(f.onStatus({ ...delivered, status: 'bounced', occurredAt: delivered.occurredAt + MINUTE }), true);
+  assert.equal(f.onStatus(delivered), true);
+  assert.deepEqual(events.slice(3).map(({ event, receipt }) => [event, receipt]), [
+    [{ attemptKey, status: 'delivered', messageKey }, 'delivered'],
+    [{ attemptKey, status: 'failed', messageKey }, 'bounced'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(events), /@|consent|private|12345678-abcd/i);
+
+  f.flag(true);
+  f.at('2026-06-08T18:00:00Z');
+  f.profiles.get('ana').workouts.push(workout('2026-06-07'));
+  await f.tick();
+  const later = events.at(-1).event;
+  assert.equal(later.status, 'accepted');
+  assert.notEqual(later.attemptKey, attemptKey);
+  assert.equal(later.messageKey, messageKey, 'same provider UUID is never counted as two messages');
+});
+
+test('separates a definite initial refusal from an ambiguous attempt and later receipt', async t => {
+  const refusal = { outcome: 'permanent', code: 'provider-refused' };
+  for (const first of [refusal, transient(), { outcome: 'permanent', code: 'idempotency-conflict' }]) {
+    await t.test(first.code, async sub => {
+      const events = [];
+      const f = fixture(sub, {
+        receiptsEnabled: () => true,
+        send: h => h.deliveries.length === 1 ? first : refusal,
+        onDelivery: (_h, _uid, event) => events.push(event),
+      });
+      f.destinations.set('ana', noticeDestination());
+      await f.tick();
+      f.advance(MINUTE);
+      await f.tick();
+      const [message] = f.deliveries;
+      assert.ok(events.every(event => event.attemptKey === message.idempotencyKey));
+      if (first === refusal) {
+        assert.deepEqual(events.map(event => event.status), ['attempted', 'rejected']);
+        assert.equal(events.at(-1).messageKey, undefined);
+        assert.equal(f.onStatus(deliveryEvent(message)), false);
+      } else if (first.outcome === 'transient') {
+        assert.deepEqual(events.map(event => event.status), ['attempted', 'attempted']);
+        assert.equal(f.onStatus(deliveryEvent(message)), true);
+        assert.equal(events.at(-1).status, 'delivered');
+        assert.match(events.at(-1).messageKey, /^[a-f0-9]{64}$/);
+      } else assert.deepEqual(events.map(event => event.status), ['attempted']);
+    });
+  }
+});
+
+test('allows delivery and durable receipts when tracking observers fail, but counts nothing before a durable write', async t => {
+  const statuses = [];
+  const f = fixture(t, {
+    receiptsEnabled: () => true,
+    send: () => ({ outcome: 'sent', messageId: messageId(1) }),
+    onDelivery(_h, _uid, { status }) {
+      statuses.push(status);
+      if (status === 'attempted') throw new Error('metrics failure');
+      return Promise.reject(new Error('metrics unavailable'));
+    },
+  });
+  f.destinations.set('ana', noticeDestination());
+  const staging = f.file + '.tmp';
+  fs.mkdirSync(staging);
+  await f.tick();
+  assert.deepEqual(statuses, []);
+  assert.equal(f.deliveries.length, 0);
+  fs.rmdirSync(staging);
+  await f.tick();
+  assert.deepEqual(statuses, ['attempted', 'accepted']);
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'accepted');
+
+  const event = deliveryEvent(f.deliveries[0]);
+  fs.mkdirSync(staging);
+  assert.throws(() => f.onStatus(event), { code: 'EISDIR' });
+  assert.deepEqual(statuses, ['attempted', 'accepted']);
+  fs.rmdirSync(staging);
+  assert.equal(f.onStatus(event), true);
+  assert.deepEqual(statuses, ['attempted', 'accepted', 'delivered']);
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+});
+
+test('records an untracked provider acceptance without inferring delivery', async t => {
+  const events = [];
+  const f = fixture(t, {
+    send: () => ({ outcome: 'sent', messageId: messageId(1) }),
+    onDelivery: (_h, _uid, event) => events.push(event),
+  });
+  f.destinations.set('ana', noticeDestination());
+  await f.tick();
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), false);
+  assert.deepEqual(events.map(event => event.status), ['attempted', 'accepted']);
+  assert.match(events.at(-1).messageKey, /^[a-f0-9]{64}$/);
+  assert.equal(Object.hasOwn(f.snapshot()[0][1], 'receipts'), false);
 });
 
 test('sends only the week while a monthly preference is restricted and leaves the month eligible for reactivation', async t => {
@@ -593,7 +724,12 @@ test('pins the delivery tag to the first attempt and preserves the body and key 
 
 test('a signed receipt during an uncertain response closes the pending attempt before transport responds', async t => {
   let finish;
-  const f = fixture(t, { receiptsEnabled: () => true, send: () => new Promise(resolve => { finish = resolve; }) });
+  const events = [];
+  const f = fixture(t, {
+    receiptsEnabled: () => true,
+    send: () => new Promise(resolve => { finish = resolve; }),
+    onDelivery: (_h, _uid, event) => events.push(event),
+  });
   f.destinations.set('ana', noticeDestination());
   const tick = f.tick();
   const [first] = f.deliveries;
@@ -612,6 +748,10 @@ test('a signed receipt during an uncertain response closes the pending attempt b
   assert.match(row.receipts[0].messageHash, /^[a-f0-9]{64}$/);
   assert.equal(f.raw().includes(messageId(1)), false);
   assert.doesNotMatch(f.raw(), /private|account\.example|@|subject|text/);
+  assert.deepEqual(events.map(({ status }) => status), ['attempted', 'failed']);
+  assert.equal(events[1].attemptKey, first.idempotencyKey);
+  assert.match(events[1].messageKey, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(events), /private|account\.example|@|subject|text/);
 });
 
 test('recovers a tagged pending attempt from disk when the provider receipt comes before the retry', async t => {
@@ -725,8 +865,13 @@ test('keeps earlier receipt updates made while a later job is in flight', async 
 
 test('invalidation keeps earlier receipts but cannot revive a cancelled pending attempt or a removed account', async t => {
   let finish;
-  const f = fixture(t, { receiptsEnabled: () => true, send: h => h.deliveries.length === 1
-    ? { outcome: 'sent', messageId: messageId(1) } : new Promise(resolve => { finish = resolve; }) });
+  const events = [];
+  const f = fixture(t, {
+    receiptsEnabled: () => true,
+    send: h => h.deliveries.length === 1
+      ? { outcome: 'sent', messageId: messageId(1) } : new Promise(resolve => { finish = resolve; }),
+    onDelivery: (_h, _uid, event) => events.push(event),
+  });
   f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
   await f.tick();
   f.at('2026-06-08T18:00:00Z');
@@ -747,6 +892,9 @@ test('invalidation keeps earlier receipts but cannot revive a cancelled pending 
   assert.equal(f.onStatus(deliveryEvent(first)), false);
   assert.equal(f.onStatus(deliveryEvent(second, { messageId: messageId(2) })), false);
   assert.deepEqual(f.snapshot(), []);
+  assert.deepEqual(events.map(({ attemptKey, status }) => [attemptKey, status]), [
+    [first.idempotencyKey, 'attempted'], [first.idempotencyKey, 'accepted'], [second.idempotencyKey, 'attempted'],
+  ]);
 });
 
 test('retains only the four most recent receipt associations per account', async t => {

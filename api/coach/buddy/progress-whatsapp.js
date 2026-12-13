@@ -9,7 +9,7 @@ const PHONE = /^\+[1-9]\d{6,14}$/;
 
 export function createBuddyProgressWhatsApp({
   env = process.env, dataDir, secret, origin, json, readBody, readSession, userById,
-  userIds, readState, readSummary, allowMonth, onError = () => {},
+  userIds, readState, readSummary, allowMonth, onError = () => {}, onDelivery, onOptOut,
 }) {
   const requested = /^(1|true|yes|on)$/i.test(env.BUDDY_PROGRESS_WHATSAPP || '');
   const businessNumber = env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER;
@@ -47,12 +47,12 @@ export function createBuddyProgressWhatsApp({
   const available = uid => enabled() && !!uid && (pilotAccounts === null || pilotAccounts.has(uid));
   const digestKey = createHmac('sha256', secret).update('budboost-progress-whatsapp-v1').digest();
   const contacts = createBuddyProgressWhatsAppContacts({
-    dataDir, json, readBody, readSession, userById, digestKey, enabled: available, onError,
+    dataDir, json, readBody, readSession, userById, digestKey, enabled: available, onError, onOptOut,
     businessNumber: PHONE.test(businessNumber || '') ? businessNumber : '+12025550100',
     onChange: uid => delivery.invalidate(uid),
   });
   const delivery = createBuddyProgressWhatsAppDelivery({
-    dataDir, digestKey, userIds: () => pilotAccounts ?? userIds(), readState, readSummary, enabled, allowMonth, onError,
+    dataDir, digestKey, userIds: () => pilotAccounts ?? userIds(), readState, readSummary, enabled, allowMonth, onError, onDelivery,
     destinationFor: contacts.destinationFor,
     deliver: (message, options) => transport(message, options),
   });

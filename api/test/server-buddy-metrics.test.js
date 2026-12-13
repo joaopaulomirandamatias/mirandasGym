@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { boundPort } from './helpers.mjs';
+import { createProgressDeliveryMetrics } from '../coach/buddy/progress-delivery-metrics.js';
 
 const ORIGIN = 'https://budboost.test';
 const INITIAL = Date.parse('2026-12-13T13:00:00Z');
@@ -23,8 +24,13 @@ const followWindow = (day, eligible = null, returned = null) => ({
 });
 const emptyProgress = { from: FIRST_DAY - 30 * DAY, through: FIRST_DAY,
   weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null, followThrough: followWindow(FIRST_DAY) };
+const emptyDeliveryChannel = { optOutAccounts: null, attempted: null, accepted: null,
+  delivered: null, duplicateAccepts: null, costPerDelivery: null };
+const emptyDelivery = { from: FIRST_DAY - 30 * DAY, through: FIRST_DAY, channels: {
+  push: emptyDeliveryChannel, email: emptyDeliveryChannel, whatsapp: emptyDeliveryChannel,
+} };
 
-async function server(t, { observeUsage = false, costRates = '', buddyEnabled = true } = {}) {
+async function server(t, { observeUsage = false, costRates = '', buddyEnabled = true, seedDelivery } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-buddy-metrics-'));
   const secret = randomBytes(32).toString('hex');
   const users = PARTICIPANTS.map(id => ({ id, name: `Perfil privado ${id}` }));
@@ -33,6 +39,9 @@ async function server(t, { observeUsage = false, costRates = '', buddyEnabled = 
     { id: 'unreadable', name: 'Conta fictícia sem leitura' });
   fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
   fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+  if (seedDelivery) seedDelivery(createProgressDeliveryMetrics({
+    dataDir: dir, secret, now: () => INITIAL - DAY, idle: () => null,
+  }));
 
   const clock = path.join(dir, 'clock');
   const preload = path.join(dir, 'provider.mjs');
@@ -71,6 +80,7 @@ async function server(t, { observeUsage = false, costRates = '', buddyEnabled = 
       ORIGIN, RP_ID: 'budboost.test', PORT: '0', ALLOW_GUEST: '0', ADMIN_UIDS: '', FIRST_USER_ADMIN: '0',
       BUDDY_ENABLED: buddyEnabled ? '1' : '0', OPENAI_API_KEY: 'test-fixture-never-sent', BUDDY_PROGRESS_EMAIL: '0',
       BUDDY_TEST_OBSERVE_USAGE: observeUsage ? '1' : '0', BUDDY_COST_RATES_JSON: costRates,
+      BUDDY_PROGRESS_DELIVERY_RATES_JSON: '',
       BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0' },
   });
   let log = '';
@@ -110,7 +120,7 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   const empty = await request('owner', METRICS);
   assert.deepEqual(empty, { generatedAt: INITIAL, from: INITIAL - 30 * DAY, partial: false,
     usage: null, usefulness: null, pricingConfigured: false, cost: null, creditReconciliation: null,
-    progressEngagement: emptyProgress });
+    progressEngagement: emptyProgress, progressDelivery: emptyDelivery });
 
   const answerIds = new Map();
   for (const uid of PARTICIPANTS) {
@@ -160,7 +170,7 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   assert.deepEqual(withActivity, {
     generatedAt: INITIAL + 60 * MINUTE, from: INITIAL + 60 * MINUTE - 30 * DAY, partial: false,
     usage: { conversationsStarted: 7, repliesCompleted: 8 }, usefulness: { rated: 6, useful: 3 }, pricingConfigured: false,
-    progressEngagement: emptyProgress,
+    progressEngagement: emptyProgress, progressDelivery: emptyDelivery,
   });
   assert.equal(cost.attempts, 9);
   assert.equal(cost.measuredAttempts, 0);
@@ -307,6 +317,32 @@ test('counts the first mature summary opening and only completed workouts synced
   assert.deepEqual(await summary(), followWindow(bothAnaOpeningsMature));
   await request('caio', DATA, { status: 401 });
   assert.equal(fs.existsSync(path.join(dir, 'state-caio.json')), false);
+});
+
+test('only the owner sees durable aggregate progress delivery counts, with deletion and private evidence scoped', async t => {
+  const { request } = await server(t, { buddyEnabled: false, seedDelivery(evidence) {
+    const periods = [{ period: 'week', start: '2026-11-30', through: '2026-12-06' },
+      { period: 'month', start: '2026-11-01', through: '2026-11-30' }];
+    for (const uid of PARTICIPANTS.slice(0, 3)) {
+      evidence.optOut('email', uid);
+      evidence.record('email', uid, { attemptKey: 'synthetic-job-' + uid, periods, status: 'attempted' });
+      for (const status of ['accepted', 'delivered', 'delivered']) {
+        evidence.record('email', uid, { attemptKey: 'synthetic-job-' + uid, messageKey: 'synthetic-id-' + uid, status });
+      }
+    }
+  } });
+  await request(null, METRICS, { status: 401 });
+  await request('admin', METRICS, { status: 403 });
+  await request('bia', METRICS, { status: 403 });
+  const result = await request('owner', METRICS + '?userId=bia');
+  assert.equal(result.partial, false);
+  assert.deepEqual(result.progressDelivery, { ...emptyDelivery, channels: {
+    ...emptyDelivery.channels, email: { optOutAccounts: 3, attempted: 3, accepted: 3, delivered: 3,
+      duplicateAccepts: 0, costPerDelivery: null },
+  } });
+  assert.doesNotMatch(JSON.stringify(result.progressDelivery), /synthetic|ana|bia|caio|messageKey|attemptKey/);
+  await request('owner', '/api/admin/user/delete', { method: 'POST', body: { id: 'ana' } });
+  assert.deepEqual((await request('owner', METRICS)).progressDelivery, emptyDelivery);
 });
 
 test('provider cost covers measured failures and excludes unmeasured calls from a closed conversation average', async t => {

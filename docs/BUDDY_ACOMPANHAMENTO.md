@@ -103,6 +103,18 @@ Use o webhook em uma equipe dedicada ao BudBoost quando o provedor oferecer sele
 3. Registre treinos fictícios em um período elegível e aguarde a primeira janela após o fechamento. Confira a chegada de um único aviso, o estado de entrega no Resend e o link para o período exato após login. Na conta que autorizou incluir totais, dois treinos na mesma data devem aparecer como um dia ativo e duas sessões. Na conta que escolheu só o aviso, confira o texto padrão com o link. Se o semanal e o mensal coincidirem, confira os totais do período aberto pelo link.
 4. Desligue os avisos na Central e confira que a preferência foi salva. Ao encerrar a homologação, desligue `BUDDY_PROGRESS_EMAIL` antes de remover a lista de teste. Registre o resultado sem endereços, códigos ou conteúdo de mensagens. [Eventos de entrega do Resend](https://resend.com/docs/webhooks/emails/delivered)
 
+## Acompanhamento dos avisos por canal
+
+Em **Admin → Indicadores do Buddy → Avisos de resumo por canal**, o proprietário consulta os últimos 30 dias completos em UTC. O envio entra pela data da primeira tentativa. Um recibo tardio pode atualizar um aviso de um dia já encerrado. A coleta começa com esta versão. Desligamentos contam contas distintas que desativaram uma preferência ativa. Desvincular um canal ativo também conta. Excluir uma conta retira seu histórico da consulta.
+
+- **Tentativas.** Um aviso semanal e mensal enviado em conjunto entra como uma tentativa. Reenviar com a mesma chave preserva o total.
+- **Aceites extras.** O painel exige identificadores distintos do provedor para o mesmo aviso. Uma resposta perdida ou um recibo reenviado, por si só, não comprova duplicidade.
+- **Entregas.** No e-mail, o recibo confirma o aceite pelo servidor de e-mail do destinatário. No WhatsApp, o painel usa o estado de entrega ou leitura vinculado ao aviso. O push registra apenas o aceite pelo serviço. [Resend](https://resend.com/guides/email/users-never-got-login-code) · [Meta](https://developers.facebook.com/documentation/business-messaging/whatsapp/webhooks/reference/messages)
+
+O servidor guarda dias, estados e identificadores pseudonimizados. O painel oculta totais de uma ou duas contas e resultados que poderiam expor amostras pequenas por diferença. O registro de métricas é separado da fila de avisos e das preferências.
+
+O **custo por entrega** divide o valor estimado dos avisos faturáveis pelas entregas confirmadas na mesma janela. Configure `BUDDY_PROGRESS_DELIVERY_RATES_JSON` apenas depois de verificar uma tarifa uniforme por mensagem aplicável à cobrança da conta. Cada entrada identifica o canal (`email` ou `whatsapp`), a unidade faturável (`accepted` ou `delivered`), a moeda (`BRL` ou `USD`), o início da vigência (`validFrom`, meia-noite UTC em milissegundos) e o preço unitário (`microsPerMessage`, em milionésimos da moeda). Quando a tarifa varia por categoria ou mercado, só use uma entrada uniforme se ela representar toda a configuração do piloto. O painel deixa o custo indisponível com tarifa ausente, mudança de vigência entre envio e recibo, observação incompleta ou amostra insuficiente. [Modelo de cobrança do WhatsApp](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing)
+
 ## Piloto de acesso por plano
 
 | Recurso | Grátis | Essencial |

@@ -97,7 +97,7 @@ function retryAt(times, at) {
 /** Receipt of a WhatsApp message verifies the number; only the authenticated settings PUT opts in. */
 export function createBuddyProgressWhatsAppContacts({
   dataDir, json, readBody, readSession, userById, businessNumber, digestKey,
-  now = Date.now, enabled = () => true, onError = () => {}, onChange = () => {},
+  now = Date.now, enabled = () => true, onError = () => {}, onChange = () => {}, onOptOut = () => {},
 }) {
   if (!matches(PHONE, businessNumber) ||
       !(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
@@ -142,13 +142,15 @@ export function createBuddyProgressWhatsAppContacts({
     state = next;
   }
 
-  function updateContact(uid, contact, at) {
+  function updateContact(uid, contact, at, { trackOptOut = false } = {}) {
     const previous = store();
     const contacts = new Map(previous.contacts);
     if (contact) contacts.set(uid, contact);
     else if (!contacts.delete(uid)) return false;
     commit(contacts, previous.rates, at);
-    if (contact?.preference || previous.contacts.get(uid)?.preference) changed(uid);
+    const wasActive = !!previous.contacts.get(uid)?.preference;
+    if (contact?.preference || wasActive) changed(uid);
+    if (trackOptOut && wasActive && !contact?.preference) observeOptOut(uid);
     return true;
   }
 
@@ -179,6 +181,11 @@ export function createBuddyProgressWhatsAppContacts({
   function changed(uid) {
     try { void Promise.resolve(onChange(uid)).catch(() => reportError('invalidate')); }
     catch { reportError('invalidate'); }
+  }
+
+  function observeOptOut(uid) {
+    try { void Promise.resolve(onOptOut(uid)).catch(() => reportError('metrics')); }
+    catch { reportError('metrics'); }
   }
 
   function unavailable(res) {
@@ -255,7 +262,7 @@ export function createBuddyProgressWhatsAppContacts({
       }
       if (contacts.size === previous.contacts.size) return false;
       commit(contacts, previous.rates, receivedAt);
-      for (const uid of optedOut) changed(uid);
+      for (const uid of optedOut) { changed(uid); observeOptOut(uid); }
       return true;
     } catch {
       reportError();
@@ -296,7 +303,7 @@ export function createBuddyProgressWhatsAppContacts({
       try {
         const at = now();
         if (settings.cadence === 'off') {
-          updateContact(uid, null, at);
+          updateContact(uid, null, at, { trackOptOut: true });
           return json(res, 200, OFF);
         }
         const contact = store().contacts.get(uid);
@@ -315,7 +322,7 @@ export function createBuddyProgressWhatsAppContacts({
       const uid = owner(req, res);
       if (!uid) return;
       try {
-        updateContact(uid, null, now());
+        updateContact(uid, null, now(), { trackOptOut: true });
         return json(res, 200, OFF);
       } catch { return unavailable(res); }
     },

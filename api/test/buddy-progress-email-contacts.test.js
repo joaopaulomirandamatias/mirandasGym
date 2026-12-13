@@ -14,7 +14,7 @@ const START = Date.parse('2026-12-06T16:00:00Z');
 const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
 const OFF_STATUS = { emailMasked: 'a…@e…', verified: false, cadence: 'off', timeZone: null, includeTotals: false };
 
-function fixture(t, { send, accountAllowed, onPreferenceChange } = {}) {
+function fixture(t, { send, accountAllowed, onPreferenceChange, onOptOut } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-email-contacts-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-email-contacts.json');
@@ -55,6 +55,7 @@ function fixture(t, { send, accountAllowed, onPreferenceChange } = {}) {
       return req.body;
     },
     onPreferenceChange: uid => onPreferenceChange?.(h, uid),
+    onOptOut: (...args) => onOptOut?.(h, ...args),
     json: (res, status, body) => { res.status = status; res.body = body; },
     sendVerification: async delivery => {
       deliveries.push(delivery);
@@ -83,6 +84,56 @@ test('preference updates notify the queue after persisting consent and opt-out',
   assert.deepEqual(observed.map(([uid, destination]) => [uid, destination?.cadence, !!destination?.totalsConsent]), [
     ['ana', 'weekly', true], ['ana', 'weekly', false], ['ana', undefined, false],
   ]);
+});
+
+test('tracks a persisted opt-out only for explicit deactivation of an active preference', async t => {
+  const observed = [];
+  const f = fixture(t, {
+    onOptOut(h, ...args) {
+      observed.push({ args, contacts: JSON.parse(h.read()).contacts });
+      if (observed.length === 1) throw new Error('metrics failure');
+      return Promise.reject(new Error('metrics unavailable'));
+    },
+  });
+  async function verify() {
+    f.advance(60_000);
+    assert.equal((await start(f)).status, 202);
+    assert.equal((await confirm(f, lastCode(f))).status, 200);
+  }
+
+  assert.deepEqual((await off(f)).body, OFF_STATUS);
+  await verify();
+  assert.deepEqual((await off(f)).body, OFF_STATUS);
+  assert.deepEqual(observed, [], 'verified address without a summary preference does not count');
+
+  await verify();
+  assert.equal((await put(f)).status, 200);
+  assert.equal((await put(f, { ...WEEKLY, cadence: 'monthly', includeTotals: false })).status, 200);
+  const staging = f.file + '.tmp';
+  fs.mkdirSync(staging);
+  assert.equal((await put(f, { cadence: 'off' })).status, 503);
+  assert.equal(f.destination()?.cadence, 'monthly');
+  assert.deepEqual(observed, []);
+  fs.rmdirSync(staging);
+  assert.deepEqual((await put(f, { cadence: 'off' })).body, OFF_STATUS);
+  assert.deepEqual((await put(f, { cadence: 'off' })).body, OFF_STATUS);
+  assert.deepEqual(observed, [{ args: ['ana'], contacts: [] }]);
+
+  await verify();
+  assert.equal((await put(f)).status, 200);
+  assert.deepEqual((await off(f)).body, OFF_STATUS);
+  assert.deepEqual((await off(f)).body, OFF_STATUS);
+  assert.deepEqual(observed, Array(2).fill({ args: ['ana'], contacts: [] }));
+
+  await verify();
+  assert.equal((await put(f)).status, 200);
+  f.invalidate('ana');
+  f.advance(HOUR);
+  await verify();
+  assert.equal((await put(f)).status, 200);
+  f.remove('ana');
+  assert.equal(f.destination(), null);
+  assert.equal(observed.length, 2, 'login address changes and account deletion are not opt-outs');
 });
 
 test('GET requires owner, sends nothing and defaults to off with no on-disk record', async t => {

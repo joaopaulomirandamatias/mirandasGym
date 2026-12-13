@@ -78,6 +78,7 @@ function claimPeriods(preference, periods) {
 export function createBuddyProgressNotices({
   dataDir, json, readBody, readSession, userById, readState, readSummary, browserTarget, sendPush,
   now = Date.now, enabled = () => true, allowMonth = () => true, onError = () => {},
+  onDelivery = () => {}, onOptOut = () => {},
 }) {
   const file = path.join(dataDir, 'buddy-progress-notices.json');
   let storage;
@@ -88,6 +89,9 @@ export function createBuddyProgressNotices({
     return !!user && !user.disabled;
   };
   const hasBrowser = ({ uid, deviceId }) => browserTarget(uid, deviceId) === deviceId;
+  function observe(callback, ...args) {
+    try { callback(...args); } catch { onError('metrics'); }
+  }
 
   function commit(next) {
     atomicWrite(file, JSON.stringify({ version: 1, accounts: [...next.values()] }), 0o600);
@@ -134,6 +138,7 @@ export function createBuddyProgressNotices({
           next.set(uid, record);
           commit(next);
         }
+        if (record.cadence === 'off' && previous && previous.cadence !== 'off') observe(onOptOut, uid);
         return json(res, 200, settingsOf(record));
       } catch { return unavailable(res); }
     },
@@ -183,7 +188,14 @@ export function createBuddyProgressNotices({
             corrected.set(uid, claimPeriods(preference, eligible));
             commit(corrected);
           }
-          if (ttl > 0 && eligible.length) await sendPush(uid, payloadFor(eligible[0]), deviceId, ttl);
+          if (ttl > 0 && eligible.length) {
+            const { period, start } = eligible[0];
+            const attemptKey = period + ':' + start;
+            observe(onDelivery, uid, { attemptKey, periods: eligible, status: 'attempted' });
+            if (await sendPush(uid, payloadFor(eligible[0]), deviceId, ttl) === true) {
+              observe(onDelivery, uid, { attemptKey, status: 'accepted' });
+            }
+          }
         } catch { onError('send'); }
       }));
     } catch { onError('store'); }

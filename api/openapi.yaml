@@ -7644,6 +7644,10 @@ paths:
         observation. Each account enters once at the first eligible weekly or monthly
         opening. A saved workout with completed work in days one through seven after the
         opening day counts. Late syncs can update the result.
+        Delivery metrics cover 30 complete UTC days by first recorded attempt. A push
+        acceptance acknowledges the push service only. Email and WhatsApp delivery
+        counts use correlated provider receipts. Cost is an estimate under a verified
+        per-message tariff and remains unavailable without sufficient evidence.
       responses:
         '200':
           description: Aggregate Buddy snapshot. Null denotes an insufficient sample or unavailable information.
@@ -7651,11 +7655,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost, creditReconciliation, progressEngagement]
+                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost, creditReconciliation, progressEngagement, progressDelivery]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: End of the window and time of the snapshot in epoch milliseconds. }
                   from: { type: integer, minimum: 0, description: Start of the window in epoch milliseconds. }
-                  partial: { type: boolean, description: Some activity, workout history or credit settlement records are unavailable or could not be saved. }
+                  partial: { type: boolean, description: Some activity, workout history, delivery metrics or credit settlement records are unavailable or could not be saved. }
                   pricingConfigured: { type: boolean, description: The instance has a verified tariff schedule configured for matching calls. }
                   progressEngagement:
                     type: object
@@ -7678,6 +7682,19 @@ paths:
                           through: { type: integer, minimum: 0, description: Exclusive opening window end seven UTC days before the current day. }
                           eligible: { type: [integer, 'null'], minimum: 3, description: Distinct accounts with an eligible opening. }
                           returned: { type: [integer, 'null'], minimum: 0, description: Eligible accounts with a saved workout in the observation period. }
+                  progressDelivery:
+                    type: object
+                    required: [from, through, channels]
+                    properties:
+                      from: { type: integer, minimum: 0, description: Inclusive start at UTC midnight in epoch milliseconds. }
+                      through: { type: integer, minimum: 0, description: Exclusive end at UTC midnight in epoch milliseconds. }
+                      channels:
+                        type: object
+                        required: [push, email, whatsapp]
+                        properties:
+                          push: { $ref: '#/components/schemas/ProgressDeliveryChannel' }
+                          email: { $ref: '#/components/schemas/ProgressDeliveryChannel' }
+                          whatsapp: { $ref: '#/components/schemas/ProgressDeliveryChannel' }
                   usage:
                     oneOf:
                       - type: object
@@ -9832,6 +9849,23 @@ components:
           example: { error: "that code is wrong, used or expired", code: "link-invalid" }
 
   schemas:
+    ProgressDeliveryChannel:
+      type: object
+      required: [optOutAccounts, attempted, accepted, delivered, duplicateAccepts, costPerDelivery]
+      properties:
+        optOutAccounts: { type: [integer, 'null'], minimum: 3, description: Distinct accounts that turned off an active notice preference. }
+        attempted: { type: [integer, 'null'], minimum: 0, description: Distinct claimed jobs that reached the send path. }
+        accepted: { type: [integer, 'null'], minimum: 0, description: Recorded service acknowledgements or correlated provider messages. }
+        delivered: { type: [integer, 'null'], minimum: 0, description: Confirmed unique deliveries. Always null for push. }
+        duplicateAccepts: { type: [integer, 'null'], minimum: 0, description: Extra provider message IDs for one logical notice. Always null for push. }
+        costPerDelivery:
+          oneOf:
+            - type: object
+              required: [currency, averageMicros]
+              properties:
+                currency: { type: string, enum: [BRL, USD] }
+                averageMicros: { type: integer, minimum: 0, description: Estimated cost per confirmed delivery in millionths of the currency. }
+            - type: 'null'
     RecoveryAttribution:
       type: object
       additionalProperties: false

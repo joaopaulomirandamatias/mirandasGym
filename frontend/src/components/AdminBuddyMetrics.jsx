@@ -11,6 +11,7 @@ const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: '
 const utcDay = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeZone: 'UTC' })
 const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
 const usd = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
+const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 6 })
 const count = value => Number.isSafeInteger(value) && value >= 0
 const validTime = value => count(value) && Number.isFinite(new Date(value).getTime())
 const optionalCount = value => value === null || count(value)
@@ -33,6 +34,14 @@ const PROGRESS_COUNTS = [
   ['weeklyReaders', 'Aberturas do resumo semanal'],
   ['monthlyReaders', 'Aberturas do resumo mensal'],
   ['nextWorkoutStarters', 'Inícios pelo atalho'],
+]
+const DELIVERY_CHANNELS = [['push', 'Push no navegador'], ['email', 'E-mail'], ['whatsapp', 'WhatsApp']]
+const DELIVERY_COUNTS = [
+  ['optOutAccounts', 'Contas que desativaram'],
+  ['attempted', 'Avisos com tentativa'],
+  ['accepted', 'Avisos aceitos pelo serviço'],
+  ['delivered', 'Entregas confirmadas'],
+  ['duplicateAccepts', 'Aceites extras por duplicidade'],
 ]
 
 function validCreditCounts(row) {
@@ -186,6 +195,44 @@ function ProgressFollowThrough({ report, generatedAt }) {
   </section>
 }
 
+function DeliveryChannel({ channel, title, row }) {
+  const heading = useId()
+  const cost = row?.costPerDelivery
+  const hasCost = channel !== 'push' && count(row?.delivered) && row.delivered > 0 &&
+    count(cost?.averageMicros) && (cost.currency === 'USD' || cost.currency === 'BRL')
+  const price = hasCost ? (cost.currency === 'USD' ? usd : brl).format(cost.averageMicros / 1_000_000) : null
+  return <section aria-labelledby={heading} style={{ minWidth: 0, border: '1px solid var(--sep)', borderRadius: 'var(--r)', padding: 10, overflowWrap: 'anywhere' }}>
+    <h4 id={heading} style={{ margin: '0 0 6px' }}>{title}</h4>
+    <dl style={{ margin: 0 }}>
+      {DELIVERY_COUNTS.map(([field, label]) => {
+        const supported = channel !== 'push' || (field !== 'delivered' && field !== 'duplicateAccepts')
+        const value = row?.[field]
+        return <MetricValue key={field} label={label} value={supported && count(value) ? value : null} />
+      })}
+      <MetricValue label="Custo médio por entrega" value={price} />
+    </dl>
+  </section>
+}
+
+function ProgressDelivery({ report, generatedAt }) {
+  const heading = useId()
+  const { from, through, channels } = report ?? {}
+  const cutoff = Math.floor(generatedAt / DAY_MS) * DAY_MS
+  const available = validTime(from) && validTime(through) && through === cutoff && through - from === 30 * DAY_MS &&
+    channels && typeof channels === 'object' && !Array.isArray(channels)
+  return <section aria-labelledby={heading}>
+    <h3 id={heading} style={{ margin: '12px 0 4px' }}>Avisos de resumo por canal</h3>
+    {available ? <>
+      <p className="adm-hint">30 dias completos em UTC, de <time dateTime={new Date(from).toISOString().slice(0, 10)}>{utcDay.format(from)}</time>{' '}
+        a <time dateTime={new Date(through - DAY_MS).toISOString().slice(0, 10)}>{utcDay.format(through - DAY_MS)}</time>.</p>
+      <p className="adm-lead">O push informa o aceite do serviço. E-mail e WhatsApp também podem confirmar a entrega.</p>
+      <div style={{ display: 'grid', gap: 8, gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 17rem), 1fr))' }}>
+        {DELIVERY_CHANNELS.map(([channel, title]) => <DeliveryChannel key={channel} channel={channel} title={title} row={channels[channel]} />)}
+      </div>
+    </> : <p className="small muted">{UNAVAILABLE}</p>}
+  </section>
+}
+
 function Results({ report }) {
   const { usage, usefulness, partial } = report
   const generated = new Date(report.generatedAt)
@@ -212,6 +259,7 @@ function Results({ report }) {
       </p>}
     {report.progressEngagement !== undefined && <ProgressEngagement report={report.progressEngagement} generatedAt={report.generatedAt} />}
     {report.progressEngagement?.followThrough !== undefined && <ProgressFollowThrough report={report.progressEngagement.followThrough} generatedAt={report.generatedAt} />}
+    {report.progressDelivery !== undefined && <ProgressDelivery report={report.progressDelivery} generatedAt={report.generatedAt} />}
     {report.cost !== undefined && <Cost cost={report.cost} pricingConfigured={report.pricingConfigured} />}
     {report.creditReconciliation !== undefined && <CreditReconciliation report={report.creditReconciliation} />}
   </>

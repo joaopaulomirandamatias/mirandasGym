@@ -12,7 +12,7 @@ const preference = (cadence = 'both', deviceId = DEVICE, timeZone = 'UTC') => ({
 const NAVIGATION = 'budboost-buddy-progress-week-2026-05-25';
 const trained = day => ({ d: day, id: 'workout', name: 'private note', bodyWeight: 71, start: 10, end: 50 });
 
-function fixture(t, { send, readSummary, allowMonth } = {}) {
+function fixture(t, { send, readSummary, allowMonth, onDelivery, onOptOut } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-notices-'));
   t.after(() => fs.rmSync(dataDir, { force: true, recursive: true }));
   const file = path.join(dataDir, 'buddy-progress-notices.json');
@@ -46,6 +46,8 @@ function fixture(t, { send, readSummary, allowMonth } = {}) {
     now: () => at,
     enabled: () => enabled,
     allowMonth,
+    onDelivery,
+    onOptOut,
     json: (res, status, body) => { res.status = status; res.body = body; },
     readSession: req => users.get(req.uid),
     readBody: async (req, options) => {
@@ -69,6 +71,32 @@ function fixture(t, { send, readSummary, allowMonth } = {}) {
 }
 
 const put = (f, body, uid = 'ana') => f.call('PUT', { uid, body });
+
+test('observes one claimed combined push, acceptance only on provider success, and a persisted opt-out', async t => {
+  const observed = [];
+  let f;
+  f = fixture(t, { send: () => true, onDelivery: (uid, event) => {
+    assert.equal(f.snapshot().accounts[0].attemptedThrough.week, '2026-05-31');
+    observed.push([uid, event]);
+  }, onOptOut: uid => {
+    assert.equal(f.snapshot().accounts[0].cadence, 'off');
+    observed.push([uid, 'off']);
+  } });
+  await put(f, preference());
+  f.at('2026-06-01T18:01:00Z');
+  await f.tick();
+  f.restart();
+  await f.tick();
+  await put(f, OFF);
+  await put(f, OFF);
+  f.remove('ana');
+  assert.equal(observed.length, 3);
+  const [, attempt] = observed[0];
+  assert.equal(attempt.status, 'attempted');
+  assert.deepEqual(attempt.periods.map(({ period }) => period), ['week', 'month']);
+  assert.deepEqual(observed[1], ['ana', { attemptKey: attempt.attemptKey, status: 'accepted' }]);
+  assert.deepEqual(observed[2], ['ana', 'off']);
+});
 
 test('default off, owner-only settings, strict body and destination validation', async t => {
   const f = fixture(t);

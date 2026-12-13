@@ -32,12 +32,25 @@ const progressEngagement = {
 }
 const cohortThrough = progressThrough - 7 * DAY_MS
 const followThrough = { from: cohortThrough - 30 * DAY_MS, through: cohortThrough, eligible: 12, returned: 7 }
+const progressDelivery = {
+  from: progressThrough - 30 * DAY_MS, through: progressThrough,
+  channels: {
+    push: { optOutAccounts: 0, attempted: 10, accepted: 8, delivered: null, duplicateAccepts: null, costPerDelivery: null },
+    email: { optOutAccounts: null, attempted: 15, accepted: 13, delivered: 11, duplicateAccepts: 3,
+      costPerDelivery: { currency: 'USD', averageMicros: 1250 } },
+    whatsapp: { optOutAccounts: 3, attempted: 12, accepted: 10, delivered: 9, duplicateAccepts: 0,
+      costPerDelivery: { currency: 'BRL', averageMicros: 0 } },
+  },
+}
 
 let host, root
 const render = () => act(async () => { root.render(<Admin />) })
 const section = () => [...host.querySelectorAll('section')].find(el => el.querySelector('h2')?.textContent === 'Indicadores do Buddy')
 const followThroughSection = () => [...section().querySelectorAll('h3')]
   .find(heading => heading.textContent === 'Treinos após abrir o resumo')?.closest('section')
+const deliverySection = () => [...section().querySelectorAll('h3')]
+  .find(heading => heading.textContent === 'Avisos de resumo por canal')?.closest('section')
+const channelValues = channel => [...channel.querySelectorAll('dd')].map(node => node.textContent.replace(/\u00a0/g, ' '))
 const consult = () => act(async () => { section().querySelector('button').click() })
 const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
 const withFollowThrough = value => ({ ...report, progressEngagement: { ...progressEngagement, followThrough: value } })
@@ -78,6 +91,7 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
   expect(section().textContent).not.toContain('Conciliação de créditos')
   expect(section().textContent).not.toContain('Uso dos resumos de treino')
   expect(followThroughSection()).toBeUndefined()
+  expect(deliverySection()).toBeUndefined()
   expect([...section().querySelectorAll('time')].map(node => node.dateTime)).toEqual([generatedAt, from].map(at => new Date(at).toISOString()))
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('30 minutos de intervalo')
@@ -169,6 +183,61 @@ it.each([
   expect(cohort.textContent).toContain('Amostra insuficiente ou dados indisponíveis.')
   expect(cohort.querySelector('strong, time')).toBeNull()
   expect(section().textContent).toContain('Aberturas do resumo semanal')
+  expect(section().querySelector('[role=alert]')).toBeNull()
+})
+
+it('shows delivery evidence by channel with an accessible heading, UTC dates and explicit zero values', async () => {
+  mocks.load.mockResolvedValueOnce({ ...report, progressDelivery })
+  await render()
+  await consult()
+
+  const delivery = deliverySection()
+  expect(delivery.querySelector('h3').id).toBe(delivery.getAttribute('aria-labelledby'))
+  expect(delivery.textContent).toContain('30 dias completos em UTC')
+  expect([...delivery.querySelectorAll('time')].map(node => node.dateTime)).toEqual(['2026-11-14', '2026-12-13'])
+  const channels = [...delivery.querySelectorAll('section')]
+  expect(channels.map(channel => channel.querySelector('h4').textContent)).toEqual(['Push no navegador', 'E-mail', 'WhatsApp'])
+  const labels = ['Contas que desativaram', 'Avisos com tentativa', 'Avisos aceitos pelo serviço', 'Entregas confirmadas',
+    'Aceites extras por duplicidade', 'Custo médio por entrega']
+  for (const channel of channels) {
+    expect(channel.querySelector('h4').id).toBe(channel.getAttribute('aria-labelledby'))
+    expect([...channel.querySelectorAll('dt')].map(node => node.textContent)).toEqual(labels)
+  }
+  expect(channelValues(channels[0])).toEqual(['0', '10', '8', 'Indisponível', 'Indisponível', 'Indisponível'])
+  expect(channelValues(channels[1])).toEqual(['Indisponível', '15', '13', '11', '3', 'US$ 0,00125'])
+  expect(channelValues(channels[2])).toEqual(['3', '12', '10', '9', '0', 'R$ 0,00'])
+})
+
+it('withholds unsupported push outcomes, invalid fields and costs without confirmed deliveries', async () => {
+  const channels = {
+    push: { ...progressDelivery.channels.push, delivered: 9, duplicateAccepts: 7,
+      costPerDelivery: { currency: 'USD', averageMicros: 55 } },
+    email: { ...progressDelivery.channels.email, attempted: '15', duplicateAccepts: -3,
+      costPerDelivery: { currency: 'EUR', averageMicros: 1250 } },
+    whatsapp: { ...progressDelivery.channels.whatsapp, delivered: 0 },
+    unknown: { providerId: 'private-provider-fixture' },
+  }
+  mocks.load.mockResolvedValueOnce({ ...report, progressDelivery: { ...progressDelivery, channels } })
+  await render()
+  await consult()
+
+  const delivery = deliverySection()
+  const cards = [...delivery.querySelectorAll('section')]
+  expect(cards).toHaveLength(3)
+  expect(delivery.innerHTML).not.toContain('private-provider-fixture')
+  expect(channelValues(cards[0]).slice(3)).toEqual(['Indisponível', 'Indisponível', 'Indisponível'])
+  expect(channelValues(cards[1])).toEqual(['Indisponível', 'Indisponível', '13', '11', 'Indisponível', 'Indisponível'])
+  expect(channelValues(cards[2]).slice(3)).toEqual(['0', '0', 'Indisponível'])
+})
+
+it.each([null, { ...progressDelivery, through: progressDelivery.through + 1 }])('keeps other indicators if the delivery window is unavailable', async value => {
+  mocks.load.mockResolvedValueOnce({ ...report, progressDelivery: value })
+  await render()
+  await consult()
+
+  expect(deliverySection().textContent).toContain('Amostra insuficiente ou dados indisponíveis.')
+  expect(deliverySection().querySelector('time, dl')).toBeNull()
+  expect(section().textContent).toContain('Conversas iniciadas')
   expect(section().querySelector('[role=alert]')).toBeNull()
 })
 

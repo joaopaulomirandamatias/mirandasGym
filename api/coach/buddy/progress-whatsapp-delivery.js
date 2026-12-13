@@ -1,4 +1,4 @@
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
@@ -21,6 +21,7 @@ const isDigest = value => typeof value === 'string' && DIGEST.test(value);
 
 function validAttempt(attempt) {
   if (!attempt || !validProgressEpoch(attempt.at) || !isDigest(attempt.address)) return false;
+  if (Object.hasOwn(attempt, 'key') && !isDigest(attempt.key)) return false;
   if (attempt.message === null) return attempt.status === 'ambiguous' || attempt.status === 'rejected';
   return isDigest(attempt.message) && Object.hasOwn(STATUS_ORDER, attempt.status);
 }
@@ -51,9 +52,14 @@ function statusOf(value) {
 // Delivery proof outranks failure, while a delayed sent receipt cannot undo either.
 const advance = (previous, next) => STATUS_ORDER[next] > STATUS_ORDER[previous] ? next : previous;
 
+function deliveryEvidence(status) {
+  if (status === 'read' || status === 'delivered') return 'delivered';
+  return status === 'failed' || status === 'rejected' ? status : null;
+}
+
 export function createBuddyProgressWhatsAppDelivery({
   dataDir, digestKey, userIds, destinationFor, readState, readSummary, deliver,
-  now = Date.now, enabled = () => false, allowMonth = () => true, onError = () => {},
+  now = Date.now, enabled = () => false, allowMonth = () => true, onError = () => {}, onDelivery = () => {},
 }) {
   if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
     throw new TypeError('Buddy WhatsApp delivery digest key missing');
@@ -72,6 +78,17 @@ export function createBuddyProgressWhatsAppDelivery({
     else if (!next.delete(uid)) return;
     atomicWrite(file, JSON.stringify({ version: 1, accounts: [...next] }), 0o600);
     state = next;
+  }
+
+  function observe(uid, attempt, status, periods) {
+    if (!attempt.key || !status) return;
+    try {
+      void Promise.resolve(onDelivery(uid, {
+        attemptKey: attempt.key, status,
+        ...(periods && { periods }),
+        ...(attempt.message && { messageKey: attempt.message }),
+      })).catch(() => {});
+    } catch { /* Observation never decides whether a reminder is sent or a receipt is accepted. */ }
   }
 
   function stopFlight(uid) {
@@ -112,13 +129,14 @@ export function createBuddyProgressWhatsAppDelivery({
     for (const { period, through } of eligible) attemptedThrough[period] = through;
     // Consume these periods before the request. An interrupted process leaves an ambiguous
     // attempt behind, so a restart cannot send a possibly accepted summary again.
-    const attempt = { at, address: current.address, message: null, status: 'ambiguous' };
+    const attempt = { key: randomBytes(32).toString('hex'), at, address: current.address, message: null, status: 'ambiguous' };
     const attempts = [...(previous?.attempts ?? []), attempt].slice(-MAX_TRACKED_ATTEMPTS);
     commit(uid, { attemptedThrough, attempts });
 
     const controller = new AbortController();
     const flight = { uid, attempt, controller, early: new Map() };
     inFlight = flight;
+    observe(uid, attempt, 'attempted', eligible.map(({ period, start, through }) => ({ period, start, through })));
     let result;
     try { result = await deliver({ to: current.to }, { signal: controller.signal }); }
     catch { onError('send'); }
@@ -136,7 +154,11 @@ export function createBuddyProgressWhatsAppDelivery({
       } else if (result?.outcome === 'rejected') {
         receipt = { ...attempt, status: 'rejected' };
       }
-      if (receipt) commit(uid, { ...row, attempts: row.attempts.map(item => item === attempt ? receipt : item) });
+      if (receipt) {
+        commit(uid, { ...row, attempts: row.attempts.map(item => item === attempt ? receipt : item) });
+        if (receipt.message) observe(uid, receipt, 'accepted');
+        observe(uid, receipt, deliveryEvidence(receipt.status));
+      }
     } catch { onError('store'); }
     return true;
   }
@@ -179,9 +201,12 @@ export function createBuddyProgressWhatsAppDelivery({
         const { uid, row, attempt } = target;
         if (currentDestination(uid, { forReceipt: true })?.address !== attempt.address) return false;
         const status = advance(attempt.status, update);
-        if (status !== attempt.status) commit(uid, {
-          ...row, attempts: row.attempts.map(item => item === attempt ? { ...attempt, status } : item),
-        });
+        if (status !== attempt.status) {
+          const receipt = { ...attempt, status };
+          commit(uid, { ...row, attempts: row.attempts.map(item => item === attempt ? receipt : item) });
+          const evidence = deliveryEvidence(status);
+          if (evidence !== deliveryEvidence(attempt.status)) observe(uid, receipt, evidence);
+        }
         return true;
       }
 

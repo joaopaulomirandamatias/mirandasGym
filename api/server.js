@@ -24,6 +24,7 @@ import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-d
 import { createProgressEmailTransport } from './coach/buddy/progress-email-transport.js';
 import { createBuddyProgressEmailWebhook } from './coach/buddy/progress-email-webhook.js';
 import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
+import { createProgressDeliveryMetrics, progressDeliveryRates } from './coach/buddy/progress-delivery-metrics.js';
 import { progressPilotAccounts } from './coach/buddy/progress-pilot-accounts.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingAccounts, personalBillingConfig, personalBillingRecoveryConfig } from './billing/config.js';
@@ -1929,6 +1930,7 @@ function removeAccount(u) {
   try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
   try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
   buddySummaryActivity.removeUser(u.id);
+  buddyProgressDeliveryMetrics.removeUser(u.id);
   try { buddyProgressNotices.removeUser(u.id); } catch { console.error('buddy: could not remove progress notifications'); }
   try { buddyProgressEmailContacts.removeUser(u.id); } catch { console.error('buddy: could not remove progress email contact'); }
   try { buddyProgressEmailDelivery.removeUser(u.id); } catch { console.error('buddy: could not remove progress email deliveries'); }
@@ -2918,8 +2920,24 @@ const challengeAlerts = createChallengeAlerts({
   onError: () => console.error('challenges: activity alert dispatch could not finish')
 });
 if (GROUP_CHALLENGES) setInterval(challengeAlerts.tick, REMINDER_TICK_MS).unref();
+let progressRateFor;
+try { progressRateFor = progressDeliveryRates(process.env.BUDDY_PROGRESS_DELIVERY_RATES_JSON); }
+catch { console.warn('buddy: progress delivery tariff configuration is invalid'); }
+const buddyProgressDeliveryMetrics = createProgressDeliveryMetrics({
+  dataDir: DATA, secret: SECRET, rateFor: progressRateFor, accounts: () => db.users.map(user => user.id),
+  onError: () => console.error('buddy: could not save or read progress delivery metrics'),
+});
+const progressDeliveryObserver = channel => ({
+  onDelivery(uid, event) {
+    if (userById(uid)) buddyProgressDeliveryMetrics.record(channel, uid, event);
+  },
+  onOptOut(uid) {
+    if (userById(uid)) buddyProgressDeliveryMetrics.optOut(channel, uid);
+  },
+});
 const buddyProgressNotices = createBuddyProgressNotices({
   dataDir: DATA, json, readBody, readSession, userById, readState: readStateCached, readSummary: stateSummary,
+  ...progressDeliveryObserver('push'),
   enabled: () => BUDDY_PROGRESS_PUSH, allowMonth: buddyFullProgressAllowed,
   browserTarget(uid, requestedDeviceId) {
     if (!deviceIdOf(requestedDeviceId)) return;
@@ -2951,6 +2969,7 @@ const buddyEmailVerificationBudget = createWindow({ max: 30, windowMs: 60_000 })
 const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
   dataDir: DATA, json, readBody, readSession, userById, emailFor: uid => userById(uid)?.email,
   digestKey: buddyEmailDigestKey, enabled: buddyEmailEnabled, accountAllowed: buddyEmailAccountAllowed,
+  ...progressDeliveryObserver('email'),
   onPreferenceChange: uid => buddyProgressEmailDelivery.recheckDestination(uid),
   async sendVerification({ email, code, idempotencyKey }) {
     if (buddyEmailVerificationBudget.take('verification')) throw new Error('Verification budget exhausted');
@@ -2964,6 +2983,7 @@ const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
 });
 const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   dataDir: DATA, origin: buddyEmailOriginValid ? buddyEmailOrigin.href : 'https://localhost/',
+  ...progressDeliveryObserver('email'),
   digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
   destinationFor: buddyProgressEmailContacts.destinationFor,
   readState: readStateCached, readSummary: stateSummary,
@@ -2983,6 +3003,7 @@ if (process.env.BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET) {
 if (buddyEmailEnabled()) setInterval(buddyProgressEmailDelivery.tick, 60_000).unref();
 const buddyProgressWhatsApp = createBuddyProgressWhatsApp({
   dataDir: DATA, secret: SECRET, origin: OAUTH_ORIGIN, json, readBody, readSession, userById,
+  ...progressDeliveryObserver('whatsapp'),
   userIds: () => db.users.map(user => user.id), readState: readStateCached, readSummary: stateSummary,
   allowMonth: buddyFullProgressAllowed,
   onError: () => console.error('buddy: progress WhatsApp operation could not finish'),
@@ -4101,8 +4122,10 @@ const routes = {
     if (!requireOwner(req, res)) return;
     const followThrough = await buddySummaryActivity.followThrough(metrics.generatedAt);
     if (!requireOwner(req, res)) return;
-    json(res, 200, { ...metrics, partial: metrics.partial || followThrough.partial || buddySummaryActivity.storageFailed(),
-      progressEngagement: { ...buddySummaryActivity.report(metrics.generatedAt), followThrough: followThrough.report } });
+    const delivery = buddyProgressDeliveryMetrics.report(metrics.generatedAt);
+    json(res, 200, { ...metrics, partial: metrics.partial || followThrough.partial || delivery.partial || buddySummaryActivity.storageFailed(),
+      progressEngagement: { ...buddySummaryActivity.report(metrics.generatedAt), followThrough: followThrough.report },
+      progressDelivery: delivery.value });
   },
 
   'GET /api/admin/challenge-metrics': async (req, res) => {
