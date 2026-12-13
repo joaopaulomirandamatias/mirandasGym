@@ -57,7 +57,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
                 call.reject("could not keep the check")
                 return
             }
-            Self.planRevision = UUID()
+            Self.invalidatePlan()
             Self.schedule(config)
             call.resolve()
         }
@@ -65,11 +65,20 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func disarm(_ call: CAPPluginCall) {
         Self.planQueue.async {
-            Self.planRevision = UUID()
-            Self.clear()
+            Self.invalidatePlan()
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskId)
+            let status = SecItemDelete(Self.query() as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                call.reject("could not clear the check")
+                return
+            }
             call.resolve()
         }
+    }
+
+    // Both bridge methods and network callbacks use planQueue.
+    private static func invalidatePlan() {
+        planRevision = UUID()
     }
 
     // MARK: the task
@@ -99,9 +108,31 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             task.setTaskCompleted(success: true)
             return
         }
+        task.expirationHandler = checkReminders(config, server: server) { results in
+            if let results {
+                // Keep asking closer to the time for unsettled days, without ever re-saving
+                // the old pairing after disarm or a new arm.
+                var next = config
+                next["entries"] = NudgeCheckPlan.upcoming(config, cancelled: results.cancelled)
+                    .filter { !results.settled.contains($0["date"] as? String ?? "") }
+                _ = save(next)
+                schedule(next, retry: true)
+            }
+            task.setTaskCompleted(success: true)
+        }
+    }
+
+    // Runs on planQueue and completes on it, so a current result may be persisted and scheduled
+    // without an intervening arm or disarm. A nil result belongs to a replaced plan.
+    private static func checkReminders(
+        _ config: [String: Any], server: String, session: URLSession = .shared,
+        completion: @escaping (CheckedDays?) -> Void
+    ) -> () -> Void {
         let revision = planRevision
         // The days whose notifications fire within the next twelve hours: what a check now can still save.
-        let soon = NudgeCheckPlan.upcoming(config).filter { (($0["at"] as? Double ?? 0) / 1000) - Date().timeIntervalSince1970 < 12 * 3600 }
+        let now = Date()
+        let horizon = now.addingTimeInterval(12 * 3600).timeIntervalSince1970 * 1000
+        let soon = NudgeCheckPlan.upcoming(config, now: now).filter { ($0["at"] as? Double ?? .infinity) < horizon }
         let headers = config["headers"] as? [String: String] ?? [:]
         let group = DispatchGroup()
         var tasks: [URLSessionDataTask] = []
@@ -114,7 +145,7 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             var request = URLRequest(url: url, timeoutInterval: 20)
             for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
             group.enter()
-            let t = URLSession.shared.dataTask(with: request) { data, response, _ in
+            let t = session.dataTask(with: request) { data, response, _ in
                 planQueue.async {
                     defer { group.leave() }
                     guard revision == planRevision, (response as? HTTPURLResponse)?.statusCode == 200, let data = data,
@@ -133,22 +164,31 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
             tasks.append(t)
             t.resume()
         }
-        task.expirationHandler = { [tasks] in tasks.forEach { $0.cancel() } }
         group.notify(queue: planQueue) {
-            guard revision == planRevision else {
-                task.setTaskCompleted(success: true)
+            completion(revision == planRevision ? results : nil)
+        }
+        return { [tasks] in tasks.forEach { $0.cancel() } }
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    // The Simulator fixture exercises the production check without loading or saving the Keychain.
+    static func runSimulatorCheck(_ config: [String: Any], session: URLSession, completion: @escaping () -> Void) {
+        planQueue.async {
+            guard let server = config["server"] as? String else {
+                completion()
                 return
             }
-            // Keep asking closer to the time for unsettled days, without ever re-saving
-            // the old pairing after disarm or a new arm.
-            var next = config
-            next["entries"] = NudgeCheckPlan.upcoming(config, cancelled: results.cancelled)
-                .filter { !results.settled.contains($0["date"] as? String ?? "") }
-            _ = save(next)
-            schedule(next, retry: true)
-            task.setTaskCompleted(success: true)
+            _ = checkReminders(config, server: server, session: session) { _ in completion() }
         }
     }
+
+    static func invalidateSimulatorCheck(completion: @escaping () -> Void) {
+        planQueue.async {
+            invalidatePlan()
+            completion()
+        }
+    }
+    #endif
 
     // MARK: Keychain
 
@@ -175,9 +215,5 @@ public class NudgeCheckPlugin: CAPPlugin, CAPBridgedPlugin {
         var out: AnyObject?
         guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-    }
-
-    private static func clear() {
-        SecItemDelete(query() as CFDictionary)
     }
 }

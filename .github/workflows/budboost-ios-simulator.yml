@@ -31,6 +31,8 @@ on:
       - frontend/src/lib/budboost.js
       - frontend/src/lib/checkin-reminder.js
       - frontend/src/lib/mobile.js
+      - frontend/src/lib/nudge-check.js
+      - frontend/src/lib/mobile.js
       - frontend/src/main.jsx
       - frontend/src/store/useStore.js
       - frontend/src/views/BuddyAppleStore.jsx
@@ -43,7 +45,7 @@ on:
         type: boolean
         default: true
       test_reminders:
-        description: Run the local reminder UI test
+        description: Run the UI tests for local scheduling and server reminder replies
         type: boolean
         default: true
       test_storekit:
@@ -112,7 +114,7 @@ jobs:
                 entry=true ;;
             esac
             case "$path" in
-              api/reminder-policy.js|frontend/ios/ci/add-ui-tests.rb|frontend/ios/App/App/MainViewController.swift|frontend/ios/App/App/NudgeCheckPlan.swift|frontend/ios/App/App/NudgeCheckPlugin.swift|frontend/ios/App/AppUITests/*)
+              api/reminder-policy.js|frontend/ios/ci/add-ui-tests.rb|frontend/ios/App/App/MainViewController.swift|frontend/ios/App/App/NudgeCheckPlan.swift|frontend/ios/App/App/NudgeCheckPlugin.swift|frontend/ios/App/AppUITests/*|frontend/src/lib/nudge-check.js)
                 reminders=true ;;
               frontend/src/components/CheckinReminder.jsx|frontend/src/components/ReminderPolicy.jsx|frontend/src/lib/checkin-reminder.js|frontend/src/lib/mobile.js|frontend/src/store/useStore.js|frontend/src/views/Settings.jsx)
                 reminders=true ;;
@@ -200,7 +202,7 @@ jobs:
             ].map(versions => intel.find(runtime => versions.test(runtime.version)))
             if (fixed || older) console.log(`storekit_identifier=${(fixed ?? older).identifier}`)
           ' >> "$GITHUB_OUTPUT"
-      - name: Verify notification scheduling, pause and resume with XCUITest
+      - name: Verify notification scheduling and server cancellation with XCUITest
         if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && steps.scope.outputs.reminders == 'true' }}
         timeout-minutes: 32
         env:
@@ -221,11 +223,13 @@ jobs:
             -destination "platform=iOS Simulator,id=$device,arch=x86_64" \
             -derivedDataPath ios/build/local-qa/DerivedData -resultBundlePath "$output/fixture.xcresult" \
             -only-testing:AppUITests/OpenGymUITests/test3ReminderAndNudgeArePendingNotifications \
+            -only-testing:AppUITests/OpenGymUITests/test4ServerReminderChecksKeepUnchangedAndRescheduledNotifications \
             -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
             ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= 2>&1 \
             | awk '/^Test (Case|Suite) |^Executed |^\*\* TEST/ { print; fflush(); next }
               /error:|Testing failed/ { print > "/dev/stderr" }' | tee "$output/qa.log"
           grep -Eq 'Test Case .*test3ReminderAndNudgeArePendingNotifications.* passed' "$output/qa.log"
+          grep -Eq 'Test Case .*test4ServerReminderChecksKeepUnchangedAndRescheduledNotifications.* passed' "$output/qa.log"
           grep -Fq '** TEST SUCCEEDED **' "$output/qa.log"
       - name: Verify the BudBoost purchase bridge with local StoreKit
         if: ${{ !cancelled() && steps.test_runtime.outcome == 'success' && steps.scope.outputs.storekit == 'true' }}

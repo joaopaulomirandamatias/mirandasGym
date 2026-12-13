@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, 
    once nothing is scheduled: the check follows the notifications, never the other way round. */
 const mocks = vi.hoisted(() => {
   vi.stubEnv('VITE_MOBILE', '1')
-  return { platform: 'android', perm: 'granted', cancel: vi.fn(), request: vi.fn(), schedule: vi.fn(), arm: vi.fn() }
+  return { platform: 'android', perm: 'granted', cancel: vi.fn(), request: vi.fn(), schedule: vi.fn(), arm: vi.fn(), disarm: vi.fn() }
 })
 vi.mock('@capacitor/core', () => ({ Capacitor: { getPlatform: () => mocks.platform }, registerPlugin: () => ({}) }))
 vi.mock('@capacitor/local-notifications', () => ({
@@ -15,7 +15,7 @@ vi.mock('@capacitor/local-notifications', () => ({
     schedule: (...a) => mocks.schedule(...a),
   }
 }))
-vi.mock('./nudge-check.js', () => ({ armNudgeCheck: (...a) => mocks.arm(...a) }))
+vi.mock('./nudge-check.js', () => ({ armNudgeCheck: (...a) => mocks.arm(...a), disarmNudgeCheck: () => mocks.disarm() }))
 
 import { syncReminder } from './mobile.js'
 import { localTZ } from './format.js'
@@ -53,6 +53,7 @@ beforeEach(() => {
   mocks.request.mockReset().mockImplementation(async () => ({ display: mocks.perm }))
   mocks.schedule.mockReset().mockResolvedValue(undefined)
   mocks.arm.mockReset().mockResolvedValue(true)
+  mocks.disarm.mockReset().mockResolvedValue(true)
 })
 
 describe('syncReminder and the background check', () => {
@@ -73,28 +74,45 @@ describe('syncReminder and the background check', () => {
   it('on iOS invalidates the older background check before replacing IDs and arms the new plan last', async () => {
     mocks.platform = 'ios'
     const state = S({ on: true, nudge: true, time: '08:00' })
-    const invalidating = pauseNextCall(mocks.arm, () => false)
+    const invalidating = pauseNextCall(mocks.disarm, () => true)
     const replace = syncReminder(state)
     await invalidating.untilInvoked([replace])
-    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, [])
+    expect(mocks.disarm).toHaveBeenCalledExactlyOnceWith()
     expect(mocks.cancel).not.toHaveBeenCalled()
     expect(mocks.schedule).not.toHaveBeenCalled()
 
     invalidating.resume()
     await expect(replace).resolves.toBe(true)
     const scheduled = mocks.schedule.mock.calls[0][0].notifications
-    expect(mocks.arm).toHaveBeenLastCalledWith(state, scheduled, expect.any(Number), localTZ())
+    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, scheduled, expect.any(Number), localTZ())
     expect(mocks.cancel.mock.invocationCallOrder[0]).toBeLessThan(mocks.schedule.mock.invocationCallOrder[0])
-    expect(mocks.schedule.mock.invocationCallOrder[0]).toBeLessThan(mocks.arm.mock.invocationCallOrder[1])
+    expect(mocks.schedule.mock.invocationCallOrder[0]).toBeLessThan(mocks.arm.mock.invocationCallOrder[0])
   })
 
-  it('on iOS invalidates once and leaves no armed plan when a preferred browser takes over', async () => {
+  it('on iOS removes reminders on browser takeover even when invalidation fails', async () => {
     mocks.platform = 'ios'
+    mocks.disarm.mockResolvedValueOnce(false)
     const state = { ...S({ on: true, nudge: true, time: '08:00' }), reminderPolicy: { preferredBrowserId: 'workout-browser' } }
     expect(await syncReminder(state)).toBe(true)
-    expect(mocks.arm).toHaveBeenCalledExactlyOnceWith(state, [])
+    expect(mocks.disarm).toHaveBeenCalledExactlyOnceWith()
+    expect(mocks.arm).not.toHaveBeenCalled()
     expect(mocks.cancel).toHaveBeenCalledTimes(1)
     expect(mocks.schedule).not.toHaveBeenCalled()
+  })
+
+  it('on iOS removes the old notifications on a failed invalidation and waits for a successful sync to reuse the IDs', async () => {
+    mocks.platform = 'ios'
+    mocks.disarm.mockResolvedValueOnce(false)
+    const state = S({ on: true, nudge: true, time: '08:00' })
+    expect(await syncReminder(state)).toBe(false)
+    expect(mocks.cancel).toHaveBeenCalledTimes(1)
+    expect(mocks.schedule).not.toHaveBeenCalled()
+    expect(mocks.arm).not.toHaveBeenCalled()
+
+    expect(await syncReminder(state)).toBe(true)
+    expect(mocks.disarm).toHaveBeenCalledTimes(2)
+    expect(mocks.schedule).toHaveBeenCalledTimes(1)
+    expect(mocks.arm).toHaveBeenCalledTimes(1)
   })
 })
 

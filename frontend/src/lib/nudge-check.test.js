@@ -4,10 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
    (lib/nudge-check.js): which days it is for, what an answer from GET /api/nudge-check takes back,
    and when it is handed to the native NudgeCheck plugin at all. The plugin is a stand-in shaped
    like Capacitor's: a Proxy whose `then` is a native call that never answers (#42). */
-const mocks = vi.hoisted(() => ({ MOBILE: true, auth: null, arm: vi.fn(async () => {}), disarm: vi.fn(async () => {}), registered: 0 }))
+const mocks = vi.hoisted(() => ({ MOBILE: true, available: true, auth: null, arm: vi.fn(async () => {}), disarm: vi.fn(async () => {}), registered: 0 }))
 vi.mock('./mobile.js', () => ({ get MOBILE() { return mocks.MOBILE } }))
 vi.mock('./api.js', () => ({ remoteAuth: () => mocks.auth }))
 vi.mock('@capacitor/core', () => ({
+  Capacitor: { isPluginAvailable: () => mocks.available },
   registerPlugin: name => {
     mocks.registered++
     expect(name).toBe('NudgeCheck')
@@ -15,7 +16,7 @@ vi.mock('@capacitor/core', () => ({
   }
 }))
 
-import { nudgeCheckPlan, idsToCancel, armNudgeCheck, _resetNudgeCheck } from './nudge-check.js'
+import { nudgeCheckPlan, idsToCancel, armNudgeCheck, disarmNudgeCheck, _resetNudgeCheck } from './nudge-check.js'
 
 const at = (iso, hhmm) => new Date(`${iso}T${hhmm}:00`)
 const n = (id, iso, hhmm) => ({ id, title: 'x', body: 'y', schedule: { at: at(iso, hhmm), allowWhileIdle: true } })
@@ -28,9 +29,22 @@ const S = (reminder = { on: true, nudge: true, time: '08:00' }) => ({ reminder }
 
 beforeEach(() => {
   mocks.MOBILE = true
+  mocks.available = true
   mocks.auth = { base: 'https://gym.example.com', headers: { Authorization: 'Bearer tok' } }
   mocks.arm.mockClear(); mocks.disarm.mockClear()
   _resetNudgeCheck()
+})
+
+it('can distinguish an invalidated plan, an unavailable plugin, and a failed bridge call', async () => {
+  expect(await disarmNudgeCheck()).toBe(true)
+  expect(mocks.disarm).toHaveBeenCalledTimes(1)
+
+  mocks.disarm.mockRejectedValueOnce(new Error('could not clear the check'))
+  expect(await disarmNudgeCheck()).toBe(false)
+
+  mocks.available = false
+  expect(await disarmNudgeCheck()).toBe(true)
+  expect(mocks.disarm).toHaveBeenCalledTimes(2)
 })
 
 describe('nudgeCheckPlan', () => {

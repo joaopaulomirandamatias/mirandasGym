@@ -340,6 +340,50 @@ final class OpenGymUITests: XCTestCase {
         }
     }
 
+    func test4ServerReminderChecksKeepUnchangedAndRescheduledNotifications() throws {
+        app.launchArguments = ["-BudBoostUITestServerReminderCheck"]
+        app.launch()
+        let stage = app.staticTexts["og-server-reminder-check"]
+        let queue = app.staticTexts["og-pending-notifications"]
+        let next = app.buttons["og-server-reminder-check-next"]
+        let allow = springboard.alerts.buttons["Allow"]
+        XCTAssertTrue(stage.waitForExistence(timeout: 20), "the server reminder fixture is missing")
+
+        func reach(_ expected: String, askingPermission: Bool = false) {
+            let deadline = Date().addingTimeInterval(32)
+            while stage.label != expected && !stage.label.hasPrefix("Fixture failed:") && Date() < deadline {
+                if askingPermission && allow.exists { allow.tap() }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+            }
+            XCTAssertEqual(stage.label, expected)
+        }
+
+        tap(next, "Prepare fixture")
+        reach("Fixture ready", askingPermission: true)
+        let initial = pendingReminders(queue, phase: "server-before-response") { rows in
+            Set(rows.map(\.id)) == [1059, 2006, 4059] && rows.allSatisfy { $0.date != nil }
+        }
+        let originalWorkout = try XCTUnwrap(initial.first { $0.kind == .workout }?.date)
+        let originalCheckin = try XCTUnwrap(initial.first { $0.kind == .checkin }?.date)
+
+        tap(next, "Check one kind")
+        reach("Only nudge removed")
+        _ = pendingReminders(queue, phase: "server-selective-response") { rows in
+            rows.count == 2 && rows.contains { $0.id == 1059 && $0.date == originalWorkout } &&
+                rows.contains { $0.id == 4059 && $0.date == originalCheckin }
+        }
+
+        tap(next, "Check rescheduled notification")
+        reach("Rescheduled workout preserved")
+        _ = pendingReminders(queue, phase: "server-delayed-response") { rows in
+            rows.count == 1 && rows.first?.id == 1059 && rows.first?.date == originalWorkout.addingTimeInterval(240)
+        }
+
+        tap(next, "Clear fixture")
+        reach("Fixture cleared")
+        _ = pendingReminders(queue, phase: "server-fixture-cleanup") { $0.isEmpty }
+    }
+
     func test1WeighInSheetStaysAboveTheKeyboard() {
         app.launch()
         chooseLocal()

@@ -65,9 +65,20 @@ export function idsToCancel(entry, answer) {
 let pluginP = null
 const checkPlugin = () => pluginP || (pluginP = (async () => {
   if (!MOBILE) return null
-  const { registerPlugin } = await import('@capacitor/core')
-  return { NudgeCheck: registerPlugin('NudgeCheck') }
+  const { Capacitor, registerPlugin } = await import('@capacitor/core')
+  return { NudgeCheck: registerPlugin('NudgeCheck'), available: () => Capacitor.isPluginAvailable('NudgeCheck') }
 })().catch(() => null))
+
+/** A missing plugin has no background plan. A bridge error cannot confirm that the plan stopped. */
+export async function disarmNudgeCheck() {
+  const p = await checkPlugin()
+  if (!p) return !MOBILE
+  try {
+    if (!p.available()) return true
+    await p.NudgeCheck.disarm()
+    return true
+  } catch { return false }
+}
 
 /**
  * Hands the plan to the native side, or takes it back. The old workout/nudge check is armed on

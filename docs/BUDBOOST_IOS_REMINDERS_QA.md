@@ -11,10 +11,17 @@ VITE_BUDBOOST_ACCOUNT=0 VITE_BUDBOOST_CATALOGUE_MEDIA=0 npm run build:mobile
 ruby ios/ci/add-ui-tests.rb
 xcodebuild test -workspace ios/App/App.xcworkspace -scheme AppUITests \
   -configuration Debug -destination "id=$SIMULATOR_UDID" CODE_SIGNING_ALLOWED=NO \
-  -only-testing:AppUITests/OpenGymUITests/test3ReminderAndNudgeArePendingNotifications
+  -only-testing:AppUITests/OpenGymUITests/test3ReminderAndNudgeArePendingNotifications \
+  -only-testing:AppUITests/OpenGymUITests/test4ServerReminderChecksKeepUnchangedAndRescheduledNotifications
 ```
 
-O teste carrega um treino fictício e configura um dia diferente para treino, incentivo e check-in. As datas e os IDs vêm da fila do `UNUserNotificationCenter`. O resultado inclui três anexos com os avisos antes da pausa, durante a pausa de sete dias e depois da retomada. O perfil `ios-simulator` do Expo compila para `x86_64` por causa dos pods de leitura de código de barras. O runtime precisa aceitar a arquitetura usada no build. O teste acima usa o bundle Debug em modo local.
+O primeiro teste carrega um treino fictício e configura um dia diferente para treino, incentivo e check-in. As datas e os IDs vêm da fila do `UNUserNotificationCenter`. O resultado inclui três anexos com os avisos antes da pausa, durante a pausa de sete dias e depois da retomada.
+
+O segundo teste usa respostas HTTP simuladas dentro do Simulator e a fila real de avisos. Uma resposta válida remove apenas o tipo indicado. Depois de invalidar o plano e reagendar um ID, uma resposta atrasada preserva o aviso novo. O aceite em aparelho verifica também a execução em segundo plano quando o iOS concede uma janela.
+
+Se a invalidação falhar, o app retira os avisos antigos e aguarda a próxima sincronização bem-sucedida para criar novos avisos com os mesmos IDs.
+
+O perfil `ios-simulator` do Expo compila para `x86_64` por causa dos pods de leitura de código de barras. O runtime precisa aceitar a arquitetura usada no build. Os testes acima usam o bundle Debug em modo local.
 
 O perfil `ios-simulator-smoke` abre a versão Release e verifica a tela inicial. Ele precisa de um runtime universal com identificador próprio. Se for preciso baixar esse runtime, informe uma versão oferecida ao runner em `BUDBOOST_IOS_SIMULATOR_RUNTIME_VERSION`. O XCUITest de notificações usa o procedimento anterior com o bundle Debug.
 

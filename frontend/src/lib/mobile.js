@@ -297,8 +297,9 @@ async function replaceReminderSchedule(S, interactive, current) {
       : m.armNudgeCheck(S, notifications)).catch(() => {})
     if (!current() && !interactive) return true
     // iOS checks asynchronously and a late response could take back IDs reused by the next
-    // schedule. Invalidate the old check before asking iOS to replace the notifications.
-    if (ios && current()) await check([])
+    // schedule. A failed invalidation still allows removing old alerts, but prevents ID reuse.
+    const invalidated = !ios || !current() || await import('./nudge-check.js')
+      .then(m => m.disarmNudgeCheck()).catch(() => false)
     if (current()) await LocalNotifications.cancel({ notifications: reminderIds })
     const r = S.reminder
     // The check-in reminder (lib/checkin-reminder.js) is its own switch: on without the workout one.
@@ -326,6 +327,7 @@ async function replaceReminderSchedule(S, interactive, current) {
     const checkins = onChannel(scheduledCheckin.filter(allowed('checkin')), checkinCh)
     // Exact when Android allows it; the "Alarms & reminders" screen only from the Settings switch (lib/exact-alarm.js).
     if (current() && (notifications.length || checkins.length)) {
+      if (!invalidated) return false
       const { withoutAlarmPrompt } = await import('./exact-alarm.js')
       const ready = await withoutAlarmPrompt(LocalNotifications, [...notifications, ...checkins], { prompt: interactive })
       if (current()) {
