@@ -7450,7 +7450,7 @@ paths:
     get:
       tags: [admin]
       operationId: adminBuddyMetrics
-      summary: 'Owner: aggregate Buddy activity and optional reply ratings'
+      summary: 'Owner: aggregate Buddy activity, optional reply ratings and provider cost coverage'
       description: >-
         Reports a fixed 30-day window across existing accounts, with no account or date
         filters. A conversation starts when the first regular question is accepted,
@@ -7458,20 +7458,25 @@ paths:
         Completed replies count regular chat. The usefulness block counts current optional
         ratings of replies completed in the window, including progress analyses. Only
         aggregates are returned. Each block requires three distinct accounts in its base
-        and for each nonzero count. Clearing chat history removes that account's activity
-        and ratings from future reports. No credit balance or provider is queried.
+        and for each nonzero count. Provider attempts include chat and analyses, including
+        failures dispatched to the provider. Only observed usage covered by an applicable
+        tariff contributes to the USD estimate. The conversation average includes only
+        fully priced chat sessions closed after 30 minutes of inactivity. Clearing chat
+        history removes that account's activity and ratings from future reports. No
+        credit balance or provider is queried.
       responses:
         '200':
-          description: Aggregate Buddy snapshot. Null denotes an insufficient sample.
+          description: Aggregate Buddy snapshot. Null denotes an insufficient sample or unavailable information.
           content:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, from, partial, usage, usefulness]
+                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: End of the window and time of the snapshot in epoch milliseconds. }
                   from: { type: integer, minimum: 0, description: Start of the window in epoch milliseconds. }
                   partial: { type: boolean, description: Some activity records could not be read. }
+                  pricingConfigured: { type: boolean, description: The instance has a verified tariff schedule configured for matching calls. }
                   usage:
                     oneOf:
                       - type: object
@@ -7487,6 +7492,35 @@ paths:
                         properties:
                           rated: { type: integer, minimum: 3 }
                           useful: { type: integer, minimum: 0 }
+                      - type: 'null'
+                  cost:
+                    oneOf:
+                      - type: object
+                        required: [attempts, measuredAttempts, pricedAttempts, estimatedUsdMicros, tokens, conversations]
+                        properties:
+                          attempts: { type: integer, minimum: 0 }
+                          measuredAttempts: { type: [integer, 'null'], minimum: 0 }
+                          pricedAttempts: { type: [integer, 'null'], minimum: 0 }
+                          estimatedUsdMicros: { type: [integer, 'null'], minimum: 0, description: Sum of known estimated costs in millionths of a US dollar. }
+                          tokens:
+                            oneOf:
+                              - type: object
+                                required: [input, output, cachedInput, cacheWrite]
+                                properties:
+                                  input: { type: integer, minimum: 0 }
+                                  output: { type: integer, minimum: 0 }
+                                  cachedInput: { type: [integer, 'null'], minimum: 0 }
+                                  cacheWrite: { type: [integer, 'null'], minimum: 0 }
+                              - type: 'null'
+                          conversations:
+                            oneOf:
+                              - type: object
+                                required: [closed, priced, averageUsdMicros]
+                                properties:
+                                  closed: { type: integer, minimum: 0, description: Closed chat sessions with at least one provider attempt. }
+                                  priced: { type: [integer, 'null'], minimum: 0, description: Closed sessions for which every provider attempt has a cost estimate. }
+                                  averageUsdMicros: { type: [integer, 'null'], minimum: 0, description: Mean estimated cost of fully priced closed sessions in millionths of a US dollar. }
+                              - type: 'null'
                       - type: 'null'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: The session does not belong to the instance owner. }

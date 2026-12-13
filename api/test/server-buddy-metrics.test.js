@@ -16,7 +16,7 @@ const METRICS = '/api/admin/buddy-metrics';
 const FEEDBACK = '/api/buddy/feedback';
 const PARTICIPANTS = ['ana', 'bia', 'caio', 'davi', 'eva', 'flavio'];
 
-async function server(t) {
+async function server(t, { observeUsage = false, costRates = '' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-buddy-metrics-'));
   const secret = randomBytes(32).toString('hex');
   const users = PARTICIPANTS.map(id => ({ id, name: `Perfil privado ${id}` }));
@@ -43,11 +43,17 @@ async function server(t) {
         throw new Error('Provider network disabled in test');
       }
       appendFileSync(process.env.BUDDY_TEST_CALLS, '.');
+      const measured = process.env.BUDDY_TEST_OBSERVE_USAGE === '1' && !options.body.includes('sem consumo');
+      const envelope = measured ? {
+        model: 'fixture-chat-2026', service_tier: 'default',
+        usage: { prompt_tokens: 1000, completion_tokens: 250, total_tokens: 1250,
+          prompt_tokens_details: { cached_tokens: 100, cache_write_tokens: 50 } }
+      } : {};
       if (options.body.includes('falha simulada')) {
-        return Response.json({ error: { message: 'Falha de teste' } }, { status: 503 });
+        return Response.json({ ...envelope, error: { message: 'Falha de teste' } }, { status: 503 });
       }
       const content = JSON.stringify({ answer: 'Resposta privada de teste do Buddy.', sourceIds: [] });
-      return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+      return Response.json({ ...envelope, choices: [{ message: { content }, finish_reason: 'stop' }] });
     };
   `);
   const child = spawn(process.execPath, ['--import', preload, 'server.js'], {
@@ -55,6 +61,7 @@ async function server(t) {
     env: { ...process.env, BUDDY_TEST_CLOCK: clock, BUDDY_TEST_CALLS: providerCalls, DATA_DIR: dir,
       ORIGIN, RP_ID: 'budboost.test', PORT: '0', ALLOW_GUEST: '0', ADMIN_UIDS: '', FIRST_USER_ADMIN: '0',
       BUDDY_ENABLED: '1', OPENAI_API_KEY: 'test-fixture-never-sent', BUDDY_PROGRESS_EMAIL: '0',
+      BUDDY_TEST_OBSERVE_USAGE: observeUsage ? '1' : '0', BUDDY_COST_RATES_JSON: costRates,
       BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0' },
   });
   let log = '';
@@ -90,7 +97,8 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   await request('ana', METRICS, { status: 403 });
   await request('admin', METRICS, { status: 403 });
   const empty = await request('owner', METRICS);
-  assert.deepEqual(empty, { generatedAt: INITIAL, from: INITIAL - 30 * DAY, partial: false, usage: null, usefulness: null });
+  assert.deepEqual(empty, { generatedAt: INITIAL, from: INITIAL - 30 * DAY, partial: false,
+    usage: null, usefulness: null, pricingConfigured: false, cost: null });
 
   const answerIds = new Map();
   for (const uid of PARTICIPANTS) {
@@ -135,10 +143,14 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   await send('falha simulada', 502);
   assert.equal(calls(), 9);
   const snapshot = await request('owner', METRICS + '?userId=ana&from=1970-01-01');
-  assert.deepEqual(snapshot, {
+  const { cost, ...withActivity } = snapshot;
+  assert.deepEqual(withActivity, {
     generatedAt: INITIAL + 60 * MINUTE, from: INITIAL + 60 * MINUTE - 30 * DAY, partial: false,
-    usage: { conversationsStarted: 7, repliesCompleted: 8 }, usefulness: { rated: 6, useful: 3 },
+    usage: { conversationsStarted: 7, repliesCompleted: 8 }, usefulness: { rated: 6, useful: 3 }, pricingConfigured: false,
   });
+  assert.equal(cost.attempts, 9);
+  assert.equal(cost.measuredAttempts, 0);
+  assert.equal(cost.estimatedUsdMicros, null);
   assert.equal(calls(), 9);
 
   const name = createHash('sha256').update('unreadable').digest('hex') + '.enc';
@@ -154,4 +166,34 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   const aged = await request('owner', METRICS);
   assert.equal(aged.usage, null);
   assert.equal(aged.usefulness, null);
+});
+
+test('provider cost covers measured failures and excludes unmeasured calls from a closed conversation average', async t => {
+  const rates = [{
+    version: 'fixture-1', validFrom: INITIAL - DAY, model: 'fixture-chat-2026', serviceTier: 'default',
+    inputUsdMicrosPerMillion: 2_000_000, cachedInputUsdMicrosPerMillion: 1_000_000,
+    cacheWriteUsdMicrosPerMillion: 3_000_000, outputUsdMicrosPerMillion: 5_000_000
+  }];
+  const { request, setTime, requestId, calls } = await server(t, { observeUsage: true, costRates: JSON.stringify(rates) });
+  for (const [index, uid] of PARTICIPANTS.entries()) {
+    await request('owner', '/api/admin/buddy/access', { method: 'POST', body: { userId: uid, plan: 'buddy', credits: 3 } });
+    const buddy = await request(uid, '/api/buddy');
+    await request(uid, '/api/buddy/consent', { method: 'POST', body: { accepted: true, version: buddy.disclosure.version } });
+    const question = index === 0 ? 'falha simulada com consumo informado' : index < 3 ? 'com consumo' : 'sem consumo';
+    await request(uid, '/api/buddy/chat', { method: 'POST', body: { requestId: requestId(), question }, status: index === 0 ? 502 : 200 });
+    const after = await request(uid, '/api/buddy');
+    assert.equal(after.credits, index === 0 ? 3 : 2);
+  }
+  const open = await request('owner', METRICS);
+  assert.equal(open.pricingConfigured, true);
+  assert.equal(open.cost.conversations, null);
+  setTime(INITIAL + 30 * MINUTE);
+  const closed = await request('owner', METRICS);
+  assert.deepEqual(closed.cost, {
+    attempts: 6, measuredAttempts: 3, pricedAttempts: 3, estimatedUsdMicros: 9600,
+    tokens: { input: 3000, output: 750, cachedInput: 300, cacheWrite: 150 },
+    conversations: { closed: 6, priced: 3, averageUsdMicros: 3200 },
+  });
+  assert.equal(calls(), 6);
+  assert.doesNotMatch(JSON.stringify(closed), /fixture-chat|fixture-1|Pergunta privada|Resposta privada/);
 });

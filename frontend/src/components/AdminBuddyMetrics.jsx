@@ -7,14 +7,72 @@ const PATH = '/api/admin/buddy-metrics'
 const UNAVAILABLE = 'Amostra insuficiente ou dados indisponíveis.'
 const date = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
 const percent = new Intl.NumberFormat('pt-BR', { style: 'percent', maximumFractionDigits: 1 })
+const usd = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'USD', maximumFractionDigits: 6 })
 const count = value => Number.isSafeInteger(value) && value >= 0
 const validTime = value => count(value) && Number.isFinite(new Date(value).getTime())
+const optionalCount = value => value === null || count(value)
+const money = micros => micros === null ? null : usd.format(micros / 1_000_000)
+
+function validCost(cost) {
+  if (cost === null) return true
+  if (!count(cost?.attempts)) return false
+  const { attempts, measuredAttempts, pricedAttempts, estimatedUsdMicros, tokens, conversations } = cost
+  const within = value => value === null || (count(value) && value <= attempts)
+  return within(measuredAttempts) && within(pricedAttempts) && optionalCount(estimatedUsdMicros) &&
+    (tokens === null || (count(tokens?.input) && count(tokens.output) && optionalCount(tokens.cachedInput) && optionalCount(tokens.cacheWrite))) &&
+    (conversations === null || (count(conversations?.closed) && optionalCount(conversations.priced) &&
+      (conversations.priced === null || conversations.priced <= conversations.closed) && optionalCount(conversations.averageUsdMicros)))
+}
 
 function validReport(report) {
   if (!validTime(report?.generatedAt) || !validTime(report.from) || report.from > report.generatedAt || typeof report.partial !== 'boolean') return false
-  const { usage, usefulness } = report
+  const { usage, usefulness, pricingConfigured, cost } = report
+  const validPricing = (pricingConfigured === undefined && cost === undefined) ||
+    (typeof pricingConfigured === 'boolean' && validCost(cost))
   return (usage === null || (count(usage?.conversationsStarted) && count(usage.repliesCompleted))) &&
-    (usefulness === null || (count(usefulness?.rated) && count(usefulness.useful) && usefulness.useful <= usefulness.rated))
+    (usefulness === null || (count(usefulness?.rated) && count(usefulness.useful) && usefulness.useful <= usefulness.rated)) && validPricing
+}
+
+function CostValue({ label, value }) {
+  return <div className="adm-kv" style={{ alignItems: 'baseline' }}>
+    <dt className="k" style={{ flex: '1 1 0', minWidth: 0 }}>{label}</dt>
+    <dd className="v" style={{ margin: 0, maxWidth: '44%' }}>
+      {value === null ? <span className="muted">Indisponível</span>
+        : <strong style={{ color: 'var(--acc-ink)' }}>{typeof value === 'number' ? fmtNum(value) : value}</strong>}
+    </dd>
+  </div>
+}
+
+function Cost({ cost, pricingConfigured }) {
+  return <>
+    <h3 style={{ margin: '12px 0 4px' }}>Custo estimado</h3>
+    <p className="adm-lead">Os últimos 30 dias incluem chamadas do chat e das análises, mesmo quando falharam. A estimativa soma os valores registrados.</p>
+    {!pricingConfigured && <p className="adm-hint">Novas chamadas ficam sem estimativa enquanto não houver tarifa configurada.</p>}
+    {cost === null ? <p className="small muted">{UNAVAILABLE}</p> : <>
+      <dl style={{ margin: 0 }}>
+        <CostValue label="Chamadas ao provedor" value={cost.attempts} />
+        <CostValue label="Com consumo registrado" value={cost.measuredAttempts} />
+        <CostValue label="Com custo registrado" value={cost.pricedAttempts} />
+        <CostValue label="Estimativa em dólares" value={money(cost.estimatedUsdMicros)} />
+      </dl>
+      {cost.tokens && <>
+        <h4 style={{ margin: '12px 0 4px' }}>Consumo registrado em tokens</h4>
+        <dl style={{ margin: 0 }}>
+          <CostValue label="Entrada" value={cost.tokens.input} />
+          <CostValue label="Saída" value={cost.tokens.output} />
+          <CostValue label="Entrada lida do cache" value={cost.tokens.cachedInput} />
+          <CostValue label="Gravados no cache" value={cost.tokens.cacheWrite} />
+        </dl>
+      </>}
+      <h4 style={{ margin: '12px 0 4px' }}>Custo por conversa</h4>
+      <p className="adm-lead">Conta conversas iniciadas na janela, com todas as solicitações finalizadas e pelo menos 30 minutos sem novo envio. A média inclui as conversas com custo registrado em todas as chamadas.</p>
+      {cost.conversations === null ? <p className="small muted">{UNAVAILABLE}</p> : <dl style={{ margin: 0 }}>
+        <CostValue label="Conversas encerradas" value={cost.conversations.closed} />
+        <CostValue label="Com custo completo" value={cost.conversations.priced} />
+        <CostValue label="Custo médio estimado" value={money(cost.conversations.averageUsdMicros)} />
+      </dl>}
+    </>}
+  </>
 }
 
 function Results({ report }) {
@@ -41,6 +99,7 @@ function Results({ report }) {
           : <><strong style={{ color: 'var(--acc-ink)' }}>{percent.format(usefulness.useful / usefulness.rated)}</strong>
             {' · '}{fmtNum(usefulness.useful)} {usefulness.useful === 1 ? 'positiva' : 'positivas'} em {fmtNum(usefulness.rated)} {usefulness.rated === 1 ? 'avaliação' : 'avaliações'}</>}
       </p>}
+    {report.cost !== undefined && <Cost cost={report.cost} pricingConfigured={report.pricingConfigured} />}
   </>
 }
 

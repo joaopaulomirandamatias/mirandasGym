@@ -119,3 +119,23 @@ O BudBoost recebe o código e os recibos de entrega no webhook assinado da Meta,
 Para homologar, vincule um número BudBoost à Cloud API, aprove um modelo em português com link fixo para a Central e configure a Evolution e o callback original da Meta. O envio usa um modelo sem parâmetros. Preencha as chaves listadas em `.env.example` no ambiente da API. Use valores distintos para o segredo do app da Meta e o token de verificação do callback. [Transporte do BudBoost](../api/coach/buddy/progress-whatsapp-transport.js) · [Contrato da Evolution](https://github.com/joaopaulomirandamatias/evolution-api/blob/cd800f2976e1e5b682fbf86a01ee4d85ae61f370/src/validate/message.schema.ts#L28-L39)
 
 Defina `BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS` com os IDs das contas de teste separados por vírgula antes de ativar `BUDDY_PROGRESS_WHATSAPP=1`. O ID aparece em `user.id` na resposta autenticada de `GET /api/me`. A lista controla a opção na Central, a verificação do número e a fila. Um valor vazio ou inválido impede novas confirmações e entregas. Durante a pausa, mantenha as credenciais do callback para processar **SAIR** e atualizar recibos de tentativas já registradas com o número que continua vinculado. O teste com número autorizado deve confirmar a prova do número, a frequência selecionada, a entrega e o cancelamento. Desligue o envio antes de remover a lista de teste. [Política de mensagens da Meta](https://whatsappbusiness.com/policy/)
+
+## Consumo e custo do Buddy
+
+Em **Admin → Indicadores do Buddy**, o proprietário consulta os últimos 30 dias. A cobertura compara as chamadas enviadas ao provedor com as que têm consumo observado e as que têm tarifa aplicável. Uma chamada pode entrar no custo estimado mesmo quando o Buddy não aproveita a resposta. Um envio cujo consumo se perdeu aparece no denominador de cobertura. O total conhecido inclui o chat e as análises. A média usa as conversas de chat encerradas após 30 minutos de inatividade, com todas as chamadas precificadas. A apuração só exibe amostras suficientes.
+
+Configure `BUDDY_COST_RATES_JSON` na API quando houver tarifas confirmadas. A variável recebe uma lista de registros com os seguintes campos.
+
+| Campo | Valor |
+| --- | --- |
+| `version` | Identificador da revisão da tarifa para esse modelo e modalidade. |
+| `validFrom` | Início da vigência em milissegundos desde a época Unix. |
+| `model` e `serviceTier` | Valores exatos informados pelo provedor na resposta. |
+| `inputUsdMicrosPerMillion` | Milionésimos de dólar por milhão de tokens de entrada comum. |
+| `cachedInputUsdMicrosPerMillion` | Milionésimos de dólar por milhão de tokens lidos do cache. |
+| `cacheWriteUsdMicrosPerMillion` | Tarifa opcional por milhão de tokens escritos no cache. Omitir quando a escrita tiver a mesma tarifa da entrada comum. |
+| `outputUsdMicrosPerMillion` | Milionésimos de dólar por milhão de tokens de saída. |
+
+O cálculo usa o modelo, a modalidade e o horário de despacho. Os tokens lidos ou escritos em cache são separados da entrada comum sem somar a mesma parte duas vezes. Quando faltar um contador que poderia alterar o preço, a chamada permanece sem estimativa. Uma tarifa cadastrada posteriormente pode preencher observações retidas se a vigência confirmada cobrir a data da chamada. Estimativas já registradas conservam sua versão. [Referência da OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/) · [Contagem de cache](https://developers.openai.com/api/docs/guides/prompt-caching)
+
+A instância pode coletar consumo com a lista vazia. O valor exibido é uma estimativa em USD, independente dos débitos de crédito dos usuários. A medição usa metadados de atividade no arquivo cifrado e segue a mesma limpeza do histórico.

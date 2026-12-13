@@ -63,6 +63,7 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
 
   await consult()
   expect(mocks.load).toHaveBeenCalledExactlyOnceWith({ cache: 'no-store' })
+  expect(section().textContent).not.toContain('Custo estimado')
   expect([...section().querySelectorAll('time')].map(node => node.dateTime)).toEqual([generatedAt, from].map(at => new Date(at).toISOString()))
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('30 minutos de intervalo')
@@ -81,6 +82,42 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
   mocks.load.mockResolvedValueOnce({ ...report, usefulness: { rated: 0, useful: 0 } })
   await consult()
   expect(section().textContent).toContain('0 respostas avaliadas')
+})
+
+it('shows provider coverage and historical prices even with new pricing disabled', async () => {
+  const cost = {
+    attempts: 9, measuredAttempts: 6, pricedAttempts: 3, estimatedUsdMicros: 7480,
+    tokens: { input: 80, output: 6, cachedInput: null, cacheWrite: 0 },
+    conversations: { closed: 4, priced: 3, averageUsdMicros: 2493 },
+  }
+  const value = label => [...section().querySelectorAll('dt')].find(node => node.textContent === label)?.nextElementSibling.textContent
+  mocks.load.mockResolvedValueOnce({ ...report, pricingConfigured: false, cost })
+  await render()
+  await consult()
+  expect(section().textContent).toContain('Novas chamadas ficam sem estimativa enquanto não houver tarifa configurada.')
+  expect(section().textContent).toContain('30 minutos sem novo envio')
+  expect(value('Chamadas ao provedor')).toBe('9')
+  expect(value('Com consumo registrado')).toBe('6')
+  expect(value('Com custo registrado')).toBe('3')
+  expect(value('Estimativa em dólares')).toMatch(/US\$\s+0,00748/)
+  expect(value('Entrada lida do cache')).toBe('Indisponível')
+  expect(value('Gravados no cache')).toBe('0')
+  expect(value('Conversas encerradas')).toBe('4')
+  expect(value('Custo médio estimado')).toMatch(/US\$\s+0,002493/)
+
+  mocks.load.mockResolvedValueOnce({ ...report, pricingConfigured: true, cost: { ...cost, pricedAttempts: 6, estimatedUsdMicros: 0,
+    measuredAttempts: null, tokens: null, conversations: { closed: 4, priced: null, averageUsdMicros: null } } })
+  await consult()
+  expect(section().textContent).not.toContain('Novas chamadas ficam sem estimativa')
+  expect(value('Estimativa em dólares')).toMatch(/US\$\s+0,00$/)
+  expect(value('Com consumo registrado')).toBe('Indisponível')
+  expect(value('Custo médio estimado')).toBe('Indisponível')
+
+  mocks.load.mockResolvedValueOnce({ ...report, pricingConfigured: true, cost: null })
+  await consult()
+  expect(section().textContent).toContain('Custo estimado')
+  expect(value('Chamadas ao provedor')).toBeUndefined()
+  expect(section().textContent).toContain('Amostra insuficiente ou dados indisponíveis.')
 })
 
 it('requires BudBoost and ownership and clears the previous answer when an owner query is rejected', async () => {

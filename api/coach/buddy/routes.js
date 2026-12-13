@@ -9,7 +9,7 @@ import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js'
 import { createSponsorStore } from './sponsor-store.js';
 import { createBuddyFriends, groupCycle } from './friends-store.js';
 import { createSharedTopupStore } from './shared-topups.js';
-import { activityEntry, finishActivity, isBuddyRating, presentHistory, presentMessage, startActivity } from './activity.js';
+import { activityEntry, finishActivity, isBuddyRating, presentHistory, presentMessage, recordProviderActivity, startActivity } from './activity.js';
 
 const MINUTE = 60 * 1000;
 const MAX_CLOCK_AHEAD_MS = 5 * MINUTE;
@@ -142,7 +142,7 @@ export function createBuddyRoutes({
   topupSourcesOffered, topupReviewPending = () => false, topupOrderAvailable = () => false,
   sharedTopupConsumer = () => true, sharedTopupGroupLocked = () => false,
   readTrainingState, paidIndividualCycle = () => null, paidGroupCycle = () => null, paidGroupLocked = () => false,
-  progressAnalysisAllowed = () => true, answer = answerBuddy, now = Date.now
+  progressAnalysisAllowed = () => true, answer = answerBuddy, now = Date.now, priceProviderUsage = () => null
 }) {
   const store = createBuddyStore({ dir, secret, now });
   const sharedLedger = type => createSponsorStore({ dir: path.join(dir, type), secret, now,
@@ -358,6 +358,45 @@ export function createBuddyRoutes({
     const pending = state.requests.filter(matches);
     for (const request of pending) finish(request, 'cancelled', time);
     return pending.length > 0;
+  }
+
+  function providerMeter(uid, requestId) {
+    let provider;
+    function record(state, settledAt) {
+      return !!userById(uid) && recordProviderActivity(state, requestId, provider, settledAt);
+    }
+    function persist(settledAt) {
+      if (!userById(uid)) return;
+      try {
+        const state = store.readPersisted(uid);
+        if (record(state, settledAt)) store.write(uid, state);
+      } catch (error) {
+        if (!(error instanceof BuddyStorageError)) throw error;
+        // The final request commit can recover readings that did not make it to disk.
+      }
+    }
+    return {
+      record,
+      persist,
+      onDispatch() {
+        if (provider) return;
+        provider = { dispatchedAt: now() };
+        persist();
+      },
+      onUsage(observation) {
+        if (!provider || provider.usage || !observation) return;
+        const { model, serviceTier, inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens } = observation;
+        const usage = { model, serviceTier, inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens };
+        provider = { ...provider, usage: { ...usage, observedAt: now() } };
+        try {
+          const price = priceProviderUsage(usage, provider.dispatchedAt);
+          if (price && typeof price.version === 'string' && Number.isSafeInteger(price.costNanoUsd) && price.costNanoUsd >= 0) {
+            provider.price = { version: price.version, costNanoUsd: price.costNanoUsd };
+          }
+        } catch { /* Missing pricing must not prevent a reply or discard observed usage. */ }
+        persist();
+      },
+    };
   }
 
   function allocationRoute(source, update = false) {
@@ -584,6 +623,7 @@ export function createBuddyRoutes({
         throw error;
       }
       const controller = new AbortController();
+      const meter = providerMeter(uid, requestId);
       inFlight.set(uid, controller);
       let timer;
       let result;
@@ -595,7 +635,7 @@ export function createBuddyRoutes({
         const input = progressReport ? { question, conversation: [], progressReport } : {
           question, conversation: contextOf(state.history), ...(trainingProgress ? { trainingProgress } : {})
         };
-        const provided = answer(input, { signal: controller.signal });
+        const provided = answer(input, { signal: controller.signal, onDispatch: meter.onDispatch, onUsage: meter.onUsage });
         result = await Promise.race([provided, stopped]);
       } catch {
         result = { code: 'provider-error' };
@@ -606,6 +646,8 @@ export function createBuddyRoutes({
 
       const current = store.read(uid);
       const request = findRequest(current, requestId);
+      const providerSettledAt = now();
+      meter.record(current, providerSettledAt);
       // No new source is substituted after a renewal, disconnect or refund while waiting.
       const latestCycle = sponsor && (source === 'individual' ? individualCycle(uid) : cycleOf(uid, source));
       const lot = topupId && topupOf(current, topupId);
@@ -615,6 +657,7 @@ export function createBuddyRoutes({
         : topupId ? usableLot(lot) && (hasAccess(current, now()) || !!individualCycle(uid)) : hasAccess(current, now());
       const release = () => { if (sponsor) ledger.settle(sponsor, uid, requestId, false); };
       if (!request || !isPending(request)) {
+        meter.persist(providerSettledAt);
         release();
         return fail(res, request?.status === 'interrupted' ? 'interrupted' : 'cancelled');
       }

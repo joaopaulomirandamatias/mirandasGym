@@ -11,6 +11,8 @@ import { createBuddyStore } from '../coach/buddy/store.js';
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const answer = { ok: true, answer: 'Comece com uma caminhada curta.', sources: [{ title: 'Guia', url: 'https://www.who.int/' }] };
+const providerUsage = { model: 'gpt-test', serviceTier: 'default', inputTokens: 1200, outputTokens: 180,
+  cachedInputTokens: 300, cacheWriteTokens: null };
 const balance = 3;
 const question = 'Como começar a caminhar?';
 
@@ -124,7 +126,9 @@ test('one durable reservation and debit survive concurrent sends, retries, and r
   const requestId = s.id();
   const pending = s.chat({ requestId });
   await started;
-  assert.deepEqual(await s.api.readActivity('ana'), [{ createdAt: s.now(), kind: 'chat', conversationStarted: true }]);
+  assert.deepEqual(await s.api.readActivity('ana'), [{
+    createdAt: s.now(), kind: 'chat', conversationStarted: true, conversationId: requestId,
+  }]);
   assert.equal((await s.status()).credits, 0);
   assert.equal((await s.status()).spentCredits, 0);
   const endpoint = '/api/admin/buddy/access';
@@ -155,20 +159,24 @@ test('one durable reservation and debit survive concurrent sends, retries, and r
   assert.equal((await s.provision({ credits: 7, expectedSpentCredits: 0 })).body.code, 'balance-changed');
   assert.equal(s.calls.length, 1);
   assert.deepEqual(await afterRestart.readActivity('ana'), [{
-    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, completedAt: s.now(),
+    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, conversationId: requestId, completedAt: s.now(), providerSettledAt: s.now(),
   }]);
   assert.deepEqual(await afterRestart.readActivity('ana', acceptedAt), [{
-    createdAt: acceptedAt, kind: 'chat', conversationStarted: true,
+    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, conversationId: requestId,
   }], 'a later completion must not appear in an earlier snapshot');
   assert.deepEqual(await afterRestart.readActivity('ana', s.now() + 30 * DAY), [{
-    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, completedAt: s.now(),
+    createdAt: acceptedAt, kind: 'chat', conversationStarted: true, conversationId: requestId, completedAt: s.now(), providerSettledAt: s.now(),
   }], 'a completion in the window survives an earlier start');
 });
 
 test('errors refund credits and filter the provider details from responses and history', async t => {
   let fail = 'exception';
-  const s = setup(t, { answer: () => {
-    if (fail === 'exception') throw new Error('provider details');
+  const s = setup(t, { answer: (_input, { onDispatch, onUsage }) => {
+    onDispatch();
+    if (fail === 'exception') {
+      onUsage(providerUsage);
+      throw new Error('provider details');
+    }
     return { ok: false, code: 'timeout', stderr: 'provider timeout details' };
   } });
   await s.provision();
@@ -184,6 +192,11 @@ test('errors refund credits and filter the provider details from responses and h
   assert.equal((await s.chat()).status, 504);
   assert.equal((await s.status()).spentCredits, 0);
   assert.deepEqual((await s.status()).history, []);
+  const measured = await s.api.readActivity('ana');
+  assert.equal(measured.length, 2);
+  assert.deepEqual(measured[0].provider, { dispatchedAt: s.now(), usage: { ...providerUsage, observedAt: s.now() } });
+  assert.deepEqual(measured[1].provider, { dispatchedAt: s.now() });
+  assert.ok(measured.every(row => row.providerSettledAt === s.now() && row.completedAt === undefined));
 });
 
 const analysisWeek = { period: 'week', start: '2025-06-09', timeZone: 'UTC', accepted: true, version: 1 };
@@ -212,7 +225,8 @@ test('conversation starts use gaps between accepted chat turns, excluding reject
   assert.deepEqual(await s.api.readActivity('ana'), []);
   await s.provision();
   await s.consent();
-  assert.equal((await s.chat()).status, 200);
+  const first = await s.chat();
+  assert.equal(first.status, 200);
   s.advance(29 * 60_000);
   result = { ok: false, code: 'timeout' };
   assert.equal((await s.chat()).status, 504);
@@ -225,14 +239,162 @@ test('conversation starts use gaps between accepted chat turns, excluding reject
     requestId: analysis.body.message.requestId, rating: 'useful',
   })).status, 200);
   s.advance(30 * 60_000 - 1);
-  assert.equal((await s.chat()).status, 200);
+  const next = await s.chat();
+  assert.equal(next.status, 200);
   assert.deepEqual(await s.api.readActivity('ana'), [
-    { createdAt: start, kind: 'chat', conversationStarted: true, completedAt: start },
-    { createdAt: start + 29 * 60_000, kind: 'chat', conversationStarted: false },
+    { createdAt: start, kind: 'chat', conversationStarted: true, conversationId: first.body.message.requestId,
+      completedAt: start, providerSettledAt: start },
+    { createdAt: start + 29 * 60_000, kind: 'chat', conversationStarted: false, conversationId: first.body.message.requestId,
+      providerSettledAt: start + 29 * 60_000 },
     { createdAt: start + 29 * 60_000 + 1, kind: 'analysis', conversationStarted: false,
-      completedAt: start + 29 * 60_000 + 1, rating: 'useful' },
-    { createdAt: s.now(), kind: 'chat', conversationStarted: true, completedAt: s.now() },
+      completedAt: start + 29 * 60_000 + 1, providerSettledAt: start + 29 * 60_000 + 1, rating: 'useful' },
+    { createdAt: s.now(), kind: 'chat', conversationStarted: true, conversationId: next.body.message.requestId,
+      completedAt: s.now(), providerSettledAt: s.now() },
   ]);
+});
+
+test('provider metering survives restart and recovers a transient write failure without changing the charge', async t => {
+  let callbacks, complete, appointed;
+  const started = new Promise(resolve => { appointed = resolve; });
+  const priced = [];
+  const price = { version: 'buddy-rate-fixture', costNanoUsd: 923 };
+  const s = setup(t, {
+    routes: { priceProviderUsage: (usage, dispatchedAt) => { priced.push([usage, dispatchedAt]); return price; } },
+    answer: (_input, args) => {
+      callbacks = args;
+      appointed();
+      return new Promise(resolve => { complete = resolve; });
+    },
+  });
+  await s.provision();
+  await s.consent();
+  const initialAt = s.now();
+  const requestId = s.id();
+  const response = s.chat({ requestId });
+  await started;
+  s.advance(1);
+  const dispatchedAt = s.now();
+  callbacks.onDispatch();
+  assert.deepEqual((await s.make().readActivity('ana'))[0].provider, { dispatchedAt });
+  s.advance(1);
+  const observedAt = s.now();
+  const writeFailure = t.mock.method(fs, 'renameSync', () => {
+    throw Object.assign(new Error('meter fixture write failure'), { code: 'EIO' });
+  });
+  callbacks.onDispatch();
+  callbacks.onUsage(null);
+  callbacks.onUsage({ ...providerUsage, privateData: 'discard' });
+  callbacks.onUsage({ ...providerUsage, inputTokens: 12_000 });
+  writeFailure.mock.restore();
+  assert.deepEqual(priced, [[providerUsage, dispatchedAt]]);
+  assert.deepEqual((await s.api.readActivity('ana'))[0].provider, { dispatchedAt });
+  s.advance(1);
+  complete(answer);
+  const first = await response;
+  assert.equal(first.status, 200);
+  const reopened = s.make();
+  const replay = await s.on(reopened)('POST /api/buddy/chat', 'ana', { requestId, question });
+  assert.deepEqual(replay.body, { ...first.body, replayed: true });
+  for (const message of [first.body.message, replay.body.message, (await s.status()).history[0]]) {
+    assert.equal(Object.hasOwn(message, 'provider'), false);
+    assert.equal(Object.hasOwn(message, 'conversationId'), false);
+  }
+  assert.deepEqual(await reopened.readActivity('ana'), [{ createdAt: initialAt, kind: 'chat', conversationStarted: true,
+    conversationId: requestId, provider: { dispatchedAt, usage: { ...providerUsage, observedAt }, price },
+    providerSettledAt: s.now(), completedAt: s.now() }]);
+  const beforeUsage = (await reopened.readActivity('ana', dispatchedAt))[0];
+  assert.deepEqual(beforeUsage.provider, { dispatchedAt });
+  assert.equal(Object.hasOwn(beforeUsage, 'providerSettledAt'), false);
+  assert.equal(Object.hasOwn((await reopened.readActivity('ana', initialAt))[0], 'provider'), false);
+  assert.equal((await s.status()).spentCredits, 1);
+  assert.equal(s.calls.length, 1);
+});
+
+test('provider events keep their own 30-day window and do not extend eligibility for feedback', async t => {
+  const s = setup(t, { answer: (_input, { onDispatch }) => {
+    s.advance(1);
+    onDispatch();
+    return { code: 'timeout' };
+  } });
+  await s.provision();
+  await s.consent();
+  const acceptedAt = s.now();
+  const requestId = s.id();
+  assert.equal((await s.chat({ requestId })).status, 504);
+  const dispatchedAt = s.now();
+  s.advance(30 * DAY);
+  await s.consent(); // A real write exercises physical pruning at the exact lower boundary.
+  assert.deepEqual(await s.api.readActivity('ana'), [{ createdAt: acceptedAt, kind: 'chat', conversationStarted: true,
+    conversationId: requestId, providerSettledAt: dispatchedAt, provider: { dispatchedAt } }]);
+  assert.deepEqual(await s.api.readActivity('ana', s.now() + 1), []);
+
+  const reopened = s.make({ answer: () => answer });
+  const call = s.on(reopened);
+  const secondId = s.id();
+  assert.equal((await call('POST /api/buddy/chat', 'ana', { requestId: secondId, question })).status, 200);
+  const store = createBuddyStore({ dir: s.dir, secret: 'test-secret-for-encryption', now: s.now });
+  const state = store.readPersisted('ana');
+  const entry = state.activity.find(row => row.requestId === secondId);
+  entry.provider = { dispatchedAt: entry.createdAt, usage: { ...providerUsage, observedAt: entry.completedAt + 1 } };
+  store.write('ana', state);
+  s.advance(30 * DAY + 1);
+  assert.equal((await reopened.readActivity('ana')).length, 1);
+  assert.equal((await call('PUT /api/buddy/feedback', 'ana', { requestId: secondId, rating: 'useful' })).status, 404);
+  assert.equal(Object.hasOwn((await s.status()).history[0], 'feedback'), false);
+});
+
+test('clearing history or deleting the account while the provider runs removes all meter data', async t => {
+  for (const removeAccount of [false, true]) await t.test(removeAccount ? 'delete account' : 'clear history', async t => {
+    let callbacks, complete, appointed;
+    const started = new Promise(resolve => { appointed = resolve; });
+    const s = setup(t, { answer: (_input, args) => {
+      callbacks = args;
+      appointed();
+      return new Promise(resolve => { complete = resolve; });
+    } });
+    await s.provision();
+    await s.consent();
+    const response = s.chat();
+    await started;
+    callbacks.onDispatch();
+    assert.equal((await s.api.readActivity('ana'))[0].provider.dispatchedAt, s.now());
+    if (removeAccount) {
+      s.users.delete('ana');
+      s.api.removeUser('ana');
+    } else {
+      callbacks.onUsage(providerUsage);
+      assert.equal((await s.call('DELETE /api/buddy/history')).status, 200);
+    }
+    callbacks.onUsage(providerUsage);
+    complete(answer);
+    assert.equal((await response).body.code, 'cancelled');
+    assert.deepEqual(await s.api.readActivity('ana'), []);
+    if (removeAccount) assert.deepEqual(fs.readdirSync(s.dir), []);
+    else assert.equal((await s.status()).credits, balance);
+  });
+});
+
+test('a continuation of a pre-meter session has no cost cohort until a new session begins', async t => {
+  const s = setup(t);
+  await s.provision();
+  await s.consent();
+  assert.equal((await s.chat()).status, 200);
+  const store = createBuddyStore({ dir: s.dir, secret: 'test-secret-for-encryption', now: s.now });
+  const legacy = store.readPersisted('ana');
+  delete legacy.activity[0].conversationId;
+  delete legacy.activity[0].providerSettledAt;
+  store.write('ana', legacy);
+  s.advance(1);
+  assert.equal((await s.chat()).status, 200);
+  let entries = await s.api.readActivity('ana');
+  assert.equal(Object.hasOwn(entries[0], 'providerSettledAt'), false);
+  assert.equal(entries[1].conversationStarted, false);
+  assert.equal(Object.hasOwn(entries[1], 'conversationId'), false);
+  s.advance(30 * 60_000);
+  const next = await s.chat();
+  assert.equal(next.status, 200);
+  entries = await s.api.readActivity('ana');
+  assert.equal(entries[2].conversationId, next.body.message.requestId);
 });
 
 test('a user can change or remove feedback for their tracked answer without funding, consent or another provider call', async t => {

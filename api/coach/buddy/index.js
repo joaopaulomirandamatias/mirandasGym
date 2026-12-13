@@ -64,20 +64,37 @@ export function prepareBuddyTurn({ question, conversation = [], trainingProgress
   };
 }
 
-// The generic Coach adapter can retry or substitute a model. Keep Buddy's cost bound
-// to one generation on the configured model per credit reservation.
-function singleGeneration(fetch, model, signal) {
+const validTokenCount = value => Number.isSafeInteger(value) && value >= 0;
+const providerLabel = value => typeof value === 'string' && /^[a-z\d][a-z\d_.:-]{0,127}$/i.test(value) ? value : null;
+
+function openAIUsage(envelope) {
+  const { usage, model, service_tier: serviceTier } = envelope ?? {};
+  const { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: total, prompt_tokens_details: details } = usage ?? {};
+  if (!validTokenCount(inputTokens) || !validTokenCount(outputTokens)) return null;
+  if (total !== undefined && (!validTokenCount(total) || total !== inputTokens + outputTokens)) return null;
+  if (details != null && (typeof details !== 'object' || Array.isArray(details))) return null;
+
+  const { cached_tokens: cachedInputTokens = null, cache_write_tokens: cacheWriteTokens = null } = details ?? {};
+  if ((cachedInputTokens !== null && !validTokenCount(cachedInputTokens)) ||
+      (cacheWriteTokens !== null && !validTokenCount(cacheWriteTokens)) ||
+      (cachedInputTokens ?? 0) + (cacheWriteTokens ?? 0) > inputTokens) return null;
+
+  return { model: providerLabel(model), serviceTier: providerLabel(serviceTier), inputTokens, outputTokens, cachedInputTokens, cacheWriteTokens };
+}
+
+// Enforce the one paid generation boundary at the HTTP dispatch itself.
+function singleGeneration(fetch, model, signal, onDispatch) {
   let sent = false;
   return (url, init) => {
     if (sent || String(url) !== 'https://api.openai.com/v1/chat/completions' || init.method !== 'POST') {
       throw new Error('Buddy generation limit');
     }
-    sent = true;
-    // A previous Coach call may have cached a substitute. The request actually sent uses the
-    // Buddy configuration even in that case.
     const body = JSON.stringify({ ...JSON.parse(init.body), model });
     // Keep cancellation attached while consuming the response body, after headers have arrived.
     const transportSignal = init.signal ? AbortSignal.any([init.signal, signal]) : signal;
+    transportSignal.throwIfAborted();
+    sent = true;
+    try { onDispatch?.(); } catch { /* Usage collection must not interrupt the generation. */ }
     return fetch(url, { ...init, body, redirect: 'error', signal: transportSignal });
   };
 }
@@ -85,13 +102,22 @@ function singleGeneration(fetch, model, signal) {
 // Called by the server after authentication and before credit settlement. This function
 // itself has no public route, does not read user records and cannot modify a workout.
 export async function answerBuddy(input, {
-  adapter = openai, model = BUDDY_MODEL, env = process.env, fetch = globalThis.fetch, signal
+  adapter = openai, model = BUDDY_MODEL, env = process.env, fetch = globalThis.fetch, signal, onDispatch, onUsage
 } = {}) {
   const turn = prepareBuddyTurn(input);
   const deadline = AbortSignal.timeout(GENERATION_TIMEOUT_MS);
   const requestSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  const transport = adapter === openai ? {
+    stream: false,
+    singleAttempt: true,
+    fetch: singleGeneration(fetch, model, requestSignal, onDispatch),
+    onJsonResponse: onUsage ? envelope => {
+      const usage = openAIUsage(envelope);
+      if (usage) onUsage(usage);
+    } : undefined
+  } : { fetch };
   const reply = await adapter.invoke({
-    cfg: {}, model, env, fetch: adapter === openai ? singleGeneration(fetch, model, requestSignal) : fetch, signal: requestSignal,
+    cfg: {}, model, env, ...transport, signal: requestSignal,
     system: turn.system, prompt: turn.prompt, schema: SCHEMA,
     maxTokens: MAX_OUTPUT_TOKENS, reasoningEffort: 'none', timeoutMs: GENERATION_TIMEOUT_MS
   });

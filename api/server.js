@@ -17,6 +17,7 @@ import * as coachJobs from './coach/jobs.js';
 import { coachRoutes } from './coach/routes.js';
 import { createBuddyRoutes } from './coach/buddy/routes.js';
 import { createBuddyMetrics } from './coach/buddy/metrics.js';
+import { createBuddyPricing } from './coach/buddy/pricing.js';
 import { createBuddyProgressNotices } from './coach/buddy/progress-notices.js';
 import { createBuddyProgressEmailContacts } from './coach/buddy/progress-email-contacts.js';
 import { createBuddyProgressEmailDelivery } from './coach/buddy/progress-email-delivery.js';
@@ -2952,10 +2953,17 @@ const personalBilling = createPersonalBilling({
   }
 });
 void personalBilling.retryPendingCheckouts();
+let buddyPricing;
+try { buddyPricing = createBuddyPricing(process.env.BUDDY_COST_RATES_JSON); }
+catch {
+  console.warn('Buddy cost tariff configuration is invalid');
+  buddyPricing = createBuddyPricing();
+}
 const buddyApi = createBuddyRoutes({
   dir: path.join(DATA, 'buddy'), secret: SECRET, json, readBody, readSession, requireAdmin, userById,
   readTrainingState: readStateCached,
   progressAnalysisAllowed: buddyFullProgressAllowed,
+  priceProviderUsage: buddyPricing.quote,
   enabled: BUDDY_ENABLED, audit, ...personalBuddyAccess(personalBilling, org),
   topupsOffered: (req, uid) => readBillingBrowserSession(req)?.id === uid && buddyTopups.sources(uid).includes('individual'),
   topupSourcesOffered: (req, uid) => readBillingBrowserSession(req)?.id === uid ? buddyTopups.sources(uid) : [],
@@ -2969,7 +2977,8 @@ const buddyApi = createBuddyRoutes({
 });
 const buddyMetrics = createBuddyMetrics({
   accountIds: () => db.users.map(({ id }) => id),
-  readActivity: (uid, at) => buddyApi.readActivity(uid, at)
+  async readActivity(uid, at) { return buddyPricing.priceActivity(await buddyApi.readActivity(uid, at)); },
+  pricingConfigured: buddyPricing.configured
 });
 const buddyTopups = createBuddyTopups({
   cfg: topupsConfig, recoveryCfg: topupsRecoveryConfig, file: topupsFile,

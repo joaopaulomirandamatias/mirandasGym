@@ -341,20 +341,22 @@ export function httpAdapter(spec) {
     /**
      * One question, one answer. `env` carries the key under the provider's declared variable
      * and nothing else is read from it; `fetch` is injectable so the phone can route through
-     * native HTTP and a test can hand in a fake.
+     * native HTTP and a test can hand in a fake. `singleAttempt` isolates requests from shared
+     * fallback settings. `onJsonResponse` observes a parsed non-stream envelope, including errors.
      */
     async invoke(opts = {}) {
       const { cfg, prompt, system, schema, env, model, timeoutMs = DEFAULT_TIMEOUT_MS, maxTokens = MAX_OUTPUT_TOKENS, fetch: fetchImpl = globalThis.fetch, signal } = opts;
+      const { singleAttempt = false, onJsonResponse } = opts;
       const base = adapter.baseUrl(cfg);
       if (!base) return { code: -1, text: '', stderr: `no endpoint configured for ${id}`, spawnError: true };
       const key = keyOf(env);
       if (!key && !meta.keyOptional) return { code: -1, text: '', stderr: `no API key configured for ${id}`, spawnError: true };
       const asked = model || meta.defaultModel;
       if (!asked) return { code: 1, text: '', stderr: `no model chosen for ${id} (pick one from the list the endpoint serves)` };
-      let chosen = substitutes.get(substituteKey(id, base, asked)) || asked;
+      let chosen = singleAttempt ? asked : substitutes.get(substituteKey(id, base, asked)) || asked;
 
       const streamKey = () => `${id} ${base} ${chosen}`;
-      let useStream = !!spec.stream && opts.stream !== false && !noStream.has(streamKey());
+      let useStream = !!spec.stream && opts.stream !== false && (singleAttempt || !noStream.has(streamKey()));
       const build = () => {
         const b = spec.body({
           model: chosen, prompt, system: system || null, schema: schema || null, maxTokens, base,
@@ -371,7 +373,7 @@ export function httpAdapter(spec) {
         body = spec.compat ? applySteps(spec, build(), steps) : build();
         return true;
       };
-      let steps = spec.compat ? (compatProfiles.get(compatKey(id, base, chosen)) || []) : [];
+      let steps = spec.compat && !singleAttempt ? (compatProfiles.get(compatKey(id, base, chosen)) || []) : [];
       let body = spec.compat ? applySteps(spec, build(), steps) : build();
       let triedOtherModel = false;
       let transientRetries = 0;
@@ -399,17 +401,19 @@ export function httpAdapter(spec) {
         const sentAt = Date.now();
         const streaming = useStream;
         try {
-          res = await reach(spec, base, streaming && spec.stream.path ? spec.stream.path(chosen) : spec.path(chosen), url => call(fetchImpl, url, {
+          const path = streaming && spec.stream.path ? spec.stream.path(chosen) : spec.path(chosen);
+          const send = url => call(fetchImpl, url, {
             method: 'POST',
             headers: { ...extraHeadersFor(id, cfg), 'content-type': 'application/json', ...(streaming ? { accept: 'text/event-stream' } : {}), ...spec.headers(key) },
             body: JSON.stringify(body)
-          }, timeoutMs, signal));
+          }, timeoutMs, signal);
+          res = await (singleAttempt ? send(endpointUrl(base, path)) : reach(spec, base, path, send));
         } catch (e) {
           if (e.name === 'AbortError') return { code: -1, text: '', stderr: 'timed out', timedOut: true };
           const waited = Math.round((Date.now() - sentAt) / 1000);
           if (Date.now() - sentAt >= WAITED_MS) return { code: 1, text: '', stderr: `the connection to ${hostOf(base)} dropped while waiting for the answer (after ${waited} s): ${trim(e.message, 200)}` };
           const why = `${e.message || ''} ${e.cause && (e.cause.code || e.cause.message) || ''}`;
-          if (DROPPED.test(why) && transientRetries < RETRY_DELAYS_MS.length && !(signal && signal.aborted)) {
+          if (!singleAttempt && DROPPED.test(why) && transientRetries < RETRY_DELAYS_MS.length && !(signal && signal.aborted)) {
             await sleep(opts.retryDelayMs != null ? opts.retryDelayMs : RETRY_DELAYS_MS[transientRetries], signal);
             transientRetries++;
             continue;
@@ -418,7 +422,8 @@ export function httpAdapter(spec) {
         }
         let read;
         const progress = { chars: 0, partial: '' };
-        try { read = await (streaming && res.ok ? readStreamed(res, spec, progress) : readJson(res)); }
+        const readStream = streaming && res.ok;
+        try { read = await (readStream ? readStreamed(res, spec, progress) : readJson(res)); }
         catch (e) {
           if (e.name === 'AbortError') return { code: -1, text: '', stderr: 'timed out', timedOut: true };
           const got = streaming ? answerCharsOf(spec, progress.partial) : 0;
@@ -426,8 +431,12 @@ export function httpAdapter(spec) {
           return { code: 1, text: '', stderr: `the connection to ${hostOf(base)} dropped mid-answer: ${trim(e.message, 200)}` };
         }
         const { data, text } = read;
+        if (!readStream && data !== null) {
+          try { onJsonResponse?.(data); } catch { /* Observing the envelope must not affect the reply. */ }
+        }
         const status = embeddedErrorStatus(res, data);
         if (status) {
+          if (singleAttempt) return { code: 1, text: '', stderr: `${status} ${shownError(spec, data, 280)}` };
           const msg = spec.errorMessage(data) || trim(text, 200);
           // Some local runtimes report this deterministic decoding limitation as a
           // 502 (including an in-band SSE error), not a 400. Retrying unchanged cannot
@@ -492,7 +501,7 @@ export function httpAdapter(spec) {
         try { out = spec.readText(data); } catch (e) { out = { error: `unexpected response shape: ${trim(e.message, 100)}` }; }
         if (out.error) return { code: 1, text: '', stderr: out.error };
         if (out.truncated) return { code: 1, text: '', stderr: 'the answer was cut off at the output limit; try a smaller plan or a bigger model' };
-        if (spec.compat) rememberCompatProfile(id, cfg, chosen, steps);
+        if (spec.compat && !singleAttempt) rememberCompatProfile(id, cfg, chosen, steps);
         return { code: 0, text: String(out.text || '').trim(), stderr: '', ...(chosen !== asked ? { model: chosen } : {}), ...(Array.isArray(out.sources) && out.sources.length ? { sources: out.sources } : {}) };
       }
     }
