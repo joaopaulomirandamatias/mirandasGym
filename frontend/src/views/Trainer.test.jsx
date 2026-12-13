@@ -8,7 +8,7 @@ let TrainerPage   // imported fresh per test: the page keeps the last list for 1
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ answers: {}, calls: [], posts: [], sheets: [], toasts: [], navs: [], params: {}, search: '', config: null, uid: 'u_marco', routines: [] }))
+const mocks = vi.hoisted(() => ({ answers: {}, calls: [], posts: [], sheets: [], closedSheets: [], confirmations: [], toasts: [], navs: [], params: {}, search: '', config: null, uid: 'u_marco', routines: [], nativeActive: null, removeNative: vi.fn() }))
 vi.mock('../lib/api.js', () => ({
   api: (path, opts) => {
     const key = path.split('?')[0]
@@ -28,7 +28,10 @@ vi.mock('../store/useStore.js', () => {
   return { useStore }
 })
 vi.mock('../store/useUI.js', () => {
-  const snap = () => ({ toast: m => mocks.toasts.push(m), openSheet: render => mocks.sheets.push(render) })
+  const snap = () => ({ toast: m => mocks.toasts.push(m), openSheet: render => {
+    mocks.sheets.push(render)
+    return { close: () => mocks.closedSheets.push(render) }
+  } })
   const useUI = selector => selector ? selector(snap()) : snap()
   useUI.getState = snap
   return { useUI }
@@ -37,7 +40,18 @@ vi.mock('react-router-dom', () => ({
   useLocation: () => ({ search: mocks.search, pathname: '/trainer' }), useNavigate: () => to => mocks.navs.push(to),
   useParams: () => mocks.params, Navigate: ({ to }) => { mocks.navs.push('redirect:' + to); return null },
 }))
-vi.mock('../sheets.jsx', () => ({ confirmSheet: vi.fn() }))
+vi.mock('../sheets.jsx', () => ({ confirmSheet: vi.fn(options => {
+  const sheet = { options, close: vi.fn() }
+  mocks.confirmations.push(sheet)
+  return sheet
+}) }))
+vi.mock('../lib/mobile.js', async importOriginal => ({
+  ...await importOriginal(),
+  onAppActive: callback => {
+    mocks.nativeActive = callback
+    return Promise.resolve({ remove: mocks.removeNative })
+  },
+}))
 
 const mounted = []
 function render(el) {
@@ -58,7 +72,9 @@ beforeEach(async () => {
   vi.resetModules()
   TrainerPage = (await import('./Trainer.jsx')).default
   document.body.innerHTML = ''
-  for (const k of ['calls', 'posts', 'sheets', 'toasts', 'navs']) mocks[k].length = 0
+  for (const k of ['calls', 'posts', 'sheets', 'closedSheets', 'confirmations', 'toasts', 'navs']) mocks[k].length = 0
+  mocks.nativeActive = null
+  mocks.removeNative.mockClear()
   mocks.params = {}; mocks.search = ''
   mocks.uid = 'u_marco'
   mocks.routines = [{ id: 'm1', name: 'Strong 5x5', ex: [{ id: '0025' }] }]
@@ -358,6 +374,101 @@ describe('one member', () => {
     expect(panel.textContent).not.toContain('Last workout')
     expect(byText(panel, 'Review latest workout')).toBeUndefined()
     expect(byText(panel, 'Review training plan')).toBeUndefined()
+  })
+  it('discards earlier notes and restarts workout paging when the student removes note access', async () => {
+    mocks.params = { id: 'u_lea' }
+    const path = '/api/trainer/member'
+    const detail = mocks.answers[path]
+    const [workout] = detail.workouts.list
+    mocks.answers[path] = { ...detail, levels: lv({ notes: 'view' }), shared: [...detail.shared, 'notes'],
+      workouts: { list: [{ ...workout, note: 'Student note before revocation' }], next: today } }
+    const host = render(<TrainerPage />)
+    await settle()
+    await click(byText(host, 'Workouts'))
+    await click(host.querySelector('.tr-wo-h'))
+    expect(host.textContent).toContain('Student note before revocation')
+
+    let finishRefresh
+    const firstPage = new Promise(resolve => { finishRefresh = resolve })
+    mocks.answers[path] = url => new URLSearchParams(url.split('?')[1]).has('before')
+      ? { ...detail, workouts: { list: [{ ...workout, id: 'older', name: 'Older authorized workout' }], next: today } }
+      : firstPage
+    await click(byText(host, 'Show older'))
+    await settle()
+
+    expect(mocks.calls.filter(url => url.startsWith(path + '?')).map(url => new URLSearchParams(url.split('?')[1]).get('before')))
+      .toEqual([null, today, null])
+    expect(host.textContent).toContain('Older authorized workout')
+    expect(host.textContent).not.toContain('Student note before revocation')
+    expect(byText(host, 'Show older')).toBeUndefined()
+    await act(async () => { finishRefresh({ ...detail, workouts: { list: [workout], next: today } }) })
+    await click(host.querySelector('.tr-wo-h'))
+    expect(host.textContent).toContain(workout.name)
+    expect(host.textContent).not.toContain('Older authorized workout')
+    expect(host.textContent).not.toContain('Student note before revocation')
+  })
+  it('revalidates on return, closes the workout sheet and ignores a late authorized page after revocation', async () => {
+    mocks.params = { id: 'u_lea' }
+    const path = '/api/trainer/member'
+    const detail = mocks.answers[path]
+    const [workout] = detail.workouts.list
+    const paged = { ...detail, workouts: { list: [workout], next: today } }
+    mocks.answers[path] = paged
+    const host = render(<TrainerPage />)
+    await settle()
+    await click(byText(host, 'Workouts'))
+    await click(byText(host, 'Comment'))
+    const sheet = mocks.sheets.at(-1)
+    expect(sheet).toBeTypeOf('function')
+
+    let finishPage
+    const delayedPage = new Promise(resolve => { finishPage = resolve })
+    const { workouts, comments, ...withoutWorkouts } = detail
+    const restricted = { ...withoutWorkouts, comments: [], levels: lv({ workouts: 'off' }), shared: ['metrics', 'plans'] }
+    mocks.answers[path] = url => new URLSearchParams(url.split('?')[1]).has('before') ? delayedPage : restricted
+    await click(byText(host, 'Show older'))
+
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    try { await act(async () => { document.dispatchEvent(new Event('visibilitychange')) }) }
+    finally { visibility.mockRestore() }
+    expect(byText(host, 'Workouts')).toBeUndefined()
+    expect(host.textContent).not.toContain(workout.name)
+    expect(mocks.closedSheets).toContain(sheet)
+
+    await act(async () => { finishPage({ ...paged, workouts: { list: [{ ...workout, id: 'late' }], next: null } }) })
+    expect(byText(host, 'Workouts')).toBeUndefined()
+    expect(host.textContent).not.toContain(workout.name)
+  })
+  it('revalidates after reconnecting and hides the detail when sharing ended', async () => {
+    mocks.params = { id: 'u_lea' }
+    const host = render(<TrainerPage />)
+    await settle()
+    expect(byText(host, 'Workouts')).toBeTruthy()
+    mocks.answers['/api/trainer/member'] = () => Promise.reject(Object.assign(new Error('Not shared'), { status: 403, data: { code: 'not-shared' } }))
+
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(byText(host, 'Workouts')).toBeUndefined()
+    expect(host.querySelector('[role="alert"]').textContent).toContain('They do not share that with you any more.')
+  })
+  it('closes a routine removal confirmation when plan access is withdrawn while the native app is away', async () => {
+    mocks.params = { id: 'u_lea' }
+    const host = render(<TrainerPage />)
+    await settle()
+    await click(byText(host, 'Plan'))
+    await click(host.querySelector('button[aria-label="Remove Strong 5x5"]'))
+    const sheet = mocks.confirmations.at(-1)
+    expect(sheet.options.title).toBe('Remove Strong 5x5?')
+
+    const { plans, ...detail } = mocks.answers['/api/trainer/member']
+    mocks.answers['/api/trainer/member'] = { ...detail, levels: lv({ plans: 'off' }), shared: ['metrics', 'workouts'] }
+    await act(async () => { await mocks.nativeActive() })
+
+    expect(sheet.close).toHaveBeenCalledTimes(1)
+    expect(byText(host, 'Plan')).toBeUndefined()
+    expect(host.textContent).not.toContain('Strong 5x5')
+    const [root] = mounted.splice(0)
+    await act(async () => { root.unmount() })
+    expect(mocks.removeNative).toHaveBeenCalledTimes(1)
   })
   it('corrects a workout, logs one and a check-in, each as the member allows', async () => {
     mocks.params = { id: 'u_lea' }

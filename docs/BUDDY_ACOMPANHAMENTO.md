@@ -36,8 +36,13 @@ A Central oferece um caminho de volta para quem já registrou um treino e está 
 
 A pessoa pode adiar por 7 ou 14 dias ou ocultar a sugestão até registrar um treino. A escolha fica na conta e vale para a pausa atual. O cartão funciona na Central, com os lembretes e a programação semanal sob controle da pessoa.
 
+## Calendário e marcos pessoais
+
+Em **Central → Meu progresso**, o calendário reúne sessões e tempo por data. A visão mensal também mostra a evolução dos exercícios com registros comparáveis. Os marcos acompanham quatro semanas com treino registrado e dez horas registradas, mesmo ao consultar outro período no calendário.
+
+Cada semana vale uma vez, conforme o dia de início escolhido pela pessoa. As semanas podem ser espaçadas. Um treino sem horário válido conta para a semana. Para as horas, entram apenas durações calculadas com horários válidos. Os marcos usam a janela de histórico do plano, por isso mudam quando um registro é editado ou sai dessa janela.
+
 ## Ideias para depois do piloto
-- **Calendário e marcos pessoais.** Exibir constância, duração e evolução dos exercícios escolhidos, com metas como quatro semanas ativas ou dez horas acumuladas. Horas e repetição de dias aparecem como métricas diferentes.
 - **Acompanhamento do personal.** Organizar a revisão semanal por aluno, com metas e treinos autorizados para compartilhamento. As conversas com o Buddy e os contatos pessoais continuam privados.
 - **Resumo a pedido pelo WhatsApp.** Depois de validar os envios, avaliar comandos como “Minha semana” e “Meu próximo treino”. Vincular o número à conta e abrir detalhes no aplicativo.
 

@@ -1,11 +1,39 @@
 import { describe, expect, it } from 'vitest'
-import { buddyProgressReport } from './buddy-progress-report.js'
+import { buddyProgressMilestones, buddyProgressReport } from './buddy-progress-report.js'
+import { planHistoryState, planHistoryWindow } from './plan-history-access.js'
 
 const MINUTE = 60000
 const workout = (d, minutes = 30) => {
   const start = Date.parse(d + 'T12:00:00Z')
   return { d, start, end: start + minutes * MINUTE }
 }
+
+describe('Buddy training milestones', () => {
+  it.each([[0, 3], [1, 2], [6, 2]])('counts distinct weeks with week start %s', (weekStart, activeWeeks) => {
+    const state = {
+      weekStart,
+      workouts: [workout('2026-11-21'), workout('2026-11-22'), workout('2026-11-22'),
+        { d: '2026-12-02' }, workout('2026-12-05'), workout('2026-02-29'), null],
+    }
+    expect(buddyProgressMilestones(state, '2026-12-04')).toEqual({
+      activeWeeks, durationMs: 90 * MINUTE, timedSessions: 3,
+    })
+  })
+
+  it('uses the available history independently of the selected calendar period', () => {
+    const today = '2026-12-04'
+    const state = {
+      workouts: [workout('2026-10-08', 90), workout('2026-11-04', 90),
+        workout('2026-11-05', 270), workout('2026-11-16', 329), { d: '2026-11-25', start: 50, end: 20 },
+        workout(today, 1), workout('2026-12-05', 90)],
+    }
+    const window = planHistoryWindow({ historyDays: 30 }, today)
+    const accessible = planHistoryState(state, window)
+    expect(buddyProgressMilestones(accessible, today)).toEqual({ activeWeeks: 4, durationMs: 600 * MINUTE, timedSessions: 3 })
+    expect(buddyProgressMilestones(state, today)).toEqual({ activeWeeks: 5, durationMs: 780 * MINUTE, timedSessions: 5 })
+    expect(buddyProgressMilestones(accessible, '2026-02-30')).toEqual({ activeWeeks: 0, durationMs: 0, timedSessions: 0 })
+  })
+})
 
 describe('Buddy training report', () => {
   it('counts weeks by saved dates, with the profile start and two sessions on one active day', () => {

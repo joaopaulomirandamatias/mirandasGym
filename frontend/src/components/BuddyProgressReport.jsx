@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { buddyProgressReport, progressAnalysisLink } from '../lib/buddy-progress-report.js'
+import { buddyProgressMilestones, buddyProgressReport, progressAnalysisLink } from '../lib/buddy-progress-report.js'
 import { exerciseHistory } from '../lib/exercise-history.js'
 import { allExercises } from '../lib/exercises.js'
 import { exView } from '../lib/ex-unit.js'
@@ -99,6 +99,48 @@ function ExerciseProgress({ S, workouts, pt }) {
   </div>
 }
 
+const WEEK_MILESTONE = 4
+const TIME_MILESTONE_HOURS = 10
+
+function Milestone({ title, detail, value, goal, pt }) {
+  const reached = value >= goal
+  const reachedText = pt ? 'Marco atingido' : 'Milestone reached'
+
+  return <div className="buddy-progress-milestone">
+    <h4>{title}</h4>
+    <p className="small muted">{detail}</p>
+    <progress max={goal} value={Math.min(value, goal)} aria-label={title}
+      aria-valuetext={reached ? `${detail}. ${reachedText}` : detail} />
+    {reached && <p className="small buddy-progress-milestone-reached">{reachedText}</p>}
+  </div>
+}
+
+function PersonalMilestones({ milestones, historyDays, pt }) {
+  const heading = useId()
+  const { activeWeeks, durationMs, timedSessions } = milestones
+  const time = timedSessions === 0 ? (pt ? 'Sem tempo registrado' : 'No recorded time')
+    : durationMs < 60000 ? (pt ? 'Menos de 1 min' : 'Under 1 min') : fmtDur(durationMs)
+  const scope = historyDays ? (pt ? `Últimos ${fmtNum(historyDays)} dias` : `Last ${fmtNum(historyDays)} days`)
+    : (pt ? 'Todo o histórico registrado' : 'All recorded history')
+  const weeks = fmtNum(activeWeeks)
+  const weekGoal = fmtNum(WEEK_MILESTONE)
+  const timeGoal = `${fmtNum(TIME_MILESTONE_HOURS)} h`
+
+  return <section className="buddy-progress-milestones" aria-labelledby={heading}>
+    <h3 id={heading}>{pt ? 'Marcos pessoais' : 'Personal milestones'}</h3>
+    <p className="small muted">{scope}</p>
+    <div className="buddy-progress-milestones-grid">
+      <Milestone title={pt ? 'Semanas com treino' : 'Weeks with workouts'}
+        detail={pt ? `${weeks} ${activeWeeks === 1 ? 'semana' : 'semanas'} · Meta de ${weekGoal}`
+          : `${weeks} ${activeWeeks === 1 ? 'week' : 'weeks'} · ${weekGoal}-week goal`}
+        value={activeWeeks} goal={WEEK_MILESTONE} pt={pt} />
+      <Milestone title={pt ? 'Tempo de treino' : 'Workout time'}
+        detail={pt ? `${time} · Meta de ${timeGoal}` : `${time} · ${timeGoal} goal`}
+        value={timedSessions > 0 ? durationMs : 0} goal={TIME_MILESTONE_HOURS * 60 * 60 * 1000} pt={pt} />
+    </div>
+  </section>
+}
+
 export default function BuddyProgressReport({ S, today, pt, noticePeriod, noticeStart }) {
   const heading = useId()
   const nav = useNavigate()
@@ -111,6 +153,7 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
   const monthlyAllowed = appAccess?.tier !== 'free'
   const historyWindow = useMemo(() => planHistoryWindow(appAccess, today), [appAccess, today])
   const visibleState = useMemo(() => planHistoryState(S, historyWindow), [S, historyWindow])
+  const milestones = useMemo(() => buddyProgressMilestones(visibleState, today), [visibleState, today])
   const initialNotice = useMemo(() => {
     if ((noticePeriod !== 'week' && noticePeriod !== 'month') || !noticeStart) return null
     if (noticePeriod === 'month' && !monthlyAllowed) return null
@@ -183,5 +226,6 @@ export default function BuddyProgressReport({ S, today, pt, noticePeriod, notice
     </Button>}
     {!periodOutsideHistory && <ActivityCalendar key={range.from} report={report} weekStart={calendarWeekStart} pt={pt} visibleFrom={visibleFrom} />}
     {period === 'month' && <ExerciseProgress S={visibleState} workouts={periodWorkouts} pt={pt} />}
+    <PersonalMilestones milestones={milestones} historyDays={historyWindow ? appAccess.historyDays : null} pt={pt} />
   </section>
 }

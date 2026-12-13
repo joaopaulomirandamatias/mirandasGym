@@ -6,12 +6,12 @@
 //   /trainer            the list (and on a wide screen, the detail beside it)
 //   /trainer/m/:id      one member
 //   /trainer?gym=<id>   the gym lead's view of that gym
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { dateLocale, t } from '../lib/i18n.js'
-import { MOBILE } from '../lib/mobile.js'
+import { MOBILE, onAppActive } from '../lib/mobile.js'
 import { BUD_BRANDING } from '../lib/brand.js'
 import { fmtDaysAgo, todayISO } from '../lib/format.js'
 import { categoryLabel } from '../lib/sharing-api.js'
@@ -269,6 +269,14 @@ function GymView({ gymId, openMember }) {
 // The exercises a member did lately, newest first: the quick picks when logging a workout for them.
 const recentIds = d => [...new Set((d.workouts?.list || []).flatMap(w => w.entries.map(e => String(e.id))))]
 
+function memberAccess(d) {
+  return JSON.stringify([
+    Object.entries(d.levels || {}).sort(),
+    [...(d.shared || [])].sort(),
+    (d.grants || []).map(g => [g.id, g.kind, g.paused]).sort(),
+  ])
+}
+
 function Detail({ id, entry, onBack, reloadList }) {
   const toast = useUI(s => s.toast)
   const openSheet = useUI(s => s.openSheet)
@@ -276,8 +284,53 @@ function Detail({ id, entry, onBack, reloadList }) {
   const [d, setD] = useState(null)
   const [err, setErr] = useState(null)
   const [more, setMore] = useState(false)
-  const load = () => getMember(id).then(r => { setD(r); setErr(null) }).catch(e => setErr(trainerError(e)))
-  useEffect(() => { setD(null); setErr(null); load() }, [id])
+  const currentRequest = useRef(0)
+  const mounted = useRef(false)
+  const access = useRef(null)
+  const memberSheet = useRef(null)
+  const closeMemberSheet = useCallback(() => {
+    memberSheet.current?.close?.()
+    memberSheet.current = null
+  }, [])
+  const openMemberSheet = render => { memberSheet.current = openSheet(render) }
+  const confirmMemberChange = options => { memberSheet.current = confirmSheet(options) }
+  const replace = useCallback(projection => {
+    const next = projection ? memberAccess(projection) : null
+    if (next !== access.current) closeMemberSheet()
+    access.current = next
+    setD(projection)
+  }, [closeMemberSheet])
+  const load = useCallback(async () => {
+    if (!mounted.current) return
+    const request = ++currentRequest.current
+    setMore(false)
+    try {
+      const projection = await getMember(id)
+      if (request !== currentRequest.current) return
+      replace(projection)
+      setErr(null)
+    } catch (error) {
+      if (request !== currentRequest.current) return
+      replace(null)
+      setErr(trainerError(error))
+    }
+  }, [id, replace])
+  useEffect(() => {
+    mounted.current = true
+    const visible = () => { if (document.visibilityState === 'visible') void load() }
+    const nativeActive = onAppActive(load)
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('online', load)
+    void load()
+    return () => {
+      mounted.current = false
+      currentRequest.current++
+      nativeActive?.then(listener => listener?.remove()).catch(() => {})
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('online', load)
+      closeMemberSheet()
+    }
+  }, [load, closeMemberSheet])
   if (err) return <div className="tr-detail"><p className="tr-empty" role="alert">{err}</p>{onBack && <Button onClick={onBack}>{t('Back')}</Button>}</div>
   if (!d) return <div className="tr-detail"><p className="muted small tr-pad">{t('Loading…')}</p></div>
   const member = d.member
@@ -285,25 +338,51 @@ function Detail({ id, entry, onBack, reloadList }) {
   const levels = d.levels || {}
   const asMember = { member, levels }
   const writable = c => levels[c] === 'suggest' || levels[c] === 'apply'
-  const older = () => { setMore(true); getMember(id, d.workouts.next).then(r => setD(x => ({ ...x, workouts: { list: [...x.workouts.list, ...r.workouts.list], next: r.workouts.next } }))).catch(e => toast(trainerError(e))).finally(() => setMore(false)) }
-  const removeRoutine = r => confirmSheet({
+  const older = async () => {
+    const request = ++currentRequest.current
+    setMore(true)
+    try {
+      const projection = await getMember(id, d.workouts.next)
+      if (request !== currentRequest.current) return
+      if (!projection.workouts || memberAccess(projection) !== access.current || projection.unit !== d.unit) {
+        // Earlier pages may contain fields the latest grant no longer shares or weights in another unit.
+        replace(projection.workouts ? { ...projection, workouts: { ...projection.workouts, next: null } } : projection)
+        await load()
+        return
+      }
+      const exercises = new Set(recentIds(d))
+      const previousNames = (d.customEx || []).filter(exercise => exercises.has(String(exercise.id)))
+      const customEx = [...new Map([...previousNames, ...(projection.customEx || [])]
+        .map(exercise => [String(exercise.id), exercise])).values()]
+      replace({ ...projection, customEx, workouts: { ...projection.workouts, list: [...d.workouts.list, ...projection.workouts.list] } })
+    } catch (error) {
+      if (request !== currentRequest.current) return
+      if ([401, 403, 404].includes(error?.status)) {
+        replace(null)
+        setErr(trainerError(error))
+      } else toast(trainerError(error))
+    } finally {
+      if (request === currentRequest.current) setMore(false)
+    }
+  }
+  const removeRoutine = r => confirmMemberChange({
     title: t('Remove {0}?', r.name), message: levels.plans === 'apply' ? t('{0} can undo it from their side.', member.name) : t('{0} gets it as a suggestion.', member.name),
     confirmText: t('Remove'), danger: true,
     onConfirm: () => sendOps(member.id, [{ op: 'routine.remove', id: r.id }]).then(x => { toast(x.applied ? t('Removed') : t('Sent. {0} decides.', member.name)); load() }).catch(e => toast(trainerError(e))),
   })
-  const disconnect = () => confirmSheet({
+  const disconnect = () => confirmMemberChange({
     title: t('Disconnect {0}?', member.name), message: t('You stop seeing anything at once. What you assigned stays theirs.'),
     confirmText: t('Disconnect'), danger: true,
     onConfirm: () => dropMember(mine.id).then(() => { toast(t('Disconnected')); reloadList(); nav('/trainer', { replace: true }) }).catch(e => toast(trainerError(e))),
   })
   return <TrainerMember d={d} onBack={onBack} more={more}
     onMore={older}
-    onComment={levels.workouts !== 'off' && mine ? w => openSheet(close => <CommentSheet member={member} workout={w} close={close} done={load} />) : null}
-    onAssign={writable('plans') && mine ? () => openSheet(close => <AssignSheet members={[asMember]} close={close} done={load} />) : null}
-    onWeigh={writable('bodyweight') && mine ? () => openSheet(close => <WeighSheet member={member} unit={d.unit} level={levels.bodyweight} close={close} done={load} />) : null}
-    onEdit={writable('workouts') && mine ? w => openSheet(close => <WorkoutEditSheet member={member} workout={w} customEx={d.customEx} unit={d.unit} level={levels.workouts} close={close} done={load} />) : null}
-    onLog={writable('workouts') && mine ? () => openSheet(close => <WorkoutAddSheet member={member} recent={recentIds(d)} customEx={d.customEx} unit={d.unit} level={levels.workouts} close={close} done={load} />) : null}
-    onMeasure={writable('measurements') && mine ? () => openSheet(close => <MeasureSheet member={member} level={levels.measurements} close={close} done={load} />) : null}
+    onComment={levels.workouts !== 'off' && mine ? w => openMemberSheet(close => <CommentSheet member={member} workout={w} close={close} done={load} />) : null}
+    onAssign={writable('plans') && mine ? () => openMemberSheet(close => <AssignSheet members={[asMember]} close={close} done={load} />) : null}
+    onWeigh={writable('bodyweight') && mine ? () => openMemberSheet(close => <WeighSheet member={member} unit={d.unit} level={levels.bodyweight} close={close} done={load} />) : null}
+    onEdit={writable('workouts') && mine ? w => openMemberSheet(close => <WorkoutEditSheet member={member} workout={w} customEx={d.customEx} unit={d.unit} level={levels.workouts} close={close} done={load} />) : null}
+    onLog={writable('workouts') && mine ? () => openMemberSheet(close => <WorkoutAddSheet member={member} recent={recentIds(d)} customEx={d.customEx} unit={d.unit} level={levels.workouts} close={close} done={load} />) : null}
+    onMeasure={writable('measurements') && mine ? () => openMemberSheet(close => <MeasureSheet member={member} level={levels.measurements} close={close} done={load} />) : null}
     onRemoveRoutine={writable('plans') && mine ? removeRoutine : null}
     onDisconnect={mine ? disconnect : null} />
 }

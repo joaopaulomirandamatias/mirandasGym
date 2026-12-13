@@ -237,14 +237,28 @@ describe('next step on the weekly screen', () => {
 
   it('returns to weekly when a paid cycle expires with the monthly view open', async () => {
     const paid = { userId: 'ana', tier: 'essential', historyDays: null, expiresAt: Date.now() + 60_000 }
-    await render(plan({ workouts: [{ id: 'a', d: today }] }), '', { appAccess: paid })
+    const start = Date.parse('2026-10-06T12:00:00Z')
+    const workouts = [{ id: 'a', d: today }, { id: 'old', d: '2026-10-06', start, end: start + 36_000_000 }]
+    await render(plan({ workouts }), '', { appAccess: paid })
+    const marks = host.querySelector('section[aria-labelledby] h3')
+    expect(marks?.textContent).toBe('Marcos pessoais')
+    const card = marks.closest('section')
+    const time = () => [...card.querySelectorAll('progress')].find(element => element.max === 36_000_000)
+    expect(time()?.value).toBe(36_000_000)
+    expect(card.textContent).toContain('Marco atingido')
     await click('Mês')
     expect(byButton('Mês').getAttribute('aria-pressed')).toBe('true')
+    await click('Anterior')
+    expect(time()?.value).toBe(36_000_000)
     await act(async () => vi.advanceTimersByTime(60_000))
     expect(byButton('Mês')).toBeUndefined()
     expect(host.querySelector('.buddy-progress').textContent).toContain('O Grátis inclui o resumo semanal')
+    expect(time()?.value).toBe(0)
+    expect(card.textContent).toContain('Últimos 30 dias')
+    expect(card.textContent).not.toContain('Marco atingido')
     await act(async () => useStore.setState({ config: { appAccess: { ...paid, expiresAt: Date.now() + 60_000 } } }))
     expect(byButton('Mês').getAttribute('aria-pressed')).toBe('true')
+    expect(time()?.value).toBe(36_000_000)
   })
 
   it('falls back to the current week for invalid notification dates and unrelated query values', async () => {

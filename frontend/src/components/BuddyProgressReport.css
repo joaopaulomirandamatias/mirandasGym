@@ -92,3 +92,46 @@
   color: var(--label);
   font: inherit;
 }
+
+.buddy-progress-milestones {
+  display: grid;
+  gap: 8px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--sep);
+}
+
+.buddy-progress-milestones h3,
+.buddy-progress-milestone h4 {
+  margin: 0;
+  font-size: var(--fs-subhead);
+}
+
+.buddy-progress-milestones-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 8px;
+}
+
+.buddy-progress-milestone {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  overflow-wrap: anywhere;
+}
+
+.buddy-progress-milestone progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin-block: 4px;
+  accent-color: var(--acc);
+}
+
+.buddy-progress-milestone-reached {
+  color: var(--acc-ink);
+  font-weight: 650;
+}

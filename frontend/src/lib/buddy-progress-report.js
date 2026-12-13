@@ -1,9 +1,13 @@
-import { progressReportPeriods } from '../../../api/coach/core/progress-report-periods.js'
+import { progressMilestones, progressReportPeriods } from '../../../api/coach/core/progress-report-periods.js'
 import { validProgressDay, validProgressZone } from '../../../api/coach/core/progress-periods.js'
 import { todayISO } from './format.js'
 
 export function buddyProgressReport(profile, { period = 'week', today = todayISO(), anchor = today } = {}) {
   return progressReportPeriods(profile, { period, today, anchor })
+}
+
+export function buddyProgressMilestones(visibleProfile, today = todayISO()) {
+  return progressMilestones(visibleProfile, today)
 }
 
 export function progressAnalysisSelection(search) {

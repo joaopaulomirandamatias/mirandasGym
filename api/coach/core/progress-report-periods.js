@@ -77,6 +77,24 @@ function summarize(days) {
   return totals;
 }
 
+/** Milestones use the report's dates and durations across the supplied, visible history. */
+export function progressMilestones(profile, today) {
+  const asOf = dayOfIso(today);
+  const totals = { activeWeeks: 0, durationMs: 0, timedSessions: 0 };
+  if (asOf === null || !Array.isArray(profile?.workouts)) return totals;
+
+  const weeks = new Set();
+  const weekStart = weekStartOf(profile);
+  const daily = countsByDay(profile.workouts, -Infinity, asOf);
+  for (const [day, entry] of daily) {
+    weeks.add(weekKeyOf(isoOfDay(day), weekStart));
+    totals.durationMs += entry.durationMs;
+    totals.timedSessions += entry.timedSessions;
+  }
+  totals.activeWeeks = weeks.size;
+  return totals;
+}
+
 // Both comparison windows cover the same number of days. Keep the full observed period's
 // totals and daily rows separately when the previous calendar month is shorter.
 export function progressReportPeriods(profile, { period = 'week', today, anchor = today } = {}) {

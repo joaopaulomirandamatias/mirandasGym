@@ -372,8 +372,8 @@ export function initReminderSync(getState) {
 // off mobile; the store's own visibility/focus listeners cover the browser.
 export function onAppActive(cb) {
   if (!MOBILE) return
-  // Returned, not dropped, for the same reason as in initReminderSync.
-  import('@capacitor/app').then(({ App }) =>
+  // View callers can remove the listener on unmount. Store callers can keep it for the app's lifetime.
+  return import('@capacitor/app').then(({ App }) =>
     App.addListener('appStateChange', ({ isActive }) => { if (isActive) cb() })
   ).catch(() => {})
 }
