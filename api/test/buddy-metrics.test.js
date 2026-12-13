@@ -30,7 +30,7 @@ test('starts and completions use their own inclusive boundaries, and analysis co
     generatedAt, from, partial: false,
     usage: { conversationsStarted: 6, repliesCompleted: 6 },
     usefulness: { rated: 9, useful: 6 },
-    pricingConfigured: false, cost: null,
+    pricingConfigured: false, cost: null, creditReconciliation: null,
   });
 });
 
@@ -86,7 +86,7 @@ test('deleted accounts contribute neither results nor storage errors when remove
   assert.deepEqual(await pending, {
     generatedAt, from, partial: false,
     usage: { conversationsStarted: 3, repliesCompleted: 3 }, usefulness: { rated: 3, useful: 3 },
-    pricingConfigured: false, cost: null,
+    pricingConfigured: false, cost: null, creditReconciliation: null,
   });
 });
 
@@ -101,7 +101,7 @@ test('a read failure for an existing account yields a partial report and does no
   });
   assert.deepEqual(await metrics(), {
     generatedAt, from, partial: true, usage: { conversationsStarted: 3, repliesCompleted: 3 }, usefulness: null,
-    pricingConfigured: false, cost: null,
+    pricingConfigured: false, cost: null, creditReconciliation: null,
   });
 });
 

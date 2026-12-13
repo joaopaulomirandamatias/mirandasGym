@@ -5,11 +5,12 @@ import { answerBuddy, MAX_QUESTION_CHARS, PROGRESS_ANALYSIS_QUESTION } from './i
 import { progressAnalysisFacts } from '../core/progress-analysis.js';
 import { validProgressDay, validProgressZone } from '../core/progress-periods.js';
 import { summarizeTrainingProgress } from './progress.js';
-import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS } from './store.js';
+import { BuddyStorageError, createBuddyStore, REQUEST_AGE_MS, RESERVATION_MS } from './store.js';
 import { createSponsorStore } from './sponsor-store.js';
 import { createBuddyFriends, groupCycle } from './friends-store.js';
 import { createSharedTopupStore } from './shared-topups.js';
-import { activityEntry, finishActivity, isBuddyRating, presentHistory, presentMessage, recordProviderActivity, startActivity } from './activity.js';
+import { activityEntry, finishActivity, isBuddyRating, presentHistory, presentMessage, projectActivity, recordProviderActivity, startActivity } from './activity.js';
+import { creditWallet, projectCreditAudit, recordLocalDebit, settleCreditRequest, startCreditAudit } from './credit-audit.js';
 
 const MINUTE = 60 * 1000;
 const MAX_CLOCK_AHEAD_MS = 5 * MINUTE;
@@ -113,7 +114,6 @@ function personalBalance(state, includeManual = true) {
 }
 const fingerprint = question => createHash('sha256').update(question).digest('hex');
 const findRequest = (state, id) => state.requests.find(request => request.id === id);
-const finish = (request, status, time) => Object.assign(request, { status, settledAt: time });
 const validUserId = uid => typeof uid === 'string' && uid.length > 0 && uid.length <= 64;
 const validCredits = credits => Number.isSafeInteger(credits) && credits >= 0 && credits <= MAX_CREDITS;
 const accessVersion = state => state.accessVersion ?? 0;
@@ -356,7 +356,7 @@ export function createBuddyRoutes({
   function cancelPending(state, matches = isPending) {
     const time = now();
     const pending = state.requests.filter(matches);
-    for (const request of pending) finish(request, 'cancelled', time);
+    for (const request of pending) settleCreditRequest(state, request, 'cancelled', time);
     return pending.length > 0;
   }
 
@@ -612,10 +612,13 @@ export function createBuddyRoutes({
       }
       const topupId = !sponsor && balance && balance.included < PRICE ? balance.nextLot?.orderId : null;
       const ledger = sponsor && ledgerOf(sponsor);
-      const reserved = !sponsor || (sponsor.extra ? ledger.reserve(sponsor, uid, requestId) : ledger.reserve(cycle, uid, requestId, links, extra));
+      const reserved = !sponsor || (sponsor.extra ? ledger.reserve(sponsor, uid, requestId, true)
+        : ledger.reserve(cycle, uid, requestId, links, extra, true));
       if (!reserved) return fail(res, 'insufficient-credits', { credits: 0, price: PRICE });
-      state.requests.push({ id: requestId, hash, createdAt: time, validUntil, status: 'pending',
-        ...progressFlag, ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) });
+      const accepted = { id: requestId, hash, createdAt: time, validUntil, status: 'pending',
+        ...progressFlag, ...(sponsor ? { sponsor } : {}), ...(topupId ? { topupId } : {}) };
+      state.requests.push(accepted);
+      startCreditAudit(state, accepted, creditWallet(cycle, sponsor, topupId), PRICE);
       startActivity(state, requestId, isAnalysis ? 'analysis' : 'chat', time);
       try { store.write(uid, state); }
       catch (error) {
@@ -664,14 +667,14 @@ export function createBuddyRoutes({
       const validSession = authorized(req, uid);
       const validAnalysis = !progressReport || progressAnalysisAllowed(uid) === true;
       if (!validSession || !validFunding || !validAnalysis || !hasConsent(current) || (trainingProgress && !hasProgressConsent(current))) {
-        finish(request, 'cancelled', now());
+        settleCreditRequest(current, request, 'cancelled', now());
         store.write(uid, current);
         release();
         return fail(res, validSession ? 'cancelled' : 'not-signed-in');
       }
       if (!result?.ok) {
         const code = result?.code === 'timeout' ? 'timeout' : result?.code === 'cancelled' ? 'cancelled' : 'provider-error';
-        finish(request, code, now());
+        settleCreditRequest(current, request, code, now());
         store.write(uid, current);
         release();
         return fail(res, code, replyBalance(uid, current, source));
@@ -680,13 +683,20 @@ export function createBuddyRoutes({
       const message = { requestId, question, answer: result.answer, sources: result.sources, createdAt: time,
         ...progressFlag, ...(progressReport ? { progressReport } : {}) };
       const completedAt = now();
-      finish(request, 'done', completedAt);
+      settleCreditRequest(current, request, 'done', completedAt);
       finishActivity(current, requestId, completedAt);
       if (sponsor) current.sponsorReceipt = { ...sponsor, requestId };
-      else if (lot) lot.spent += PRICE;
+      else if (lot) {
+        const spent = lot.spent;
+        lot.spent += PRICE;
+        recordLocalDebit(current, requestId, { wallet: 'individual-extra', orderId: lot.orderId, amount: lot.spent - spent }, completedAt);
+      }
       else {
+        const { credits, spentCredits } = current;
         current.credits -= PRICE;
         current.spentCredits += PRICE;
+        recordLocalDebit(current, requestId, { wallet: 'manual', amount: credits - current.credits,
+          spent: current.spentCredits - spentCredits }, completedAt);
         advanceAccessVersion(current);
       }
       current.history = [...current.history, message].slice(-MAX_HISTORY_EXCHANGES);
@@ -824,6 +834,16 @@ export function createBuddyRoutes({
     routes,
     wallet,
     readActivity: store.readActivity,
+    async readMetricsEvidence(uid, at = now()) {
+      const state = await store.readSnapshot(uid);
+      const snapshots = new Map();
+      const credit = projectCreditAudit(state, at, RESERVATION_MS, (sponsor, requestId) => {
+        const identity = JSON.stringify(sponsor);
+        if (!snapshots.has(identity)) snapshots.set(identity, ledgerOf(sponsor).readSettlements(sponsor));
+        return snapshots.get(identity)(uid, requestId, at);
+      });
+      return { activity: projectActivity(state, at), ...credit };
+    },
     groupSubscriptionTarget: friends.canSubscribe,
     ownsGroupSubscription: friends.ownsGroup,
     removeUser(uid) {

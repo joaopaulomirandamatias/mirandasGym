@@ -2977,7 +2977,10 @@ const buddyApi = createBuddyRoutes({
 });
 const buddyMetrics = createBuddyMetrics({
   accountIds: () => db.users.map(({ id }) => id),
-  async readActivity(uid, at) { return buddyPricing.priceActivity(await buddyApi.readActivity(uid, at)); },
+  async readEvidence(uid, at) {
+    const evidence = await buddyApi.readMetricsEvidence(uid, at);
+    return { ...evidence, activity: buddyPricing.priceActivity(evidence.activity) };
+  },
   pricingConfigured: buddyPricing.configured
 });
 const buddyTopups = createBuddyTopups({

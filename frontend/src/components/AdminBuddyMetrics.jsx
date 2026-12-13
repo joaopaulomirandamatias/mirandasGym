@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
+import { fundingLabels } from '../lib/buddy-funding.js'
 import { fmtNum } from '../lib/format.js'
 import { Button } from './ui.jsx'
 
@@ -12,6 +13,25 @@ const count = value => Number.isSafeInteger(value) && value >= 0
 const validTime = value => count(value) && Number.isFinite(new Date(value).getTime())
 const optionalCount = value => value === null || count(value)
 const money = micros => micros === null ? null : usd.format(micros / 1_000_000)
+const WALLET_LABELS = new Map([
+  ['manual', 'Créditos manuais'],
+  ['individual', 'Assinatura individual'],
+  ['individual-extra', 'Recargas individuais'],
+  ['trainer', fundingLabels.trainer],
+  ['trainer-extra', 'Recargas do Personal'],
+  ['group', 'Assinatura de grupo'],
+  ['group-extra', 'Recargas de grupo'],
+  ['friends', fundingLabels.group],
+])
+const CREDIT_COLUMNS = [
+  ['attempts', 'Pedidos'], ['matched', 'Conciliados'], ['pending', 'Pendentes'],
+  ['discrepancies', 'Divergências'], ['unverifiable', 'Sem comprovação'],
+]
+
+function validCreditCounts(row) {
+  return count(row?.attempts) && CREDIT_COLUMNS.every(([field]) => optionalCount(row[field]) &&
+    (row[field] === null || row[field] <= row.attempts))
+}
 
 function validCost(cost) {
   if (cost === null) return true
@@ -33,7 +53,7 @@ function validReport(report) {
     (usefulness === null || (count(usefulness?.rated) && count(usefulness.useful) && usefulness.useful <= usefulness.rated)) && validPricing
 }
 
-function CostValue({ label, value }) {
+function MetricValue({ label, value }) {
   return <div className="adm-kv" style={{ alignItems: 'baseline' }}>
     <dt className="k" style={{ flex: '1 1 0', minWidth: 0 }}>{label}</dt>
     <dd className="v" style={{ margin: 0, maxWidth: '44%' }}>
@@ -50,28 +70,72 @@ function Cost({ cost, pricingConfigured }) {
     {!pricingConfigured && <p className="adm-hint">Novas chamadas ficam sem estimativa enquanto não houver tarifa configurada.</p>}
     {cost === null ? <p className="small muted">{UNAVAILABLE}</p> : <>
       <dl style={{ margin: 0 }}>
-        <CostValue label="Chamadas ao provedor" value={cost.attempts} />
-        <CostValue label="Com consumo registrado" value={cost.measuredAttempts} />
-        <CostValue label="Com custo registrado" value={cost.pricedAttempts} />
-        <CostValue label="Estimativa em dólares" value={money(cost.estimatedUsdMicros)} />
+        <MetricValue label="Chamadas ao provedor" value={cost.attempts} />
+        <MetricValue label="Com consumo registrado" value={cost.measuredAttempts} />
+        <MetricValue label="Com custo registrado" value={cost.pricedAttempts} />
+        <MetricValue label="Estimativa em dólares" value={money(cost.estimatedUsdMicros)} />
       </dl>
       {cost.tokens && <>
         <h4 style={{ margin: '12px 0 4px' }}>Consumo registrado em tokens</h4>
         <dl style={{ margin: 0 }}>
-          <CostValue label="Entrada" value={cost.tokens.input} />
-          <CostValue label="Saída" value={cost.tokens.output} />
-          <CostValue label="Entrada lida do cache" value={cost.tokens.cachedInput} />
-          <CostValue label="Gravados no cache" value={cost.tokens.cacheWrite} />
+          <MetricValue label="Entrada" value={cost.tokens.input} />
+          <MetricValue label="Saída" value={cost.tokens.output} />
+          <MetricValue label="Entrada lida do cache" value={cost.tokens.cachedInput} />
+          <MetricValue label="Gravados no cache" value={cost.tokens.cacheWrite} />
         </dl>
       </>}
       <h4 style={{ margin: '12px 0 4px' }}>Custo por conversa</h4>
       <p className="adm-lead">Conta conversas iniciadas na janela, com todas as solicitações finalizadas e pelo menos 30 minutos sem novo envio. A média inclui as conversas com custo registrado em todas as chamadas.</p>
       {cost.conversations === null ? <p className="small muted">{UNAVAILABLE}</p> : <dl style={{ margin: 0 }}>
-        <CostValue label="Conversas encerradas" value={cost.conversations.closed} />
-        <CostValue label="Com custo completo" value={cost.conversations.priced} />
-        <CostValue label="Custo médio estimado" value={money(cost.conversations.averageUsdMicros)} />
+        <MetricValue label="Conversas encerradas" value={cost.conversations.closed} />
+        <MetricValue label="Com custo completo" value={cost.conversations.priced} />
+        <MetricValue label="Custo médio estimado" value={money(cost.conversations.averageUsdMicros)} />
       </dl>}
     </>}
+  </>
+}
+
+function CreditReconciliation({ report }) {
+  const heading = useId()
+  const totals = validCreditCounts(report) ? report : null
+  const wallets = new Map()
+  if (totals && Array.isArray(totals.wallets)) {
+    for (const row of totals.wallets) {
+      if (WALLET_LABELS.has(row?.wallet) && validCreditCounts(row)) wallets.set(row.wallet, row)
+    }
+  }
+
+  return <>
+    <h3 style={{ margin: '12px 0 4px' }}>Conciliação de créditos</h3>
+    <p className="adm-lead">Compara os pedidos aceitos e monitorados de chat e análise com os registros de débito na janela do relatório.</p>
+    {!totals ? <p className="small muted">{UNAVAILABLE}</p> : totals.attempts === 0
+      ? <p className="small muted">Nenhum pedido para conciliar nesta janela.</p> : <>
+        <dl style={{ margin: 0 }}>
+          {CREDIT_COLUMNS.map(([field, label]) => <MetricValue key={field} label={label} value={totals[field]} />)}
+        </dl>
+        <p className="adm-hint">Sem comprovação reúne os pedidos com registros insuficientes para a conferência.</p>
+        {wallets.size === 0 ? <p className="small muted">Detalhamento por carteira indisponível nesta janela.</p> : <>
+          <h4 id={heading} style={{ margin: '12px 0 8px' }}>Por carteira</h4>
+          <div role="region" aria-labelledby={heading} tabIndex={0} style={{ overflow: 'auto', maxWidth: '100%', overscrollBehaviorX: 'contain' }}>
+            <table className="reptable" aria-labelledby={heading} style={{ minWidth: '34rem' }}>
+              <thead><tr>
+                <th scope="col">Carteira</th>
+                {CREDIT_COLUMNS.map(([field, label]) => <th key={field} scope="col" style={{ textAlign: 'end' }}>{label}</th>)}
+              </tr></thead>
+              <tbody>{[...WALLET_LABELS].map(([wallet, label]) => {
+                const row = wallets.get(wallet)
+                if (!row) return null
+                return <tr key={wallet}>
+                  <th scope="row" style={{ width: 'auto' }}>{label}</th>
+                  {CREDIT_COLUMNS.map(([field]) => <td key={field} style={{ textAlign: 'end' }}>
+                    {row[field] === null ? 'Indisponível' : fmtNum(row[field])}
+                  </td>)}
+                </tr>
+              })}</tbody>
+            </table>
+          </div>
+        </>}
+      </>}
   </>
 }
 
@@ -100,6 +164,7 @@ function Results({ report }) {
             {' · '}{fmtNum(usefulness.useful)} {usefulness.useful === 1 ? 'positiva' : 'positivas'} em {fmtNum(usefulness.rated)} {usefulness.rated === 1 ? 'avaliação' : 'avaliações'}</>}
       </p>}
     {report.cost !== undefined && <Cost cost={report.cost} pricingConfigured={report.pricingConfigured} />}
+    {report.creditReconciliation !== undefined && <CreditReconciliation report={report.creditReconciliation} />}
   </>
 }
 

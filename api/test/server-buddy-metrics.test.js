@@ -98,7 +98,7 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   await request('admin', METRICS, { status: 403 });
   const empty = await request('owner', METRICS);
   assert.deepEqual(empty, { generatedAt: INITIAL, from: INITIAL - 30 * DAY, partial: false,
-    usage: null, usefulness: null, pricingConfigured: false, cost: null });
+    usage: null, usefulness: null, pricingConfigured: false, cost: null, creditReconciliation: null });
 
   const answerIds = new Map();
   for (const uid of PARTICIPANTS) {
@@ -113,6 +113,7 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
     assert.equal(replay.replayed, true);
     assert.equal(replay.credits, 11);
     answerIds.set(uid, body.requestId);
+    if (answerIds.size === 2) assert.equal((await request('owner', METRICS)).creditReconciliation, null);
   }
   assert.equal(calls(), 6);
   const rating = (uid, id, value, status = 200, origin) =>
@@ -143,7 +144,7 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   await send('falha simulada', 502);
   assert.equal(calls(), 9);
   const snapshot = await request('owner', METRICS + '?userId=ana&from=1970-01-01');
-  const { cost, ...withActivity } = snapshot;
+  const { cost, creditReconciliation, ...withActivity } = snapshot;
   assert.deepEqual(withActivity, {
     generatedAt: INITIAL + 60 * MINUTE, from: INITIAL + 60 * MINUTE - 30 * DAY, partial: false,
     usage: { conversationsStarted: 7, repliesCompleted: 8 }, usefulness: { rated: 6, useful: 3 }, pricingConfigured: false,
@@ -151,6 +152,11 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   assert.equal(cost.attempts, 9);
   assert.equal(cost.measuredAttempts, 0);
   assert.equal(cost.estimatedUsdMicros, null);
+  const reconciled = { attempts: 9, matched: 9, pending: 0, discrepancies: 0, unverifiable: 0 };
+  assert.deepEqual(creditReconciliation, { ...reconciled, wallets: [{ wallet: 'manual', ...reconciled }] });
+  const serializedCredits = JSON.stringify(creditReconciliation);
+  for (const id of answerIds.values()) assert.equal(serializedCredits.includes(id), false);
+  assert.doesNotMatch(serializedCredits, /ana|Pergunta|Resposta|orderId|requestId|userId/);
   assert.equal(calls(), 9);
 
   const name = createHash('sha256').update('unreadable').digest('hex') + '.enc';
@@ -162,10 +168,12 @@ test('the owner sees session and feedback totals from real Buddy routes with no 
   const remaining = await request('owner', METRICS);
   assert.deepEqual(remaining.usage, { conversationsStarted: 5, repliesCompleted: 5 });
   assert.equal(remaining.usefulness, null);
+  assert.deepEqual(remaining.creditReconciliation, creditReconciliation);
   setTime(INITIAL + 32 * DAY);
   const aged = await request('owner', METRICS);
   assert.equal(aged.usage, null);
   assert.equal(aged.usefulness, null);
+  assert.equal(aged.creditReconciliation, null);
 });
 
 test('provider cost covers measured failures and excludes unmeasured calls from a closed conversation average', async t => {

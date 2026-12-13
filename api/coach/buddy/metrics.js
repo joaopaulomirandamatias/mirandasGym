@@ -1,3 +1,5 @@
+import { reportCreditAudit } from './credit-audit.js';
+
 const WINDOW_MS = 30 * 86_400_000;
 const CONVERSATION_IDLE_MS = 30 * 60_000;
 const MIN_ACCOUNTS = 3;
@@ -120,14 +122,17 @@ function costReport(costs) {
   };
 }
 
-async function measureBuddyMetrics({ accountIds, readActivity, generatedAt, pricingConfigured }) {
+async function measureBuddyMetrics({ accountIds, readEvidence, generatedAt, pricingConfigured }) {
   const from = generatedAt - WINDOW_MS;
   const inWindow = at => Number.isSafeInteger(at) && at >= from && at <= generatedAt;
   const counts = new Map();
   for (const id of new Set(accountIds())) {
     try {
-      const account = countAccount(await readActivity(id, generatedAt), inWindow, generatedAt);
-      if (account.chatActive || account.useful || account.notUseful || account.cost.attempts) counts.set(id, account);
+      const { activity, creditRows = [], creditPartial = false } = await readEvidence(id, generatedAt);
+      const account = countAccount(activity, inWindow, generatedAt);
+      if (account.chatActive || account.useful || account.notUseful || account.cost.attempts || creditRows.length || creditPartial) {
+        counts.set(id, { ...account, creditRows, creditPartial });
+      }
     } catch {
       counts.set(id, null);
     }
@@ -136,12 +141,15 @@ async function measureBuddyMetrics({ accountIds, readActivity, generatedAt, pric
   // A read may outlive account deletion. Aggregate only counts for accounts that still exist.
   let partial = false;
   const costs = [];
+  const creditAccounts = [];
   let conversationsStarted = 0, repliesCompleted = 0, useful = 0, notUseful = 0;
   let chatAccounts = 0, starters = 0, responders = 0, voters = 0, usefulVoters = 0, notUsefulVoters = 0;
   for (const id of new Set(accountIds())) {
     const account = counts.get(id);
     if (account === null) partial = true;
     if (!account) continue;
+    if (account.creditPartial) partial = true;
+    if (account.creditRows.length) creditAccounts.push([id, account.creditRows]);
     if (account.cost.attempts) costs.push(account.cost);
     conversationsStarted += account.conversationsStarted;
     repliesCompleted += account.repliesCompleted;
@@ -159,13 +167,15 @@ async function measureBuddyMetrics({ accountIds, readActivity, generatedAt, pric
     ? { conversationsStarted, repliesCompleted } : null;
   const usefulness = voters >= MIN_ACCOUNTS && visible(useful, usefulVoters) && visible(notUseful, notUsefulVoters)
     ? { rated: useful + notUseful, useful } : null;
-  return { generatedAt, from, partial, usage, usefulness, pricingConfigured, cost: costReport(costs) };
+  return { generatedAt, from, partial, usage, usefulness, pricingConfigured, cost: costReport(costs),
+    creditReconciliation: reportCreditAudit(creditAccounts) };
 }
 
-export function createBuddyMetrics({ accountIds, readActivity, now = Date.now, pricingConfigured = false }) {
+export function createBuddyMetrics({ accountIds, readActivity,
+  readEvidence = async (id, at) => ({ activity: await readActivity(id, at) }), now = Date.now, pricingConfigured = false }) {
   let pending;
   return () => {
-    pending ??= measureBuddyMetrics({ accountIds, readActivity, generatedAt: now(), pricingConfigured: pricingConfigured === true })
+    pending ??= measureBuddyMetrics({ accountIds, readEvidence, generatedAt: now(), pricingConfigured: pricingConfigured === true })
       .finally(() => { pending = undefined; });
     return pending;
   };

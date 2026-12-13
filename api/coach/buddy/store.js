@@ -4,6 +4,7 @@ import path from 'node:path';
 import { atomicWrite, syncDir } from '../../durable.js';
 import { deriveKey, open, seal } from '../../integrations/crypto.js';
 import { projectActivity, pruneActivity } from './activity.js';
+import { pruneCreditAudit, settleCreditRequest } from './credit-audit.js';
 
 export const REQUEST_AGE_MS = 24 * 60 * 60 * 1000;
 export const RESERVATION_MS = 30 * 1000;
@@ -26,7 +27,9 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
   // mounted data directory belongs to a single API writer.
   function write(uid, state) {
     try {
-      pruneActivity(state, now());
+      const at = now();
+      pruneActivity(state, at);
+      pruneCreditAudit(state, at);
       if (fs.mkdirSync(dir, { recursive: true, mode: 0o700 })) syncDir(path.dirname(dir));
       atomicWrite(fileOf(uid), seal(key, JSON.stringify(state), aadOf(uid)), 0o600);
     } catch (cause) {
@@ -51,14 +54,17 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     }
   }
 
-  async function readActivity(uid, at = now()) {
+  async function readSnapshot(uid) {
     try {
-      const state = decode(uid, await fs.promises.readFile(fileOf(uid), 'utf8'));
-      return projectActivity(state, at);
+      return decode(uid, await fs.promises.readFile(fileOf(uid), 'utf8'));
     } catch (cause) {
-      if (cause.code === 'ENOENT') return [];
+      if (cause.code === 'ENOENT') return empty();
       throw new BuddyStorageError(cause);
     }
+  }
+
+  async function readActivity(uid, at = now()) {
+    return projectActivity(await readSnapshot(uid), at);
   }
 
   function read(uid) {
@@ -69,8 +75,7 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     // terminal request ID around so retries learn the outcome without launching work again.
     for (const request of state.requests) {
       if (request.status === 'pending' && time - request.createdAt >= RESERVATION_MS) {
-        request.status = 'interrupted';
-        request.settledAt = time;
+        settleCreditRequest(state, request, 'interrupted', time);
         changed = true;
       }
     }
@@ -95,5 +100,5 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
     }
   }
 
-  return { read, readPersisted, readActivity, write, removeUser };
+  return { read, readPersisted, readSnapshot, readActivity, write, removeUser };
 }

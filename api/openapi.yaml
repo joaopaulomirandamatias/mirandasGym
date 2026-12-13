@@ -7450,7 +7450,7 @@ paths:
     get:
       tags: [admin]
       operationId: adminBuddyMetrics
-      summary: 'Owner: aggregate Buddy activity, optional reply ratings and provider cost coverage'
+      summary: 'Owner: Buddy activity, reply ratings, provider cost and credit reconciliation'
       description: >-
         Reports a fixed 30-day window across existing accounts, with no account or date
         filters. A conversation starts when the first regular question is accepted,
@@ -7462,8 +7462,10 @@ paths:
         failures dispatched to the provider. Only observed usage covered by an applicable
         tariff contributes to the USD estimate. The conversation average includes only
         fully priced chat sessions closed after 30 minutes of inactivity. Clearing chat
-        history removes that account's activity and ratings from future reports. No
-        credit balance or provider is queried.
+        history removes that account's activity and ratings from future reports. Credit
+        reconciliation compares the decision to charge with recorded movements in the
+        selected wallet for instrumented requests accepted in the window. It reads
+        records without settling holds and returns aggregate counts without balances.
       responses:
         '200':
           description: Aggregate Buddy snapshot. Null denotes an insufficient sample or unavailable information.
@@ -7471,11 +7473,11 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost]
+                required: [generatedAt, from, partial, usage, usefulness, pricingConfigured, cost, creditReconciliation]
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: End of the window and time of the snapshot in epoch milliseconds. }
                   from: { type: integer, minimum: 0, description: Start of the window in epoch milliseconds. }
-                  partial: { type: boolean, description: Some activity records could not be read. }
+                  partial: { type: boolean, description: Some activity or credit settlement records could not be read. }
                   pricingConfigured: { type: boolean, description: The instance has a verified tariff schedule configured for matching calls. }
                   usage:
                     oneOf:
@@ -7521,6 +7523,30 @@ paths:
                                   priced: { type: [integer, 'null'], minimum: 0, description: Closed sessions for which every provider attempt has a cost estimate. }
                                   averageUsdMicros: { type: [integer, 'null'], minimum: 0, description: Mean estimated cost of fully priced closed sessions in millionths of a US dollar. }
                               - type: 'null'
+                      - type: 'null'
+                  creditReconciliation:
+                    oneOf:
+                      - type: object
+                        required: [attempts, matched, pending, discrepancies, unverifiable, wallets]
+                        properties:
+                          attempts: { type: integer, minimum: 0, description: Instrumented accepted requests. }
+                          matched: { type: [integer, 'null'], minimum: 0, description: Finalized requests with the expected movement. }
+                          pending: { type: [integer, 'null'], minimum: 0, description: A decision or wallet settlement is still pending. }
+                          discrepancies: { type: [integer, 'null'], minimum: 0, description: Finalized decisions and wallet movements disagree. }
+                          unverifiable: { type: [integer, 'null'], minimum: 0, description: A movement could not be verified from wallet records. }
+                          wallets:
+                            type: array
+                            description: Breakdown suppressed when coverage is too small to report safely.
+                            items:
+                              type: object
+                              required: [wallet, attempts, matched, pending, discrepancies, unverifiable]
+                              properties:
+                                wallet: { type: string, enum: [manual, individual, individual-extra, trainer, trainer-extra, group, group-extra, friends] }
+                                attempts: { type: integer, minimum: 0 }
+                                matched: { type: [integer, 'null'], minimum: 0 }
+                                pending: { type: [integer, 'null'], minimum: 0 }
+                                discrepancies: { type: [integer, 'null'], minimum: 0 }
+                                unverifiable: { type: [integer, 'null'], minimum: 0 }
                       - type: 'null'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: The session does not belong to the instance owner. }

@@ -64,6 +64,7 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
   await consult()
   expect(mocks.load).toHaveBeenCalledExactlyOnceWith({ cache: 'no-store' })
   expect(section().textContent).not.toContain('Custo estimado')
+  expect(section().textContent).not.toContain('Conciliação de créditos')
   expect([...section().querySelectorAll('time')].map(node => node.dateTime)).toEqual([generatedAt, from].map(at => new Date(at).toISOString()))
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('30 minutos de intervalo')
@@ -118,6 +119,66 @@ it('shows provider coverage and historical prices even with new pricing disabled
   expect(section().textContent).toContain('Custo estimado')
   expect(value('Chamadas ao provedor')).toBeUndefined()
   expect(section().textContent).toContain('Amostra insuficiente ou dados indisponíveis.')
+})
+
+it('shows aggregate reconciliation and only labeled wallet categories with accessible row and column headers', async () => {
+  const walletCounts = { attempts: 5, matched: 3, pending: 0, discrepancies: null, unverifiable: 1 }
+  const privateId = 'fixture-wallet-opaque-493857'
+  const creditReconciliation = { attempts: 16, matched: 9, pending: 0, discrepancies: null, unverifiable: 3,
+    requestId: 'fixture-private-request', credits: 789456123,
+    wallets: [
+      { wallet: 'manual', ...walletCounts, userId: 'fixture-private-user' },
+      { wallet: 'group', ...walletCounts }, { wallet: 'friends', ...walletCounts },
+      { wallet: privateId, ...walletCounts },
+    ] }
+  mocks.load.mockResolvedValueOnce({ ...report, creditReconciliation })
+  await render()
+  await consult()
+  const details = section()
+  expect(details.textContent).toContain('Conciliação de créditos')
+  expect(details.textContent).toContain('pedidos aceitos e monitorados de chat e análise')
+  const summary = label => [...details.querySelectorAll('dt')].find(node => node.textContent === label)?.nextElementSibling.textContent
+  expect(summary('Pedidos')).toBe('16')
+  expect(summary('Conciliados')).toBe('9')
+  expect(summary('Pendentes')).toBe('0')
+  expect(summary('Divergências')).toBe('Indisponível')
+  expect(summary('Sem comprovação')).toBe('3')
+
+  const table = details.querySelector('table')
+  const scrollArea = table.closest('[role=region]')
+  expect(scrollArea.tabIndex).toBe(0)
+  expect(scrollArea.style.overflow).toBe('auto')
+  expect([...table.querySelectorAll('thead [scope=col]')].map(node => node.textContent)).toEqual([
+    'Carteira', 'Pedidos', 'Conciliados', 'Pendentes', 'Divergências', 'Sem comprovação',
+  ])
+  expect([...table.querySelectorAll('tbody [scope=row]')].map(node => node.textContent)).toEqual([
+    'Créditos manuais', 'Assinatura de grupo', 'Grupo de amigos',
+  ])
+  expect([...table.querySelectorAll('tbody tr:first-child td')].map(node => node.textContent)).toEqual(['5', '3', '0', 'Indisponível', '1'])
+  expect(details.innerHTML).not.toMatch(/fixture-wallet-opaque|fixture-private|789456123/)
+  expect([...details.querySelectorAll('button')].map(node => node.textContent)).toEqual(['Consultar novamente'])
+})
+
+it('distinguishes unavailable reconciliation, an empty window and suppressed wallet details', async () => {
+  const zero = { attempts: 0, matched: 0, pending: 0, discrepancies: 0, unverifiable: 0, wallets: [] }
+  mocks.load.mockResolvedValueOnce({ ...report, creditReconciliation: null })
+    .mockResolvedValueOnce({ ...report, creditReconciliation: zero })
+    .mockResolvedValueOnce({ ...report, creditReconciliation: { ...zero, attempts: 4, matched: null } })
+  await render()
+  await consult()
+  expect(section().textContent).toContain('Conciliação de créditos')
+  expect(section().textContent).not.toContain('Nenhum pedido para conciliar')
+  expect(section().querySelector('table')).toBeNull()
+
+  await consult()
+  expect(section().textContent).toContain('Nenhum pedido para conciliar nesta janela.')
+  expect(section().querySelector('table')).toBeNull()
+
+  await consult()
+  expect(section().textContent).toContain('Detalhamento por carteira indisponível nesta janela.')
+  expect(section().querySelector('table')).toBeNull()
+  const matched = [...section().querySelectorAll('dt')].find(node => node.textContent === 'Conciliados')
+  expect(matched.nextElementSibling.textContent).toBe('Indisponível')
 })
 
 it('requires BudBoost and ownership and clears the previous answer when an owner query is rejected', async () => {

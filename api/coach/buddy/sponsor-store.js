@@ -1,21 +1,78 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, syncDir } from '../../durable.js';
 import { deriveKey, open, seal } from '../../integrations/crypto.js';
 import { BuddyStorageError, RESERVATION_MS } from './store.js';
 
+const SETTLEMENT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function createSettlementProofs(secret, identityOf) {
+  const key = deriveKey('budboost-buddy-settlement:' + secret);
+  const indexed = (sponsor, uid, requestId) => createHmac('sha256', key)
+    .update(JSON.stringify([identityOf(sponsor), uid, requestId])).digest('base64url');
+
+  function finish(state, hold, credits, at) {
+    if (!hold.proofKey) return;
+    (state.settlements ??= {})[hold.proofKey] = { status: credits > 0 ? 'charged' : 'released', credits, at, reservedAt: hold.reservedAt };
+  }
+
+  function prune(state, at) {
+    for (const [id, record] of Object.entries(state.settlements || {})) {
+      if (record.at < at - SETTLEMENT_RETENTION_MS) delete state.settlements[id];
+    }
+  }
+
+  function repeat(state, proof, uid, requestId, until) {
+    if (!proof) return null;
+    if (state.settlements?.[proof.proofKey]?.status === 'charged') return { accepted: false, extended: false };
+    const hold = state.holds.find(hold => hold.uid === uid && hold.requestId === requestId);
+    if (!hold) return null;
+    if (hold.proofKey !== proof.proofKey) return { accepted: false, extended: false };
+    const extended = hold.until < until;
+    if (extended) hold.until = until;
+    return { accepted: true, extended };
+  }
+
+  function snapshot(state, sponsor) {
+    const held = new Map(state.holds.filter(hold => hold.proofKey).map(hold => [hold.proofKey, hold.reservedAt]));
+    const settled = state.settlements || {};
+    return (uid, requestId, at, reservation = sponsor) => {
+      if (!Number.isSafeInteger(at)) return null;
+      const id = indexed(reservation, uid, requestId);
+      const proof = settled[id];
+      const cutoff = at - SETTLEMENT_RETENTION_MS;
+      const heldAt = held.get(id);
+      if (heldAt >= cutoff && heldAt <= at) return { status: 'held', at: heldAt };
+      const reservedAt = proof?.reservedAt;
+      if (!Number.isSafeInteger(reservedAt) || reservedAt > at) return null;
+      if (proof?.at <= at) return proof.at < cutoff ? null : { status: proof.status, at: proof.at, credits: proof.credits };
+      return reservedAt < cutoff ? null : { status: 'held', at: reservedAt };
+    };
+  }
+
+  return { reserve: (sponsor, uid, requestId, reservedAt) => ({ proofKey: indexed(sponsor, uid, requestId), reservedAt }),
+    owns: (hold, sponsor) => !hold.proofKey || hold.proofKey === indexed(sponsor, hold.uid, hold.requestId),
+    finish, prune, repeat, snapshot };
+}
+
+export const cycleIdentity = ({ ownerId, startsAt, kind, grantId, membershipId }) =>
+  [ownerId, startsAt, kind ?? null, grantId ?? null, membershipId ?? null];
+
 const matches = (a, b) => a?.ownerId === b.ownerId && a.startsAt === b.startsAt && a.requestId === b.requestId && a.kind === b.kind;
 const usedBy = (state, uid) => Object.hasOwn(state.memberUsed || {}, uid) ? state.memberUsed[uid] : 0;
 const heldBy = (state, uid) => state.holds.filter(hold => hold.uid === uid).length;
 const touch = state => { state.revision = (state.revision || 0) + 1; };
 function debit(state, uid) {
+  const before = state.used;
   state.used++;
   state.memberUsed = { ...state.memberUsed, [uid]: usedBy(state, uid) + 1 };
+  return state.used - before;
 }
 
 export function createSponsorStore({ dir, secret, now, readReceipt }) {
   const key = deriveKey('budboost-buddy-sponsor:' + secret);
+  const proofs = createSettlementProofs(secret, sponsor => ['cycle', ...cycleIdentity(sponsor)]);
   const ownerDir = uid => path.join(dir, createHash('sha256').update(uid).digest('hex'));
   const location = cycle => path.join(ownerDir(cycle.ownerId), cycle.startsAt + '.enc');
   const binding = cycle => `buddy-sponsor:${cycle.ownerId}:${cycle.startsAt}`;
@@ -36,6 +93,7 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
 
   function write(cycle, state) {
     try {
+      if (state.settlements) proofs.prune(state, now());
       const folder = ownerDir(cycle.ownerId);
       if (fs.mkdirSync(folder, { recursive: true, mode: 0o700 })) {
         syncDir(dir);
@@ -53,7 +111,10 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
     const expired = state.holds.filter(hold => hold.until <= time);
     if (!expired.length) return false;
     for (const hold of expired) {
-      if (matches(readReceipt(hold.uid), { ...cycle, requestId: hold.requestId })) debit(state, hold.uid);
+      const receipt = readReceipt(hold.uid);
+      const charged = matches(receipt, { ...cycle, requestId: hold.requestId }) && proofs.owns(hold, receipt);
+      const credits = charged ? debit(state, hold.uid) : 0;
+      proofs.finish(state, hold, credits, time);
     }
     state.holds = state.holds.filter(hold => hold.until > time);
     touch(state);
@@ -107,14 +168,23 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
     return breakdown(cycle, state, uid, links, extra);
   }
 
-  function reserve(cycle, uid, requestId, links, extra) {
+  function reserve(cycle, uid, requestId, links, extra, audited = false) {
     const state = read(cycle);
     const changed = reconcile(cycle, state);
+    const time = now();
+    const until = time + RESERVATION_MS;
+    const proof = audited ? proofs.reserve(cycle, uid, requestId, time) : null;
+    const repeat = proofs.repeat(state, proof, uid, requestId, until);
+    if (repeat) {
+      if (repeat.extended) touch(state);
+      if (changed || repeat.extended) write(cycle, state);
+      return repeat.accepted;
+    }
     if (!breakdown(cycle, state, uid, links, extra).monthlyCredits) {
       if (changed) write(cycle, state);
       return false;
     }
-    state.holds.push({ uid, requestId, until: now() + RESERVATION_MS });
+    state.holds.push({ uid, requestId, until, ...proof });
     touch(state);
     write(cycle, state);
     return true;
@@ -122,10 +192,11 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
 
   function settle(cycle, uid, requestId, charged) {
     const state = read(cycle);
-    const index = state.holds.findIndex(hold => hold.uid === uid && hold.requestId === requestId);
+    const index = state.holds.findIndex(hold => hold.uid === uid && hold.requestId === requestId && proofs.owns(hold, cycle));
     if (index < 0) return;
-    state.holds.splice(index, 1);
-    if (charged) debit(state, uid);
+    const [hold] = state.holds.splice(index, 1);
+    const credits = charged ? debit(state, uid) : 0;
+    if (hold.proofKey) proofs.finish(state, hold, credits, now());
     touch(state);
     write(cycle, state);
   }
@@ -187,5 +258,6 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
   }
 
   const memberBalance = (...args) => memberBalances(...args).credits;
-  return { balance, memberBalance, memberBalances, reserve, settle, allocations, setAllocations, encumbered, removeOwner };
+  const readSettlements = sponsor => proofs.snapshot(read(sponsor), sponsor);
+  return { balance, memberBalance, memberBalances, reserve, settle, allocations, setAllocations, encumbered, removeOwner, readSettlements };
 }

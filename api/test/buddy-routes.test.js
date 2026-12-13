@@ -167,6 +167,9 @@ test('one durable reservation and debit survive concurrent sends, retries, and r
   assert.deepEqual(await afterRestart.readActivity('ana', s.now() + 30 * DAY), [{
     createdAt: acceptedAt, kind: 'chat', conversationStarted: true, conversationId: requestId, completedAt: s.now(), providerSettledAt: s.now(),
   }], 'a completion in the window survives an earlier start');
+  const evidence = await afterRestart.readMetricsEvidence('ana');
+  assert.deepEqual(evidence.creditRows, [{ wallet: 'manual', status: 'matched' }]);
+  assert.equal(evidence.creditPartial, false);
 });
 
 test('errors refund credits and filter the provider details from responses and history', async t => {
@@ -655,6 +658,9 @@ test('retains server-owned context and lets a user erase it without another debi
   assert.equal((await s.status()).spentCredits, 2);
   assert.equal((await s.status()).credits, 1);
   assert.equal(s.calls.length, 2);
+  const { activity, creditRows } = await s.api.readMetricsEvidence('ana');
+  assert.deepEqual(activity, []);
+  assert.deepEqual(creditRows, [{ wallet: 'manual', status: 'matched' }, { wallet: 'manual', status: 'matched' }]);
 });
 
 test('consent revocation cancels in-flight replies even if the provider ignores abort', async t => {
@@ -683,6 +689,7 @@ test('consent revocation cancels in-flight replies even if the provider ignores 
   assert.equal((await s.chat()).body.code, 'consent-required');
   assert.equal((await permission()).body.code, 'consent-required');
   assert.equal((await s.consent()).body.personalization.enabled, false);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, [{ wallet: 'manual', status: 'matched' }]);
 });
 
 test('progress consent is off for existing chats, requires its own version and stays scoped to each account', async t => {
@@ -981,6 +988,9 @@ test('friends groups have an isolated shared pool and only the owner can manage 
   assert.equal((await s.chat({ requestId: id, funding: 'individual' })).body.replayed, true);
   assert.equal((await get()).body.group.used, 1);
   assert.equal((await s.status('caio')).history.length, 0);
+  for (const uid of ['ana', 'caio']) {
+    assert.deepEqual((await s.api.readMetricsEvidence(uid)).creditRows, [{ wallet: 'friends', status: 'matched' }]);
+  }
   const leave = { fundingKey: await groupKey('ana') };
   assert.equal((await s.call('POST ' + ownGroup + '/leave', 'ana', leave)).body.friendGroupOwner, true);
   assert.equal((await s.call('POST ' + ownGroup + '/leave', 'ana', leave)).status, 200);
@@ -1082,8 +1092,18 @@ test('a committed sponsored reply is charged once after a ledger write fails and
   provide(answer);
   assert.equal((await pending).status, 503);
   failure.mock.restore();
+  const reopened = s.make(routes);
+  const persisted = () => fs.readdirSync(s.dir, { recursive: true }).filter(file => file.endsWith('.enc')).sort()
+    .map(file => fs.readFileSync(path.join(s.dir, file)));
+  const before = persisted();
+  const live = await reopened.readMetricsEvidence('ana');
+  const pendingAt = s.now();
+  assert.deepEqual(live.creditRows, [{ wallet: 'trainer', status: 'pending' }]);
+  assert.equal(live.creditPartial, false);
   s.advance(31_000);
-  const restart = s.on(s.make(routes));
+  assert.deepEqual((await reopened.readMetricsEvidence('ana')).creditRows, live.creditRows);
+  assert.deepEqual(persisted(), before, 'evidence reads must not reconcile an expired reservation');
+  const restart = s.on(reopened);
   const balance = await restart('GET /api/buddy/personal-credits', 'admin');
   assert.equal(balance.body.credits.used, 1);
   assert.equal(balance.body.credits.available, 0);
@@ -1091,6 +1111,69 @@ test('a committed sponsored reply is charged once after a ledger write fails and
   assert.equal(replay.body.replayed, true);
   assert.equal(replay.body.credits, 0);
   assert.equal(s.calls.length, 1);
+  const recovered = await reopened.readMetricsEvidence('ana');
+  assert.deepEqual(recovered.creditRows, [{ wallet: 'trainer', status: 'matched' }]);
+  assert.equal(recovered.creditPartial, false);
+  assert.deepEqual((await reopened.readMetricsEvidence('ana', pendingAt)).creditRows, live.creditRows);
+});
+
+test('a failed acceptance write releases the sponsored reservation without recording a charge attempt', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 5, expiresAt: 9e12, buddyCredits: 1 };
+  const s = setup(t, { routes: { memberCycle: () => cycle, ownerCycle: () => cycle } });
+  await s.consent();
+  const { fundingKey } = await s.status();
+  const rename = fs.renameSync;
+  const failed = t.mock.method(fs, 'renameSync', (source, dest) => {
+    if (path.dirname(dest) === s.dir && dest.endsWith('.enc')) {
+      throw Object.assign(new Error('simulated acceptance write failure'), { code: 'EIO' });
+    }
+    return rename(source, dest);
+  });
+  const requestId = s.id();
+  const response = await s.chat({ requestId, fundingKey });
+  failed.mock.restore();
+  assert.equal(response.status, 503);
+  assert.equal(s.calls.length, 0);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, []);
+  const balance = await s.call('GET /api/buddy/personal-credits', 'admin');
+  assert.equal(balance.body.credits.available, 1);
+  assert.equal(balance.body.credits.used, 0);
+  assert.equal((await s.chat({ requestId, fundingKey })).status, 200);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, [{ wallet: 'trainer', status: 'matched' }]);
+});
+
+test('retrying the same request reuses its reservation when acceptance and rollback both fail', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 5, expiresAt: 9e12, buddyCredits: 2 };
+  const s = setup(t, { routes: { memberCycle: () => cycle, ownerCycle: () => cycle } });
+  await s.consent();
+  const { fundingKey } = await s.status();
+  const requestId = s.id();
+  let ledgerWrites = 0;
+  const rename = fs.renameSync;
+  const failed = t.mock.method(fs, 'renameSync', (source, dest) => {
+    const accountWrite = path.dirname(dest) === s.dir && dest.endsWith('.enc');
+    const releaseWrite = dest.includes(path.sep + 'personal' + path.sep) && ++ledgerWrites === 2;
+    if (accountWrite || releaseWrite) throw Object.assign(new Error('simulated double write failure'), { code: 'EIO' });
+    return rename(source, dest);
+  });
+  const attempt = await s.chat({ requestId, fundingKey });
+  failed.mock.restore();
+  assert.equal(attempt.status, 503);
+  assert.equal(ledgerWrites, 2);
+  assert.equal(s.calls.length, 0);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, []);
+  const balance = async () => (await s.call('GET /api/buddy/personal-credits', 'admin')).body.credits;
+  assert.equal((await balance()).available, 1);
+
+  const retried = await s.chat({ requestId, fundingKey });
+  assert.equal(retried.status, 200);
+  assert.equal(retried.body.credits, 1);
+  assert.equal((await s.chat({ requestId, fundingKey })).body.replayed, true);
+  assert.equal(s.calls.length, 1);
+  s.advance(31_000);
+  assert.equal((await balance()).used, 1);
+  assert.equal((await balance()).available, 1);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, [{ wallet: 'trainer', status: 'matched' }]);
 });
 
 test('an individual recarga survives plan expiry and spends after the included balance, once', async t => {
@@ -1123,6 +1206,9 @@ test('an individual recarga survives plan expiry and spends after the included b
   assert.equal(restored.body.credits, 2);
   await s.call('DELETE /api/buddy/history');
   assert.equal((await s.status()).topups.available, 2);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, [
+    { wallet: 'manual', status: 'matched' }, { wallet: 'individual-extra', status: 'matched' },
+  ]);
 });
 
 test('a top-up reversal cancels that reserved reply and restoration preserves prior debits', async t => {
@@ -1150,6 +1236,9 @@ test('a top-up reversal cancels that reserved reply and restoration preserves pr
   assert.equal((await s.status()).history.length, 1);
   s.api.wallet.setGrant(grant);
   assert.equal((await s.status()).credits, 5);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, [
+    { wallet: 'individual-extra', status: 'matched' }, { wallet: 'individual-extra', status: 'matched' },
+  ]);
 });
 
 test('group top-ups preserve a separate available balance, scope, Sandbox eligibility and exact lot holds', async t => {
@@ -1215,6 +1304,9 @@ test('group top-ups preserve a separate available balance, scope, Sandbox eligib
   assert.equal((await s.status('ana')).history.length, 0);
   assert.equal((await s.status('caio')).history.length, 2);
   assert.equal(JSON.stringify(await s.status('caio')).includes('group-extra'), false);
+  assert.deepEqual((await s.api.readMetricsEvidence('caio')).creditRows, [
+    { wallet: 'friends', status: 'matched' }, { wallet: 'group-extra', status: 'matched' }, { wallet: 'group-extra', status: 'matched' },
+  ]);
 });
 
 test('monthly and prepaid holds count toward Personal quotas and stale revisions after credit changes', async t => {
@@ -1353,6 +1445,8 @@ test('group credits stay with the original scope across invoice changes and expi
   const renewed = await s.status('caio');
   assert.notEqual(renewed.fundingKey, before.fundingKey);
   assert.equal(renewed.credits, 5);
+  assert.equal((await s.chat({ funding: 'group', fundingKey: renewed.fundingKey }, 'caio')).body.credits, 4);
+  assert.deepEqual((await s.api.readMetricsEvidence('caio')).creditRows, [{ wallet: 'group', status: 'matched' }]);
   assert.deepEqual(s.api.wallet.sharedTopupTargets('ana'), [target]);
   invoice = null;
   s.advance(DAY);
@@ -1396,6 +1490,9 @@ test('a failed prepaid grant settlement and an immediate refund still account fo
   assert.equal((await pending).status, 503);
   failed.mock.restore();
   const restarted = s.make(routes);
+  assert.deepEqual((await restarted.readMetricsEvidence('ana')).creditRows, [
+    { wallet: 'trainer-extra', status: 'pending' },
+  ]);
   assert.equal(restarted.wallet.setSharedGrant({ ...grant, active: false }), true);
   assert.equal(restarted.wallet.setSharedGrant(grant), true);
   const request = s.on(restarted);
@@ -1403,12 +1500,71 @@ test('a failed prepaid grant settlement and an immediate refund still account fo
   assert.equal(replay.body.replayed, true);
   assert.equal(replay.body.credits, 1);
   assert.equal(s.calls.length, 1);
+  assert.deepEqual((await restarted.readMetricsEvidence('ana')).creditRows, [
+    { wallet: 'trainer-extra', status: 'matched' },
+  ]);
   s.users.delete('ana');
   restarted.removeUser('ana');
+  assert.deepEqual((await restarted.readMetricsEvidence('ana')).creditRows, []);
   const balance = await request('GET /api/buddy/personal-credits/allocations', 'admin');
   assert.equal(balance.body.used, 1);
   assert.equal(balance.body.available, 1);
   assert.deepEqual(balance.body.students, []);
+});
+
+test('credit evidence follows account-scoped request identities and an independent 30-day retention', async t => {
+  const s = setup(t);
+  await s.provision({ credits: 2 });
+  await s.provision({ userId: 'caio', credits: 1 });
+  await s.consent();
+  await s.consent({}, 'caio');
+  const requestId = s.id();
+  const match = [{ wallet: 'manual', status: 'matched' }];
+  assert.equal((await s.chat({ requestId }, 'ana')).body.credits, 1);
+  assert.equal((await s.chat({ requestId }, 'caio')).body.credits, 0);
+  assert.equal((await s.chat({ requestId }, 'caio')).body.replayed, true);
+  assert.equal((await s.chat({}, 'caio')).body.code, 'insufficient-credits');
+  for (const id of ['ana', 'caio']) assert.deepEqual((await s.api.readMetricsEvidence(id)).creditRows, match);
+  await s.call('DELETE /api/buddy/history', 'ana');
+  const cleared = await s.api.readMetricsEvidence('ana');
+  assert.deepEqual(cleared.activity, []);
+  assert.deepEqual(cleared.creditRows, match);
+  s.advance(30 * DAY - 1);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, match);
+  s.advance(2);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, []);
+  assert.deepEqual((await s.api.readMetricsEvidence('caio')).creditRows, []);
+});
+
+test('individual subscription debit is matched in its paid cycle rather than the manual balance', async t => {
+  const invoice = { billingId: 'fixture-subscription-not-the-account', startsAt: 5, expiresAt: 9e12, buddyCredits: 1 };
+  const s = setup(t, { routes: { paidIndividualCycle: uid => uid === 'ana' ? invoice : null } });
+  await s.provision({ credits: 2 });
+  await s.consent();
+  const result = await s.chat();
+  assert.equal(result.body.credits, 2);
+  assert.equal((await s.status()).spentCredits, 0);
+  assert.deepEqual((await s.api.readMetricsEvidence('ana')).creditRows, [{ wallet: 'individual', status: 'matched' }]);
+});
+
+test('an unreadable sponsored ledger is unverifiable without changing the independently matched local evidence', async t => {
+  const cycle = { ownerId: 'admin', startsAt: 5, expiresAt: 9e12, buddyCredits: 2 };
+  const s = setup(t, { routes: { memberCycle: () => cycle, ownerCycle: () => cycle } });
+  await s.provision();
+  await s.consent();
+  assert.equal((await s.chat()).status, 200);
+  const trainer = (await s.status()).fundingOptions.find(option => option.source === 'trainer');
+  assert.equal((await s.chat({ funding: 'trainer', fundingKey: trainer.fundingKey })).status, 200);
+  const ledgerDir = path.join(s.dir, 'personal');
+  const files = fs.readdirSync(ledgerDir, { recursive: true }).filter(file => file.endsWith('.enc'));
+  assert.equal(files.length, 1);
+  fs.writeFileSync(path.join(ledgerDir, files[0]), 'unreadable encrypted fixture');
+  const evidence = await s.api.readMetricsEvidence('ana');
+  assert.equal(evidence.activity.length, 2);
+  assert.deepEqual(evidence.creditRows, [
+    { wallet: 'manual', status: 'matched' }, { wallet: 'trainer', status: 'unverifiable' },
+  ]);
+  assert.equal(evidence.creditPartial, true);
 });
 
 test('an interrupted reservation is released after its lease without a duplicate call', async t => {

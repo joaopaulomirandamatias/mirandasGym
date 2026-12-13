@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite, syncDir } from '../../durable.js';
 import { deriveKey, open, seal } from '../../integrations/crypto.js';
+import { createSettlementProofs, cycleIdentity } from './sponsor-store.js';
 import { BuddyStorageError, RESERVATION_MS } from './store.js';
 
 function binding({ source, scopeId, ownerId }) {
@@ -18,6 +19,8 @@ const sameReceipt = (receipt, hold, scope) => receipt?.requestId === hold.reques
 
 export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
   const key = deriveKey('budboost-buddy-shared-topups:' + secret);
+  const proofs = createSettlementProofs(secret, sponsor =>
+    [binding(sponsor.extra.scope), sponsor.extra.orderId, ...cycleIdentity(sponsor)]);
   const hash = value => createHash('sha256').update(value).digest('hex');
   const ownerDir = uid => path.join(dir, hash(uid));
   const location = scope => path.join(ownerDir(scope.ownerId), hash(binding(scope)) + '.enc');
@@ -38,6 +41,7 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
   function write(scope, state) {
     state.revision++;
     try {
+      if (state.settlements) proofs.prune(state, now());
       if (fs.mkdirSync(ownerDir(scope.ownerId), { recursive: true, mode: 0o700 })) {
         syncDir(dir);
         syncDir(path.dirname(dir));
@@ -48,11 +52,13 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
 
   function debit(scope, state, hold) {
     const lot = state.lots.find(candidate => candidate.orderId === hold.orderId);
+    const before = lot.spent;
     lot.spent++;
     const period = cycleKey({ ownerId: hold.cycleOwnerId, startsAt: hold.startsAt });
     const members = state.usage[period] || {};
     const id = memberKey(scope, hold.uid);
     state.usage[period] = { ...members, [id]: (members[id] || 0) + 1 };
+    return lot.spent - before;
   }
 
   // An answer and its receipt commit together in the account. Before removing a hold,
@@ -65,7 +71,10 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
         retained.push(hold);
         continue;
       }
-      if (sameReceipt(readReceipt(hold.uid), hold, scope)) debit(scope, state, hold);
+      const receipt = readReceipt(hold.uid);
+      const charged = sameReceipt(receipt, hold, scope) && proofs.owns(hold, receipt);
+      const credits = charged ? debit(scope, state, hold) : 0;
+      proofs.finish(state, hold, credits, time);
     }
     if (retained.length === state.holds.length) return false;
     state.holds = retained;
@@ -111,23 +120,31 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
     return true;
   }
 
-  function reserve(sponsor, uid, requestId) {
+  function reserve(sponsor, uid, requestId, audited = false) {
     const { scope, orderId } = sponsor.extra;
     const state = read(scope);
     const reconciled = reconcile(scope, state);
+    const time = now();
+    const until = time + RESERVATION_MS;
+    const proof = audited ? proofs.reserve(sponsor, uid, requestId, time) : null;
+    const repeat = proofs.repeat(state, proof, uid, requestId, until);
+    if (repeat) {
+      if (reconciled || repeat.extended) write(scope, state);
+      return repeat.accepted;
+    }
     const lot = state.lots.find(candidate => candidate.orderId === orderId);
     if (!lot || lotRemaining(lot) <= state.holds.filter(hold => hold.orderId === orderId).length) {
       if (reconciled) write(scope, state);
       return false;
     }
     state.holds.push({ uid, requestId, orderId, startsAt: sponsor.startsAt,
-      cycleOwnerId: sponsor.ownerId, until: now() + RESERVATION_MS });
+      cycleOwnerId: sponsor.ownerId, until, ...proof });
     write(scope, state);
     return true;
   }
 
   const matchingHold = (sponsor, uid, requestId) => hold => hold.uid === uid &&
-    sameReceipt({ ...sponsor, requestId }, hold, sponsor.extra.scope);
+    sameReceipt({ ...sponsor, requestId }, hold, sponsor.extra.scope) && proofs.owns(hold, sponsor);
 
   function canSettle(sponsor, uid, requestId) {
     const state = read(sponsor.extra.scope);
@@ -141,7 +158,8 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
     const index = state.holds.findIndex(matchingHold(sponsor, uid, requestId));
     if (index < 0) return;
     const [hold] = state.holds.splice(index, 1);
-    if (charged) debit(scope, state, hold);
+    const credits = charged ? debit(scope, state, hold) : 0;
+    if (hold.proofKey) proofs.finish(state, hold, credits, now());
     write(scope, state);
   }
 
@@ -152,5 +170,6 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
     } catch (cause) { throw new BuddyStorageError(cause); }
   }
 
-  return { summary, setGrant, reserve, canSettle, settle, removeOwner };
+  const readSettlements = sponsor => proofs.snapshot(read(sponsor.extra.scope), sponsor);
+  return { summary, setGrant, reserve, canSettle, settle, removeOwner, readSettlements };
 }

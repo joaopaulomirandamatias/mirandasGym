@@ -139,3 +139,16 @@ Configure `BUDDY_COST_RATES_JSON` na API quando houver tarifas confirmadas. A va
 O cálculo usa o modelo, a modalidade e o horário de despacho. Os tokens lidos ou escritos em cache são separados da entrada comum sem somar a mesma parte duas vezes. Quando faltar um contador que poderia alterar o preço, a chamada permanece sem estimativa. Uma tarifa cadastrada posteriormente pode preencher observações retidas se a vigência confirmada cobrir a data da chamada. Estimativas já registradas conservam sua versão. [Referência da OpenAI](https://developers.openai.com/api/reference/resources/chat/subresources/completions/) · [Contagem de cache](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 A instância pode coletar consumo com a lista vazia. O valor exibido é uma estimativa em USD, independente dos débitos de crédito dos usuários. A medição usa metadados de atividade no arquivo cifrado e segue a mesma limpeza do histórico.
+
+## Conciliação de créditos do Buddy
+
+Em **Admin → Indicadores do Buddy → Conciliação de créditos**, cada pedido de chat ou análise aceito entra uma vez, mesmo em caso de reenvio. A decisão de cobrar vem do registro do pedido. A evidência do débito vem da carteira efetivamente usada. Entram a concessão individual, a assinatura individual, as recargas individuais, as franquias e recargas do Personal, a assinatura e a recarga de grupo e a concessão ao grupo de amigos.
+
+- **Conciliado** significa que o débito confirmado corresponde à decisão do pedido. Um cancelamento com a liberação confirmada também concilia.
+- **Pendente** significa que o pedido aguarda uma decisão ou ainda tem reserva na carteira. O fluxo normal da carteira pode concluir a liquidação quando houver recuperação. Consultar o painel só lê os registros.
+- **Divergência** significa que a evidência do débito ou da liberação é incompatível com a decisão do pedido.
+- **Sem comprovação** significa que a decisão existe, mas falta evidência da carteira para confirmar a movimentação.
+
+A janela cobre 30 dias a partir da aceitação do pedido. A apuração começa com os pedidos que já registram os dois lados da movimentação. O painel exige amostras de pelo menos três contas e oculta resultados detalhados quando as diferenças entre totais poderiam revelar amostras menores. O proprietário recebe apenas as contagens agregadas.
+
+Os metadados da conciliação ficam nos registros cifrados de crédito. Apagar conversas limpa o conteúdo, a atividade e as avaliações. A conferência dos débitos continua disponível durante a janela. A remoção da conta tira seus registros da apuração. Nas carteiras compartilhadas, a prova da liquidação usa um identificador derivado, sem o conteúdo da conversa.
