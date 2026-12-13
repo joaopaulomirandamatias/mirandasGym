@@ -32,7 +32,7 @@ import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from './bill
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
 import { appAccessPilotAccounts } from './billing/app-access.js';
 import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
-import { workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
+import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/personal-split-config.js';
@@ -313,11 +313,14 @@ function readState(uid) {
 // second answers 503 instead of an empty profile, which a device would adopt, or a write would
 // replace, losing what a restore could still bring back.
 const UNREADABLE = Symbol('unreadable');
-function readStateStrict(uid) {
+function readStateStrict(uid, { requireObject = false } = {}) {
   let raw;
   try { raw = fs.readFileSync(stateFile(uid), 'utf8'); }
   catch (e) { return e.code === 'ENOENT' ? null : UNREADABLE; }
-  try { return JSON.parse(raw); } catch { return UNREADABLE; }
+  try {
+    const state = JSON.parse(raw);
+    return requireObject && !record(state) ? UNREADABLE : state;
+  } catch { return UNREADABLE; }
 }
 // A stored document as a client gets it: without the server's own notes `_unstamped` and `_prior`.
 function forClient(S) {
@@ -3664,6 +3667,30 @@ const routes = {
       }
     }
     json(res, 200, revision);
+  },
+
+  'GET /api/workouts/daily-quota': async (req, res) => {
+    const user = readSession(req);
+    if (!user) return json(res, 401, { error: 'not signed in' });
+    const dates = new URL(req.url, ORIGIN).searchParams.getAll('date');
+    const [date] = dates;
+    if (dates.length !== 1 || !validWorkoutDay(date)) {
+      return json(res, 400, { error: 'Informe uma data válida para o treino.', code: 'date-invalid' });
+    }
+    let access;
+    try { access = appAccessForPilot(user.id); }
+    catch (error) {
+      if (error instanceof OrgError) return json(res, error.status, { error: error.message, code: error.code });
+      throw error;
+    }
+    const limit = access?.dailyExerciseLimit;
+    if (limit == null) return json(res, 404, { error: 'A cota diária não se aplica a este plano.', code: 'workout-quota-unavailable' });
+    const state = readStateCached(user.id) ?? readStateStrict(user.id, { requireObject: true });
+    if (state === UNREADABLE || (state != null && !record(state)) || (state?.workouts != null && !Array.isArray(state.workouts))) {
+      return json(res, 503, { error: 'Não foi possível consultar os treinos agora.', code: 'state-unreadable' });
+    }
+    const usage = dailyWorkoutUsage(state?.workouts, date, { canonicalId: canonicalWorkoutExerciseId, limit });
+    json(res, 200, { ...usage, rev: state?._rev || 0 });
   },
 
   // The phone app's background check before a missed-day nudge or a workout-day reminder it

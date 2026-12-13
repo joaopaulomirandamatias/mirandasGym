@@ -25,7 +25,8 @@ import { CATEGORY_IDS, cleanScopes, rank } from './scopes.js';
 import { summarize, project, customNames, progressPhotos, weeklyReviewOf } from './projections.js';
 import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy } from './ops.js';
 import { originFor } from '../origin.js';
-import { validProgressDay } from '../coach/core/progress-periods.js';
+import { validProgressDay, validProgressZone } from '../coach/core/progress-periods.js';
+import { dayIn } from '../integrations/calendar.js';
 import { publicTemplate, templateFromRoutine } from './templates.js';
 
 const DAY = 86400000;
@@ -36,13 +37,23 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
   const { guard, nameOf, person, gymCard, pausedWhy, consentBody, text, idOf, sessionCurrent } = helpers;
   const nowMs = () => Date.now();
 
-  // The day the dashboard is looking at: the client's own date (its time zone), if it is within a
-  // day of the server's; otherwise the server's.
-  const todayOf = req => {
+  // Keep the viewer's day as the fallback for older profiles without a saved time zone.
+  const todayOf = (req, at) => {
     const q = new URL(req.url, 'http://x').searchParams.get('today');
-    const server = new Date().toISOString().slice(0, 10);
+    const server = new Date(at).toISOString().slice(0, 10);
     return validProgressDay(q) && Math.abs(Date.parse(q) - Date.parse(server)) <= 1.5 * DAY ? q : server;
   };
+  const memberToday = (S, levels, fallback, at) => {
+    if (levels.metrics === 'off') return fallback;
+    const zone = [S?.reminder?.tz, S?.checkinReminder?.tz].find(validProgressZone);
+    return zone ? dayIn(at, zone) : fallback;
+  };
+  function memberSummary(S, levels, fallback, at, opts = {}) {
+    const today = memberToday(S, levels, fallback, at);
+    const summary = summarize(S, levels, { ...opts, today });
+    if (today !== fallback) summary.today = today;
+    return summary;
+  }
   const query = req => new URL(req.url, 'http://x').searchParams;
   const actorOf = (user, viaGrant) => ({ kind: org.grant(viaGrant)?.kind === 'lead' ? 'lead' : 'trainer', id: user.id, name: user.name });
   const label = user => ({ kind: 'trainer', id: user.id, name: user.name });
@@ -159,7 +170,8 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
   return {
     /* ---------- the trainer ---------- */
     'GET /api/trainer/members': guard('trainer.list', async (req, res, user) => {
-      const today = todayOf(req);
+      const at = nowMs();
+      const today = todayOf(req, at);
       const inactiveDays = Math.max(2, Math.min(60, Number(query(req).get('inactive')) || 7));
       const mine = org.get().grants.filter(g => g.kind === 'trainer' && g.granteeId === user.id && g.status === 'active');
       const members = [];
@@ -170,7 +182,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         const levels = {};
         for (const c of CATEGORY_IDS) { const r = perms.can(user, 'view', { memberId: m.id }, c); levels[c] = r.ok && r.via === g.id ? r.level : 'off'; }
         const S = paused ? null : state.read(m.id);
-        const sum = summarize(S, levels, { today, inactiveDays, pending: pendingFrom(m.id, user.id) });
+        const sum = memberSummary(S, levels, today, at, { inactiveDays, pending: pendingFrom(m.id, user.id) });
         if (!paused && levels.metrics !== 'off') lookedAt(m.id, { kind: 'trainer', id: user.id, name: user.name }, ['metrics']);
         members.push({ grantId: g.id, member: person(m.id), gym: g.gymId ? { id: g.gymId, name: org.gym(g.gymId)?.name || '' } : null,
           levels, paused, since: g.created, summary: sum, exNames: S ? prNames(S, sum) : [] });
@@ -187,7 +199,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       let acc = member ? access(user, member.id) : null;
       if (!member || member.disabled) return json(res, 404, { error: 'no such member', code: 'not-found' });
       if (!acc.any) return refuse(res, user, member.id);
-      const today = todayOf(req);
+      const at = nowMs();
       const before = isISO(q.get('before')) ? q.get('before') : null;
       let nut = null;
       if (acc.levels.nutrition !== 'off' && nutrition) {
@@ -201,6 +213,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         } else nut = { status };
       }
       const S = state.read(member.id);
+      const today = memberToday(S, acc.levels, todayOf(req, at), at);
       const proj = project(S, acc.levels, { today, before, limit: Number(q.get('limit')) || 20, nutrition: nut });
       // What this person did here: their comments, suggestions and changes, as long as they still see the member.
       const inbox = log.inbox(member.id);
@@ -275,12 +288,14 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       const row = org.trainerClass(user.id, idOf(query(req).get('id')));
       if (!row) return json(res, 404, { error: 'no such class', code: 'no-class' });
       const grants = activeClassGrants(user.id);
-      const today = todayOf(req);
+      const at = nowMs();
+      const today = todayOf(req, at);
       const members = row.grantIds.map(id => grants.get(id)).filter(Boolean).map(g => {
         const metrics = classScope(user, g, 'metrics');
         const levels = { metrics, plans: classScope(user, g, 'plans') };
         if (metrics === 'off') return { ...classMember(g), levels };
-        const review = weeklyReviewOf(state.read(g.memberId), today);
+        const S = state.read(g.memberId);
+        const review = weeklyReviewOf(S, memberToday(S, levels, today, at));
         lookedAt(g.memberId, actorOf(user, g.id), ['metrics']);
         return { ...classMember(g), levels, review };
       });
@@ -469,7 +484,8 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       const gid = idOf(query(req).get('id'));
       const may = gid ? perms.can(user, 'gym:members', { gymId: gid }) : null;
       if (!may?.ok) return json(res, 404, { error: 'no such gym', code: 'not-found' });
-      const today = todayOf(req);
+      const at = nowMs();
+      const today = todayOf(req, at);
       const o = org.get();
       const live = r => !r.until;
       const trainerIds = o.staff.filter(s => s.gymId === gid && s.role === 'trainer' && live(s)).map(s => s.userId);
@@ -483,7 +499,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         const levels = lead ? cleanScopes(lead.scopes, 'view') : cleanScopes({}, 'view');
         const shares = CATEGORY_IDS.filter(c => rank(levels[c]) > 0);
         const S = shares.length ? state.read(u.id) : null;
-        const sum = summarize(S, levels, { today });
+        const sum = memberSummary(S, levels, today, at);
         if (levels.metrics !== 'off') lookedAt(u.id, { kind: 'lead', id: user.id, name: user.name }, ['metrics']);
         members.push({ member: person(u.id), since: m.since, sharesWithLead: shares.length > 0, levels,
           trainers: gymGrants.filter(g => g.kind === 'trainer' && g.memberId === u.id && trainerIds.includes(g.granteeId)).map(g => person(g.granteeId)),
@@ -631,10 +647,12 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       if (!g || g.memberId !== user.id || g.status === 'ended') return json(res, 404, { error: 'no such connection', code: 'no-grant' });
       const levels = cleanScopes(g.scopes, g.kind === 'lead' ? 'view' : 'apply');
       for (const c of CATEGORY_IDS) if (levels[c] !== 'off') levels[c] = 'view';
-      const today = todayOf(req);
+      const at = nowMs();
+      const S = state.read(user.id);
+      const today = memberToday(S, levels, todayOf(req, at), at);
       const nut = levels.nutrition !== 'off' ? { status: nutrition ? nutrition.status(user.id) : 'not-linked' } : null;
       json(res, 200, { member: person(user.id), today, levels: cleanScopes(g.scopes, g.kind === 'lead' ? 'view' : 'apply'),
-        ...project(state.read(user.id), levels, { today, nutrition: nut }), comments: [], suggestions: [], changes: [] });
+        ...project(S, levels, { today, nutrition: nut }), comments: [], suggestions: [], changes: [] });
     }),
   };
 }

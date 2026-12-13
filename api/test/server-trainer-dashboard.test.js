@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,8 +18,8 @@ import { addDays, project, summarize, weekOf } from '../trainers/projections.js'
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
-const mint = uid => {
-  const payload = `${uid}:${Date.now() + 86400000}:0`;
+const mint = (uid, at = Date.now()) => {
+  const payload = `${uid}:${at + 86400000}:0`;
   return payload + '.' + crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
 };
 const USERS = [
@@ -31,7 +32,7 @@ const USERS = [
 const today = new Date().toISOString().slice(0, 10);
 const daysAgo = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
 
-async function start(t, env = {}, lea = {}) {
+async function start(t, env = {}, lea = {}, clock) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-dash-'));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, 'db.json'), JSON.stringify({ users: USERS.map(u => ({ ...u, created: new Date().toISOString() })), creds: [], subs: [], invites: [] }));
@@ -51,8 +52,9 @@ async function start(t, env = {}, lea = {}) {
     customEx: [{ id: 'c_landmine', name: 'Landmine press', photo: 'f00d', video: 'beef', muscles: ['shoulders'] }]
   }));
   fs.writeFileSync(path.join(dataDir, 'state-u_tim.json'), JSON.stringify({ unit: 'kg', _rev: 1, workouts: [] }));
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+  const args = clock === undefined ? ['server.js'] : ['--import', './test/fake-clock.mjs', 'server.js'];
+  const child = spawn(process.execPath, args, {
+    cwd: API, stdio: ['ignore', 'pipe', 'pipe', ...(clock === undefined ? [] : ['ipc'])],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', TRAINERS: 'on', ...env }
   });
   const h = { log: '', dataDir };
@@ -60,15 +62,20 @@ async function start(t, env = {}, lea = {}) {
   child.stderr.on('data', d => h.log += d);
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   const port = await boundPort(child, () => h.log);
+  if (clock !== undefined) {
+    const applied = once(child, 'message');
+    child.send({ now: clock });
+    assert.equal((await applied)[0].now, clock);
+  }
   h.call = async (who, method, p, body) => {
     const r = await fetch(`http://127.0.0.1:${port}${p}`, {
-      method, headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: `gymsid=${mint(who)}` } : {}) },
+      method, headers: { 'Content-Type': 'application/json', ...(who ? { Cookie: `gymsid=${mint(who, clock)}` } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {})
     });
     return { status: r.status, body: await r.json().catch(() => null) };
   };
   h.raw = (who, method, p, body, headers = {}) => fetch(`http://127.0.0.1:${port}${p}`, {
-    method, headers: { ...(who ? { Cookie: `gymsid=${mint(who)}` } : {}), ...headers }, ...(body ? { body } : {})
+    method, headers: { ...(who ? { Cookie: `gymsid=${mint(who, clock)}` } : {}), ...headers }, ...(body ? { body } : {})
   });
   h.state = uid => JSON.parse(fs.readFileSync(path.join(dataDir, `state-${uid}.json`), 'utf8'));
   return h;
@@ -167,6 +174,88 @@ test('weekly frequency compares completed days and respects current stats, worko
   const assign = await call('u_marco', 'POST', '/api/trainer/assign', { memberIds: ['u_lea'], routineId: 'm1' });
   assert.equal(assign.body.results[0].outcome, 'skipped');
   assert.equal(h.state('u_lea').routines.length, 1);
+});
+
+test('trainer surfaces use each student’s civil day at a week boundary while metrics are shared', async t => {
+  const clock = Date.parse('2026-12-14T01:30:00Z');
+  const sunday = '2026-12-13', monday = '2026-12-14';
+  const saoPaulo = 'America/Sao_Paulo', lisbon = 'Europe/Lisbon';
+  const workouts = ['2026-12-01', '2026-12-03', '2026-12-05', '2026-12-09', sunday].map((d, i) => ({ id: `w${i}`, d }));
+  const profile = { workouts, weekStart: 1, week: { 1: ['r1'], 4: ['r1'] } };
+  const h = await start(t, { TRAINERS_LEAD_ACCESS: 'row' }, {
+    ...profile, reminder: { tz: saoPaulo }, checkinReminder: { tz: lisbon },
+  }, clock);
+  const { call } = h;
+  const scopes = { metrics: 'view', plans: 'view' };
+  const { gym, conn, consent } = await connected(h, scopes);
+  const write = (id, patch) => {
+    const file = path.join(h.dataDir, `state-${id}.json`);
+    fs.writeFileSync(`${file}.new`, JSON.stringify({ ...h.state(id), ...patch }));
+    fs.renameSync(`${file}.new`, file);
+  };
+  write('u_tim', { ...profile, reminder: { tz: lisbon } });
+  const { code } = (await call('u_marco', 'POST', '/api/trainer/codes', { gymId: gym.id })).body;
+  const timConsent = (await call('u_tim', 'POST', '/api/sharing/code', { code })).body.consent;
+  const tim = (await call('u_tim', 'POST', '/api/sharing/connect', { code, scopes, consent: timConsent })).body;
+  assert.equal((await call('u_marco', 'POST', '/api/trainer/requests/answer', { id: tim.id, accept: true })).status, 200);
+  const group = (await call('u_marco', 'POST', '/api/trainer/classes', { name: 'Grupo' })).body.class;
+  assert.equal((await call('u_marco', 'POST', '/api/trainer/classes/update', { id: group.id, revision: 1, grantIds: [conn.id, tim.id] })).status, 200);
+
+  const get = async (who, endpoint) => {
+    const result = await call(who, 'GET', endpoint);
+    assert.equal(result.status, 200);
+    assert.doesNotMatch(JSON.stringify(result.body), /America\/Sao_Paulo|Europe\/Lisbon/);
+    return result.body;
+  };
+  const listPath = `/api/trainer/members?today=${monday}`;
+  const classPath = `/api/trainer/class?id=${group.id}&today=${monday}`;
+  const gymPath = `/api/gym?id=${gym.id}&today=${monday}`;
+  const detailPath = `/api/trainer/member?id=u_lea&today=${monday}`;
+  const previewPath = `/api/sharing/preview?grant=${conn.id}&today=${monday}`;
+  const sundayReview = { status: 'low', recentDays: 1, previousDays: 3 };
+  const mondayReview = { status: 'steady', recentDays: 2, previousDays: 3 };
+  const member = (data, id = 'u_lea') => data.members.find(row => row.member.id === id);
+
+  for (const data of [await get('u_marco', listPath), await get('u_lena', gymPath)]) {
+    assert.equal(data.today, monday);
+    const lea = member(data).summary;
+    assert.equal(lea.today, sunday);
+    assert.equal(lea.lastWorkout, sunday);
+    assert.equal(lea.week.done, 2);
+    assert.deepEqual(lea.weeklyReview, sundayReview);
+    assert.equal(member(data, 'u_tim').summary.week.done, 0);
+    assert.deepEqual(member(data, 'u_tim').summary.weeklyReview, mondayReview);
+  }
+  const turma = await get('u_marco', classPath);
+  assert.deepEqual(member(turma).review, sundayReview);
+  assert.deepEqual(member(turma, 'u_tim').review, mondayReview);
+  for (const details of [await get('u_marco', detailPath), await get('u_lea', previewPath), await get('u_lena', detailPath)]) {
+    assert.equal(details.today, sunday);
+    assert.deepEqual(details.metrics.weeklyReview, { ...sundayReview,
+      recentPeriod: { from: '2026-12-06', to: '2026-12-12' }, previousPeriod: { from: '2026-11-29', to: '2026-12-05' },
+    });
+    assert.deepEqual(details.metrics.trainingGoal, { from: '2026-12-07', to: sunday, done: 2, target: 2 });
+  }
+
+  write('u_lea', { reminder: { tz: 'Invalid/Zone' }, checkinReminder: { tz: saoPaulo } });
+  assert.equal((await get('u_marco', detailPath)).today, sunday);
+  write('u_lea', { reminder: { tz: 'Invalid/Zone' }, checkinReminder: null });
+  const legacy = await get('u_marco', detailPath);
+  assert.equal(legacy.today, monday);
+  assert.deepEqual(legacy.metrics.trainingGoal, { from: monday, to: '2026-12-20', done: 0, target: 2 });
+  assert.equal((await get('u_marco', detailPath.replace(monday, sunday))).today, sunday);
+
+  write('u_lea', { reminder: { tz: saoPaulo } });
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes: { plans: 'view' }, consent })).status, 200);
+  for (const data of [await get('u_marco', listPath), await get('u_lena', gymPath)]) {
+    assert.equal(member(data).summary.today, undefined);
+    assert.equal(member(data).summary.weeklyReview, undefined);
+  }
+  assert.equal(member(await get('u_marco', classPath)).review, undefined);
+  for (const details of [await get('u_marco', detailPath), await get('u_lea', previewPath), await get('u_lena', detailPath)]) {
+    assert.equal(details.today, monday);
+    assert.equal(details.metrics, undefined);
+  }
 });
 
 test('the fixed weekly goal counts valid sessions through today using the member’s week start', () => {

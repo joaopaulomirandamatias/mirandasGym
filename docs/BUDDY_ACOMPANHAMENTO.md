@@ -46,6 +46,8 @@ Cada semana vale uma vez, conforme o dia de início escolhido pela pessoa. As se
 
 No painel do Personal, a revisão mostra as datas dos dois blocos de sete dias concluídos. Cada data com treino conta uma vez. Se o bloco anterior tem menos de dois dias registrados, a interface indica que o histórico é insuficiente para comparar a frequência.
 
+Quando o aluno compartilha estatísticas e tem um fuso sincronizado nos lembretes, a revisão usa o dia atual do aluno. A lista, a turma, a academia, o detalhe e a prévia do aluno usam essa referência. Sem um fuso válido, a revisão segue a data de quem consulta.
+
 Quando o aluno compartilha estatísticas e plano, o painel também mostra a meta da semana do aluno. A agenda fixa usa os dias recorrentes com treino previsto. Na rotação, vale a quantidade de sessões por semana configurada pelo aluno. O progresso conta sessões registradas até a data consultada. Uma sequência externa já iniciada pode abranger várias semanas e fica na aba do plano.
 
 O aluno pode conferir os números na prévia de compartilhamento. As conversas com o Buddy e os contatos pessoais ficam privados.

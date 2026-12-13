@@ -12,6 +12,7 @@ import { todayISO } from '../lib/format.js'
 const started = vi.hoisted(() => [])
 const menus = vi.hoisted(() => [])
 vi.mock('../sheets.jsx', () => ({ startFlow: (ids, opts) => started.push(opts?.lead ? { ids, lead: opts.lead.ex.map(x => x.id) } : ids), menuSheet: m => menus.push(m) }))
+vi.mock('./DailyWorkoutQuota.jsx', () => ({ default: ({ date = todayISO() }) => <p data-quota-date={date} /> }))
 import { startPickerSheet, startOrPreview, previewSheet } from './StartSheets.jsx'
 import TabBar, { START_HOLD_MS } from './TabBar.jsx'
 
@@ -32,7 +33,7 @@ beforeEach(() => {
   ]
   S.week = { [wd]: ['push'], [(wd + 1) % 7]: ['pull'] }
   S.weighIn = false
-  useStore.setState({ S, user: { id: 1, name: 'x' } })
+  useStore.setState({ S, user: { id: 1, name: 'x' }, tourSandbox: null })
   useUI.setState({ sheets: [], toastMsg: '' })
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
@@ -44,6 +45,7 @@ const click = text => act(() => [...host.querySelectorAll('button')].find(b => b
 describe('the start picker (#930)', () => {
   it('has today first, then every other routine (unscheduled ones too), then freestyle', () => {
     startPickerSheet(); renderTop()
+    expect(host.querySelector('[data-quota-date]').dataset.quotaDate).toBe(todayISO())
     expect(rowTitles('.start-today')).toEqual(['Push'])
     const all = rowTitles('.menu-list')
     expect(all).toEqual(['Push', 'Pull', 'Morning mobility', 'Freestyle workout (pick as you go)'])
@@ -82,6 +84,7 @@ describe('the preview (#976)', () => {
     expect(started).toHaveLength(1)
     renderTop()
     expect(host.querySelector('h3').textContent).toBe('Push')
+    expect(host.querySelector('[data-quota-date]').dataset.quotaDate).toBe(todayISO())
     const items = [...host.querySelectorAll('.preview-list li')]
     expect(items).toHaveLength(1)
     expect(items[0].querySelector('.lrow-s').textContent).toMatch(/^3 sets · /)
@@ -93,6 +96,13 @@ describe('the preview (#976)', () => {
     click('Choose a different workout')
     renderTop()
     expect(host.querySelector('h3').textContent).toBe('What are we training?')
+  })
+  it('does not show account quota in either tutorial workout sheet', () => {
+    useStore.setState({ tourSandbox: true })
+    previewSheet(['pull']); renderTop()
+    expect(host.querySelector('[data-quota-date]')).toBeNull()
+    startPickerSheet(); renderTop()
+    expect(host.querySelector('[data-quota-date]')).toBeNull()
   })
 })
 

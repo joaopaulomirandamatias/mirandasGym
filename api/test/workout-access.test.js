@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { workoutDateConflicts, workoutQuotaConflicts } from '../coach/core/workout-access.js';
+import { dailyWorkoutUsage, workoutDateConflicts, workoutQuotaConflicts } from '../coach/core/workout-access.js';
 import { canonicalWorkoutExerciseId } from '../coach/core/exercise-id-aliases.js';
 import { EXALIAS, EXDB } from '../../frontend/src/lib/exercises-data.js';
 import { hasCompletedWork, isWarmupRow } from '../../frontend/src/lib/workout-model.js';
@@ -63,7 +63,17 @@ test('tracks the same sets as the frontend, including a completed side and exclu
     const after = [first, { d: DATE, entries: [{ id: 'own-c', sets: [set] }] }];
     const expected = !isWarmupRow(set) && hasCompletedWork(set) ? overDay(DATE, 'own-c') : [];
     assert.deepEqual(conflicts([first], after), expected, JSON.stringify(set));
+    assert.deepEqual(dailyWorkoutUsage(after, DATE, { canonicalId }),
+      { date: DATE, used: expected.length ? 3 : 2, limit: 2, remaining: 0 }, JSON.stringify(set));
   }
+});
+
+test('reports used and available exercises for a valid date and accepts a custom limit', () => {
+  const after = [first, saved(OTHER_DATE, 'own-c'), saved('2026-02-30', 'legacy')];
+  assert.deepEqual(dailyWorkoutUsage(after, OTHER_DATE, { canonicalId, limit: 3 }), { date: OTHER_DATE, used: 1, limit: 3, remaining: 2 });
+  assert.deepEqual(dailyWorkoutUsage(undefined, DATE, { canonicalId }), { date: DATE, used: 0, limit: 2, remaining: 2 });
+  assert.equal(dailyWorkoutUsage(after, '2026-02-30', { canonicalId }), null);
+  assert.throws(() => dailyWorkoutUsage(after, DATE, { canonicalId, limit: -1 }), { name: 'TypeError' });
 });
 
 test('keeps past days over the limit writable unless they gain a new exercise', () => {

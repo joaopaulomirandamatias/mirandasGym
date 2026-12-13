@@ -2524,6 +2524,51 @@ paths:
                     description: The current eligibility for on-demand analysis. Present with `appAccess`.
         '401': { $ref: '#/components/responses/Unauthorized' }
 
+  /api/workouts/daily-quota:
+    get:
+      tags: [data]
+      summary: Recorded exercise quota on a date for the signed-in account
+      description: >-
+        Counts distinct exercises with completed work sets in the synchronized history for the
+        requested workout date. Legacy exercise aliases count together. The response contains no
+        workouts or exercise identifiers. Saved history can remain above the limit after a plan change.
+      parameters:
+        - name: date
+          in: query
+          required: true
+          schema: { type: string, format: date }
+          description: The civil date recorded on the workouts. Supply it once.
+      responses:
+        '200':
+          description: Account quota and revision of its saved history.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [date, used, limit, remaining, rev]
+                properties:
+                  date: { type: string, format: date }
+                  used: { type: integer, minimum: 0 }
+                  limit: { type: integer, minimum: 0 }
+                  remaining: { type: integer, minimum: 0 }
+                  rev: { type: integer, minimum: 0 }
+        '400':
+          description: Invalid or repeated date.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: The caller's current plan has no daily exercise quota.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: The plan or synchronized history could not be read.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /api/nudge-check:
     get:
       tags: [data]
@@ -5486,8 +5531,9 @@ paths:
       summary: 'The trainer: the member list'
       description: >-
         Every member connected to this trainer, with what each shares and, where key numbers are shared, the last workout, the streak (weeks), this week's sessions against the plan and flags: `missed` (planned days without a workout in the last 7), `pr` (records in the last 7 days), `inactive` (no workout for `inactive` days, default 7), `weight` (a change of 1 or more over two weeks, needs body weight), `pending` (suggestions not answered yet). A flag only appears when its category is shared. Each listed member's sharing log notes the look.
+        Shared metrics use the member's civil date when the member has a valid saved reminder time zone. When that date differs from the viewer's reference date, it is returned in `summary.today`.
       parameters:
-        - { name: today, in: query, required: false, schema: { type: string }, description: 'Client date (YYYY-MM-DD), used when within a day of the server' }
+        - { name: today, in: query, required: false, schema: { type: string }, description: 'Fallback client date (YYYY-MM-DD), used when within a day of the server' }
         - { name: inactive, in: query, required: false, schema: { type: string }, description: 'Days without a workout before the inactive flag (2 to 60)' }
       responses:
         '200':
@@ -5520,11 +5566,12 @@ paths:
       description: >-
         The projection of one member: only the categories they share with this person (`shared`), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by `before`. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 `not-shared` once a connection ended.
         With metrics shared, `metrics.weeklyReview` includes the inclusive `from` and `to` dates in `recentPeriod` and `previousPeriod`. The two seven-day periods end before the reference day. With both metrics and plans shared, a valid calendar-week goal adds `metrics.trainingGoal` with inclusive `from` and `to` dates, `target` sessions and `done` sessions through the reference day.
+        For shared metrics, `today` follows the member's civil date when a valid reminder time zone is saved.
       parameters:
         - { name: id, in: query, required: false, schema: { type: string }, description: 'Member id' }
         - { name: before, in: query, required: false, schema: { type: string }, description: 'Workouts before this date (YYYY-MM-DD)' }
         - { name: limit, in: query, required: false, schema: { type: string }, description: 'Workouts per page (1 to 100, default 20)' }
-        - { name: today, in: query, required: false, schema: { type: string }, description: 'Client date (YYYY-MM-DD)' }
+        - { name: today, in: query, required: false, schema: { type: string }, description: 'Fallback client date (YYYY-MM-DD)' }
       responses:
         '200':
           description: Done.

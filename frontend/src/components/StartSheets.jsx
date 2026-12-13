@@ -16,6 +16,7 @@ import { glyphOf } from '../lib/glyphs.js'
 import { leftoversBefore } from '../lib/leftovers.js'
 import { Button, Row } from './ui.jsx'
 import MiniBodyMap from './MiniBodyMap.jsx'
+import DailyWorkoutQuota from './DailyWorkoutQuota.jsx'
 
 const ui = () => useUI.getState()
 const S = () => useStore.getState().S
@@ -59,6 +60,7 @@ function askLeftovers(left, ids) {
 // none), and a freestyle session last. One tap starts it, or opens its preview.
 function StartPicker({ close }) {
   const st = useStore(s => s.S)
+  const tourSandbox = useStore(s => s.tourSandbox)
   const today = todayISO()
   const sessions = daySessionsStatus(st, today).filter(x => x.routines.length)
   const planned = new Set(sessions.flatMap(x => x.ids))
@@ -73,6 +75,7 @@ function StartPicker({ close }) {
     <div className="muted small" style={{ marginBottom: 12 }}>
       {sessions.length ? t('Today is {0}. Or pick anything else.', sessions.map(nameOf).join(', ')) : t('Rest day, but no one’s stopping you.')}
     </div>
+    {!tourSandbox && <DailyWorkoutQuota date={today} />}
     {left && <div className="list menu-list" style={{ marginBottom: 14 }}>
       <Row icon="history" iconTint="var(--orange)" title={tn('Start with the {0} exercise you didn’t get to', 'Start with the {0} exercises you didn’t get to', left.ex.length)}
         subtitle={leftFrom(left) + (firstOpen ? ' · ' + t('then {0}', nameOf(firstOpen)) : '')} accessory="chevron"
@@ -119,6 +122,7 @@ function setsLine(entry, speedUnit) {
 
 function Preview({ ids, close }) {
   const st = useStore(s => s.S)
+  const tourSandbox = useStore(s => s.tourSandbox)
   const built = useMemo(() => buildCombinedEntries(st, ids), [st, ids])
   const name = built.routines.length ? deriveSessionName(built.routines.map(r => r.name)) : t('Freestyle')
   const speedUnit = speedUnitOf(st)
@@ -132,6 +136,7 @@ function Preview({ ids, close }) {
       </div>
       <MiniBodyMap routines={built.routines} body={st.body} />
     </div>
+    {!tourSandbox && <DailyWorkoutQuota />}
     {built.entries.length
       ? <ol className="list preview-list" style={{ margin: '12px 0 16px' }} aria-label={t('In this workout')}>
         {built.entries.map((e, i) => {

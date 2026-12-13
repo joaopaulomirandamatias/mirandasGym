@@ -63,7 +63,7 @@ function WeekDots({ week }) {
 
 function metaLine(s, today) {
   if (!s || !('lastWorkout' in s)) return s?.shares?.length ? t('Shares: {0}', s.shares.map(categoryLabel).join(', ')) : t('Shares nothing right now')
-  const parts = [s.lastWorkout ? t('Trained {0}', fmtDaysAgo(s.lastWorkout, today)) : t('No workout yet')]
+  const parts = [s.lastWorkout ? t('Trained {0}', fmtDaysAgo(s.lastWorkout, s.today || today)) : t('No workout yet')]
   if (s.streak) parts.push(t('{0} wk streak', s.streak))
   return parts.join(' · ')
 }

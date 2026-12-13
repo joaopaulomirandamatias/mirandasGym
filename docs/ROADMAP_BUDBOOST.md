@@ -157,6 +157,8 @@ Para o piloto sem custo de licenciamento, usar uma seleção do wger com autoria
 
 Treinos manuais, histórico e sincronização funcionam de forma independente do chat e do saldo de IA. O Essencial inclui 60 créditos do Buddy por mês, de uso opcional. Ao voltar ao Grátis, preservar os treinos salvos e manter a exportação completa. O acesso do plano acompanha a conta na troca de dispositivo.
 
+O seletor, a prévia e a tela de treino mostram a cota do Grátis conforme a data do registro. A contagem sincronizada reúne o que já chegou de todos os dispositivos. Quando houver diferenças ou a consulta estiver indisponível, o app identifica a contagem deste aparelho.
+
 **Aceite proposto.** Informar as opções do catálogo e o saldo diário antes do registro. Com a mesma conta gratuita no navegador e no celular, registrar dois exercícios diferentes e consultar a contagem compartilhada. O terceiro é sinalizado, sem descartar o que já foi registrado. Conferir repetição do mesmo exercício, edição e troca de data, retorno da conexão e uso simultâneo nos dois aparelhos. Exercitar também o registro manual com zero créditos de IA, a volta ao Grátis e a reativação do Essencial, com recuperação do histórico completo.
 
 ### 6. Página pública do BudBoost

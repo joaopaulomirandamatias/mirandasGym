@@ -4,7 +4,7 @@ const list = value => Array.isArray(value) ? value : [];
 const record = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
-function validDay(day) {
+export function validWorkoutDay(day) {
   if (typeof day !== 'string' || !ISO_DAY.test(day)) return false;
   const noon = new Date(day + 'T12:00:00Z');
   return Number.isFinite(noon.getTime()) && noon.toISOString().slice(0, 10) === day;
@@ -32,19 +32,40 @@ function canonicalExerciseId(value, canonicalId) {
   return typeof canonical === 'string' && canonical ? canonical : id;
 }
 
+function addCompletedExercises(ids, workout, canonicalId) {
+  for (const entry of list(workout.entries)) {
+    if (!list(entry?.sets).some(completedWorkUnits)) continue;
+    const id = canonicalExerciseId(entry?.id, canonicalId);
+    if (id) ids.add(id);
+  }
+}
+
+function requireWorkoutQuota(canonicalId, limit) {
+  if (typeof canonicalId !== 'function' || !Number.isSafeInteger(limit) || limit < 0) {
+    throw new TypeError('Workout quota requires a canonical exercise ID lookup and a valid limit.');
+  }
+}
+
 function exercisesByDay(workouts, canonicalId) {
   const days = new Map();
   for (const workout of list(workouts)) {
-    if (!validDay(workout?.d)) continue;
+    if (!validWorkoutDay(workout?.d)) continue;
     const ids = days.get(workout.d) ?? new Set();
-    for (const entry of list(workout.entries)) {
-      if (!list(entry?.sets).some(completedWorkUnits)) continue;
-      const id = canonicalExerciseId(entry?.id, canonicalId);
-      if (id) ids.add(id);
-    }
+    addCompletedExercises(ids, workout, canonicalId);
     if (ids.size) days.set(workout.d, ids);
   }
   return days;
+}
+
+/** The recorded quota on a single civil day, including exercises retained from an older plan. */
+export function dailyWorkoutUsage(workouts, date, { canonicalId, limit = FREE_DAILY_EXERCISE_LIMIT } = {}) {
+  if (!validWorkoutDay(date)) return null;
+  requireWorkoutQuota(canonicalId, limit);
+  const ids = new Set();
+  for (const workout of list(workouts)) {
+    if (workout?.d === date) addCompletedExercises(ids, workout, canonicalId);
+  }
+  return { date, used: ids.size, limit, remaining: Math.max(0, limit - ids.size) };
 }
 
 /**
@@ -53,9 +74,7 @@ function exercisesByDay(workouts, canonicalId) {
  * Pass the catalogue's canonical ID lookup so legacy aliases count as the same exercise.
  */
 export function workoutQuotaConflicts(previousWorkouts, nextWorkouts, { canonicalId, limit = FREE_DAILY_EXERCISE_LIMIT } = {}) {
-  if (typeof canonicalId !== 'function' || !Number.isSafeInteger(limit) || limit < 0) {
-    throw new TypeError('Workout quota requires a canonical exercise ID lookup and a valid limit.');
-  }
+  requireWorkoutQuota(canonicalId, limit);
   const over = [...exercisesByDay(nextWorkouts, canonicalId)].filter(([, ids]) => ids.size > limit);
   if (!over.length) return [];
   const previous = exercisesByDay(previousWorkouts, canonicalId);
@@ -96,7 +115,7 @@ export function workoutDateConflicts(previousWorkouts, nextWorkouts, { canonical
   if (typeof canonicalId !== 'function') throw new TypeError('Workout date validation requires a canonical exercise ID lookup.');
 
   const next = list(nextWorkouts).filter(record);
-  if (next.every(workout => validDay(workout.d))) return [];
+  if (next.every(workout => validWorkoutDay(workout.d))) return [];
 
   const previous = new Map();
   for (const workout of list(previousWorkouts).filter(record).reverse()) {
@@ -110,7 +129,7 @@ export function workoutDateConflicts(previousWorkouts, nextWorkouts, { canonical
     const workoutId = workoutKey(workout);
     // One stored row can justify only one candidate, even if IDs in an old backup repeat.
     const existing = previous.get(workoutId)?.pop();
-    if (validDay(workout.d)) continue;
+    if (validWorkoutDay(workout.d)) continue;
     if (!existing) conflicts.push({ workoutId, reason: 'new-workout' });
     else if (JSON.stringify(workout.d) !== JSON.stringify(existing.d)) conflicts.push({ workoutId, reason: 'date-changed' });
     else {

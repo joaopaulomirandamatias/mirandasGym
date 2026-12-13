@@ -10,6 +10,7 @@ import { boundPort } from './helpers.mjs';
 
 const ORIGIN = 'https://budboost.test';
 const DAY = '2026-12-12';
+const QUOTA = '/api/workouts/daily-quota';
 const PLAN = { id: 'essencial', label: 'Essencial', kind: 'individual', credits: 0, amountCents: 1990 };
 const FREE_ACCESS = { tier: 'free', exerciseCatalog: 'basic', dailyExerciseLimit: 2, historyDays: 30, expiresAt: null };
 const workout = (id, d, ...exercises) => ({
@@ -80,7 +81,7 @@ async function start(t, { initialFreeState, billingUnavailable = false, buddyEna
   const get = headers => call('GET', '/api/data', headers);
   const put = (headers, workouts, base, sessionState = {}) => call('PUT', '/api/data', headers,
     { state: { unit: 'kg', ...sessionState, workouts }, ...(base ? revisionOf(base) : {}) });
-  return { bearer, call, cookie, device, get, put, paidThrough };
+  return { bearer, call, cookie, device, get, put, paidThrough, dataDir };
 }
 
 test('exposes entitlements only for the authenticated pilot account and accepts paid and non-pilot history', async t => {
@@ -151,6 +152,71 @@ test('a disabled plan pilot sends explicit null to revision checks and keeps the
   const response = await h.call('GET', '/api/data/rev?appAccess=1', h.device('paid'));
   assert.equal(response.status, 200);
   assert.deepEqual(response.body, { rev: 0, appAccess: null, buddyProgressAnalysis: true });
+  assert.equal((await h.call('GET', `${QUOTA}?date=${DAY}`, h.device('free'))).status, 404);
+});
+
+test('daily quota reads the same saved exercises in a browser and on a phone', async t => {
+  const h = await start(t);
+  const web = h.cookie('free');
+  const phone = h.device('free');
+  const read = (headers, day = DAY) => h.call('GET', `${QUOTA}?date=${day}`, headers);
+  const initial = await read(web);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(initial.body, { date: DAY, used: 0, limit: 2, remaining: 2, rev: 0 });
+  assert.deepEqual((await read(phone)).body, initial.body);
+
+  const tomorrow = '2026-12-13';
+  const recorded = [workout('first', DAY, 1019), workout('tomorrow', tomorrow, 'ex-other-day'), {
+    id: 'warmup', d: DAY, entries: [{ id: 'ex-warmup', sets: [{ done: true, phase: ' warm_up ' }] }],
+  }];
+  assert.equal((await h.put(web, recorded)).status, 200);
+  const first = (await h.get(phone)).body;
+  const usedOnce = { date: DAY, used: 1, limit: 2, remaining: 1, rev: first.rev };
+  assert.deepEqual((await read(phone)).body, usedOnce);
+  assert.deepEqual((await read(web, tomorrow)).body, { ...usedOnce, date: tomorrow });
+
+  const same = workout('alias', DAY, '3841');
+  const unilateral = { id: 'one-sided', d: DAY, entries: [{ id: 'ex-unilateral', sets: [{ done: false,
+    sides: { L: { w: 10, r: 6, done: true }, R: { w: 10, r: 6, done: false } } }] }] };
+  assert.equal((await h.put(phone, [...first.state.workouts, same, unilateral], first)).status, 200);
+  const saved = (await h.get(web)).body;
+  const full = { date: DAY, used: 2, limit: 2, remaining: 0, rev: saved.rev };
+  assert.deepEqual((await read(web)).body, full);
+  assert.deepEqual((await read(phone)).body, full);
+  assert.equal((await h.put(web, [...saved.state.workouts, workout('extra', DAY, 'ex-extra')], saved)).status, 422);
+  assert.deepEqual((await read(web)).body, full);
+});
+
+test('daily quota stays private, validates dates and reads retained usage after a plan expires', async t => {
+  const h = await start(t);
+  const query = `${QUOTA}?date=${DAY}`;
+  assert.equal((await h.call('GET', query)).status, 401);
+  for (const uid of ['paid', 'outside']) assert.equal((await h.call('GET', query, h.cookie(uid))).status, 404);
+  const web = h.cookie('free');
+  for (const suffix of ['', '?date=', '?date=2026-02-29', '?date=2026-12-12T00:00:00Z', `?date=${DAY}&date=${DAY}`]) {
+    const invalid = await h.call('GET', QUOTA + suffix, web);
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, 'date-invalid');
+  }
+  const previousPlan = { workouts: [workout('kept', DAY, 'ex-a', 'ex-b', 'ex-c'), workout('legacy', '2026-02-30', 'ex-z')], _rev: 9 };
+  fs.writeFileSync(path.join(h.dataDir, 'state-expired.json'), JSON.stringify(previousPlan));
+  const expired = await h.call('GET', query, h.cookie('expired'));
+  assert.equal(expired.status, 200);
+  assert.deepEqual(expired.body, { date: DAY, used: 3, limit: 2, remaining: 0, rev: 9 });
+  assert.deepEqual((await h.call('GET', query + '&userId=expired', web)).body, { date: DAY, used: 0, limit: 2, remaining: 2, rev: 0 });
+  assert.deepEqual((await h.call('GET', `${QUOTA}?date=2028-02-29`, h.device('expired'))).body,
+    { date: '2028-02-29', used: 0, limit: 2, remaining: 2, rev: 9 });
+
+  const freeFile = path.join(h.dataDir, 'state-free.json');
+  for (const invalid of ['{', 'null', '[]', '{"workouts":"invalid"}']) {
+    fs.writeFileSync(freeFile, invalid);
+    const response = await h.call('GET', query, web);
+    assert.equal(response.status, 503);
+    assert.equal(response.body.code, 'state-unreadable');
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(fs.readFileSync(freeFile, 'utf8'), invalid);
+  }
 });
 
 test('equal revisions race safely and the rebased third completed exercise leaves no change', async t => {
@@ -220,6 +286,7 @@ test('a token allowed to apply workouts shares its owner quota and current revis
   assert.equal(minted.status, 200);
   const token = h.bearer(minted.body.token);
   assert.equal('appAccess' in (await h.call('GET', '/api/config', token)).body, false);
+  assert.equal((await h.call('GET', `${QUOTA}?date=${DAY}`, token)).status, 401);
   const current = (await h.call('GET', '/api/token/data', token)).body;
   const res = await h.call('PUT', '/api/token/data', token, {
     state: { ...current.state, workouts: [...current.state.workouts, workout('token', DAY, 'ex-c')] }, ...revisionOf(current),
@@ -237,6 +304,9 @@ test('unreadable billing leaves pilot workouts intact and other profiles usable'
   const config = await h.call('GET', '/api/config', web);
   assert.equal(config.status, 503);
   assert.equal(config.body.code, 'app-access-unavailable');
+  const quota = await h.call('GET', `${QUOTA}?date=${DAY}`, web);
+  assert.equal(quota.status, 503);
+  assert.equal(quota.body.code, 'app-access-unavailable');
   assert.deepEqual((await h.call('GET', '/api/data/rev?appAccess=1', web)).body, { rev: 0 });
   assert.equal((await h.put(web, [workout('entry', DAY, 'ex-a')])).status, 503);
   assert.equal((await h.get(web)).body.rev, 0);

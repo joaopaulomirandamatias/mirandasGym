@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => {
   state.storeSnapshot = () => ({
     S: state.S,
     user: state.user,
+    tourSandbox: state.tourSandbox,
     update: mut => {
       const next = structuredClone(state.S)
       mut(next)
@@ -115,6 +116,7 @@ vi.mock('../sheets.jsx', () => ({
   addRoutineToSessionSheet: vi.fn(),
 }))
 vi.mock('../components/Media.jsx', () => ({ default: () => null }))
+vi.mock('../components/DailyWorkoutQuota.jsx', () => ({ default: ({ date }) => <p data-quota-date={date || 'today'} /> }))
 // A set's own form video: the sheet that films it is its own test's (components/SetVideo.test.jsx);
 // here only what the workout screen does with it.
 const filmMocks = vi.hoisted(() => ({ filmSetSheet: vi.fn() }))
@@ -273,6 +275,7 @@ async function rerenderAt(cur) {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.user = null
+  mocks.tourSandbox = null
   mocks.timer = null
   mocks.work = null
   mocks.scrollCalls.length = 0
@@ -299,6 +302,26 @@ it('edits a saved set without running live completion, rest or success feedback'
 
 afterEach(async () => {
   await unmount()
+})
+
+describe('daily workout quota', () => {
+  it.each([
+    ['live workout', {}],
+    ['backfill', { backfill: { durationMin: 30, replaceId: null } }],
+    ['saved workout editor', { editingWorkoutId: 'saved' }],
+  ])('shows the record date outside the sticky header in the %s', async (_, mode) => {
+    const date = '2026-08-25'
+    await mount([exercise('plain-bench', [false])], 0, { active: { ...mode, d: date, workoutView: 'list' } })
+    const quota = container.querySelector('[data-quota-date]')
+    expect(quota.getAttribute('data-quota-date')).toBe(date)
+    expect(quota.closest('.whdr')).toBeNull()
+  })
+
+  it('does not show account quota for a workout in the tour sandbox', async () => {
+    mocks.tourSandbox = true
+    await mount([exercise('plain-bench', [false])], 0, { active: { d: '2026-08-25' } })
+    expect(container.querySelector('[data-quota-date]')).toBeNull()
+  })
 })
 
 describe('Workout set completion flow', () => {
@@ -4120,6 +4143,7 @@ describe('Start workout: other routines by folder', () => {
 
   it('shows no folder headers when no routine has a folder', async () => {
     await start([r('a', 'Push'), r('b', 'Pull')])
+    expect(container.querySelector('[data-quota-date]').getAttribute('data-quota-date')).toBe('today')
     expect(container.querySelectorAll('.plan-folder').length).toBe(0)
     expect([...container.querySelectorAll('.list .tt')].map(x => x.textContent)).toEqual(['Push', 'Pull'])
   })
