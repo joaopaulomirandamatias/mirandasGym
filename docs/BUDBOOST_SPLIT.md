@@ -100,6 +100,8 @@ O diário manual usa um arquivo separado. O checkout web e a conciliação autom
 
 Antes de abrir o primeiro checkout, configure as credenciais e os catálogos de teste em um ambiente privado e confira a configuração em modo de leitura. Informe a origem HTTPS do BudBoost e selecione os pilotos. A1 corresponde ao pacote de vagas do Personal, A2 à recarga individual do Buddy, A3 à assinatura Buddy, A4 ao acompanhamento com split e A6 à recarga compartilhada. Os exemplos dos catálogos A1, A2, A3 e A6 ficam em `.env.example`.
 
+Para homologar também a passagem do Grátis para o Essencial, use o plano individual `essencial` do catálogo de teste e inclua a mesma conta nas listas dos dois pilotos. Com `credits` igual a zero, o ciclo confirmado libera o catálogo e o histórico completos. O plano `individual-teste` serve para verificar a assinatura com créditos do Buddy. [Critérios de acesso por plano](BUDBOOST_ACOMPANHAMENTO.md#piloto-de-acesso-por-plano)
+
 No A4, confira se a conta principal do Sandbox tem o Split habilitado. Quando o recurso estiver desativado, o titular pode habilitá-lo em **Integrações → Segurança → Habilitar Split de pagamento** e confirmar pelo SMS ou Token App. A habilitação se aplica também às subcontas. O Asaas devolve `invalid_action` quando a criação do split exige essa ativação. [Habilitar o Split no Asaas](https://docs.asaas.com/docs/split-de-pagamentos)
 
 ```sh

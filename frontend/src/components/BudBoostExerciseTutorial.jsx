@@ -5,7 +5,10 @@ import { Button } from './ui.jsx'
 import './BudBoostExerciseTutorial.css'
 
 // Built-in exercise IDs with an approved BudBoost tutorial and its matching poster.
-const TUTORIALS = new Map([['0274', '0274-crunch-floor']])
+const TUTORIALS = new Map([
+  ['0274', '0274-crunch-floor'],
+  ['0405', '0405-seated-dumbbell-press'],
+])
 
 export default function BudBoostExerciseTutorial({ exId, children }) {
   useLang()

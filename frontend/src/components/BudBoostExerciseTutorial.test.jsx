@@ -77,7 +77,7 @@ it('keeps the existing media by itself for other exercises and in media-free bui
   expect(host.querySelector('button, video')).toBeNull()
 })
 
-it('links the tutorial only in the corresponding built-in exercise sheet', () => {
+it('links each tutorial only in its corresponding built-in exercise sheet', () => {
   const show = exercise => {
     exerciseDetailSheet(exercise)
     const sheet = useUI.getState().sheets.at(-1)
@@ -85,6 +85,11 @@ it('links the tutorial only in the corresponding built-in exercise sheet', () =>
   }
   show(EXIDX['0274'])
   expect(host.querySelector('.budboost-exercise-tutorial button')?.textContent).toBe('Ver vídeo tutorial')
+  show(EXIDX['0405'])
+  act(() => host.querySelector('.budboost-exercise-tutorial button').click())
+  const player = host.querySelector('.budboost-exercise-tutorial video')
+  expect(player.getAttribute('src')).toBe('/budboost-exercises/0405-seated-dumbbell-press.mp4')
+  expect(player.getAttribute('poster')).toBe('/budboost-exercises/0405-seated-dumbbell-press.webp')
   show(EXIDX['0025'])
   expect(host.querySelector('.budboost-exercise-tutorial')).toBeNull()
   show({ id: '0274', n: 'Imported custom', custom: true, bp: 'waist', eq: 'body weight', sm: [] })
