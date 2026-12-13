@@ -7,6 +7,9 @@
     "allowMixedContent": true
   },
   "plugins": {
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_budboost"
+    },
     "SystemBars": {
       "insetsHandling": "disable"
     },

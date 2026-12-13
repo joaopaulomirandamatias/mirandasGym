@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The BudBoost mark without its background, centered in the notification icon mask. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="216"
+    android:viewportHeight="216">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20,183 27,144 33,133 39,127 130,83 136,74 135,66 128,60 89,59 82,92 69,100 31,117
+            50,27 146,26 160,30 174,42 180,57 180,73 174,87 168,94 156,102 82,141 72,156 65,190 20,190Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M79,184 84,162 90,157 135,157 143,154 149,147 150,137 145,128 133,123 160,108
+            169,108 179,112 191,124 196,139 195,157 188,172 176,183 157,190 79,190Z" />
+</vector>

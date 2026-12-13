@@ -1,5 +1,7 @@
 apply plugin: 'com.android.application'
 
+def budboostApplicationId = providers.gradleProperty('budboostApplicationId')
+
 android {
     namespace = "ch.duartesantos.opengym"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -7,7 +9,7 @@ android {
         buildConfig = true
     }
     defaultConfig {
-        applicationId providers.gradleProperty('budboostApplicationId').getOrElse('ch.duartesantos.opengym')
+        applicationId budboostApplicationId.getOrElse('ch.duartesantos.opengym')
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 66
@@ -161,6 +163,11 @@ apply from: 'capacitor.build.gradle'
 // 2.4 MB. Capacitor's own keep rules cover the plugins. The other channels stay unshrunk until
 // their Play services, ML Kit and Garmin parts have been tried with it.
 androidComponents {
+    if (budboostApplicationId.orNull == 'com.mirandastech.budboost') {
+        onVariants(selector().all()) { variant ->
+            variant.sources.res.addStaticSourceDirectory('src/budboost/res')
+        }
+    }
     beforeVariants(selector().withBuildType("release")) { v ->
         if (v.flavorName == "fdroid") v.minifyEnabled = true
     }

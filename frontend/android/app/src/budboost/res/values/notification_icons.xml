@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Capacitor uses this alias; native notifications use the same vector directly. -->
+    <item name="ic_stat_budboost" type="drawable">@drawable/ic_stat_dumbbell</item>
+</resources>
