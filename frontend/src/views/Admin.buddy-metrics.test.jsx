@@ -22,14 +22,25 @@ vi.mock('./AdminCommunity.jsx', () => ({ default: () => null }))
 vi.mock('./AdminChallengeModeration.jsx', () => ({ default: () => null }))
 
 const generatedAt = Date.parse('2026-12-14T01:30:00Z')
-const from = generatedAt - 30 * 86_400_000
+const DAY_MS = 86_400_000
+const from = generatedAt - 30 * DAY_MS
 const report = { generatedAt, from, partial: true, usage: { conversationsStarted: 0, repliesCompleted: 0 }, usefulness: null }
+const progressThrough = Date.parse('2026-12-14T00:00:00Z')
+const progressEngagement = {
+  from: progressThrough - 30 * DAY_MS, through: progressThrough,
+  weeklyReaders: 7, monthlyReaders: null, nextWorkoutStarters: 3,
+}
+const cohortThrough = progressThrough - 7 * DAY_MS
+const followThrough = { from: cohortThrough - 30 * DAY_MS, through: cohortThrough, eligible: 12, returned: 7 }
 
 let host, root
 const render = () => act(async () => { root.render(<Admin />) })
 const section = () => [...host.querySelectorAll('section')].find(el => el.querySelector('h2')?.textContent === 'Indicadores do Buddy')
+const followThroughSection = () => [...section().querySelectorAll('h3')]
+  .find(heading => heading.textContent === 'Treinos após abrir o resumo')?.closest('section')
 const consult = () => act(async () => { section().querySelector('button').click() })
 const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+const withFollowThrough = value => ({ ...report, progressEngagement: { ...progressEngagement, followThrough: value } })
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -66,6 +77,7 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
   expect(section().textContent).not.toContain('Custo estimado')
   expect(section().textContent).not.toContain('Conciliação de créditos')
   expect(section().textContent).not.toContain('Uso dos resumos de treino')
+  expect(followThroughSection()).toBeUndefined()
   expect([...section().querySelectorAll('time')].map(node => node.dateTime)).toEqual([generatedAt, from].map(at => new Date(at).toISOString()))
   expect(section().textContent).toContain('Dados parciais')
   expect(section().textContent).toContain('30 minutos de intervalo')
@@ -87,13 +99,8 @@ it('queries only on demand with chat inactive and distinguishes zero from unavai
 })
 
 it('distinguishes readers from workout starts and shows only eligible aggregates over complete UTC days', async () => {
-  const through = Date.parse('2026-12-14T00:00:00Z')
   mocks.load.mockResolvedValueOnce({ ...report, progressEngagement: {
-    from: through - 30 * 86_400_000,
-    through,
-    weeklyReaders: 7,
-    monthlyReaders: null,
-    nextWorkoutStarters: 3,
+    ...progressEngagement,
     userId: 'private-fixture',
     workoutDate: '2026-12-05',
   } })
@@ -108,6 +115,7 @@ it('distinguishes readers from workout starts and shows only eligible aggregates
   ])
   expect([...engagement.querySelectorAll('dd')].map(node => node.textContent)).toEqual(['7', 'Indisponível', '3'])
   expect(engagement.innerHTML).not.toMatch(/private-fixture|2026-12-05/)
+  expect(followThroughSection()).toBeUndefined()
 })
 
 it('keeps existing Buddy indicators when the progress window is unavailable', async () => {
@@ -116,6 +124,51 @@ it('keeps existing Buddy indicators when the progress window is unavailable', as
   await consult()
   expect(section().querySelector('section').textContent).toContain('Dados indisponíveis.')
   expect(section().textContent).toContain('Conversas iniciadas')
+  expect(section().querySelector('[role=alert]')).toBeNull()
+})
+
+it('shows the opening dates of the fully observed cohort and describes the training records', async () => {
+  mocks.load.mockResolvedValueOnce(withFollowThrough(followThrough))
+  await render()
+  await consult()
+
+  const cohort = followThroughSection()
+  expect(cohort.querySelector('h3').id).toBe(cohort.getAttribute('aria-labelledby'))
+  expect([...cohort.querySelectorAll('time')].map(node => node.dateTime)).toEqual(['2026-11-07', '2026-12-06'])
+  expect(cohort.textContent).toContain('Primeira abertura por conta')
+  expect(cohort.textContent).toContain('em UTC')
+  expect(cohort.textContent).toContain('7 de 12 contas têm no histórico pelo menos um treino dos sete dias seguintes à abertura.')
+})
+
+it.each([0, 3])('shows %i when the other outcome is empty and the cohort meets the minimum', async returned => {
+  mocks.load.mockResolvedValueOnce(withFollowThrough({ ...followThrough, eligible: 3, returned }))
+  await render()
+  await consult()
+
+  expect(followThroughSection().querySelector('strong').textContent).toBe(`${returned} de 3 contas`)
+})
+
+it.each([
+  ['null counts', { ...followThrough, eligible: null, returned: null }],
+  ['null report', null],
+  ['a cohort below the minimum', { ...followThrough, eligible: 2, returned: 0 }],
+  ['too few accounts with a workout', { ...followThrough, returned: 2 }],
+  ['too few accounts without a workout', { ...followThrough, returned: 11 }],
+  ['a return total larger than the cohort', { ...followThrough, returned: 13 }],
+  ['an invalid count type', { ...followThrough, returned: '7' }],
+  ['an invalid timestamp', { ...followThrough, from: '2026-11-07' }],
+  ['an opening window shorter than 30 days', { ...followThrough, from: followThrough.from + DAY_MS }],
+  ['a cohort still within the seven-day observation period', { ...followThrough,
+    from: followThrough.from + DAY_MS, through: followThrough.through + DAY_MS }],
+])('withholds both counts for %s without hiding the other Buddy metrics', async (_, value) => {
+  mocks.load.mockResolvedValueOnce(withFollowThrough(value))
+  await render()
+  await consult()
+
+  const cohort = followThroughSection()
+  expect(cohort.textContent).toContain('Amostra insuficiente ou dados indisponíveis.')
+  expect(cohort.querySelector('strong, time')).toBeNull()
+  expect(section().textContent).toContain('Aberturas do resumo semanal')
   expect(section().querySelector('[role=alert]')).toBeNull()
 })
 

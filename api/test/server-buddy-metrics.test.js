@@ -15,10 +15,14 @@ const DAY = 86_400_000;
 const METRICS = '/api/admin/buddy-metrics';
 const FEEDBACK = '/api/buddy/feedback';
 const SUMMARY_ACTIVITY = '/api/buddy/summary-activity';
+const DATA = '/api/data';
 const PARTICIPANTS = ['ana', 'bia', 'caio', 'davi', 'eva', 'flavio'];
 const FIRST_DAY = Math.floor(INITIAL / DAY) * DAY;
+const followWindow = (day, eligible = null, returned = null) => ({
+  from: day - 37 * DAY, through: day - 7 * DAY, eligible, returned,
+});
 const emptyProgress = { from: FIRST_DAY - 30 * DAY, through: FIRST_DAY,
-  weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null };
+  weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null, followThrough: followWindow(FIRST_DAY) };
 
 async function server(t, { observeUsage = false, costRates = '', buddyEnabled = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-buddy-metrics-'));
@@ -216,12 +220,12 @@ test('summary activity is bound to the signed-in account and counts private, dis
   await send('davi', kind('weekly-report'));
   await send('caio', kind('monthly-report'));
   const past = { from: FIRST_DAY - 29 * DAY, through: FIRST_DAY + DAY,
-    weeklyReaders: 3, monthlyReaders: null, nextWorkoutStarters: 3 };
+    weeklyReaders: 3, monthlyReaders: null, nextWorkoutStarters: 3, followThrough: followWindow(FIRST_DAY + DAY) };
   assert.deepEqual((await request('owner', METRICS)).progressEngagement, past);
   setTime(INITIAL + 2 * DAY);
   const second = (await request('owner', METRICS + '?userId=ana')).progressEngagement;
   assert.deepEqual(second, { from: FIRST_DAY - 28 * DAY, through: FIRST_DAY + 2 * DAY,
-    weeklyReaders: 4, monthlyReaders: 3, nextWorkoutStarters: 3 });
+    weeklyReaders: 4, monthlyReaders: 3, nextWorkoutStarters: 3, followThrough: followWindow(FIRST_DAY + 2 * DAY) });
   assert.doesNotMatch(JSON.stringify(second), /ana|bia|caio|profile|workoutId|source/);
 
   await request('owner', '/api/admin/user/delete', { method: 'POST', body: { id: 'ana' } });
@@ -235,7 +239,74 @@ test('summary activity is bound to the signed-in account and counts private, dis
   setTime(INITIAL + 33 * DAY);
   const aged = (await request('owner', METRICS)).progressEngagement;
   assert.deepEqual(aged, { from: FIRST_DAY + 3 * DAY, through: FIRST_DAY + 33 * DAY,
-    weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null });
+    weeklyReaders: null, monthlyReaders: null, nextWorkoutStarters: null,
+    followThrough: followWindow(FIRST_DAY + 33 * DAY, 3, 0) });
+});
+
+test('counts the first mature summary opening and only completed workouts synced by that account', async t => {
+  const { dir, request, setTime } = await server(t, { buddyEnabled: false });
+  const openSummary = (uid, event = 'weekly-report') => request(uid, SUMMARY_ACTIVITY, { method: 'POST', body: { event } });
+  const summary = async () => (await request('owner', METRICS + '?userId=ana')).progressEngagement.followThrough;
+  const workout = (id, at, extra) => ({
+    id, d: new Date(at).toISOString().slice(0, 10), start: at - 30 * MINUTE, end: at, name: 'Treino privado de teste',
+    entries: [{ id: '0025', sets: [{ w: 30, r: 8, done: true }] }], ...extra,
+  });
+  const write = (uid, workouts, { baseRev = 0, route = DATA, status = 200 } = {}) => request(uid, route, {
+    method: 'PUT', status, body: { baseRev, state: { workouts, routines: [] } },
+  });
+  const closed = FIRST_DAY + 8 * DAY;
+  const eligibleEnd = FIRST_DAY + DAY + 60 * MINUTE;
+
+  await request(null, METRICS, { status: 401 });
+  await request('admin', METRICS, { status: 403 });
+  await request('ana', METRICS, { status: 403 });
+  for (const uid of PARTICIPANTS) assert.deepEqual(await openSummary(uid), { ok: true });
+  await openSummary('ana');
+  await openSummary('unreadable', 'next-workout-start');
+  setTime(INITIAL + 2 * DAY);
+  await openSummary('ana', 'monthly-report');
+
+  setTime(closed - 1);
+  assert.deepEqual(await summary(), followWindow(closed - DAY));
+  setTime(closed);
+  assert.deepEqual(await summary(), followWindow(closed, 6, 0));
+
+  const blank = await request('caio', DATA);
+  assert.deepEqual(blank, { state: null, rev: 0 });
+  await write(null, [workout('anonymous', eligibleEnd)], { status: 401 });
+  await write('unreadable', [workout('other-account', eligibleEnd)], { route: DATA + '?userId=caio' });
+  assert.deepEqual(await request('caio', DATA), blank);
+  assert.equal((await request('unreadable', DATA)).state.workouts[0].id, 'other-account');
+
+  await write('davi', [workout('same-day', INITIAL + MINUTE)]);
+  await write('eva', [workout('warm-up-only', eligibleEnd, {
+    entries: [{ id: '0025', sets: [{ w: 30, r: 8, done: true, phase: 'warmup' }, { w: 40, r: 8, done: false }] }],
+  })]);
+  await write('flavio', [workout('at-exclusive-end', closed)]);
+  assert.deepEqual(await summary(), followWindow(closed, 6, 0));
+  assert.deepEqual(await request('caio', DATA), blank);
+  assert.equal(fs.existsSync(path.join(dir, 'state-caio.json')), false);
+
+  await write('ana', [workout('first-opening-return', eligibleEnd)]);
+  await write('bia', [workout('legacy-start-only', eligibleEnd + DAY, { end: undefined })]);
+  assert.deepEqual(await summary(), followWindow(closed));
+
+  const offline = workout('offline-return', eligibleEnd + 3 * DAY);
+  assert.equal((await write('caio', [offline], { baseRev: blank.rev })).ok, true);
+  const saved = await request('caio', DATA);
+  assert.equal(saved.rev, 1);
+  assert.equal(saved.state.workouts[0].end, offline.end);
+  assert.deepEqual(await summary(), followWindow(closed, 6, 3));
+  assert.deepEqual(await request('caio', DATA), saved);
+  assert.equal(fs.existsSync(path.join(dir, 'provider-calls')), false);
+
+  const bothAnaOpeningsMature = closed + 2 * DAY;
+  setTime(bothAnaOpeningsMature);
+  assert.deepEqual(await summary(), followWindow(bothAnaOpeningsMature, 6, 3));
+  await request('owner', '/api/admin/user/delete', { method: 'POST', body: { id: 'caio' } });
+  assert.deepEqual(await summary(), followWindow(bothAnaOpeningsMature));
+  await request('caio', DATA, { status: 401 });
+  assert.equal(fs.existsSync(path.join(dir, 'state-caio.json')), false);
 });
 
 test('provider cost covers measured failures and excludes unmeasured calls from a closed conversation average', async t => {

@@ -169,6 +169,23 @@ function ProgressEngagement({ report, generatedAt }) {
   </section>
 }
 
+function ProgressFollowThrough({ report, generatedAt }) {
+  const heading = useId()
+  const { from, through, eligible, returned } = report ?? {}
+  const cohortEnd = (Math.floor(generatedAt / DAY_MS) - 7) * DAY_MS
+  const validWindow = validTime(from) && validTime(through) && through === cohortEnd && through - from === 30 * DAY_MS
+  const available = validWindow && count(eligible) && eligible >= 3 && count(returned) && returned <= eligible &&
+    (returned === 0 || returned >= 3) && (returned === eligible || eligible - returned >= 3)
+  return <section aria-labelledby={heading}>
+    <h3 id={heading} style={{ margin: '12px 0 4px' }}>Treinos após abrir o resumo</h3>
+    {available ? <>
+      <p className="adm-hint">Primeira abertura por conta, de <time dateTime={new Date(from).toISOString().slice(0, 10)}>{utcDay.format(from)}</time>{' '}
+        a <time dateTime={new Date(through - DAY_MS).toISOString().slice(0, 10)}>{utcDay.format(through - DAY_MS)}</time>, em UTC.</p>
+      <p className="adm-lead"><strong>{fmtNum(returned)} de {fmtNum(eligible)} contas</strong> têm no histórico pelo menos um treino dos sete dias seguintes à abertura.</p>
+    </> : <p className="small muted">{UNAVAILABLE}</p>}
+  </section>
+}
+
 function Results({ report }) {
   const { usage, usefulness, partial } = report
   const generated = new Date(report.generatedAt)
@@ -194,6 +211,7 @@ function Results({ report }) {
             {' · '}{fmtNum(usefulness.useful)} {usefulness.useful === 1 ? 'positiva' : 'positivas'} em {fmtNum(usefulness.rated)} {usefulness.rated === 1 ? 'avaliação' : 'avaliações'}</>}
       </p>}
     {report.progressEngagement !== undefined && <ProgressEngagement report={report.progressEngagement} generatedAt={report.generatedAt} />}
+    {report.progressEngagement?.followThrough !== undefined && <ProgressFollowThrough report={report.progressEngagement.followThrough} generatedAt={report.generatedAt} />}
     {report.cost !== undefined && <Cost cost={report.cost} pricingConfigured={report.pricingConfigured} />}
     {report.creditReconciliation !== undefined && <CreditReconciliation report={report.creditReconciliation} />}
   </>

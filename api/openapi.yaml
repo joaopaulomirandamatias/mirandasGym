@@ -7640,6 +7640,10 @@ paths:
         Progress engagement uses 30 complete UTC days and counts distinct accounts in each
         event independently. A count below three is null. Its window is separate from chat
         and does not identify a report period, a notification channel, or a workout.
+        Follow-through uses the preceding 30 UTC opening days with a complete seven-day
+        observation. Each account enters once at the first eligible weekly or monthly
+        opening. A saved workout with completed work in days one through seven after the
+        opening day counts. Late syncs can update the result.
       responses:
         '200':
           description: Aggregate Buddy snapshot. Null denotes an insufficient sample or unavailable information.
@@ -7651,17 +7655,29 @@ paths:
                 properties:
                   generatedAt: { type: integer, minimum: 0, description: End of the window and time of the snapshot in epoch milliseconds. }
                   from: { type: integer, minimum: 0, description: Start of the window in epoch milliseconds. }
-                  partial: { type: boolean, description: Some activity or credit settlement records are unavailable or could not be saved. }
+                  partial: { type: boolean, description: Some activity, workout history or credit settlement records are unavailable or could not be saved. }
                   pricingConfigured: { type: boolean, description: The instance has a verified tariff schedule configured for matching calls. }
                   progressEngagement:
                     type: object
-                    required: [from, through, weeklyReaders, monthlyReaders, nextWorkoutStarters]
+                    required: [from, through, weeklyReaders, monthlyReaders, nextWorkoutStarters, followThrough]
                     properties:
                       from: { type: integer, minimum: 0, description: Inclusive start at UTC midnight in epoch milliseconds. }
                       through: { type: integer, minimum: 0, description: Exclusive end at UTC midnight in epoch milliseconds. }
                       weeklyReaders: { type: [integer, 'null'], minimum: 3 }
                       monthlyReaders: { type: [integer, 'null'], minimum: 3 }
                       nextWorkoutStarters: { type: [integer, 'null'], minimum: 3 }
+                      followThrough:
+                        type: object
+                        description: >-
+                          Counts are both null if the base has fewer than three accounts,
+                          either nonempty outcome has fewer than three accounts, or a
+                          required record is unavailable.
+                        required: [from, through, eligible, returned]
+                        properties:
+                          from: { type: integer, minimum: 0, description: Inclusive opening window start at UTC midnight in epoch milliseconds. }
+                          through: { type: integer, minimum: 0, description: Exclusive opening window end seven UTC days before the current day. }
+                          eligible: { type: [integer, 'null'], minimum: 3, description: Distinct accounts with an eligible opening. }
+                          returned: { type: [integer, 'null'], minimum: 0, description: Eligible accounts with a saved workout in the observation period. }
                   usage:
                     oneOf:
                       - type: object

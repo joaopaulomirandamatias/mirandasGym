@@ -256,6 +256,7 @@ db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed
 const registrationMetrics = createRegistrationMetrics({ database: () => db, persist: saveDb,
   onError: () => console.error('Registration counters could not be saved') });
 const buddySummaryActivity = createBuddySummaryActivity({ database: () => db, secret: SECRET, persist: saveDb,
+  accounts: () => db.users.map(({ id }) => id), readWorkouts: readMetricsWorkouts,
   onError: () => console.error('Buddy summary activity could not be saved') });
 const isAdmin = user => !!user && (user.admin === true || ADMIN_UIDS.includes(user.id));
 // One owner per instance, any number of admins. Admins run the place day to day (users, invites,
@@ -373,18 +374,19 @@ function forClient(S) {
 // there is the honest reading of such a file — what was dropped carried nothing to show.
 const record = x => !!x && typeof x === 'object' && !Array.isArray(x);
 const records = v => (Array.isArray(v) ? v.filter(record) : []);
+async function readMetricsWorkouts(uid) {
+  let state;
+  try { state = JSON.parse(await fs.promises.readFile(stateFile(uid), 'utf8')); }
+  catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+  if (!record(state) || (state.workouts != null && !Array.isArray(state.workouts))) throw new TypeError('state unreadable');
+  return state.workouts ?? [];
+}
 const trainingMetrics = createTrainingMetrics({
   accounts: () => db.users.map(({ id, created }) => ({ id, created })),
-  async readWorkouts(uid) {
-    let state;
-    try { state = JSON.parse(await fs.promises.readFile(stateFile(uid), 'utf8')); }
-    catch (error) {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    }
-    if (!record(state) || (state.workouts != null && !Array.isArray(state.workouts))) throw new TypeError('state unreadable');
-    return state.workouts ?? [];
-  },
+  readWorkouts: readMetricsWorkouts,
 });
 
 /* ---------- push notifications (Web Push / VAPID) ---------- */
@@ -4097,8 +4099,10 @@ const routes = {
     if (!requireOwner(req, res)) return;
     const metrics = await buddyMetrics();
     if (!requireOwner(req, res)) return;
-    json(res, 200, { ...metrics, partial: metrics.partial || buddySummaryActivity.storageFailed(),
-      progressEngagement: buddySummaryActivity.report(metrics.generatedAt) });
+    const followThrough = await buddySummaryActivity.followThrough(metrics.generatedAt);
+    if (!requireOwner(req, res)) return;
+    json(res, 200, { ...metrics, partial: metrics.partial || followThrough.partial || buddySummaryActivity.storageFailed(),
+      progressEngagement: { ...buddySummaryActivity.report(metrics.generatedAt), followThrough: followThrough.report } });
   },
 
   'GET /api/admin/challenge-metrics': async (req, res) => {
