@@ -7,7 +7,7 @@ import { createChallengeStore, firstNewsPublication, isDebutCheckin, withoutMemb
 import { canSeeConversation, conversationAudience, dropInteractions, memberView, published, quickReactionFor, socialView, visibleComment, visibleThread } from './social.js';
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
-import { createWeeklySources, weeklyProjection, weeklyWindow } from './weekly.js';
+import { createWeeklySources, readWeeklyCursor, weeklyProjection, weeklyWindow } from './weekly.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -555,10 +555,11 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (!group) throw notFound();
       const window = challengeWeek(group, query.get('weekStart'));
       if (!window) throw new ChallengeError(400, 'challenge-week', 'Escolha uma segunda-feira dentro do período disponível.');
+      const cursor = readWeeklyCursor(query.getAll('cursor'), group.id, window.weekStart);
       const { weeks, milestoneWeek } = weeklySources(group);
       const visibleMilestoneWeek = milestoneWeek && canReadMilestone(group, user.id) ? milestoneWeek : null;
       return json(res, 200, weeklyProjection({ group, viewer: viewerOf(group, user.id), window, weeks,
-        milestoneWeek: visibleMilestoneWeek, person }));
+        milestoneWeek: visibleMilestoneWeek, person, cursor }));
     }),
     'GET /api/challenges/detail': guard('read', ({ user, res, query }) => {
       const group = groupOf(query.get('id'), user.id);

@@ -12,6 +12,8 @@
 .challenge-weekly-heading p { color: var(--label-2); font-size: var(--fs-footnote); }
 .challenge-weekly-navigation { display: flex; flex: none; gap: 4px; }
 .challenge-weekly-navigation button { min-width: 44px; min-height: 44px; }
+.challenge-weekly-pages { display: flex; flex-wrap: wrap; gap: 6px 10px; }
+.challenge-weekly-pages button { min-height: 44px; max-width: 100%; white-space: normal; }
 .challenge-weekly-milestone { padding-inline-start: 10px; border-inline-start: 3px solid var(--acc); }
 .challenge-weekly-entries { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
 .challenge-weekly-entries li { flex-wrap: wrap; padding: 5px 0; border-block-start: 1px solid var(--sep); }

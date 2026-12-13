@@ -629,17 +629,18 @@ function CheckinTimeline({ current, challenge, userId, limits, done, socialEnabl
 
 function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, reportsOpen, toggleReports,
   userId, limits, done, checkinId, weekStart, setWeek, openWeeklyCheckin, achievementId, openAchievement,
-  reactionUpdates, onReaction }) {
+  reactionUpdates, onReaction, weeklyPage, selectWeeklyPage, retryWeeklyPage }) {
   const { challenge, ranking, relationships } = current
   const socialEnabled = Array.isArray(relationships?.following) && Array.isArray(relationships?.blocked)
   const following = socialEnabled && filter === 'following'
   const [attempt, setAttempt] = useState(0)
-  const [weeklyAttempt, setWeeklyAttempt] = useState(0)
   const filtered = useRequest(following ? path('/detail', { id: challenge.id, feed: 'following' }) : null, attempt)
   const selected = useRequest(checkinId ? path('/checkin', { id: challenge.id, checkinId }) : null)
   const currentWeek = challengeWeekOf(challenge.today)
   const recapWeek = weekStart || currentWeek
-  const weekly = useRequest(recapWeek ? path('/weekly', { id: challenge.id, weekStart: recapWeek }) : null, weeklyAttempt)
+  const cursor = weeklyPage.weekStart === recapWeek ? weeklyPage.cursor : null
+  const weekly = useRequest(recapWeek ? path('/weekly', { id: challenge.id, weekStart: recapWeek, ...(cursor ? { cursor } : {}) }) : null,
+    weeklyPage.revision)
   const shown = following ? filtered.data : current
   const feedHeading = useRef(null)
   const peopleId = useId()
@@ -648,7 +649,7 @@ function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, r
     <ChallengeWeekly challengeId={challenge.id} currentWeek={currentWeek} weekStart={recapWeek}
       ended={challenge.phase === 'ended'} endWeek={challengeWeekOf(challenge.endDate)}
       result={weekly} selectWeek={setWeek} openCheckin={openWeeklyCheckin} openFeed={() => feedHeading.current?.focus()}
-      retry={() => setWeeklyAttempt(n => n + 1)} reactionUpdates={reactionUpdates} onReaction={onReaction} />
+      cursor={cursor} selectPage={selectWeeklyPage} retry={retryWeeklyPage} reactionUpdates={reactionUpdates} onReaction={onReaction} />
     {(current.activityAlerts || achievementId) && <ChallengeAchievementWall challengeId={challenge.id}
       publicationId={achievementId} openAchievement={openAchievement} />}
     <section aria-labelledby="challenge-feed-title">
@@ -680,7 +681,7 @@ function ChallengeFeed({ current, filter, setFilter, peopleOpen, togglePeople, r
 }
 
 function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, done, close, notify, managerOpen, toggleManager,
-  section, setSection, refresh, feedControls, checkinId, weekStart, achievementId }) {
+  section, setSection, refresh, feedControls, checkinId, weekStart, achievementId, weeklyPage, selectWeeklyPage, retryWeeklyPage }) {
   const { challenge, ranking, collectiveProgress, individualProgress } = current
   const [formOpen, setFormOpen] = useState(Boolean(workout))
   const [reactionUpdates, setReactionUpdates] = useState(() => new Map())
@@ -724,6 +725,10 @@ function ChallengePanel({ current, userId, workout, limits, invite, saveInvite, 
       <ChallengeFeed current={current} userId={userId} limits={limits} done={done} checkinId={checkinId} weekStart={weekStart}
         achievementId={achievementId} openAchievement={id => setSection('feed', null, null, id)}
         reactionUpdates={reactionUpdates} onReaction={onReaction}
+        weeklyPage={weeklyPage} selectWeeklyPage={cursor => {
+          selectWeeklyPage(cursor)
+          if (checkinId && weekStart) setSection('feed', null, weekStart)
+        }} retryWeeklyPage={retryWeeklyPage}
         setWeek={week => setSection('feed', null, week)} openWeeklyCheckin={(selected, week) => {
           feedControls.setFilter('all')
           setSection('feed', selected, week)
@@ -767,7 +772,16 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
   const [filter, setFilter] = useState('all')
   const [peopleOpen, setPeopleOpen] = useState(false)
   const [reportsOpen, setReportsOpen] = useState(false)
+  const [weeklyPage, setWeeklyPage] = useState({ weekStart: null, cursor: null, revision: 0 })
   const detail = useRequest(path('/detail', { id }), revision)
+  const recapWeek = weekStart || challengeWeekOf(detail.data?.challenge?.today)
+  // Reset before rendering the new week, without dropping the cursor during a detail refresh.
+  if (recapWeek && recapWeek !== weeklyPage.weekStart) {
+    setWeeklyPage({ weekStart: recapWeek, cursor: null, revision: weeklyPage.revision + 1 })
+  }
+  const selectWeeklyPage = cursor => setWeeklyPage(page => page.cursor === cursor ? page
+    : { ...page, cursor, revision: page.revision + 1 })
+  const retryWeeklyPage = () => setWeeklyPage(page => ({ ...page, revision: page.revision + 1 }))
   const refresh = () => setRevision(n => n + 1)
   const done = text => {
     notify(text)
@@ -786,7 +800,7 @@ function ChallengeDetail({ id, userId, workout, index, invite, saveInvite, close
     {detail.data && <ChallengePanel key={revision} current={detail.data} userId={userId} workout={workout} limits={index.data?.limits}
         invite={invite} saveInvite={saveInvite} done={done} close={close} notify={notify}
         section={section} setSection={setSection} refresh={refresh} feedControls={feedControls} checkinId={checkinId} weekStart={weekStart}
-        achievementId={achievementId}
+        achievementId={achievementId} weeklyPage={weeklyPage} selectWeeklyPage={selectWeeklyPage} retryWeeklyPage={retryWeeklyPage}
         managerOpen={managerOpen} toggleManager={() => setManagerOpen(open => !open)} />}
   </>
 }

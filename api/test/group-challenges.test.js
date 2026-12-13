@@ -330,7 +330,7 @@ test('the weekly recap uses the group week at publication, keeps private check-i
   const sunday = await recap('organizer');
   assert.equal(sunday.status, 200);
   assert.deepEqual(sunday.data, { weekStart: '2026-10-26', weekEnd: '2026-11-01', timeZone: 'America/Los_Angeles',
-    previousWeekStart: null, nextWeekStart: null, checkins: [
+    previousWeekStart: null, nextWeekStart: null, previousCursor: null, nextCursor: null, checkins: [
       { checkinId: sundayPublic, user: { id: 'alice', name: 'alice' }, day: '2026-11-01', debut: true, myReaction: null }
     ], totalCheckins: 1, hasCollectiveMilestone: true });
   const push = f.social.weeklyContext({ challengeId: id, viewerId: 'bob', weekStart: '2026-10-26' });
@@ -443,7 +443,7 @@ test('the achievement wall honors explicit publication, current membership and w
   assert.equal((await f.call(`/alerts?id=${id}`, { actor: 'bob' })).data.items.some(row => row.kind === 'achievement'), false);
 });
 
-test('weekly highlights and push eligibility use all visible source publications independently of the inbox', async t => {
+test('weekly highlights page through all visible source publications independently of the inbox', async t => {
   const f = await fixture(t, { withInbox: true });
   const { id, code } = await create(f.call, { ...challenge, endDate: '2026-10-20' });
   for (const actor of ['alice', 'bob']) assert.equal((await f.call('/join', { actor, body: { code } })).status, 200);
@@ -458,24 +458,79 @@ test('weekly highlights and push eligibility use all visible source publications
     return { id: Buffer.alloc(16, index).toString('base64url'), userId: index % 2 === 0 ? 'alice' : 'bob',
       day: tracked ? new Date(Date.parse('2026-07-31') + Math.floor(index / 2) * 86_400_000).toISOString().slice(0, 10) : '2026-10-12',
       status: 'approved', shareWithGroup: index !== 152, bytes: 70, createdAt: latestPublication + index,
-      ...(tracked ? { newsPublication: 'published', newsPublishedEpoch: index + 3, newsPublishedAt: latestPublication + index } : {}) };
+      perceivedEffort: 5, workoutId: 'private-workout',
+      ...(tracked ? { newsPublication: 'published', newsPublishedEpoch: index + 3, newsPublishedAt: latestPublication + Math.floor(index / 3) } : {}) };
   });
   fs.writeFileSync(state, JSON.stringify(saved));
   f.restart();
-  const recap = actor => f.call(`/weekly?id=${id}`, { actor }).then(response => response.data);
-  const asOrganizer = await recap('organizer');
+  const request = (actor, params = {}) => f.call(`/weekly?${new URLSearchParams({ id, ...params })}`, { actor });
+  const recap = async (params = {}) => {
+    const response = await request('organizer', params);
+    assert.equal(response.status, 200);
+    return response.data;
+  };
+  const ids = rows => rows.map(row => row.checkinId);
+  const ordered = [...group.checkins.slice(0, 151).sort((a, b) =>
+    b.newsPublishedAt - a.newsPublishedAt || (a.id > b.id ? -1 : 1)), group.checkins[151]];
+  const asOrganizer = await recap();
   assert.equal(asOrganizer.totalCheckins, 152);
-  assert.equal(asOrganizer.checkins.length, 10);
-  assert.deepEqual(asOrganizer.checkins.map(item => item.checkinId), group.checkins.slice(141, 151).reverse().map(item => item.id));
+  assert.equal(asOrganizer.previousCursor, null);
+  assert.match(asOrganizer.nextCursor, /^[A-Za-z0-9_-]{1,160}$/);
+  const pages = [asOrganizer];
+  while (pages.at(-1).nextCursor && pages.length < 17) {
+    pages.push(await recap({ cursor: pages.at(-1).nextCursor }));
+  }
+  assert.equal(pages.length, 16);
+  assert.equal(pages.at(-1).nextCursor, null);
+  assert.equal(pages.every(page => page.totalCheckins === 152 && page.checkins.length <= 10), true);
+  assert.deepEqual(ids(pages.flatMap(page => page.checkins)), ordered.map(checkin => checkin.id));
+  assert.equal(pages.flatMap(page => page.checkins).every(row =>
+    row.perceivedEffort === undefined && row.workoutId === undefined && row.createdAt === undefined && row.newsPublishedAt === undefined), true);
+  let page = pages.at(-1);
+  for (let i = pages.length - 2; i >= 0; i--) {
+    assert.match(page.previousCursor, /^[A-Za-z0-9_-]{1,160}$/);
+    page = await recap({ cursor: page.previousCursor });
+    assert.deepEqual(page, pages[i]);
+  }
+
+  const cursor = asOrganizer.nextCursor;
+  const other = await create(f.call, { ...challenge, endDate: '2026-10-20' });
+  const decoded = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+  const wrongDirection = Buffer.from(JSON.stringify(decoded.with(3, 'middle'))).toString('base64url');
+  const wrongDay = Buffer.from(JSON.stringify(decoded.with(4, '2026-10-32'))).toString('base64url');
+  for (const params of [{ cursor: '' }, { cursor: cursor + '=' }, { cursor: 'A'.repeat(161) }, { cursor: 'e30' },
+    { cursor: wrongDirection }, { cursor: wrongDay }, { cursor, weekStart: '2026-10-05' }, { cursor, id: other.id }]) {
+    const invalid = await request('organizer', params);
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.data.code, 'challenge-weekly-cursor');
+  }
+  assert.equal((await f.call(`/weekly?id=${id}&cursor=${cursor}&cursor=${cursor}`)).data.code, 'challenge-weekly-cursor');
+  assert.equal((await request('visitor', { cursor })).status, 404);
+  assert.equal((await request(null, { cursor })).status, 401);
   assert.deepEqual((await f.call(`/alerts?id=${id}`)).data.items, []);
   assert.equal(f.social.weeklyContext({ challengeId: id, viewerId: 'organizer' }).candidates.length, 151, 'legacy sources are display only');
+
   assert.equal((await f.call('/relationship', { actor: 'alice', body: { id, userId: 'organizer', operation: 'block' } })).status, 200);
-  const visible = await recap('organizer');
+  const visible = await recap();
   assert.equal(visible.totalCheckins, 76);
   assert.equal(visible.checkins.every(item => item.user.id === 'bob'), true);
   assert.equal(f.social.weeklyContext({ challengeId: id, viewerId: 'organizer' }).candidates.length, 75);
+  assert.equal(pages[1].checkins.at(-1).user.id, 'alice');
+  const afterBlock = await recap({ cursor: pages[1].nextCursor });
+  assert.deepEqual(ids(afterBlock.checkins), ordered.slice(20).filter(checkin => checkin.userId === 'bob').slice(0, 10).map(checkin => checkin.id));
+
+  const anchor = visible.checkins.at(-1).checkinId;
+  assert.equal((await f.call('/withdraw', { actor: 'bob', body: { id, checkinId: anchor } })).status, 200);
+  const afterRemoval = await recap({ cursor: visible.nextCursor });
+  assert.equal(afterRemoval.totalCheckins, 75);
+  assert.deepEqual(ids(afterRemoval.checkins), ordered.filter(checkin => checkin.userId === 'bob').slice(10, 20).map(checkin => checkin.id));
+
   f.eraseUser('bob');
-  assert.equal((await recap('organizer')).totalCheckins, 0);
+  const empty = await recap({ cursor: visible.nextCursor });
+  assert.equal(empty.totalCheckins, 0);
+  assert.deepEqual(empty.checkins, []);
+  assert.equal(empty.previousCursor, null);
+  assert.equal(empty.nextCursor, null);
   assert.deepEqual(f.social.weeklyContext({ challengeId: id, viewerId: 'organizer' }).candidates, []);
 });
 

@@ -8,6 +8,7 @@ import ChallengeWeekly from './ChallengeWeekly.jsx'
 const mocks = vi.hoisted(() => ({ api: vi.fn(), apiBlob: vi.fn(), account: null }))
 vi.mock('../lib/api.js', () => ({ api: mocks.api, apiBlob: mocks.apiBlob, appBase: () => '/', remoteAuth: () => null }))
 vi.mock('../sheets.jsx', () => ({ confirmSheet: vi.fn() }))
+vi.mock('../components/CommunityRules.jsx', () => ({ publishWithRules: publish => publish(() => {}), CommunityRulesButton: () => null }))
 vi.mock('../store/useStore.js', () => ({ useStore: selector => selector({ user: mocks.account, S: { workouts: [] } }) }))
 const { default: BudBoostChallenges } = await import('./BudBoostChallenges.jsx')
 
@@ -25,7 +26,7 @@ const recap = { weekStart: fromPush, weekEnd: '2026-12-06', timeZone: challenge.
   checkins: [{ checkinId: 'visible-checkin', user: peer, day: '2026-12-04', debut: true, durationSeconds: 3720, privateNote: 'Segredo da conta' }] }
 const empty = { weekStart: currentWeek, weekEnd: '2026-12-13', timeZone: challenge.timeZone,
   previousWeekStart: fromPush, nextWeekStart: null, totalCheckins: 0, checkins: [], hasCollectiveMilestone: false }
-const lookup = week => `/api/challenges/weekly?id=${challenge.id}&weekStart=${week}`
+const lookup = (week, cursor) => '/api/challenges/weekly?' + new URLSearchParams({ id: challenge.id, weekStart: week, ...(cursor ? { cursor } : {}) })
 const route = `/desafios?id=${challenge.id}`
 let host, root
 
@@ -58,6 +59,160 @@ const render = url => act(async () => { root.render(<MemoryRouter initialEntries
 const aria = label => host.querySelector(`button[aria-label="${label}"]`)
 const byText = text => [...host.querySelectorAll('button')].find(button => button.textContent.trim() === text)
 const click = button => act(async () => { button.click() })
+const pageTwo = 'cGFnZS0y'
+const pageOne = 'cGFnZS0x'
+const pageThree = 'cGFnZS0z'
+const weeklyCalls = () => mocks.api.mock.calls.map(([url]) => url).filter(url => url.startsWith('/api/challenges/weekly?'))
+const visibleRows = () => [...host.querySelectorAll('.challenge-weekly-entries li strong')].map(el => el.textContent)
+const weeklyResponse = (name, size, previousCursor, nextCursor) => ({
+  ...recap, totalCheckins: 21, previousCursor, nextCursor,
+  checkins: Array.from({ length: size }, (_, i) => ({ checkinId: `${name}-${i + 1}`, user: { ...peer, name: `${name} ${i + 1}` },
+    day: '2026-12-04', myReaction: null, debut: true })),
+})
+const first = weeklyResponse('Recente', 10, null, pageTwo)
+const second = weeklyResponse('Anterior', 10, pageOne, pageThree)
+const third = weeklyResponse('Antiga', 1, pageTwo, null)
+function mockPages(overrides = new Map()) {
+  const original = mocks.api.getMockImplementation()
+  const pages = new Map([[lookup(fromPush), first], [lookup(fromPush, pageOne), first],
+    [lookup(fromPush, pageTwo), second], [lookup(fromPush, pageThree), third], ...overrides])
+  mocks.api.mockImplementation((url, opts) => {
+    if (!pages.has(url)) return original(url, opts)
+    const page = pages.get(url)
+    return typeof page === 'function' ? page(opts) : Promise.resolve(page)
+  })
+}
+
+it('paginates more than ten weekly publications without accumulating pages or changing the week', async () => {
+  mockPages()
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  expect(visibleRows()).toEqual(first.checkins.map(entry => entry.user.name))
+  expect(host.textContent).toContain('21 check-ins compartilhados')
+  expect(host.querySelector('[aria-label="Navegar entre semanas"]')).not.toBeNull()
+  expect(host.querySelector('[aria-label="Navegar entre publicações da semana"]')).not.toBeNull()
+
+  await click(byText('Publicações mais antigas'))
+  expect(visibleRows()).toEqual(second.checkins.map(entry => entry.user.name))
+  expect(document.activeElement?.textContent).toBe('Resumo semanal')
+  expect(byText('Publicações mais recentes')).toBeDefined()
+  await click(byText('Publicações mais antigas'))
+  expect(visibleRows()).toEqual(['Antiga 1'])
+  expect(host.textContent).toContain('1 publicação nesta página.')
+  expect(byText('Publicações mais antigas')).toBeUndefined()
+
+  await click(byText('Publicações mais recentes'))
+  await click(byText('Publicações mais recentes'))
+  expect(visibleRows()).toEqual(first.checkins.map(entry => entry.user.name))
+  expect(weeklyCalls()).toEqual([lookup(fromPush), lookup(fromPush, pageTwo), lookup(fromPush, pageThree),
+    lookup(fromPush, pageTwo), lookup(fromPush, pageOne)])
+})
+
+it('clears the cursor when moving to another week and returning', async () => {
+  mockPages()
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  await click(byText('Publicações mais antigas'))
+  await click(aria('Semana anterior'))
+  expect(visibleRows()).toEqual([])
+  await click(aria('Próxima semana'))
+  expect(visibleRows()).toEqual(first.checkins.map(entry => entry.user.name))
+  expect(weeklyCalls()).toEqual([lookup(fromPush), lookup(fromPush, pageTwo), lookup(oldWeek), lookup(fromPush)])
+})
+
+it('does not offer pagination for a cursor outside the weekly API format', async () => {
+  mockPages(new Map([[lookup(fromPush), { ...first, previousCursor: 'com espaço', nextCursor: 'A'.repeat(161) }]]))
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  expect(visibleRows()).toHaveLength(10)
+  expect(byText('Publicações mais antigas')).toBeUndefined()
+  expect(byText('Publicações mais recentes')).toBeUndefined()
+  expect(weeklyCalls()).toEqual([lookup(fromPush)])
+})
+
+it.each(['empty', 'unavailable'])('rechecks the same cursor after refreshing and recovers when the page is %s', async state => {
+  let revoked = false
+  mockPages(new Map([[lookup(fromPush, pageTwo), async () => {
+    if (!revoked) return second
+    if (state === 'unavailable') throw Object.assign(new Error('Página indisponível.'), { status: 404 })
+    return { ...second, checkins: [], totalCheckins: 10, nextCursor: null }
+  }]]))
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  await click(byText('Publicações mais antigas'))
+  expect(visibleRows()).toHaveLength(10)
+
+  revoked = true
+  await click(byText('Atualizar'))
+  expect(visibleRows()).toEqual([])
+  expect(byText('Tentar página novamente')).toBeUndefined()
+  await click(byText('Voltar às mais recentes'))
+  expect(visibleRows()).toEqual(first.checkins.map(entry => entry.user.name))
+  expect(weeklyCalls()).toEqual([lookup(fromPush), lookup(fromPush, pageTwo), lookup(fromPush, pageTwo), lookup(fromPush)])
+})
+
+it('does not show superseded publications when returning before the older response arrives', async () => {
+  let finishOlder, finishFirst, firstRequests = 0
+  const oldResponse = new Promise(resolve => { finishOlder = resolve })
+  const newResponse = new Promise(resolve => { finishFirst = resolve })
+  mockPages(new Map([[lookup(fromPush), () => ++firstRequests === 1 ? Promise.resolve(first) : newResponse],
+    [lookup(fromPush, pageTwo), oldResponse]]))
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  await click(byText('Publicações mais antigas'))
+  expect(visibleRows()).toEqual([])
+  await click(byText('Voltar às mais recentes'))
+  expect(visibleRows()).toEqual([])
+
+  await act(async () => finishOlder(second))
+  expect(visibleRows()).toEqual([])
+  await act(async () => finishFirst({ ...first, checkins: first.checkins.slice(1) }))
+  expect(visibleRows()).toEqual(first.checkins.slice(1).map(entry => entry.user.name))
+  expect(weeklyCalls()).toEqual([lookup(fromPush), lookup(fromPush, pageTwo), lookup(fromPush)])
+})
+
+it('keeps the second page and its reaction when opening that publication’s comments by ID', async () => {
+  const id = second.checkins[0].checkinId
+  const comment = { id: 'comment-qa', user: peer, text: 'Treino em turma', createdAt: 1 }
+  const reply = { id: 'reply-qa', user: me, text: 'Obrigado pelo treino!', createdAt: 2 }
+  const cleared = { reactionCounts: { like: 0, cheer: 0, together: 0 }, commentCount: 1, myReaction: null }
+  const social = { ...cleared, myReaction: 'cheer', reactionCounts: { ...cleared.reactionCounts, cheer: 1 } }
+  const commentsRoute = `/api/challenges/comments?id=${challenge.id}&checkinId=${id}`
+  const checkinRoute = `/api/challenges/checkin?id=${challenge.id}&checkinId=${id}`
+  mockPages(new Map([['/api/challenges/reaction', { social }], [checkinRoute, { checkin: { id, user: peer,
+    day: '2026-12-04', status: 'approved', shareWithGroup: true, debut: true, social: cleared } }],
+  [commentsRoute, { comments: [comment], nextOffset: null }], ['/api/challenges/comment', { comment: reply, commentCount: 2 }]]))
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  await click(byText('Publicações mais antigas'))
+  await click(aria('Boa! para Anterior 1'))
+  expect(host.textContent).toContain('Incentivo registrado.')
+  const [, reaction] = mocks.api.mock.calls.find(([url]) => url === '/api/challenges/reaction')
+  expect(JSON.parse(reaction.body)).toMatchObject({ checkinId: id, reaction: 'cheer' })
+  await click(aria('Ver comentários do check-in de Anterior 1'))
+  expect(mocks.api).toHaveBeenCalledWith(checkinRoute)
+  expect(mocks.api.mock.calls.some(([url]) => url.startsWith(commentsRoute))).toBe(true)
+  expect(host.textContent).toContain('Check-in do resumo')
+  expect(host.textContent).toContain('Treino em turma')
+  expect(byText('Boa estreia! 1')).toBeDefined()
+
+  const composer = host.querySelector('.challenge-notice-entry textarea[name="text"]')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(composer, reply.text)
+    composer.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await click(byText('Comentar'))
+  const [, publication] = mocks.api.mock.calls.find(([url]) => url === '/api/challenges/comment')
+  expect(JSON.parse(publication.body)).toMatchObject({ id: challenge.id, checkinId: id, text: reply.text })
+  expect(host.textContent).toContain('Comentário publicado.')
+  expect(host.textContent).toContain(reply.text)
+  expect(visibleRows()).toEqual(second.checkins.map(entry => entry.user.name))
+  expect(weeklyCalls()).toEqual([lookup(fromPush), lookup(fromPush, pageTwo)])
+})
+
+it('discards the cursor when the active account changes', async () => {
+  mockPages()
+  await render(`${route}&aba=atividade&semana=${fromPush}`)
+  await click(byText('Publicações mais antigas'))
+  mocks.account = { id: 'another-qa-user', name: 'Bia' }
+  await render(route)
+  expect(visibleRows()).toEqual(first.checkins.map(entry => entry.user.name))
+  expect(weeklyCalls()).toEqual([lookup(fromPush), lookup(fromPush, pageTwo), lookup(fromPush)])
+})
 
 it('starts from the challenge calendar and shows the empty week and feed shortcut', async () => {
   await render(route)
