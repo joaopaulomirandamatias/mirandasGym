@@ -67,7 +67,7 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath ios/build/device/DerivedData \
             -archivePath ios/build/device/BudBoost.xcarchive ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=
-      - name: Verify the device binary and bundled Portuguese permission descriptions
+      - name: Verify the device binary, permission descriptions and privacy manifests
         run: |
           output='ios/build/device'
           app="$output/BudBoost.xcarchive/Products/Applications/BudBoost.app"
@@ -77,8 +77,9 @@ jobs:
           xcrun vtool -arch arm64 -show-build "$binary" | grep -Eq '^[[:space:]]+platform[[:space:]]+IOS[[:space:]]*$'
           xcrun otool -L "$binary" | grep -F '/StoreKit.framework/StoreKit' >/dev/null
           plutil -convert xml1 -o "$output/pt-BR.xml" "$app/pt-BR.lproj/InfoPlist.strings"
-          python3 - "$app/Info.plist" "$output/pt-BR.xml" <<'PY' | tee "$output/budboost-ios-device-qa.txt"
+          python3 - "$app" "$output/pt-BR.xml" ios/App/App/PrivacyInfo.xcprivacy <<'PY' | tee "$output/budboost-ios-device-qa.txt"
           import os
+          from pathlib import Path
           import plistlib
           import sys
 
@@ -86,7 +87,9 @@ jobs:
               with open(path, 'rb') as source:
                   return plistlib.load(source)
 
-          info, portuguese = map(read_plist, sys.argv[1:])
+          app, portuguese_file, source_privacy_file = map(Path, sys.argv[1:])
+          info = read_plist(app / 'Info.plist')
+          portuguese = read_plist(portuguese_file)
           expected = {'CFBundleIdentifier': 'com.mirandastech.budboost', 'CFBundleDisplayName': 'BudBoost',
                       'CFBundleExecutable': 'BudBoost', 'CFBundleSupportedPlatforms': ['iPhoneOS']}
           for key, value in expected.items():
@@ -99,12 +102,35 @@ jobs:
                            or not portuguese[key].strip() or portuguese[key] == info[key])
           if missing:
               raise SystemExit(f'Missing pt-BR permission descriptions: {", ".join(missing)}')
+
+          privacy_file = app / 'PrivacyInfo.xcprivacy'
+          if not privacy_file.is_file():
+              raise SystemExit('The iPhone archive is missing BudBoost.app/PrivacyInfo.xcprivacy')
+          privacy = read_plist(privacy_file)
+          if privacy != read_plist(source_privacy_file):
+              raise SystemExit('The bundled BudBoost privacy manifest differs from the source file')
+          collected = privacy.get('NSPrivacyCollectedDataTypes')
+          if not isinstance(collected, list) or not collected:
+              raise SystemExit('The BudBoost privacy manifest has no collected data declarations')
+          other_manifests = sorted(file for file in app.rglob('PrivacyInfo.xcprivacy') if file != privacy_file)
+          for file in other_manifests:
+              try:
+                  manifest = read_plist(file)
+              except (OSError, plistlib.InvalidFileException, ValueError):
+                  raise SystemExit(f'Unreadable privacy manifest: {file.relative_to(app)}') from None
+              if not isinstance(manifest, dict):
+                  raise SystemExit(f'Invalid privacy manifest root: {file.relative_to(app)}')
+
           print(f'Commit: {os.environ["GITHUB_SHA"]}')
           print(f'App: {info["CFBundleDisplayName"]} ({info["CFBundleIdentifier"]})')
           print(f'Version: {info["CFBundleShortVersionString"]} ({info["CFBundleVersion"]})')
           print(f'Minimum iOS: {info["MinimumOSVersion"]}')
           print('Binary: arm64, iPhoneOS, StoreKit linked, archived without signing')
           print(f'Bundled pt-BR permission descriptions: {len(descriptions)}')
+          print(f'Bundled app privacy manifest matches the repository ({len(collected)} data type declarations)')
+          print(f'Additional bundled privacy manifests: {len(other_manifests)}')
+          for file in other_manifests:
+              print(f'  {file.relative_to(app)}')
           PY
           cat "$output/budboost-ios-device-qa.txt" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
