@@ -7,6 +7,7 @@ const PREFIX = 'buddy_topup_';
 const CHECKOUT_MINUTES = 20;
 const CHECKOUT_MS = CHECKOUT_MINUTES * 60_000;
 const MAX_EVENTS = 3000;
+const PAYMENT_RETRY_BATCH = 8;
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const HOLD = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
   'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
@@ -22,6 +23,7 @@ const VERIFY_AGAIN = Symbol('verify again');
 const tagged = item => item?.reference?.startsWith(PREFIX);
 const needsTargetReview = order => order.targetUnavailable && SHARED_SOURCES.has(order.target?.source);
 const awaitsReview = order => !order.targetUnavailable && !!order.checkoutId && (order.status === 'pending' || order.status === 'review');
+const awaitsPayment = order => order?.status === 'pending' && !order.removed && !!order.checkoutId && !order.paymentId;
 const validTargetKey = key => typeof key === 'string' && key.length > 0 && key.length <= 128;
 const sameTarget = (order, target) => order.target
   ? order.target.source === target.source && order.target.scopeId === target.scopeId : target.source === 'individual';
@@ -55,11 +57,11 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
   provider, onError = message => console.warn(message) }) {
   if (!file && !cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false, hasTargetReview: () => false,
     canViewOrder: () => false,
-    async handleWebhook() { return false; }, async retryRemovedCheckouts() {}, removeUser() {}, stop() {} };
+    async handleWebhook() { return false; }, async retryRemovedCheckouts() {}, async retryPendingCheckouts() {}, removeUser() {}, stop() {} };
   const asaas = provider || (recoveryCfg && createAsaasSandbox(recoveryCfg));
   const store = createBillingStore(file);
   const budgets = cfg && createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
-  const closing = new Map();
+  const checkoutTasks = new Map();
   let processing = false;
 
   const available = uid => cfg?.accounts.has(uid) ?? false;
@@ -278,7 +280,10 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     updateOrder(order.id, (draft, orders) => {
       if (!sameCheckout(draft, checkout.id, checkout.reference) || orders.some(item => item.id !== order.id && item.checkoutId === checkout.id)) return;
       draft.checkoutId ||= checkout.id;
-      if (!draft.paymentId && draft.status !== 'review') draft.status = 'pending';
+      if (!draft.paymentId && draft.status !== 'review') {
+        draft.status = 'pending';
+        recordTime(draft, event);
+      }
     });
     const current = orderBy(order.id);
     if (!current || current.checkoutId !== checkout.id) return;
@@ -325,7 +330,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
 
   async function recoverRemovedCheckout(id, event = { type: 'CHECKOUT_PAID' }) {
     if (!asaas) return;
-    if (closing.has(id)) return closing.get(id);
+    if (checkoutTasks.has(id)) return checkoutTasks.get(id);
     const order = orderBy(id);
     if (!order?.removed || !order.checkoutId) return;
     const operation = (async () => {
@@ -338,9 +343,9 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       const current = orderBy(id);
       if (current?.status === 'awaiting-payment') await verifyCheckoutPayment(current, event);
     })();
-    closing.set(id, operation);
+    checkoutTasks.set(id, operation);
     try { await operation; }
-    finally { closing.delete(id); }
+    finally { checkoutTasks.delete(id); }
   }
 
   const reportPending = () => onError('Could not finish a pending Sandbox Buddy top-up closure');
@@ -499,8 +504,43 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     if (!asaas) return;
     return (recoveryRun ||= sweepRemovedCheckouts().finally(() => { recoveryRun = null; }));
   }
-  const sweep = asaas && setInterval(() => { void retryRemovedCheckouts(); }, 5 * 60_000);
+  let pendingSweep;
+  let pendingOffset = 0;
+  async function sweepPendingCheckouts() {
+    try {
+      const pending = store.read().orders.filter(awaitsPayment);
+      if (!pending.length) return;
+      const start = pendingOffset % pending.length;
+      for (let offset = 0; offset < Math.min(pending.length, PAYMENT_RETRY_BATCH); offset++) {
+        if (processing) return;
+        const index = (start + offset) % pending.length;
+        pendingOffset = index + 1;
+        const { id } = pending[index];
+        const order = orderBy(id);
+        if (!awaitsPayment(order) || checkoutTasks.has(id)) continue;
+
+        // Share the webhook and deletion locks while retrying an already witnessed checkout.
+        processing = true;
+        const operation = verifyCheckoutPayment(order, { type: 'CHECKOUT_PAID', at: order.observedAt });
+        checkoutTasks.set(id, operation);
+        try { await operation; }
+        catch { onError('Could not verify a pending Sandbox Buddy top-up payment'); }
+        finally {
+          checkoutTasks.delete(id);
+          processing = false;
+        }
+      }
+    } catch { onError('Could not read pending Sandbox Buddy top-up payments'); }
+  }
+  async function retryPendingCheckouts() {
+    if (!asaas) return;
+    return (pendingSweep ||= sweepPendingCheckouts().finally(() => { pendingSweep = null; }));
+  }
+  const sweep = asaas && setInterval(() => {
+    void retryRemovedCheckouts();
+    void retryPendingCheckouts();
+  }, 5 * 60_000);
   sweep?.unref();
-  return { routes, available, sources, groupLocked, hasTargetReview, canViewOrder, handleWebhook, removeUser, retryRemovedCheckouts,
+  return { routes, available, sources, groupLocked, hasTargetReview, canViewOrder, handleWebhook, removeUser, retryRemovedCheckouts, retryPendingCheckouts,
     stop() { clearInterval(sweep); budgets?.stop(); } };
 }

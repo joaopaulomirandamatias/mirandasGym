@@ -29,7 +29,7 @@ function setup(t, packs = [fixture]) {
   const file = path.join(directory, 'orders.json');
   const s = { calls: [], grants: new Map(), changes: 0, sharedGrants: new Map(), sharedChanges: 0, targets: new Map(),
     eligible: new Set(['ana', 'caio']), lookup: new Map(), list: [], checkoutHook: null, failAfterGrant: false, failAfterSharedGrant: false,
-    lookupUnavailable: false, cancelHook: null,
+    lookupUnavailable: false, cancelHook: null, listHook: null,
     now: Date.parse('2026-12-05T12:00:00Z') };
   const provider = createAsaasSandbox({ ...cfg, fetchImpl: async (url, options) => {
     const request = new URL(url);
@@ -47,6 +47,7 @@ function setup(t, packs = [fixture]) {
     }
     if (request.pathname === '/v3/payments') {
       assert.equal(request.searchParams.get('checkoutSession'), checkoutId);
+      if (s.listHook) return s.listHook();
       return Response.json({ hasMore: false, data: s.list });
     }
     if (s.lookupUnavailable) return new Response(null, { status: 503 });
@@ -416,6 +417,62 @@ test('a checkout paid notification is confirmed by a single payment lookup and r
   await s.paymentEvent('PAYMENT_RECEIVED', 'evt_later', 2);
   assert.equal(s.changes, 1);
   assert.equal(s.calls.filter(call => call.request.pathname === `/v3/payments/${id}`).length, 3);
+});
+
+test('a paused Personal top-up resumes a witnessed payment without a repeated notice', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [trainerTarget]);
+  await s.begin(purchase(trainerTarget));
+  await assert.rejects(s.checkoutEvent('CHECKOUT_PAID', 'evt_pending_paid', 1));
+  assert.equal(await s.status(), 'pending');
+  const listCalls = () => s.calls.filter(call => call.request.pathname === '/v3/payments').length;
+  s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
+  s.list = [s.payment()];
+  s.lookup.set(id, s.payment());
+  await Promise.all([s.api.retryPendingCheckouts(), s.api.retryPendingCheckouts()]);
+  assert.equal(await s.status(), 'paid');
+  assert.deepEqual([...s.sharedGrants.values()], [{ userId: 'ana', orderId: s.reference(), credits: sharedPack.credits,
+    active: true, target: { source: 'trainer', scopeId: trainerTarget.scopeId } }]);
+  assert.equal(s.sharedChanges, 1);
+  assert.equal(listCalls(), 2);
+  await s.api.retryPendingCheckouts();
+  assert.equal(listCalls(), 2);
+
+  await s.paymentEvent('PAYMENT_CHARGEBACK_REQUESTED', 'evt_older_adverse_notice', 0);
+  await s.checkoutEvent('CHECKOUT_PAID', 'evt_pending_paid', 1);
+  await s.checkoutEvent('CHECKOUT_PAID', 'evt_pending_paid', 1);
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.sharedChanges, 1);
+});
+
+test('deletion during pending checkout recovery keeps the payment for review without a late grant', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [trainerTarget]);
+  await s.begin(purchase(trainerTarget));
+  await assert.rejects(s.checkoutEvent('CHECKOUT_PAID', 'evt_initial_paid', 1));
+  let waiting, release;
+  const started = new Promise(resolve => { waiting = resolve; });
+  s.listHook = () => {
+    waiting();
+    return new Promise(resolve => { release = resolve; });
+  };
+  s.lookup.set(id, s.payment());
+  const retry = s.api.retryPendingCheckouts();
+  await started;
+  try {
+    await assert.rejects(s.checkoutEvent('CHECKOUT_PAID', 'evt_paid_concurrent', 1));
+    s.api.removeUser('ana');
+    assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: sharedPack.amountCents,
+      status: 'awaiting-payment', checkoutId }]);
+  } finally {
+    release(Response.json({ hasMore: false, data: [s.payment()] }));
+  }
+  await retry;
+  await s.api.retryRemovedCheckouts();
+  assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: sharedPack.amountCents,
+    status: 'payment-review', checkoutId, paymentId: id }]);
+  assert.equal(s.grants.size + s.sharedGrants.size, 0);
+  assert.equal(s.calls.filter(call => call.request.pathname === '/v3/payments').length, 2);
 });
 
 test('a late checkout cancellation cannot undo an independently confirmed payment', async t => {

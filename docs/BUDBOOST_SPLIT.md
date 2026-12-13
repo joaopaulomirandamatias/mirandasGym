@@ -135,6 +135,8 @@ Se o destino deixou de existir antes da confirmação, **Recargas de teste** mos
 
 Para testar a pausa das recargas A2 e A6, abra um checkout e desligue a flag de novas compras. Preserve o diário e as credenciais do Sandbox. Confirme que o pedido anterior ainda é conciliado no saldo escolhido, mesmo se o pagamento ou o estorno chegar durante a pausa. Se a consulta ao Asaas ainda estiver sem o vínculo inicial de um pagamento reconhecido, a API pede reentrega. A lista de contas autorizadas continua definindo quem pode usar recargas compartilhadas com vínculo e cota ativos. [Reentrega de webhooks](https://docs.asaas.com/docs/fila-pausada)
 
+Para verificar a recuperação, mantenha pendente o vínculo da cobrança quando chegar o primeiro aviso de checkout pago. Quando o Asaas confirmar a cobrança, reinicie a API e confira o mesmo pedido antes de reenviar o aviso. Com o Sandbox configurado, a API reconsulta os checkouts conhecidos em conferência na inicialização e a cada cinco minutos. Ela usa a cobrança confirmada para conciliar uma única recarga no destino original.
+
 Para homologar a exclusão da conta em A2 e A6, use uma conta descartável e abra o checkout antes de excluí-la. Confira no Sandbox se o checkout conhecido foi encerrado. Se o pagamento for confirmado durante a exclusão, confira a referência do pedido no diário interno e o estado `payment-review`. O diário perde o vínculo com a conta BudBoost, o destino e a URL. Reentregar o aviso mantém uma única conferência, sem conceder créditos ou iniciar estorno automático. A limpeza local também funciona com o piloto desligado.
 
 ### Assinaturas Individual e Grupo do Buddy

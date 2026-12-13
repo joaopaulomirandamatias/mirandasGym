@@ -107,6 +107,8 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
   const signedEvent = body => call(webhook, { method: 'POST', body, headers: { 'asaas-access-token': token } });
   const paid = { id: 'evt_fixture_paid', event: 'PAYMENT_CONFIRMED',
     payment: { id: 'pay_shared_test', checkoutSession: 'checkout_shared_test' } };
+  const paidCheckout = { id: 'evt_fixture_checkout_paid', event: 'CHECKOUT_PAID',
+    checkout: { id: 'checkout_shared_test', status: 'PAID', chargeTypes: ['DETACHED'] } };
   assert.equal((await call(webhook, { method: 'POST', body: paid })).status, 401);
   if (shared) {
     await start('0', 'ana,caio', false);
@@ -135,13 +137,23 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
   const incomplete = await signedEvent(paid);
   assert.equal(incomplete.status, 503);
   assert.equal(incomplete.body.code, 'billing-retry-event');
+  assert.equal((await signedEvent(paidCheckout)).status, 503);
+  assert.equal((await call(base, owner)).body.checkout.status, 'pending');
   assert.equal((await funding()).credits, 1);
 
   fs.writeFileSync(linkReady, '');
+  await start('0');
+  let recovered = await call(base, owner);
+  for (let attempts = 0; attempts < 50 && recovered.body.checkout.status === 'pending'; attempts++) {
+    await delay(20);
+    recovered = await call(base, owner);
+  }
+  assert.equal(recovered.body.checkout.status, 'paid');
+  assert.equal((await funding()).credits, 11);
+  assert.equal((await call(base, { uid: 'caio' })).status, 404);
   assert.equal((await signedEvent(paid)).status, 200);
   assert.equal((await signedEvent(paid)).status, 200);
-  assert.equal((await signedEvent({ id: 'evt_fixture_checkout_paid', event: 'CHECKOUT_PAID',
-    checkout: { id: 'checkout_shared_test', status: 'PAID', chargeTypes: ['DETACHED'] } })).status, 200);
+  assert.equal((await signedEvent(paidCheckout)).status, 200);
   assert.equal((await call(base, owner)).body.checkout.status, 'paid');
   assert.equal((await funding()).credits, 11);
 

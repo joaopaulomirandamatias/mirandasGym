@@ -2923,6 +2923,7 @@ const buddyTopups = createBuddyTopups({
   readSession: readBillingBrowserSession,
   readBody, json, wallet: buddyApi.wallet
 });
+void buddyTopups.retryPendingCheckouts();
 const buddySubscriptions = createBuddySubscriptions({
   cfg: subscriptionConfig, recoveryCfg: subscriptionRecoveryConfig, file: subscriptionFile, readBody, json,
   readSession: readBillingBrowserSession,
