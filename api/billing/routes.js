@@ -239,7 +239,7 @@ export function createPersonalBilling({
   }
 
   async function cancelRemovedAccountPayment(order, payment) {
-    if (!order || order.userId) return;
+    if (!order || order.userId || !payment) return;
     if (order.subscriptionId) return cancelWithProvider(order.id);
     if (payment.billingType !== 'CREDIT_CARD' || payment.amountCents !== order.amountCents) return;
     if (sameCheckoutPayment(order, payment) && paymentStatus(payment) !== 'pending' &&
@@ -315,6 +315,7 @@ export function createPersonalBilling({
   }
 
   async function reconcileCycle(order, event, payment) {
+    if (!payment) return;
     if (!order.userId) return cancelRemovedAccountPayment(order, payment);
     const cycle = await verifiedCycle(order, payment);
     if (!cycle) return;
@@ -333,7 +334,12 @@ export function createPersonalBilling({
       (!order.userId || paymentStatus(payment) !== 'pending'));
     const candidates = [...new Map(linked.map(item => [item.id, item])).values()];
     if (candidates.length !== 1) throw new Error('sandbox checkout is awaiting payment confirmation');
-    return candidates[0];
+    const id = candidates[0].id;
+    const payment = await asaas.lookupPayment(id);
+    if (!payment || payment.id !== id || !payment.checkoutId || !payment.subscriptionId) {
+      throw new Error('sandbox checkout is awaiting payment confirmation');
+    }
+    return sameCheckoutPayment(order, payment) ? payment : null;
   }
 
   async function recoverRemovedCheckout(order) {
@@ -572,11 +578,7 @@ export function createPersonalBilling({
         if (!needsCheckoutRecovery(order)) continue;
         processingEvent = true;
         try {
-          const linked = await checkoutPayment(order);
-          const payment = await asaas.lookupPayment(linked.id);
-          if (!payment || payment.id !== linked.id || !sameCheckoutPayment(order, payment)) {
-            throw new Error('sandbox checkout is awaiting payment confirmation');
-          }
+          const payment = await checkoutPayment(order);
           const current = orderBy(order.id);
           if (current) await reconcileCycle(current, { type: 'CHECKOUT_PAID' }, payment);
         } catch { console.warn('Could not verify a pending Sandbox Personal checkout payment'); }

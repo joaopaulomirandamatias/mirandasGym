@@ -173,6 +173,22 @@ test('only a confirmed paid Personal cycle and an active private link provide Bu
   assert.deepEqual(access.ownerCycle(uid), ownerCycle);
 });
 
+test('a checkout payment already refunded in its detail never activates the Personal cycle', async t => {
+  const f = fixture(t, [{ ...plans[0], buddyCredits: 20 }]);
+  await f.start();
+  const checkout = f.checkout();
+  f.subscription();
+  const listed = f.payment('initial', { checkoutId: checkout.id });
+  f.mock.lookupPayment = async () => ({ ...listed, status: 'REFUNDED' });
+
+  assert.equal((await f.event('CHECKOUT_PAID', 'paid', 'checkout', checkout)).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.equal(personalBuddyAccess(f, f.org).ownerCycle(uid), null);
+  const journal = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.deepEqual(journal.orders[0].payments.map(({ id, paid, status }) => [id, paid, status]),
+    [['initial', false, 'refunded']]);
+});
+
 test('a replaced checkout offer cannot be resumed at stale terms', async t => {
   const f = fixture(t);
   const original = (await f.start()).body.checkout;

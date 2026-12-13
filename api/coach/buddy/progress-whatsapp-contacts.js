@@ -198,8 +198,8 @@ export function createBuddyProgressWhatsAppContacts({
     };
   }
 
-  function destinationFor(uid) {
-    if (!activeUser(uid) || !enabled(uid)) return null;
+  function destinationFor(uid, { forReceipt = false } = {}) {
+    if (!activeUser(uid) || (!forReceipt && !enabled(uid))) return null;
     try {
       const contact = store().contacts.get(uid);
       if (!contact?.preference) return null;

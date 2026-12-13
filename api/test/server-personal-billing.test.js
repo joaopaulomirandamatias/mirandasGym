@@ -30,10 +30,11 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   const shim = path.join(dir, 'provider.mjs');
   const checkoutFile = path.join(dir, 'provider-checkout.json');
   const linked = path.join(dir, 'provider-subscription-linked');
+  const detailConfirmed = path.join(dir, 'provider-detail-confirmed');
   fs.writeFileSync(shim, `
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-    const [checkoutFile, linked, checkoutId, paymentId, subscriptionId] =
-      ${JSON.stringify([checkoutFile, linked, checkoutId, paymentId, subscriptionId])};
+    const [checkoutFile, linked, detailConfirmed, checkoutId, paymentId, subscriptionId] =
+      ${JSON.stringify([checkoutFile, linked, detailConfirmed, checkoutId, paymentId, subscriptionId])};
     Date.now = () => ${now};
     globalThis.fetch = async (url, options) => {
       const parsed = new URL(url);
@@ -47,13 +48,16 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
       }
       if (options.method !== 'GET') throw Error('Unexpected provider mutation.');
       const order = JSON.parse(readFileSync(checkoutFile, 'utf8'));
-      const payment = { id: paymentId, status: 'CONFIRMED', checkoutSession: checkoutId,
+      const listedPayment = { id: paymentId, status: 'CONFIRMED', checkoutSession: checkoutId,
         subscription: existsSync(linked) ? subscriptionId : null, externalReference: order.externalReference,
         dueDate: order.subscription.nextDueDate, billingType: 'CREDIT_CARD', value: order.items[0].value, refunds: null };
       if (parsed.pathname === '/v3/payments' && parsed.searchParams.get('checkoutSession') === checkoutId) {
-        return Response.json({ data: [payment], hasMore: false });
+        return Response.json({ data: [listedPayment], hasMore: false });
       }
-      if (parsed.pathname === '/v3/payments/' + paymentId) return Response.json(payment);
+      if (parsed.pathname === '/v3/payments/' + paymentId) {
+        const status = existsSync(detailConfirmed) ? 'CONFIRMED' : 'PENDING';
+        return Response.json({ ...listedPayment, status });
+      }
       if (parsed.pathname === '/v3/subscriptions/' + subscriptionId && existsSync(linked)) {
         return Response.json({ id: subscriptionId, status: 'ACTIVE', externalReference: order.externalReference,
           cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: order.items[0].value });
@@ -111,8 +115,17 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.equal(journal().orders[0].checkoutPaid, true);
   assert.deepEqual(journal().events, []);
 
-  await stop();
   fs.writeFileSync(linked, '');
+  assert.equal((await paid()).status, 503, 'the listing alone cannot confirm an authenticated checkout receipt');
+  const awaitingDetail = (await call(route, owner)).body;
+  assert.equal(awaitingDetail.checkout.status, 'reconciling');
+  assert.equal(awaitingDetail.plan.limit, 0);
+  assert.equal(awaitingDetail.plan.buddyCredits ?? 0, 0);
+  assert.deepEqual(journal().orders[0].payments, []);
+  assert.deepEqual(journal().events, []);
+
+  await stop();
+  fs.writeFileSync(detailConfirmed, '');
   await start('0');
   let recovered = await call(route, owner);
   for (let attempts = 0; attempts < 50 && recovered.body.plan?.limit === 0; attempts++) {

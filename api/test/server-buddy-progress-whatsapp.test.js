@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createBuddyProgressWhatsAppDelivery } from '../coach/buddy/progress-whatsapp-delivery.js';
 import { boundPort } from './helpers.mjs';
 
 const base = '/api/buddy/progress/whatsapp';
@@ -101,6 +102,13 @@ function metaMessage(text, from = recipient.slice(1)) {
   }] }] });
 }
 
+function metaReceipt(id, status, from = recipient.slice(1)) {
+  return JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: wabaId, changes: [{
+    field: 'messages',
+    value: { metadata: { phone_number_id: numberId }, statuses: [{ id, status, recipient_id: from }] },
+  }] }] });
+}
+
 test('authenticates Meta over raw bytes and separates a confirmed number from consent', async t => {
   const { call, dataDir } = await start(t);
   const uid = 'wa-user-a';
@@ -160,6 +168,51 @@ test('pausing outgoing notices preserves the configured Meta callback for opt-ou
   assert.equal((await call('GET', base, { uid })).status, 404);
   const optOut = metaMessage('SAIR');
   assert.deepEqual(await call('POST', webhook, { body: optOut, signature: sign(optOut) }), { status: 200, data: { ok: true } });
+});
+
+test('signed receipts still settle known attempts after pausing or removing an account from the pilot', async t => {
+  const { call, dataDir, restart } = await start(t, { pilotAccounts: pilot });
+  const webhookEvent = body => call('POST', webhook, { body, signature: sign(body) });
+  const issued = await call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } });
+  assert.equal(issued.status, 202);
+  assert.equal((await webhookEvent(metaMessage(new URL(issued.data.challenge.url).searchParams.get('text')))).status, 200);
+  const timeZone = 'America/Sao_Paulo';
+  assert.equal((await call('PUT', base, { uid: pilot, body: { cadence: 'weekly', timeZone } })).status, 200);
+
+  const messageId = 'wamid.BEFORE_PAUSE';
+  const secret = fs.readFileSync(path.join(dataDir, 'secret'), 'utf8');
+  const digestKey = createHmac('sha256', secret).update('budboost-progress-whatsapp-v1').digest();
+  const queue = createBuddyProgressWhatsAppDelivery({
+    dataDir, digestKey, enabled: () => true, userIds: () => [pilot],
+    destinationFor: () => ({ to: recipient, cadence: 'weekly', timeZone, since: { week: 0, month: null } }),
+    now: () => Date.parse('2026-06-01T21:00:00Z'),
+    readState: () => ({ weekStart: 1, workouts: [{ d: '2026-05-31' }] }),
+    deliver: async () => ({ outcome: 'accepted', messageId }),
+  });
+  await queue.tick();
+  const journal = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
+  const attempts = () => new Map(JSON.parse(fs.readFileSync(journal, 'utf8')).accounts).get(pilot).attempts;
+  assert.equal(attempts()[0].status, 'accepted');
+
+  await restart({ enabled: false });
+  assert.equal((await call('GET', base, { uid: pilot })).status, 404);
+  const delivery = metaReceipt(messageId, 'delivered');
+  assert.equal((await call('POST', webhook, { body: delivery })).status, 401);
+  assert.equal((await webhookEvent(metaReceipt(messageId, 'delivered', '12025550113'))).status, 200);
+  assert.equal((await webhookEvent(metaReceipt('wamid.UNKNOWN', 'delivered'))).status, 200);
+  assert.equal(attempts()[0].status, 'accepted');
+  assert.equal((await webhookEvent(delivery)).status, 200);
+  assert.equal(attempts()[0].status, 'delivered');
+
+  await restart({ pilotAccounts: outside });
+  assert.equal((await call('GET', base, { uid: pilot })).status, 404);
+  const read = metaReceipt(messageId, 'read');
+  assert.equal((await webhookEvent(read)).status, 200);
+  assert.equal(attempts()[0].status, 'read');
+  assert.equal((await webhookEvent(metaMessage('SAIR'))).status, 200);
+  assert.deepEqual(attempts(), []);
+  assert.equal((await webhookEvent(read)).status, 200);
+  assert.deepEqual(attempts(), []);
 });
 
 test('the pilot limits settings and enrollment while signed opt-out still revokes an excluded account', async t => {

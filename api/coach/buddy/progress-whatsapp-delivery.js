@@ -92,9 +92,9 @@ export function createBuddyProgressWhatsAppDelivery({
     commit(uid, null);
   }
 
-  function currentDestination(uid) {
-    if (!enabled()) return null;
-    const destination = destinationFor(uid);
+  function currentDestination(uid, { forReceipt = false } = {}) {
+    if (!forReceipt && !enabled()) return null;
+    const destination = destinationFor(uid, { forReceipt });
     return validWhatsAppRecipient(destination?.to) && validProgressZone(destination.timeZone)
       ? { ...destination, address: digest('destination', destination.to) } : null;
   }
@@ -159,7 +159,7 @@ export function createBuddyProgressWhatsAppDelivery({
 
   function onStatus(event) {
     const { messageId, status, from } = event || {};
-    if (!enabled() || !validWhatsAppMessageId(messageId) || (from !== undefined && !validWhatsAppRecipient(from))) return false;
+    if (!validWhatsAppMessageId(messageId) || (from !== undefined && !validWhatsAppRecipient(from))) return false;
     const update = statusOf(status);
     if (!update) return false;
     const message = digest('message', messageId);
@@ -177,7 +177,7 @@ export function createBuddyProgressWhatsAppDelivery({
       }
       if (target) {
         const { uid, row, attempt } = target;
-        if (currentDestination(uid)?.address !== attempt.address) return false;
+        if (currentDestination(uid, { forReceipt: true })?.address !== attempt.address) return false;
         const status = advance(attempt.status, update);
         if (status !== attempt.status) commit(uid, {
           ...row, attempts: row.attempts.map(item => item === attempt ? { ...attempt, status } : item),
@@ -187,7 +187,7 @@ export function createBuddyProgressWhatsAppDelivery({
 
       // A provider callback can beat its HTTP acknowledgement. Hold only a few candidate
       // IDs in memory for the phone being sent to, then retain only the acknowledged ID.
-      if (found || !address || address !== inFlight?.attempt.address ||
+      if (!enabled() || found || !address || address !== inFlight?.attempt.address ||
           (inFlight.early.size >= MAX_EARLY_STATUSES && !inFlight.early.has(message))) return false;
       inFlight.early.set(message, advance(inFlight.early.get(message) ?? 'accepted', update));
       return true;

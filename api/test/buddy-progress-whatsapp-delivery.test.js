@@ -216,6 +216,21 @@ test('matches post-restart receipts by provider ID and observes monotonic status
   assert.equal(f.row().attempts[0].status, 'read');
 });
 
+test('a paused queue rejects receipts when the current verified number differs from the attempt', async t => {
+  const f = fixture(t);
+  await f.queue.tick();
+  f.contacts.set('ana', destination({ to: other }));
+  const paused = f.make({ enabled: () => false });
+  assert.equal(paused.onStatus({ messageId, status: 'delivered', from: to }), false);
+  assert.equal(paused.onStatus({ messageId, status: 'delivered', from: other }), false);
+  assert.equal(f.row().attempts[0].status, 'accepted');
+
+  f.at('2026-06-08T21:00:00Z');
+  f.profiles.set('ana', profile({ d: '2026-06-07' }));
+  await paused.tick();
+  assert.equal(f.calls.length, 1);
+});
+
 test('keeps an earlier status received during a new outbound request and records both acknowledgements', async t => {
   const f = fixture(t);
   await f.queue.tick();
