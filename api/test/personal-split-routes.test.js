@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
-import { personalSplitConfig } from '../billing/personal-split-config.js';
+import { personalSplitConfig, personalSplitRecoveryConfig } from '../billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from '../billing/personal-split-routes.js';
 
 const BASE = '/api/billing/personal-split';
@@ -80,9 +80,11 @@ function fixture(t) {
     assert.fail('Unexpected Sandbox request in fixture');
   } });
   let app;
-  function restart() {
+  function restart(offers) {
     app?.stop();
-    app = createPersonalSplitRoutes({ cfg, provider, ordersFile, ledgerFile: path.join(directory, 'ledger'),
+    const active = offers ? personalSplitConfig({ ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) },
+      'https://budboost.example') : cfg;
+    app = createPersonalSplitRoutes({ cfg: active, provider, ordersFile, ledgerFile: path.join(directory, 'ledger'),
       readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
       json: (_res, status, body) => ({ status, body }), now: () => now,
       userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
@@ -133,6 +135,16 @@ test('split pilot is off by default and accepts only a private HTTPS catalog wit
   ]) assert.throws(() => personalSplitConfig({ ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) }, 'https://budboost.example'));
 });
 
+test('Personal split recovery validates sandbox credentials independently of the offer catalog', () => {
+  const paused = { ...env, ASAAS_PERSONAL_SPLIT_SANDBOX: '0', ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: '{' };
+  assert.equal(personalSplitConfig(paused, 'https://budboost.example'), null);
+  assert.deepEqual(personalSplitRecoveryConfig(paused), {
+    apiKey: env.ASAAS_SANDBOX_API_KEY, webhookToken: env.ASAAS_SANDBOX_WEBHOOK_TOKEN,
+  });
+  assert.equal(personalSplitRecoveryConfig({ ...paused, ASAAS_SANDBOX_API_KEY: '$aact_prod_fixture' }), null);
+  assert.equal(personalSplitRecoveryConfig({ ...paused, ASAAS_SANDBOX_WEBHOOK_TOKEN: '' }), null);
+});
+
 test('checkout is reserved once and uses only the server offer, learner customer and trainer wallet', async t => {
   const f = fixture(t);
   assert.equal((await f.call(other)).status, 404);
@@ -156,6 +168,26 @@ test('checkout is reserved once and uses only the server offer, learner customer
     splits: [{ walletId: recipient, percentualValue: 50 }], customer: customerId,
   });
   assert.doesNotMatch(JSON.stringify(first.body), /walletId|cus_fixture|\b50\b/);
+});
+
+test('a changed offer cannot resume or alter an existing checkout or its verified split', async t => {
+  const f = fixture(t);
+  const first = await f.create();
+  assert.ok(first.body.orders[0].checkoutUrl);
+  for (const terms of [{ amountCents: 20000 }, { customerId: 'cus_other' }, { percentualValue: 75 },
+    { walletId: '00000000-0000-4000-8000-000000000005' }]) {
+    f.restart([{ ...orderOffer, ...terms }]);
+    const { offers, orders } = (await f.call(learner)).body;
+    assert.equal(offers[0].canStartCheckout, false);
+    assert.equal(orders[0].checkoutUrl, undefined);
+    assert.equal(orders[0].canCancel, true);
+    assert.equal((await f.create()).status, 409);
+  }
+  f.pay();
+  await f.confirmCheckout();
+  const [charge] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.equal(charge.trainerNetCents, 4800);
+  assert.equal(f.requests.filter(item => item.pathname === '/checkouts').length, 1);
 });
 
 test('only a verified first payment and matching recurring template are reconciled, with scoped statement and no duplicate', async t => {
@@ -182,6 +214,25 @@ test('only a verified first payment and matching recurring template are reconcil
   assert.deepEqual([row.grossCents, row.feesCents, row.trainerNetCents, row.issuerNetCents], [10000, 400, 4800, 4800]);
   assert.equal(row.learnerName, 'Aluna de teste');
   assert.doesNotMatch(JSON.stringify(statement.body), /wallet|cus_fixture|sub_fixture/);
+});
+
+test('an incomplete first settlement retries only when the provider confirms the order identity and terms', async t => {
+  const f = fixture(t);
+  await f.create();
+  const payment = f.pay();
+  const notify = () => f.send('PAYMENT_SPLIT_DONE', { payment }, '2027-01-20 09:10:00', 'evt_waiting_link', { splitId });
+  for (const mismatch of [{ customer: 'cus_wrong' }, { value: 101 }, { checkoutSession: 'checkout_wrong' },
+    { externalReference: 'personal_split_other' }]) {
+    f.pay(payment.id, { subscription: null, checkoutSession: null, ...mismatch });
+    assert.equal(await notify(), true);
+    assert.equal(f.savedOrder().subscriptionId, undefined);
+  }
+  f.pay(payment.id, { subscription: null });
+  await assert.rejects(notify, /verification pending/);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+  f.pay();
+  assert.equal(await notify(), true);
+  assert.equal((await f.call(trainer, 'GET', '/statement')).body.entries.length, 1);
 });
 
 test('recovers a created checkout after the response is lost and confirms a previously bound pending payment', async t => {

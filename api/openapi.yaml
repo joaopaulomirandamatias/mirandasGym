@@ -349,7 +349,7 @@ paths:
                       personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a Personal renewal it owns and can still cancel. }
                       personalCheckout: { type: boolean, const: true, description: Present for a signed-in browser account with a pending Personal checkout it owns and can still cancel. }
                       buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for browser accounts that can start a Sandbox checkout or manage their own existing orders. }
-                      personalSplitSandbox: { type: boolean, const: true, description: Present for participants in the Personal split billing pilot. }
+                      personalSplitSandbox: { type: boolean, const: true, description: Present to browser accounts named in offers or linked to their own existing Personal split orders. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
                       appleStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the App Store Sandbox pilot. }
                   coach:
@@ -8763,14 +8763,14 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
-        '404': { description: Sandbox disabled or account outside the pilot. }
+        '404': { description: Sandbox billing and recovery are unavailable or the account has no offers or existing orders. }
 
   /api/billing/personal-split/checkout:
     post:
       tags: [trainers]
       operationId: sandboxCreatePersonalSplitCheckout
       summary: Start or resume a hosted monthly checkout for Personal coaching
-      description: The server selects the price, learner, recipient and split rule from the offer and verifies the active private trainer relationship. The hosted checkout return only opens the billing screen.
+      description: The server selects the price, learner, recipient and split rule from the offer and verifies the active private trainer relationship. Resuming a checkout requires the same offer and payment terms. The hosted checkout return only opens the billing screen.
       security: [{ cookieAuth: [] }]
       requestBody:
         required: true
@@ -8804,7 +8804,7 @@ paths:
       tags: [trainers]
       operationId: sandboxCancelPersonalSplitBilling
       summary: Cancel the learner's checkout or stop future renewal of their coaching subscription
-      description: The learner can request cancellation after ending the trainer relationship. Previously recorded payments and refunds remain in the trainer's statement.
+      description: The learner can request cancellation after ending the trainer relationship or after new checkouts are paused while Sandbox recovery is configured. Previously recorded payments and refunds remain in the trainer's statement.
       security: [{ cookieAuth: [] }]
       requestBody:
         required: true
@@ -8823,7 +8823,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
         '400': { description: Invalid order selection. }
-        '404': { description: Sandbox disabled or the account does not own that order. }
+        '404': { description: Sandbox billing and recovery are unavailable or the account does not own the order. }
         '503': { description: Provider cancellation is unconfirmed and the request remains recorded. }
 
   /api/billing/personal-split/statement:
@@ -8831,7 +8831,7 @@ paths:
       tags: [trainers]
       operationId: sandboxPersonalSplitStatement
       summary: Read the trainer's reconciled Sandbox coaching charges
-      description: Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.
+      description: The trainer may read their own statement while new checkouts are paused and Sandbox recovery is configured. Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.
       security: [{ cookieAuth: [] }]
       responses:
         '200':
@@ -8839,7 +8839,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PersonalSplitStatement' }
-        '404': { description: Sandbox disabled or the account does not provide coaching through the pilot. }
+        '404': { description: Sandbox billing and recovery are unavailable or the account has no trainer offers or existing orders. }
 
   /api/billing/store/google-play:
     get:

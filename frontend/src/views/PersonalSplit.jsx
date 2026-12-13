@@ -127,7 +127,9 @@ function OrderCard({ order, busy, onCancel }) {
       <h3 id={id}>{order.label}</h3>
       <p className="small muted">{order.trainerName} · {amount(order.amountCents)} por mês</p>
     </div>
-    <p role="status">{labelOf(orderStatus, order.status, 'Situação em conferência.')}</p>
+    <p role="status">{order.status === 'ready' && !link
+      ? 'Checkout em andamento.'
+      : labelOf(orderStatus, order.status, 'Situação em conferência.')}</p>
     {(link || order.canCancel === true) && <div className="personal-split-actions">
       {link && !busy && <a className="btn primary" href={link}>Abrir checkout no Asaas Sandbox</a>}
       {order.canCancel === true && <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel(order)}>
@@ -235,6 +237,7 @@ export default function PersonalSplit() {
     </section>}
     {data?.orders.length > 0 && <section className="personal-split-list" aria-labelledby={orderHeading}>
       <h2 id={orderHeading}>Meus pedidos</h2>
+      {!data.offers.length && <p className="muted">Novas contratações estão indisponíveis para esta conta.</p>}
       {data.orders.map(order => <OrderCard key={order.id} order={order} busy={busy} onCancel={cancel} />)}
     </section>}
     {data && !data.offers.length && !data.orders.length && !data.canViewStatement &&

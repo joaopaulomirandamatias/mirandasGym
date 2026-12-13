@@ -79,6 +79,20 @@ it('only links to the real Sandbox and confirms cancellation with the current or
   expect(button('Cancelar checkout')).toBeUndefined()
 })
 
+it('keeps renewal cancellation available when the learner has no eligible offers', async () => {
+  api.mockResolvedValueOnce(billing({ orders: [{ ...order, status: 'active', checkoutUrl: undefined }] }))
+    .mockResolvedValueOnce(billing({ orders: [{ ...order, status: 'cancelled', canCancel: false }] }))
+  await render()
+  expect(normalized()).toContain('Novas contratações estão indisponíveis para esta conta.')
+  expect(button('Criar checkout de teste')).toBeUndefined()
+  expect(checkout()).toBeUndefined()
+  await click(button('Cancelar renovação'))
+  await act(async () => confirmSheet.mock.calls[0][0].onConfirm())
+  expect(api.mock.calls[1][0]).toBe(endpoint + '/cancel')
+  expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({ orderId: order.id })
+  expect(normalized()).toContain('Pedido cancelado')
+})
+
 it('shows money in reais and keeps collected, transferred, refunded and provisional amounts distinct', async () => {
   const pending = { ...received, learnerName: 'Mauro', paymentId: 'pay_pending', status: 'CONFIRMED', splitStatus: 'AWAITING_CREDIT',
     reportedSplitCents: null, trainerNetCents: null, issuerNetCents: null, issues: ['verification-pending'] }

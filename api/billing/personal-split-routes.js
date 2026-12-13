@@ -66,13 +66,14 @@ function finalRefundConfirmed(expected, charge) {
     : charge.customerRefundedCents >= expected.minimumCents);
 }
 
-export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSession, readBody, json, linkFor, userById,
+export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, ledgerFile, readSession, readBody, json, linkFor, userById,
   now = Date.now, provider, onError = () => {} }) {
-  if (!cfg) return { routes: {}, available: () => false, handleWebhook: async () => false, removeUser() {}, stop() {} };
-  const asaas = provider || createAsaasSandbox(cfg);
+  if (!recoveryCfg) return { routes: {}, available: () => false, handleWebhook: async () => false, removeUser() {}, stop() {} };
+  const asaas = provider || createAsaasSandbox(recoveryCfg);
   const orders = createBillingStore(ordersFile);
   const ledger = createPersonalSplitStore(ledgerFile);
-  const offers = [...cfg.offers.values()];
+  const offers = cfg?.offers || new Map();
+  const catalog = [...offers.values()];
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 },
     checkoutCancel: { max: 8, windowMs: CANCELLATION_SWEEP_MS } }, now });
   const cancellations = new Map();
@@ -87,14 +88,25 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
   });
   const matchingOrder = offer => readOrders().find(order => order.learnerId === offer.learnerId && order.trainerId === offer.trainerId &&
     (stillOpen(order) || hasCurrentPayment(order)));
-  const checkoutVisible = order => order.status === 'ready' && order.checkoutUrl && order.checkoutUntil > now() &&
-    !order.cancelRequested && activeLink(order);
+  function checkoutVisible(order) {
+    if (order.status !== 'ready' || !order.checkoutUrl || order.checkoutUntil <= now() || order.cancelRequested || !activeLink(order)) return false;
+    const offer = offers.get(order.offerId);
+    return !!offer && offer.learnerId === order.learnerId && offer.trainerId === order.trainerId &&
+      offer.customerId === order.customerId && offer.amountCents === order.amountCents &&
+      offer.issuerWalletId === order.issuerWalletId && offer.walletId === order.walletId &&
+      offer.fixedCents === order.fixedCents && offer.percentualValue === order.percentualValue;
+  }
   const openOrderFor = uid => readOrders().filter(order => order.learnerId === uid);
   const trainerOrdersFor = uid => readOrders().filter(order => order.trainerId === uid);
-  const canViewStatement = uid => offers.some(offer => offer.trainerId === uid) || trainerOrdersFor(uid).length > 0;
-  const available = uid => !!uid && (offers.some(offer => offer.learnerId === uid || offer.trainerId === uid) ||
-    readOrders().some(order => order.learnerId === uid || order.trainerId === uid));
-  const actor = req => { const user = readSession(req); return available(user?.id) ? user : null; };
+  const canBuy = uid => catalog.some(offer => offer.learnerId === uid);
+  const canViewStatement = uid => catalog.some(offer => offer.trainerId === uid) || trainerOrdersFor(uid).length > 0;
+  function available(uid) {
+    if (!uid) return false;
+    if (catalog.some(offer => offer.learnerId === uid || offer.trainerId === uid)) return true;
+    try { return readOrders().some(order => order.learnerId === uid || order.trainerId === uid); }
+    catch { return false; }
+  }
+  const actor = (req, allowed = available) => { const user = readSession(req); return user && allowed(user.id) ? user : null; };
   const fail = (res, status, code) => json(res, status, { error: code, code });
   const nameOf = uid => (uid && userById(uid)?.name) || defaultName;
 
@@ -127,7 +139,7 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
   function snapshot(uid) {
     return {
       mode: 'sandbox',
-      offers: offers.filter(offer => offer.learnerId === uid && linkFor(uid, offer.trainerId))
+      offers: catalog.filter(offer => offer.learnerId === uid && linkFor(uid, offer.trainerId))
         .map(offer => ({ id: offer.id, label: offer.label, trainerName: nameOf(offer.trainerId),
           amountCents: offer.amountCents, canStartCheckout: !matchingOrder(offer) })),
       orders: openOrderFor(uid).map(order => ({
@@ -297,14 +309,23 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
         billingType: 'CREDIT_CARD', dueDate: prior.dueDate, status: 'PENDING', deleted: true,
         value: prior.grossCents / 100, netValue: prior.netCents == null ? null : prior.netCents / 100 };
     }
-    if (payment.id !== paymentId || !personalSplitId(payment.subscription) || payment.customer !== order.customerId ||
-        !sameReference(payment, order.id) || (order.subscriptionId && order.subscriptionId !== payment.subscription) ||
+    if (payment.id !== paymentId || payment.customer !== order.customerId || !sameReference(payment, order.id) ||
+        (order.subscriptionId && order.subscriptionId !== payment.subscription) ||
         (payment.checkoutSession && order.checkoutId && payment.checkoutSession !== order.checkoutId)) return;
     let subscription;
     if (!order.subscriptionId) {
       const checkoutId = checkoutProof || payment.checkoutSession;
-      if (!checkoutId || (order.checkoutId ? order.checkoutId !== checkoutId : payment.externalReference !== order.id) ||
-          (payment.checkoutSession && payment.checkoutSession !== checkoutId)) return;
+      if (checkoutId && ((order.checkoutId ? order.checkoutId !== checkoutId : payment.externalReference !== order.id) ||
+          (payment.checkoutSession && payment.checkoutSession !== checkoutId))) return;
+      if (!checkoutId || !payment.subscription) {
+        const confirmsPayment = CONFIRMATIONS.has(event.type) || event.type === 'PAYMENT_SPLIT_DONE';
+        const matchesOrder = payment.externalReference === order.id ||
+          (order.checkoutId && (checkoutId || event.payment?.checkoutId) === order.checkoutId);
+        // A verified receipt can arrive while the first payment's checkout or subscription link is still being indexed.
+        if (confirmsPayment && matchesOrder && payment.billingType === 'CREDIT_CARD' && centsMatch(payment.value, order.amountCents)) throw retry();
+        return;
+      }
+      if (!personalSplitId(payment.subscription)) return;
       subscription = await asaas.lookupPersonalSplitSubscription(payment.subscription);
       if (!subscription) throw retry();
       if (subscription.id !== payment.subscription || !matchingSubscription(order, subscription)) return;
@@ -466,12 +487,12 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
       return user && canViewStatement(user.id) ? json(res, 200, statement(user.id)) : fail(res, 404, 'billing-unavailable');
     },
     'POST /api/billing/personal-split/checkout': async (req, res) => {
-      const user = actor(req);
+      const user = actor(req, canBuy);
       if (!user) return fail(res, 404, 'billing-unavailable');
       const body = await readBody(req, { limit: 1024 });
-      if (actor(req)?.id !== user.id) return fail(res, 404, 'billing-unavailable');
+      if (actor(req, canBuy)?.id !== user.id) return fail(res, 404, 'billing-unavailable');
       if (!oneKey(body, 'offerId')) return fail(res, 400, 'billing-offer-invalid');
-      const offer = cfg.offers.get(body.offerId);
+      const offer = offers.get(body.offerId);
       const linkId = offer?.learnerId === user.id && linkFor(user.id, offer.trainerId);
       if (!linkId) return fail(res, 404, 'billing-offer-unavailable');
       const existing = matchingOrder(offer);
@@ -487,7 +508,7 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
       try {
         const ownedWallets = await asaas.walletIds();
         if (!ownedWallets.includes(order.issuerWalletId) || ownedWallets.includes(order.walletId) ||
-            !activeLink(order) || actor(req)?.id !== user.id || orderBy(order.id)?.cancelRequested) {
+            !activeLink(order) || actor(req, canBuy)?.id !== user.id || orderBy(order.id)?.cancelRequested) {
           edit(order.id, draft => { draft.closed = true; });
           return fail(res, 409, 'billing-offer-unavailable');
         }
@@ -509,7 +530,7 @@ export function createPersonalSplitRoutes({ cfg, ordersFile, ledgerFile, readSes
         });
         return fail(res, 503, 'billing-provider-unavailable');
       }
-      return actor(req)?.id === user.id ? json(res, 201, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
+      return actor(req, canBuy)?.id === user.id ? json(res, 201, snapshot(user.id)) : fail(res, 404, 'billing-unavailable');
     },
     'POST /api/billing/personal-split/cancel': async (req, res) => {
       const user = actor(req);

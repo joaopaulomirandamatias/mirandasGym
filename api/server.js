@@ -35,7 +35,7 @@ import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js'
 import { workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createAppleStoreRuntime } from './billing/store-apple-runtime.js';
 import { createGooglePlayStoreRuntime } from './billing/store-google-runtime.js';
-import { personalSplitConfig } from './billing/personal-split-config.js';
+import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { createChallengeAlerts } from './challenges/alerts.js';
@@ -2868,8 +2868,10 @@ const subscriptionRecoveryConfig = subscriptionConfig ||
 let splitConfig;
 try { splitConfig = personalSplitConfig(process.env, ORIGIN); }
 catch { console.warn('Personal split sandbox configuration is invalid'); }
+const splitOrdersFile = path.join(DATA, 'billing', 'personal-split-orders-sandbox.json');
+const splitRecoveryConfig = splitConfig || (fs.existsSync(splitOrdersFile) ? personalSplitRecoveryConfig(process.env) : null);
 const personalSplit = createPersonalSplitRoutes({
-  cfg: splitConfig, ordersFile: path.join(DATA, 'billing', 'personal-split-orders-sandbox.json'),
+  cfg: splitConfig, recoveryCfg: splitRecoveryConfig, ordersFile: splitOrdersFile,
   ledgerFile: path.join(DATA, 'billing', 'personal-split-ledger-sandbox.json'),
   json, readBody, userById,
   readSession: req => cookieToken(req) ? readSession(req) : null,
@@ -2884,7 +2886,7 @@ const personalSplit = createPersonalSplitRoutes({
 });
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, file: path.join(DATA, 'billing', 'asaas-sandbox.json'), readSession, readBody, json,
-  webhookCfg: billingConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitConfig,
+  webhookCfg: billingConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitRecoveryConfig,
   handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
     await buddySubscriptions.handleWebhook(event),
   canTrain: uid => {

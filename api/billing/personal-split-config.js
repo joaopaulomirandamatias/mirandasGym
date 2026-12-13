@@ -4,16 +4,22 @@ const ACCOUNT = /^[\w-]{1,64}$/;
 const OFFER = /^[a-z0-9-]{1,40}$/;
 const CUSTOMER = /^cus_[A-Za-z0-9_-]{1,156}$/;
 
-export function personalSplitConfig(env, origin) {
-  if (env.ASAAS_PERSONAL_SPLIT_SANDBOX !== '1') return null;
+export function personalSplitRecoveryConfig(env) {
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
   const webhookToken = env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim();
+  return apiKey && !/\s|^\$aact_prod_/i.test(apiKey) && /^[^\r\n]{32,4096}$/.test(webhookToken || '')
+    ? { apiKey, webhookToken } : null;
+}
+
+export function personalSplitConfig(env, origin) {
+  if (env.ASAAS_PERSONAL_SPLIT_SANDBOX !== '1') return null;
+  const credentials = personalSplitRecoveryConfig(env);
   const issuerWalletId = env.ASAAS_PERSONAL_SPLIT_SANDBOX_ISSUER_WALLET_ID?.trim();
   const configured = JSON.parse(env.ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS || '[]');
   const site = URL.parse(origin);
   const invalid = () => new Error('Invalid Personal split Sandbox configuration.');
-  if (site?.protocol !== 'https:' || site.username || site.password || !apiKey || /\s/.test(apiKey) ||
-      !webhookToken || webhookToken.length < 32 || !Array.isArray(configured) || !configured.length || configured.length > 100) throw invalid();
+  if (site?.protocol !== 'https:' || site.username || site.password || !credentials ||
+      !Array.isArray(configured) || !configured.length || configured.length > 100) throw invalid();
 
   const offers = new Map();
   const customerOwners = new Map();
@@ -34,5 +40,5 @@ export function personalSplitConfig(env, origin) {
       issuerWalletId: issuerWalletId.toLowerCase(), walletId: rule.walletId,
       ...(fixedCents != null ? { fixedCents } : { percentualValue: rule.percentualValue }) });
   }
-  return { apiKey, webhookToken, offers, returnUrl: new URL('/#/personal-split', site).href };
+  return { ...credentials, offers, returnUrl: new URL('/#/personal-split', site).href };
 }
