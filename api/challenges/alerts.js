@@ -642,5 +642,13 @@ export function createChallengeAlerts({
     commit({ ...store, events, policies });
   }
 
-  return { routes, record, tick, removeUser, stop: budgets.stop };
+  function* currentNewsMutes() {
+    for (const { challengeId, userId, newsMutes } of state().policies) {
+      for (const { userId: mutedUserId, muted } of newsMutes ?? []) {
+        if (muted) yield { challengeId, userId, mutedUserId };
+      }
+    }
+  }
+
+  return { routes, record, tick, removeUser, currentNewsMutes, stop: budgets.stop };
 }

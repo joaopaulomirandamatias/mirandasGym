@@ -8,6 +8,7 @@ import { canSeeConversation, conversationAudience, dropInteractions, memberView,
 import { createSocialRoutes, pageOffset, withCheckin } from './social-routes.js';
 import { canSeePairEvent, createPairRoutes } from './pair-routes.js';
 import { createWeeklySources, readWeeklyCursor, weeklyProjection, weeklyWindow } from './weekly.js';
+import { approvedDays, groupStatsFor, summarizeChallengeMetrics } from './metrics.js';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -259,16 +260,6 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       ...(shared ? { social: socialView(checkin, viewer) } : {})
     };
   }
-  function approvedDays(group) {
-    const days = new Map();
-    for (const checkin of group.checkins) {
-      if (checkin.status !== 'approved') continue;
-      if (!days.has(checkin.userId)) days.set(checkin.userId, new Map());
-      const own = days.get(checkin.userId);
-      if (!own.has(checkin.day)) own.set(checkin.day, checkin);
-    }
-    return days;
-  }
   function ownActivityFor(days, userId, timeZone) {
     const approvedDays = [...(days?.keys() ?? [])].sort();
     const linkedIds = new Set(approvedDays.map(day => days.get(day).workoutId).filter(Boolean));
@@ -283,19 +274,6 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     // Resolve against the current synced history so corrections and deletions take effect.
     // The check-in itself still counts if its workout has since been moved or removed.
     return approvedDays.map(day => ({ day, durationSeconds: durationOnDay(linkedWorkouts.get(days.get(day).workoutId), day, timeZone) }));
-  }
-  function groupStatsFor(members, days) {
-    const activeDays = new Set();
-    let approvedCheckins = 0;
-    let activeMembers = 0;
-    for (const { userId } of members) {
-      const approved = days.get(userId);
-      if (!approved?.size) continue;
-      approvedCheckins += approved.size;
-      activeMembers++;
-      for (const day of approved.keys()) activeDays.add(day);
-    }
-    return { approvedCheckins, activeDays: activeDays.size, activeMembers };
   }
   function collectiveReached(group, { days, removing } = {}) {
     if (group.collectiveGoalDays === undefined) return false;
@@ -748,5 +726,10 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     }
   }
 
-  return { routes, social, removeUser, stop: budgets.stop };
+  const metrics = newsMutes => summarizeChallengeMetrics(store.read(), {
+    generatedAt: now(), alive, viewerOf, newsMutes,
+    isEnded: (group, at) => phase(group, dayAt(at, group.timeZone)) === 'ended',
+  });
+
+  return { routes, social, removeUser, metrics, stop: budgets.stop };
 }

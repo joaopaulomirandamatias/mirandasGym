@@ -18,6 +18,7 @@ import AdminCommunity from './AdminCommunity.jsx'
 import AdminChallengeModeration from './AdminChallengeModeration.jsx'
 import AdminOidc from '../components/AdminOidc.jsx'
 import AdminTrainingMetrics from '../components/AdminTrainingMetrics.jsx'
+import AdminChallengeMetrics from '../components/AdminChallengeMetrics.jsx'
 import BuddyAccessSheet from '../components/BuddyAccessSheet.jsx'
 import BuddyFriendsSheet from '../components/BuddyFriendsSheet.jsx'
 import '../admin.css'
@@ -586,6 +587,7 @@ function AdminForViewer({ user }) {
     </div>}
 
     {BUD_BRANDING && viewerOwner && <AdminTrainingMetrics />}
+    {BUD_BRANDING && viewerOwner && challengesEnabled && <AdminChallengeMetrics />}
 
     {/* The Coach setup. Renders nothing at all unless the instance offers the Coach, so an admin
         page on a box that never enabled it is byte-for-byte the page it was before. */}

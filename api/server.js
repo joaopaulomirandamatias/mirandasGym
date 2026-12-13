@@ -40,6 +40,7 @@ import { personalSplitConfig, personalSplitRecoveryConfig } from './billing/pers
 import { createPersonalSplitRoutes } from './billing/personal-split-routes.js';
 import { createChallengeRoutes } from './challenges/routes.js';
 import { createChallengeAlerts } from './challenges/alerts.js';
+import { ChallengeError } from './challenges/limits.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
 import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
@@ -3940,6 +3941,19 @@ const routes = {
     const metrics = await trainingMetrics();
     if (!requireOwner(req, res)) return;
     json(res, 200, metrics);
+  },
+
+  'GET /api/admin/challenge-metrics': async (req, res) => {
+    if (!requireOwner(req, res)) return;
+    if (!GROUP_CHALLENGES) return json(res, 404, { error: 'Os desafios em grupo estão desativados.', code: 'challenges-off' });
+    try {
+      return json(res, 200, groupChallenges.metrics(challengeAlerts.currentNewsMutes()));
+    } catch (error) {
+      if (error instanceof ChallengeError && error.status === 503) {
+        return json(res, 503, { error: 'Não foi possível ler os indicadores dos desafios agora.', code: 'challenge-storage' });
+      }
+      throw error;
+    }
   },
 
   // One row per user, cheap enough for a personal instance (stateSummary reads a file only when it

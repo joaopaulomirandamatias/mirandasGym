@@ -3905,6 +3905,76 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /api/admin/challenge-metrics:
+    get:
+      tags: [admin]
+      operationId: adminChallengeMetrics
+      summary: 'Owner: aggregate activity in group challenges'
+      description: >-
+        Reports current records across the instance. There are no group, account, or date
+        filters. Memberships count one account per challenge, so an account can appear in
+        multiple challenges. The organizer does not count as an invite acceptance. Each
+        membership counts at most once as having an approved check-in, including private
+        approvals. Completion measures ended challenges with a collective goal, using the
+        challenge time zone and current approved points. Rejections, visible replies and
+        reactions reflect the current records. A member with at least one current person
+        muted counts once across the instance. Metrics never return individuals or media.
+        Participation requires at least three distinct accounts. Completion requires three
+        eligible challenges and three distinct accounts. Rejection and engagement counts
+        require three distinct accounts in the base. A nonzero activity count is hidden
+        when fewer than three distinct accounts performed that activity.
+      responses:
+        '200':
+          description: Aggregate challenge snapshot. Null denotes an insufficient sample.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [generatedAt, participation, completion, rejectedPhotos, engagement]
+                properties:
+                  generatedAt: { type: integer, minimum: 0, description: Snapshot generation time in epoch milliseconds. }
+                  participation:
+                    oneOf:
+                      - type: object
+                        required: [memberships, joinedByInvite, withApprovedCheckin]
+                        properties:
+                          memberships: { type: integer, minimum: 3 }
+                          joinedByInvite: { type: integer, minimum: 0 }
+                          withApprovedCheckin: { type: integer, minimum: 0 }
+                      - type: 'null'
+                  completion:
+                    oneOf:
+                      - type: object
+                        required: [eligible, reached]
+                        properties:
+                          eligible: { type: integer, minimum: 3 }
+                          reached: { type: integer, minimum: 0 }
+                      - type: 'null'
+                  rejectedPhotos: { type: [integer, 'null'], minimum: 0 }
+                  engagement:
+                    type: object
+                    required: [replies, encouragements, peopleWithMutes]
+                    properties:
+                      replies: { type: [integer, 'null'], minimum: 0 }
+                      encouragements: { type: [integer, 'null'], minimum: 0 }
+                      peopleWithMutes: { type: [integer, 'null'], minimum: 0 }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: The session does not belong to the instance owner.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: Group challenges are disabled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: Challenge metrics storage is unavailable (`challenge-storage`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+
   /api/admin/user:
     get:
       tags: [admin]
