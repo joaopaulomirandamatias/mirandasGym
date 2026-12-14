@@ -458,6 +458,34 @@ final class OpenGymUITests: XCTestCase {
         add(evidence)
     }
 
+    private func enterUpgradeWorkout(_ text: String, into input: XCUIElement) {
+        func waitForValue(_ value: String) -> Bool {
+            let expected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", value), object: input)
+            return XCTWaiter.wait(for: [expected], timeout: 5) == .completed
+        }
+
+        // On a slow Simulator the first key can get through while the rest of the event is lost.
+        // Let WebKit acknowledge that key before typing the suffix.
+        let firstKey = String(text.prefix(1))
+        input.typeText(firstKey)
+        _ = waitForValue(firstKey)
+
+        for _ in 0..<2 {
+            guard input.exists else { break }
+            let value = (input.value as? String) ?? ""
+            let prefix = value == input.placeholderValue ? "" : value
+            if prefix == text { return }
+            guard text.hasPrefix(prefix) else { break }
+            input.typeText(String(text.dropFirst(prefix.count)))
+            if waitForValue(text) { return }
+        }
+
+        let observed = input.exists ? (input.value as? String) : nil
+        shot("Offline workout input did not match")
+        XCTFail("Expected workout input \(String(reflecting: text)). Accessibility reported \(String(reflecting: observed)).")
+    }
+
     // The two cases run individually with a real install over the baseline in between. The app
     // receives no launch fixture, and the second case never enters onboarding or saves a workout.
     func test5WriteOfflineWorkoutBeforeUpgrade() {
@@ -475,11 +503,14 @@ final class OpenGymUITests: XCTestCase {
         XCTAssertTrue(input.waitForExistence(timeout: 15))
         reveal(input)
         input.tap()
-        input.typeText("Bench press 37kg x 13 \(upgradeWorkoutNote)")
+        enterUpgradeWorkout("Bench press 37kg x 13 \(upgradeWorkoutNote)", into: input)
 
         let save = app.buttons["Save workout"].firstMatch
         let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
-        XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 15), .completed, "The entered set did not validate")
+        if XCTWaiter.wait(for: [enabled], timeout: 15) != .completed {
+            shot("Complete offline workout input did not enable saving")
+            XCTFail("The complete workout input did not validate")
+        }
 
         let keyboard = app.keyboards.firstMatch
         if keyboard.exists {

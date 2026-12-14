@@ -35,6 +35,12 @@ O workflow [BudBoost iOS Simulator QA](../.github/workflows/budboost-ios-simulat
 
 O workflow [BudBoost iOS Device Archive QA](../.github/workflows/budboost-ios-device.yml) usa o Xcode no runner Intel para arquivar para o SDK de iPhone sem assinatura. O relatório confere o bundle, a arquitetura ARM64, o vínculo com StoreKit e os textos de permissões em português incluídos no app compilado. Uma etapa anterior verifica a exclusão de backup das configurações locais de lembrete por academia, inclusive ao substituir o arquivo. A instalação em iPhone continua sendo uma etapa do TestFlight.
 
+### Preservação de treino offline durante uma atualização
+
+A etapa de atualização instala a versão 84 em um Simulator descartável e registra pela interface um treino com uma série de 37 kg e 13 repetições e uma nota de teste. O XCTest confere o texto do campo antes de salvar. O script verifica o treino gravado e instala a versão 85 sobre a anterior. A etapa compara o arquivo local antes de abrir a versão nova, confirma o mesmo identificador após a abertura e verifica as exclusões de backup. [Script da atualização](../frontend/ios/ci/check-offline-upgrade.sh)
+
+O artefato `budboost-ios-offline-upgrade` reúne o `qa.log` e os resultados do XCTest. No caso de falha, confira primeiro a última versão instalada no log. Se a falha ocorrer na entrada de texto, o diagnóstico registra o valor que chegou ao campo. Uma falha dessa etapa deixa a preservação do treino em aberto.
+
 ## Aceite em aparelho
 
 ### Teste rápido com a tela bloqueada
