@@ -448,6 +448,12 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       holdPayment(order, paymentId, event, seen, finalRefund);
       throw retry();
     }
+    // An earlier notice can still see the payment snapshot from before the verified split settled.
+    if (older && prior?.splitStatus === 'DONE' && prior.reportedSplitCents != null && !prior.issues.length &&
+        PAID.has(prior.status) && PAID.has(projected.status) && (prior.status === 'RECEIVED' || projected.status === prior.status) &&
+        prior.dueDate === projected.dueDate && prior.grossCents === projected.grossCents && prior.netCents === projected.netCents &&
+        !prior.refunds.length && !projected.refunds.length && (!event.splitId || event.splitId === prior.splitId) &&
+        splitMayBeStale(payment, projected, prior.splitId)) return;
     const previouslyHeld = CHARGEBACK_STATES.has(prior?.status);
     const stillHeld = CHARGEBACK_STATES.has(projected.status);
     const awaitingReceipt = event.type === 'PAYMENT_RECEIVED' && projected.status === 'CONFIRMED' &&

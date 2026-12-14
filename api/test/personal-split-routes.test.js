@@ -1029,6 +1029,46 @@ test('a split-only settlement verifies stale payment details and resumes the ori
   assert.equal(splitLookups().length, 2);
 });
 
+test('an older payment update preserves the verified split across restart while the payment detail catches up', async t => {
+  const f = fixture(t);
+  await f.create();
+  const pendingSplit = { id: splitId, walletId: recipient, percentualValue: 50, status: 'AWAITING_CREDIT' };
+  const payment = f.pay('pay_first', { split: [pendingSplit] });
+  await f.confirmCheckout();
+  f.setPaidSplit({ ...pendingSplit, status: 'DONE', totalValue: 48,
+    payment: { id: payment.id, externalReference: f.orderId } });
+  await f.send('PAYMENT_SPLIT_DONE', { payment }, '2027-01-20 11:00:00', 'evt_original_paid_split', { splitId });
+  const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const settled = await statement();
+  assert.deepEqual([settled.splitStatus, settled.trainerNetCents, settled.issuerNetCents], ['DONE', 4800, 4800]);
+
+  const update = normalizeAsaasWebhook({ id: 'evt_older_payment_update', event: 'PAYMENT_UPDATED',
+    dateCreated: '2027-01-20 08:59:00', payment: { ...payment, status: 'PENDING' } });
+  const inbox = f.openInbox();
+  assert.equal(inbox.accept(update), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(update), false);
+  f.restart([]);
+  assert.deepEqual(await statement(), settled);
+
+  const settledPayment = f.pay('pay_first', { ...payment, split: [{ ...pendingSplit, status: 'DONE', totalValue: 48 }] });
+  await f.retryPaymentChecks();
+  assert.deepEqual(await statement(), settled);
+
+  const blocked = f.pay('pay_first', { ...payment, split: [{ ...pendingSplit, status: 'BLOCKED_BY_VALUE_DIVERGENCE' }] });
+  await f.send('PAYMENT_UPDATED', { payment: blocked }, '2027-01-20 10:00:00');
+  assert.deepEqual([(await statement()).splitStatus, (await statement()).trainerNetCents], ['BLOCKED_BY_VALUE_DIVERGENCE', null]);
+  f.pay('pay_first', settledPayment);
+  await f.send('PAYMENT_SPLIT_DONE', { payment: settledPayment }, '2027-01-20 11:15:00', 'evt_split_unblocked', { splitId });
+  assert.deepEqual(await statement(), settled);
+
+  const partiallyRefunded = f.pay('pay_first', { ...settledPayment, status: 'PARTIALLY_REFUNDED',
+    refunds: [{ status: 'DONE', value: 20, refundedSplits: [{ id: splitId, value: 10, done: true }] }] });
+  await f.send('PAYMENT_UPDATED', { payment: partiallyRefunded }, '2027-01-20 11:10:00');
+  const row = await statement();
+  assert.deepEqual([row.status, row.splitStatus, row.trainerNetCents, row.issuerNetCents], ['PARTIALLY_REFUNDED', 'DONE', 3800, 3800]);
+});
+
 test('a paid split with a different charge, wallet, rule or amount never settles the statement', async t => {
   const f = fixture(t);
   await f.create();

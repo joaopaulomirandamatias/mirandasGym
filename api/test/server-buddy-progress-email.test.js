@@ -22,7 +22,9 @@ const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
 const RECEIPT_GENERATION = 'e'.repeat(64);
 const intercept = `globalThis.fetch = async function(url, options) {
   if (String(url) !== 'https://api.resend.com/emails') throw new Error('Unexpected request from email fixture');
-  process.send({ mail: JSON.parse(options.body) });
+  const mail = JSON.parse(options.body);
+  process.send({ mail });
+  if (process.env.FIXTURE_LOSE_SUMMARY_RESPONSE === '1' && mail.tags) throw new Error('Lost summary response');
   return Response.json({ id: 'edd6d09c-e289-4059-b353-db02f9120129' });
 };`;
 
@@ -404,6 +406,44 @@ test('the email worker sends a saved weekly summary once and respects opt-out af
   assert.equal(await tick(), true);
   assert.equal(messages.length, 2);
   assert.equal(row().attemptedThrough.week, '2026-05-31');
+});
+
+test('the server retires a pending email after the configured sender changes and still accepts its receipt', async t => {
+  const key = randomBytes(32);
+  const { request, callback, deliveryFile, messages, at, tick, restart } = await startServer(t, {
+    pilotAccounts: PILOT.id, clock: AMBIGUOUS_START, receiptSecret: `whsec_${key.toString('base64')}`,
+    seedDelivery(secret, dataDir) {
+      seedVerifiedEmail(dataDir, progressDigestKey(secret), {
+        since: AMBIGUOUS_START - 86_400_000, timeZone: 'UTC', receiptGeneration: RECEIPT_GENERATION,
+      });
+    },
+  });
+  assert.equal((await request('/api/data', { method: 'PUT', body: {
+    state: { weekStart: 1, workouts: [{ id: 'email-sender-change', d: '2026-05-31' }] }, baseRev: 0,
+  } })).status, 200);
+  await restart({ FIXTURE_LOSE_SUMMARY_RESPONSE: '1' });
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].from, 'BudBoost <buddy@example.test>');
+  const row = () => new Map(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')).accounts).get(PILOT.id);
+  const jobKey = row().pending.idempotencyKey;
+
+  await restart({ BUDDY_PROGRESS_EMAIL_FROM: 'Equipe BudBoost <buddy@example.test>' });
+  const retryAt = AMBIGUOUS_START + 60_000;
+  await at(retryAt);
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 1);
+  assert.equal(row().pending, null);
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+  assert.deepEqual(row().awaitingReceipts, [{ jobKey, position: 0 }]);
+
+  const event = JSON.stringify({ type: 'email.delivered', created_at: new Date(AMBIGUOUS_START).toISOString(),
+    data: { email_id: FIXTURE_MESSAGE_ID, tags: { buddy_progress_job: jobKey } } });
+  const result = await callback(event, signedReceipt(key, event, 'summary-old-sender', retryAt));
+  assert.equal(result.status, 200);
+  assert.equal(row().receipts[0].status, 'delivered');
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 1);
 });
 
 async function startAmbiguousDelivery(t, delays) {

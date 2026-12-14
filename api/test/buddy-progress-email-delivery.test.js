@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createBuddyProgressEmailDelivery } from '../coach/buddy/progress-email-delivery.js';
+import { createProgressEmailTransport } from '../coach/buddy/progress-email-transport.js';
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -55,7 +56,7 @@ function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled, onDeliv
     recheckDestination: uid => worker.recheckDestination(uid),
     remove: uid => worker.removeUser(uid),
     reads: () => reads,
-    restart: (origin = ORIGIN) => { worker = createBuddyProgressEmailDelivery({ ...dependencies, origin }); },
+    restart: (origin = ORIGIN, sender) => { worker = createBuddyProgressEmailDelivery({ ...dependencies, origin, sender }); },
   };
   const dependencies = {
     dataDir, digestKey, now: () => at, enabled: () => active,
@@ -132,6 +133,53 @@ test('a timeout retries with identical text, destination and idempotency key aft
   assert.equal(f.deliveries.length, 2);
   assert.deepEqual(f.deliveries[0], f.deliveries[1]);
   assert.equal(f.snapshot()[0][1].pending, null);
+});
+
+test('a change to the configured sender preserves a late receipt without sending a different envelope', async t => {
+  const firstSender = 'Buddy <fixture-sender@example.test>';
+  const nextSender = 'BudBoost <fixture-sender@example.test>';
+  const envelopes = [];
+  const makeTransport = from => createProgressEmailTransport({ apiKey: 'fixture-key', from,
+    async fetchImpl(url, request) {
+      assert.equal(url, 'https://api.resend.com/emails');
+      envelopes.push({ key: request.headers['idempotency-key'], body: JSON.parse(request.body) });
+      throw new Error('simulated lost Resend response');
+    } });
+  let transport = makeTransport(firstSender);
+  const f = fixture(t, { receiptsEnabled: () => true, send: (_h, message, signal) => transport(message, { signal }) });
+  f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+  f.restart(ORIGIN, firstSender);
+  await f.tick();
+  const pending = f.snapshot()[0][1].pending;
+  assert.match(pending.senderFingerprint, /^[0-9a-f]{64}$/);
+  assert.ok(!f.raw().includes('fixture-sender@example.test'));
+
+  f.restart(ORIGIN, firstSender);
+  f.advance(MINUTE);
+  await f.tick();
+  assert.equal(envelopes.length, 2);
+  assert.deepEqual(envelopes[0], envelopes[1]);
+  assert.equal(envelopes[0].body.from, firstSender);
+
+  transport = makeTransport(nextSender);
+  f.restart(ORIGIN, nextSender);
+  f.advance(5 * MINUTE);
+  await f.tick();
+  assert.equal(envelopes.length, 2);
+  const closed = f.snapshot()[0][1];
+  assert.equal(closed.pending, null);
+  assert.equal(closed.attemptedThrough.week, '2026-05-31');
+  assert.equal(closed.awaitingReceipts[0].jobKey, pending.idempotencyKey);
+
+  f.restart(ORIGIN, nextSender);
+  f.flag(false);
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), true);
+  const delivered = f.snapshot()[0][1];
+  assert.equal(delivered.receipts[0].status, 'delivered');
+  assert.deepEqual(delivered.attemptedThrough, closed.attemptedThrough);
+  f.flag(true);
+  await f.tick();
+  assert.equal(envelopes.length, 2);
 });
 
 test('tracks persisted attempts, acceptance and correlated provider receipts with stable opaque message identity', async t => {

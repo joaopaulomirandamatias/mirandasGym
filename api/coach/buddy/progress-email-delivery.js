@@ -79,6 +79,7 @@ function validJob(job) {
       validProgressDay(row.start) && validProgressDay(row.through) && row.start <= row.through) &&
     new Set(job.periods.map(row => row.period)).size === job.periods.length &&
     (!Object.hasOwn(job, 'trackReceipt') || job.trackReceipt === true) &&
+    (!Object.hasOwn(job, 'senderFingerprint') || validDigest(job.senderFingerprint)) &&
     (!Object.hasOwn(job, 'receiptGeneration') || (job.trackReceipt === true && validDigest(job.receiptGeneration))) &&
     (!Object.hasOwn(job, 'totals') || validTotals(job.totals, job.periods[0]));
 }
@@ -160,7 +161,7 @@ function retryDelay(result, attempts) {
 // The queue stores attempted periods, a keyed destination fingerprint, and immutable copy.
 // Optional counts are bound to the consent that existed when the first attempt was recorded.
 export function createBuddyProgressEmailDelivery({
-  dataDir, origin, digestKey, userIds, destinationFor, accountExists = () => true, readState, readSummary, deliver,
+  dataDir, origin, sender, digestKey, userIds, destinationFor, accountExists = () => true, readState, readSummary, deliver,
   now = Date.now, enabled = () => true, allowMonth = () => true, receiptsEnabled = () => false,
   onDelivery = () => {}, onError = () => {},
 }) {
@@ -329,6 +330,10 @@ export function createBuddyProgressEmailDelivery({
     return digest('idempotency', uid, job.address, job.startedAt, job.timeZone, job.periods, job.subject, job.text, ...details);
   }
 
+  function senderFingerprint(uid, jobKey) {
+    return typeof sender === 'string' && sender ? digest('sender-envelope', uid, jobKey, sender) : null;
+  }
+
   function canonicalJob(uid, job) {
     const { subject, text } = messageOf(base, job.periods[0], job.totals);
     return job.subject === subject && job.text === text && job.idempotencyKey === deliveryKey(uid, job);
@@ -355,8 +360,10 @@ export function createBuddyProgressEmailDelivery({
       nextAt: at,
     };
     const idempotencyKey = deliveryKey(uid, job);
+    const envelope = senderFingerprint(uid, idempotencyKey);
     const receiptGeneration = job.trackReceipt && generationBinding(uid, idempotencyKey, destination.receiptGeneration);
-    return { ...job, idempotencyKey, ...(receiptGeneration ? { receiptGeneration } : {}) };
+    return { ...job, idempotencyKey, ...(envelope ? { senderFingerprint: envelope } : {}),
+      ...(receiptGeneration ? { receiptGeneration } : {}) };
   }
 
   async function send(uid, job, attemptedThrough, profile, at) {
@@ -454,7 +461,10 @@ export function createBuddyProgressEmailDelivery({
       if (queued) invalidate(uid);
       return false;
     }
-    if (queued && !withinRetryWindow(queued, at)) {
+    if (queued && (!withinRetryWindow(queued, at) ||
+        (queued.senderFingerprint && queued.senderFingerprint !== senderFingerprint(uid, queued.idempotencyKey)))) {
+      // Reusing a key with another sender would change the provider's request. The
+      // first attempt can still be reconciled with its original receipt and consent.
       finishWithoutResponse(uid, record, destination);
       return false;
     }

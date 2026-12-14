@@ -2983,6 +2983,7 @@ if (BUDDY_PROGRESS_PUSH) setInterval(buddyProgressNotices.tick, REMINDER_TICK_MS
 const buddyEmailOrigin = URL.parse(OAUTH_ORIGIN);
 const buddyEmailOriginValid = buddyEmailOrigin?.protocol === 'https:' && !buddyEmailOrigin.username &&
   !buddyEmailOrigin.password && !buddyEmailOrigin.search && !buddyEmailOrigin.hash;
+const buddyEmailSender = process.env.BUDDY_PROGRESS_EMAIL_FROM;
 let buddyEmailTransport;
 let buddyEmailWebhook;
 let buddyEmailPilotAccounts = null;
@@ -2991,7 +2992,7 @@ if (BUDDY_PROGRESS_EMAIL) {
     buddyEmailPilotAccounts = progressPilotAccounts(process.env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS);
     if (!buddyEmailOriginValid) throw new Error('HTTPS origin required');
     buddyEmailTransport = createProgressEmailTransport({
-      apiKey: process.env.RESEND_API_KEY, from: process.env.BUDDY_PROGRESS_EMAIL_FROM,
+      apiKey: process.env.RESEND_API_KEY, from: buddyEmailSender,
     });
   } catch { console.warn('buddy: progress email is enabled but its configuration is incomplete'); }
 }
@@ -3016,6 +3017,7 @@ const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
 });
 const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   dataDir: DATA, origin: buddyEmailOriginValid ? buddyEmailOrigin.href : 'https://localhost/',
+  sender: buddyEmailTransport ? buddyEmailSender : undefined,
   ...progressDeliveryObserver('email'),
   digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
   destinationFor: buddyProgressEmailContacts.destinationFor, accountExists: uid => !!userById(uid),
