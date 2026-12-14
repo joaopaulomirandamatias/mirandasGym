@@ -48,6 +48,7 @@ function fixture(t) {
   let cancelFails = false;
   let checkoutCancel = () => Response.json({ id: checkoutId, status: 'CANCELED' });
   let lookupUnavailable = false;
+  let listingUnavailable = false;
   let paymentSummaries;
   const provider = createAsaasSandbox({ ...cfg, now: () => now, fetchImpl: async (url, { method, body }) => {
     const target = new URL(url);
@@ -60,7 +61,7 @@ function fixture(t) {
       if (credit) await credit();
       return Response.json({ id: checkoutId });
     }
-    if (pathname === '/payments' && method === 'GET') return Response.json({
+    if (pathname === '/payments' && method === 'GET') return listingUnavailable ? new Response('', { status: 503 }) : Response.json({
       data: (paymentSummaries ?? [...payments.values()]).filter(item => item.checkoutSession === target.searchParams.get('checkoutSession')),
       hasMore: false,
     });
@@ -142,6 +143,7 @@ function fixture(t) {
     setSubscriptionReference(value) { subscriptionReference = value; },
     setSubscriptionStatus(value) { subscriptionStatus = value; }, setSubscriptionDeleted() { subscriptionDeleted = true; },
     failCancel(value) { cancelFails = value; },
+    failListing(value) { listingUnavailable = value; },
     failLookup(value) { lookupUnavailable = value; } };
 }
 
@@ -281,7 +283,8 @@ test('resolves the paid checkout using the original terms when payment summaries
   assert.equal(f.savedOrder().subscriptionId, subscriptionId);
   assert.equal((await f.call(learner)).body.orders[0].status, 'active');
   const details = f.requests.filter(({ pathname }) => pathname.startsWith('/payments/pay_')).map(({ pathname }) => pathname);
-  assert.deepEqual(details, ['/payments/pay_stale_amount', '/payments/pay_wrong_customer', '/payments/pay_first']);
+  assert.deepEqual(details, ['/payments/pay_wrong_reference', '/payments/pay_wrong_method', '/payments/pay_wrong_amount',
+    '/payments/pay_stale_amount', '/payments/pay_wrong_customer', '/payments/pay_first']);
   const { body } = await f.call(trainer, 'GET', '/statement');
   assert.deepEqual(body.entries.map(row => [row.orderId, row.paymentId, row.trainerNetCents]), [[f.orderId, payment.id, 4800]]);
   assert.equal((await f.call(other, 'GET', '/statement')).status, 404);
@@ -317,6 +320,53 @@ test('an early receipt cannot bind a charge with contradictory or incomplete can
   assert.equal(f.savedOrder().initialPaymentId, paid.id);
   assert.equal(f.savedOrder().subscriptionId, subscriptionId);
   assert.equal(await receipt(), true);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries.map(row => [row.paymentId, row.trainerNetCents]), [[paid.id, 4800]]);
+});
+
+test('a receipt before checkout confirmation cannot bind one of two compatible payments', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  const otherPayment = f.pay('pay_other_eligible', { checkoutSession: checkoutId, dueDate: '2027-02-20' });
+  f.setPaymentSummaries([paid, { ...otherPayment, value: 120 }]);
+  const receipt = normalizeAsaasWebhook({ id: 'evt_receipt_before_checkout', event: 'PAYMENT_RECEIVED',
+    payment: paid, dateCreated: '2027-01-20 09:05:00' });
+
+  let inbox = f.openInbox();
+  assert.equal(inbox.accept(receipt), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().review, true);
+  assert.equal(f.savedOrder().initialPaymentId, undefined);
+  assert.equal(f.savedOrder().subscriptionId, undefined);
+  assert.equal(await f.confirmCheckout(), true);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+
+  f.pay(otherPayment.id, { checkoutSession: checkoutId, customer: 'cus_other' });
+  f.restart([]);
+  f.setTime('2027-01-20T12:00:05Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(receipt), false);
+  assert.equal(f.savedOrder().review, undefined);
+  assert.equal(f.savedOrder().initialPaymentId, paid.id);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries.map(row => [row.paymentId, row.trainerNetCents]), [[paid.id, 4800]]);
+});
+
+test('a receipt can recover before it appears in the checkout listing, but waits while the listing is unavailable', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  const receipt = () => f.send('PAYMENT_RECEIVED', { payment: paid }, '2027-01-20 09:05:00', 'evt_receipt_list_lag');
+  f.failListing(true);
+  await assert.rejects(receipt());
+  assert.equal(f.savedOrder().initialPaymentId, undefined);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+
+  f.failListing(false);
+  f.setPaymentSummaries([]);
+  f.restart([]);
+  assert.equal(await receipt(), true);
+  assert.equal(f.savedOrder().initialPaymentId, paid.id);
   assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries.map(row => [row.paymentId, row.trainerNetCents]), [[paid.id, 4800]]);
 });
 

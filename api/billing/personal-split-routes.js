@@ -47,7 +47,7 @@ const incompleteInitialTerms = payment => payment.customer == null || payment.su
   payment.billingType == null || payment.value == null || payment.dueDate == null;
 const incompleteSubscriptionTerms = subscription => subscription.customer == null || subscription.cycle == null ||
   subscription.billingType == null || subscription.value == null;
-const initialCheckoutReview = order => order.checkoutPaid && order.review && !order.subscriptionId && !order.initialPaymentId;
+const initialCheckoutReview = order => order.review && !order.subscriptionId && !order.initialPaymentId;
 const oneKey = (body, key) => body && !Array.isArray(body) && Object.keys(body).length === 1 && personalSplitId(body[key]);
 const defaultName = 'Conta indisponível';
 
@@ -268,9 +268,9 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       centsMatch(subscription.value, order.amountCents);
   }
 
-  async function checkoutCandidate(order, id) {
+  async function checkoutCandidate(order, id, knownPayment) {
     // Leave incomplete provider data retryable. A null result means the available terms contradict this order.
-    const payment = await asaas.lookupPersonalSplitPayment(id);
+    const payment = knownPayment ?? await asaas.lookupPersonalSplitPayment(id);
     if (!payment) return;
     if (payment.id !== id || !sameReference(payment, order.id) || contradictsInitialTerms(order, payment) ||
         (payment.checkoutSession != null && payment.checkoutSession !== order.checkoutId) ||
@@ -285,6 +285,28 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     if (!matchingSubscription(order, subscription)) return null;
     if (payment.checkoutSession == null && payment.externalReference == null && subscription.externalReference == null) return;
     return { payment, subscription };
+  }
+
+  async function selectCheckoutPayment(order, receiptPayment) {
+    const linked = (await asaas.listCheckoutPayments(order.checkoutId))
+      .filter(item => item.checkoutId === order.checkoutId);
+    // The listing identifies candidates. Mutable terms are verified in each payment detail.
+    const ids = new Set(linked.map(item => item.id));
+    // The detail can confirm a receipt before the checkout listing includes the payment.
+    if (receiptPayment) ids.add(receiptPayment.id);
+    if (!ids.size) throw retry();
+    const eligible = [];
+    let incomplete = 0;
+    for (const id of ids) {
+      const knownPayment = id === receiptPayment?.id ? receiptPayment : undefined;
+      const result = await checkoutCandidate(order, id, knownPayment).catch(() => undefined);
+      if (result === undefined) incomplete++;
+      else if (result) eligible.push(result);
+      if (eligible.length === 2) break;
+    }
+    if (eligible.length + incomplete > 1) edit(order.id, draft => { draft.review = true; });
+    if ((eligible.length < 2 && incomplete) || (receiptPayment && eligible.length > 1)) throw retry();
+    return eligible.length === 1 ? eligible[0] : null;
   }
 
   function checkSubscription(order, subscription) {
@@ -339,8 +361,6 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
   }
 
   async function reconcilePayment(order, event, paymentId, { checkoutId: checkoutProof, candidate } = {}) {
-    // A separate payment notice cannot select one member of an unresolved set from a paid checkout.
-    if (initialCheckoutReview(order) && !candidate) throw retry();
     const pending = order.pendingChecks?.[paymentId];
     const prior = ledger.getCharge(paymentId, order.id);
     if (ledger.hasEvent(event.id, paymentId, order.id)) {
@@ -373,7 +393,6 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         ((order.subscriptionId || payment.customer != null) && payment.customer !== order.customerId) ||
         (order.subscriptionId && order.subscriptionId !== payment.subscription) ||
         (payment.checkoutSession && order.checkoutId && payment.checkoutSession !== order.checkoutId)) return;
-    let subscription;
     if (!order.subscriptionId) {
       if (contradictsInitialTerms(order, payment)) return;
       const checkoutId = checkoutProof || payment.checkoutSession;
@@ -391,15 +410,13 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         return;
       }
       if (!personalSplitId(payment.subscription)) return;
-      subscription = candidate?.subscription ?? await asaas.lookupPersonalSplitSubscription(payment.subscription);
-      if (!subscription) throw retry();
-      if (subscription.id !== payment.subscription || !sameReference(subscription, order.id)) return;
-      if (incompleteSubscriptionTerms(subscription)) throw retry();
-      if (!matchingSubscription(order, subscription)) return;
+      const verified = candidate ?? await selectCheckoutPayment({ ...order, checkoutId }, payment);
+      if (verified?.payment.id !== paymentId) return;
+      const { subscription } = verified;
       const accepted = edit(order.id, (draft, all) => {
         if ((draft.subscriptionId && draft.subscriptionId !== payment.subscription) || (draft.checkoutId && draft.checkoutId !== checkoutId) ||
             all.some(other => other.id !== draft.id && (other.subscriptionId === payment.subscription || other.checkoutId === checkoutId))) return false;
-        if (candidate && initialCheckoutReview(draft)) delete draft.review;
+        if (initialCheckoutReview(draft)) delete draft.review;
         draft.checkoutId ||= checkoutId;
         draft.subscriptionId = payment.subscription;
         draft.initialPaymentId ||= paymentId;
@@ -486,26 +503,9 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     if (order.initialPaymentId) {
       await reconcilePayment(order, event, order.initialPaymentId, { checkoutId: order.checkoutId });
     } else {
-      const linked = (await asaas.listCheckoutPayments(order.checkoutId))
-        .filter(item => item.checkoutId === order.checkoutId && !item.invalidLink && !item.invalidReference &&
-          (item.reference == null || item.reference === order.id) &&
-          (item.subscriptionId == null || !order.subscriptionId || item.subscriptionId === order.subscriptionId) &&
-          (item.billingType == null || item.billingType === 'CREDIT_CARD') &&
-          (item.amountCents == null || item.amountCents === order.amountCents));
-      const ids = [...new Set(linked.map(item => item.id))];
-      if (!ids.length) throw retry();
-      const eligible = [];
-      let incomplete = 0;
-      for (const id of ids) {
-        const result = await checkoutCandidate(order, id).catch(() => undefined);
-        if (result === undefined) incomplete++;
-        else if (result) eligible.push(result);
-        if (eligible.length === 2) break;
-      }
-      if (eligible.length + incomplete > 1) edit(order.id, draft => { draft.review = true; });
-      if (eligible.length < 2 && incomplete) throw retry();
-      if (eligible.length === 1) {
-        await reconcilePayment(order, event, eligible[0].payment.id, { checkoutId: order.checkoutId, candidate: eligible[0] });
+      const candidate = await selectCheckoutPayment(order);
+      if (candidate) {
+        await reconcilePayment(order, event, candidate.payment.id, { checkoutId: order.checkoutId, candidate });
       }
     }
     edit(order.id, draft => {

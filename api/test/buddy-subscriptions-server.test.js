@@ -355,6 +355,11 @@ test('verified Essencial and group cycles survive missing provider credentials a
           billingType: 'CREDIT_CARD', paymentDate: firstDay, dueDate: firstDay });
         return Response.json({ id });
       }
+      if (options.method === 'GET' && url.pathname === '/v3/payments') {
+        const match = /^checkout_(individual|group)$/.exec(url.searchParams.get('checkoutSession'));
+        assert.ok(match);
+        return Response.json({ data: [read('payment_' + match[1])], hasMore: false });
+      }
       if (options.method === 'GET' && /^\\/v3\\/(payments|subscriptions)\\/(payment|sub)_(individual|group)$/.test(url.pathname)) {
         return Response.json(read(url.pathname.split('/').at(-1)));
       }

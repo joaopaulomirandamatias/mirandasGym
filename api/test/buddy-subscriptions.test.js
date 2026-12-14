@@ -28,6 +28,7 @@ const iso = date => Date.parse(date + 'T12:00:00Z');
 
 function setup(t, overrides = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-subscription-test-'));
+  const file = path.join(dir, 'subscriptions.json');
   let time = iso(firstDay);
   const now = () => time;
   const cfg = buddySubscriptionConfig({
@@ -52,7 +53,10 @@ function setup(t, overrides = {}) {
     },
     lookupSubscription: async id => variants.get(id),
     lookupPayment: async id => payments.get(id),
-    listCheckoutPayments: async id => [...payments.values()].filter(item => item.checkoutId === id),
+    async listCheckoutPayments(id) {
+      const linked = [...payments.values()].filter(item => item.checkoutId === id);
+      return overrides.paymentSummary ? linked.map(overrides.paymentSummary) : linked;
+    },
     async cancelCheckout(id) {
       cancelledCheckouts.push(id);
       return overrides.cancelCheckout ? overrides.cancelCheckout(id) : { id, status: 'CANCELED' };
@@ -75,7 +79,7 @@ function setup(t, overrides = {}) {
   });
   function initialize(accounts = cfg.accounts, nextCatalog = cfg.catalog) {
     subs?.stop();
-    subs = createBuddySubscriptions({ cfg: { ...cfg, accounts, catalog: nextCatalog }, file: path.join(dir, 'subscriptions.json'),
+    subs = createBuddySubscriptions({ cfg: { ...cfg, accounts, catalog: nextCatalog }, file,
       json, readBody, readSession, provider, now, canCheckout: overrides.canCheckout,
       groupTarget: overrides.groupTarget || buddy.groupSubscriptionTarget, ownsGroup: overrides.ownsGroup || buddy.ownsGroupSubscription });
   }
@@ -125,8 +129,195 @@ function setup(t, overrides = {}) {
     canonical, checkoutHook, paymentHook, subscriptionHook, openInbox, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
     cycle: (...args) => subs.cycle(...args), appAccess: uid => subs.appAccess(uid),
     advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
+    seedLegacyCheckoutReview(paymentId) {
+      const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const [order] = state.orders;
+      order.reviewPaymentId = paymentId;
+      delete order.checkoutPaymentPending;
+      delete order.checkoutPaymentAmbiguous;
+      fs.writeFileSync(file, JSON.stringify(state));
+      initialize();
+    },
     retryCancellations: () => subs.retryCancellations() };
 }
+
+function paidCheckoutNotice(checkout, id) {
+  return { id, type: 'CHECKOUT_PAID', checkout: { id: checkout.id, reference: checkout.reference, status: 'PAID', chargeTypes: ['RECURRENT'] } };
+}
+
+test('chooses the compatible checkout charge regardless of the order of divergent rows', async t => {
+  for (const reverse of [false, true]) await t.test(reverse ? 'valid charge first' : 'divergent charge first', async t => {
+    const s = setup(t);
+    await s.start();
+    const wrongAmount = () => s.canonical({ id: 'pay_wrong_amount', amountCents: 1 });
+    const wrongSubscription = () => {
+      const payment = s.canonical({ id: 'pay_wrong_subscription', subId: 'sub_wrong' });
+      s.variants.set(payment.subscriptionId, { ...s.variants.get(payment.subscriptionId), amountCents: 900 });
+    };
+    const correct = () => s.canonical({ id: 'pay_correct', subId: 'sub_correct' });
+    for (const charge of reverse ? [correct, wrongSubscription, wrongAmount] : [wrongAmount, wrongSubscription, correct]) charge();
+    assert.equal(await s.checkoutHook(), true);
+    assert.equal((await s.get()).subscriptions.individual.status, 'active');
+    assert.equal(s.cycle('ana', 'individual').buddyCredits, 3);
+    const { revision } = (await s.get()).subscriptions.individual;
+    assert.equal((await s.cancel('individual', revision)).status, 200);
+    assert.deepEqual(s.cancelled, ['sub_correct']);
+  });
+});
+
+test('keeps competing eligible charges in review without binding or cancelling either subscription', async t => {
+  const s = setup(t, { paymentSummary: payment => payment.id === 'pay_other'
+    ? { ...payment, amountCents: 100, billingType: 'PIX', status: 'PENDING' } : payment });
+  await s.start();
+  s.canonical({ id: 'pay_first', subId: 'sub_first' });
+  const other = s.canonical({ id: 'pay_other', subId: 'sub_other' });
+  const notice = paidCheckoutNotice(s.created[0], 'evt_ambiguous');
+  let inbox = s.openInbox();
+  assert.equal(inbox.accept(notice), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.cycle('ana', 'individual'), null);
+  s.initialize();
+  await s.retryCancellations();
+  inbox = s.openInbox();
+  assert.equal(inbox.accept(notice), false);
+  await assert.rejects(s.paymentHook('PAYMENT_RECEIVED', other), /requires verification/);
+  const { status, revision, canCancel } = (await s.get()).subscriptions.individual;
+  assert.equal(status, 'review');
+  assert.equal(canCancel, false);
+  assert.equal((await s.cancel('individual', revision)).status, 409);
+  assert.equal(s.cycle('ana', 'individual'), null);
+  assert.deepEqual(s.cancelled, []);
+  assert.deepEqual(s.cancelledCheckouts, []);
+});
+
+test('an early receipt or overdue notice cannot choose between eligible or inconclusive charges', async t => {
+  for (const event of ['PAYMENT_RECEIVED', 'PAYMENT_OVERDUE']) await t.test(event, async t => {
+    const s = setup(t);
+    await s.start();
+    const paid = s.canonical({ id: 'pay_direct', subId: 'sub_direct', status: event === 'PAYMENT_OVERDUE' ? 'OVERDUE' : 'RECEIVED' });
+    const other = s.canonical({ id: 'pay_other', subId: 'sub_other' });
+    const send = () => s.paymentHook(event, paid, '2026-01-31T12:05:00', 'evt_a3_direct_before_checkout');
+    s.payments.set(other.id, { ...other, subscriptionId: null });
+    await assert.rejects(send(), /requires verification/);
+    assert.equal((await s.get()).subscriptions.individual.status, 'review');
+    s.payments.set(other.id, other);
+    s.initialize();
+    await assert.rejects(send(), /requires verification/);
+    const { status, canCancel, revision } = (await s.get()).subscriptions.individual;
+    assert.equal(status, 'review');
+    assert.equal(canCancel, false);
+    assert.equal(s.cycle('ana', 'individual'), null);
+    assert.equal((await s.cancel('individual', revision)).status, 409);
+    assert.deepEqual(s.cancelled, []);
+
+    s.payments.set(other.id, { ...other, amountCents: 2200 });
+    assert.equal(await send(), true);
+    if (event === 'PAYMENT_OVERDUE') {
+      assert.equal((await s.get()).subscriptions.individual.canCancel, true);
+      assert.equal(s.cycle('ana', 'individual'), null);
+      s.payments.set(paid.id, { ...paid, status: 'RECEIVED' });
+      await s.paymentHook('PAYMENT_RECEIVED', paid, '2026-01-31T12:10:00');
+    }
+    assert.equal(s.cycle('ana', 'individual').buddyCredits, 3);
+    const active = (await s.get()).subscriptions.individual;
+    assert.equal((await s.cancel('individual', active.revision)).status, 200);
+    assert.deepEqual(s.cancelled, ['sub_direct']);
+  });
+});
+
+test('reuses a direct payment detail omitted by a successful checkout listing but waits on a listing failure', async t => {
+  let listAvailable = false;
+  let detailReads = 0;
+  const s = setup(t, { provider: {
+    async listCheckoutPayments(checkoutId) {
+      assert.equal(checkoutId, s.created[0].id);
+      if (!listAvailable) throw new Error('checkout list unavailable');
+      return [];
+    },
+    async lookupPayment(id) { detailReads++; return s.payments.get(id); },
+  } });
+  await s.start();
+  const paid = s.canonical();
+  const send = () => s.paymentHook('PAYMENT_RECEIVED', paid, '2026-01-31T12:05:00', 'evt_a3_direct_list_delayed');
+  await assert.rejects(send(), /checkout list unavailable/);
+  assert.equal(s.cycle('ana', 'individual'), null);
+  assert.equal((await s.get()).subscriptions.individual.canCancel, false);
+  assert.equal(detailReads, 1);
+
+  listAvailable = true;
+  assert.equal(await send(), true);
+  assert.equal(detailReads, 2);
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 3);
+});
+
+test('preserves an incomplete candidate across restart until the same checkout can be verified', async t => {
+  const s = setup(t);
+  await s.start();
+  const paid = s.canonical();
+  const incomplete = s.canonical({ id: 'pay_incomplete', subId: 'sub_partial', amountCents: null });
+  const notice = paidCheckoutNotice(s.created[0], 'evt_incomplete_candidate');
+  let inbox = s.openInbox();
+  assert.equal(inbox.accept(notice), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.cycle('ana', 'individual'), null);
+  s.initialize();
+  await assert.rejects(s.paymentHook('PAYMENT_RECEIVED', paid), /requires verification/);
+  s.payments.set(incomplete.id, { ...incomplete, amountCents: 2200 });
+  s.advance(5_000);
+  inbox = s.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(notice), false);
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 3);
+});
+
+test('recovers a legacy first-payment review once the original terms are proved without replaying the inbox', async t => {
+  const s = setup(t);
+  await s.start();
+  const legacy = s.canonical({ id: 'pay_legacy', subId: 'sub_legacy' });
+  s.canonical({ id: 'pay_correct', subId: 'sub_correct' });
+  const notice = paidCheckoutNotice(s.created[0], 'evt_retained_legacy_checkout');
+  let inbox = s.openInbox();
+  assert.equal(inbox.accept(notice), true);
+  assert.equal(await inbox.run(), 1);
+  s.seedLegacyCheckoutReview(legacy.id);
+  s.payments.set(legacy.id, { ...legacy, amountCents: 2300 });
+  inbox = s.openInbox();
+  assert.equal(await inbox.run(), 0);
+  assert.equal(inbox.accept(notice), false);
+  await s.retryCancellations();
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 3);
+  assert.deepEqual(s.cancelled, []);
+  assert.equal(s.created.length, 1);
+});
+
+test('an installment in the canonical charge cannot bind an early receipt to a monthly checkout', async t => {
+  const raw = new Map();
+  const adapter = createAsaasSandbox({ apiKey: sandbox.ASAAS_SANDBOX_API_KEY, webhookToken: sandbox.ASAAS_SANDBOX_WEBHOOK_TOKEN,
+    async fetchImpl(url) {
+      const pathname = new URL(url).pathname;
+      assert.match(pathname, /^\/v3\/payments\/pay_[a-z_]+$/);
+      return Response.json(raw.get(pathname.split('/').at(-1)));
+    } });
+  const s = setup(t, { provider: { lookupPayment: adapter.lookupPayment } });
+  await s.start();
+  const checkout = s.created[0];
+  const providerCharge = (payment, terms) => ({ id: payment.id, status: 'RECEIVED', value: 14, billingType: 'CREDIT_CARD',
+    paymentDate: firstDay, originalDueDate: firstDay, dueDate: firstDay, subscription: payment.subscriptionId,
+    checkoutSession: checkout.id, externalReference: checkout.reference, ...terms });
+  const installment = s.canonical({ id: 'pay_installment', subId: 'sub_installment', installmentLinked: true });
+  raw.set(installment.id, providerCharge(installment, { installment: 'ins_early' }));
+  assert.equal(await s.paymentHook('PAYMENT_RECEIVED', { ...installment, installmentLinked: undefined }), true);
+  assert.equal((await s.get()).subscriptions.individual.status, 'ready');
+  assert.equal(s.cycle('ana', 'individual'), null);
+  const paid = s.canonical({ id: 'pay_recurring', subId: 'sub_recurring' });
+  raw.set(paid.id, providerCharge(paid));
+  assert.equal(await s.checkoutHook(), true);
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 3);
+  assert.deepEqual(s.cancelled, []);
+});
 
 test('only the checkout owner can cancel and concurrent requests close the same checkout once', async t => {
   const s = setup(t);

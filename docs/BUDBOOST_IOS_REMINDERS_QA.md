@@ -41,6 +41,8 @@ A etapa de atualização instala a versão 84 em um Simulator descartável e reg
 
 O artefato `budboost-ios-offline-upgrade` reúne o `qa.log` e os resultados do XCTest. No caso de falha, confira primeiro a última versão instalada no log. Se a falha ocorrer na entrada de texto, o diagnóstico registra o valor que chegou ao campo. Uma falha dessa etapa deixa a preservação do treino em aberto.
 
+A rodada de 14 de dezembro de 2026 passou na atualização e nas verificações de exclusão de backup no simulador. O aceite dos lembretes na tela bloqueada segue no roteiro de aparelho. [Execução no GitHub Actions](https://github.com/joaopaulomirandamatias/mirandasGym/actions/runs/49199486281) · [Evidência da atualização](https://github.com/joaopaulomirandamatias/mirandasGym/actions/runs/49199486281/artifacts/16714639793)
+
 ## Aceite em aparelho
 
 ### Teste rápido com a tela bloqueada

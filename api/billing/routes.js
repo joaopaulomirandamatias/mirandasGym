@@ -23,6 +23,7 @@ const canCancelCheckout = order => !!order.checkoutId && !order.checkoutPaid && 
 const needsCheckoutRecovery = order => !!order?.userId && order.checkoutPaid === true && !!order.checkoutId && !order.subscriptionId;
 const CHECKOUT_STATUS = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID', 'PAID'],
   ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
+const awaitingCheckoutPayment = () => new Error('sandbox checkout is awaiting payment confirmation');
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.paid && payment.expiresAt > at);
 const orderIdOf = body => body && !Array.isArray(body) && Object.keys(body).length === 1 &&
   typeof body.orderId === 'string' && OWN_ORDER_ID.test(body.orderId) ? body.orderId : null;
@@ -294,9 +295,20 @@ export function createPersonalBilling({
     (payment.reference == null || payment.reference === order.id) &&
     (order.checkoutId ? payment.checkoutId === order.checkoutId : payment.reference === order.id);
 
-  async function subscriptionForOrder(order, subscriptionId, amountCents) {
+  async function subscriptionForOrder(order, subscriptionId, amountCents, { requireComplete = false } = {}) {
     const subscription = await asaas.lookupSubscription(subscriptionId);
     if (!subscription) throw new Error('sandbox subscription has not been reconciled');
+    if (requireComplete) {
+      if (subscription.id !== subscriptionId || subscription.invalidReference) throw awaitingCheckoutPayment();
+      if ((Number.isSafeInteger(subscription.amountCents) && subscription.amountCents !== amountCents) ||
+          (subscription.cycle && subscription.cycle !== 'MONTHLY') ||
+          (subscription.billingType && subscription.billingType !== 'CREDIT_CARD') ||
+          (subscription.reference && subscription.reference !== order.id)) return null;
+      if (!Number.isSafeInteger(subscription.amountCents) || !subscription.cycle || !subscription.billingType) {
+        throw awaitingCheckoutPayment();
+      }
+      return subscription;
+    }
     return subscription.id === subscriptionId && subscription.amountCents === amountCents &&
       subscription.cycle === 'MONTHLY' && subscription.billingType === 'CREDIT_CARD' &&
       (subscription.reference == null || subscription.reference === order.id) ? subscription : null;
@@ -307,13 +319,13 @@ export function createPersonalBilling({
     return subscriptionForOrder(order, payment.subscriptionId, amountCents);
   }
 
-  async function cancelRemovedAccountPayment(order, payment) {
+  async function cancelRemovedAccountPayment(order, payment, confirmedSubscription) {
     if (!order || order.userId || !payment) return;
     if (order.subscriptionId) return cancelWithProvider(order.id);
-    if (payment.billingType !== 'CREDIT_CARD' || payment.amountCents !== order.amountCents) return;
+    if (payment.installmentLinked || payment.billingType !== 'CREDIT_CARD' || payment.amountCents !== order.amountCents) return;
     if (sameCheckoutPayment(order, payment) && paymentStatus(payment) !== 'pending' &&
         !updateCheckoutStatus(order, payment.checkoutId, 'PAID')) return;
-    const subscription = await verifiedSubscription(order, payment, order.amountCents);
+    const subscription = confirmedSubscription || await verifiedSubscription(order, payment, order.amountCents);
     if (!subscription) return;
     const accepted = updateOrder(order.id, null, (draft, orders) => {
       if (draft.userId || !sameCheckoutPayment(draft, payment) ||
@@ -326,8 +338,9 @@ export function createPersonalBilling({
     if (accepted) await cancelWithProvider(order.id);
   }
 
-  async function verifiedCycle(order, event, payment) {
+  async function verifiedCycle(order, event, payment, confirmedSubscription) {
     if (order.subscriptionId && (payment.subscriptionId !== order.subscriptionId || !paymentLinkAgrees(order, payment))) return null;
+    if (!order.subscriptionId && payment.installmentLinked) return null;
     const recorded = order.payments.find(item => item.id === payment.id);
     const matchesPlan = payment.amountCents === order.plan.amountCents && payment.billingType === 'CREDIT_CARD';
     const recordedCycle = recorded && { id: recorded.id, startsAt: recorded.startsAt, expiresAt: recorded.expiresAt,
@@ -342,7 +355,7 @@ export function createPersonalBilling({
     if (!cycle) return null;
     let subscription;
     if (!order.subscriptionId) {
-      subscription = await verifiedSubscription(order, payment, order.plan.amountCents);
+      subscription = confirmedSubscription || await verifiedSubscription(order, payment, order.plan.amountCents);
       if (!subscription) return null;
     } else if (!order.cancelledAt && (cycle.changedAnchor || cycle.ambiguousAnchor)) {
       subscription = await subscriptionForOrder(order, payment.subscriptionId, order.plan.amountCents);
@@ -394,14 +407,14 @@ export function createPersonalBilling({
     });
   }
 
-  async function reconcileCycle(order, event, payment) {
+  async function reconcileCycle(order, event, payment, confirmedSubscription) {
     if (!payment) return;
-    if (!order.userId) return cancelRemovedAccountPayment(order, payment);
+    if (!order.userId) return cancelRemovedAccountPayment(order, payment, confirmedSubscription);
     if ((payment.invalidLink || event.payment?.invalidLink) && !ADVERSE.has(event.type)) return;
-    const cycle = await verifiedCycle(order, event, payment);
+    const cycle = await verifiedCycle(order, event, payment, confirmedSubscription);
     if (!cycle) return;
     const current = orderBy(order.id);
-    if (!current?.userId) return cancelRemovedAccountPayment(current, payment);
+    if (!current?.userId) return cancelRemovedAccountPayment(current, payment, confirmedSubscription);
     const prior = current.payments.find(item => item.id === payment.id);
     if (prior && RECEIPTS.has(event.type) && (event.payment?.id !== payment.id ||
         !paymentLinkAgrees(current, event.payment) ||
@@ -412,25 +425,43 @@ export function createPersonalBilling({
     if (observation.retry) throw new Error('sandbox payment confirmation pending');
   }
 
-  async function checkoutPayment(order) {
-    const payments = await asaas.listCheckoutPayments(order.checkoutId);
-    const linked = payments.filter(payment => payment.checkoutId === order.checkoutId && payment.subscriptionId &&
-      (!order.userId || paymentStatus(payment) !== 'pending'));
-    const candidates = [...new Map(linked.map(item => [item.id, item])).values()];
-    if (candidates.length !== 1) throw new Error('sandbox checkout is awaiting payment confirmation');
-    const id = candidates[0].id;
-    const payment = await asaas.lookupPayment(id);
-    if (!payment || payment.id !== id || !payment.checkoutId || !payment.subscriptionId) {
-      throw new Error('sandbox checkout is awaiting payment confirmation');
+  async function checkoutPayment(order, direct) {
+    const listed = await asaas.listCheckoutPayments(order.checkoutId);
+    // The listing can lag the detail endpoint, especially when a payment first becomes confirmed.
+    const candidates = new Set(listed.filter(payment => payment.checkoutId === order.checkoutId).map(payment => payment.id));
+    if (direct) candidates.add(direct.id);
+    if (!candidates.size) throw awaitingCheckoutPayment();
+    const amountCents = order.plan?.amountCents ?? order.amountCents;
+    let selected;
+    for (const id of candidates) {
+      const payment = direct?.id === id ? direct : await asaas.lookupPayment(id);
+      if (!payment || payment.id !== id) throw awaitingCheckoutPayment();
+      if (payment.installmentLinked || (payment.checkoutId && payment.checkoutId !== order.checkoutId) ||
+          (payment.reference && payment.reference !== order.id) ||
+          (Number.isSafeInteger(payment.amountCents) && payment.amountCents !== amountCents) ||
+          (payment.billingType && payment.billingType !== 'CREDIT_CARD')) continue;
+      if (!payment.checkoutId || !payment.subscriptionId || payment.invalidReference || payment.invalidLink ||
+          !Number.isSafeInteger(payment.amountCents) || !payment.billingType) throw awaitingCheckoutPayment();
+      if (order.userId) {
+        if (paymentStatus(payment) === 'pending' || (!payment.originalDueDate && !payment.dueDate)) throw awaitingCheckoutPayment();
+        if (!billingPaymentCycle(order, payment, { allowFirstShift: true })) continue;
+      }
+      const subscription = await subscriptionForOrder(order, payment.subscriptionId, amountCents, { requireComplete: true });
+      if (!subscription) continue;
+      if (selected) throw awaitingCheckoutPayment();
+      selected = { payment, subscription };
     }
-    return sameCheckoutPayment(order, payment) ? payment : null;
+    return selected || {};
   }
 
   async function recoverRemovedCheckout(order) {
     if (!order.subscriptionId && !order.checkoutPaid) await cancelCheckoutWithProvider(order.id);
     const current = orderBy(order.id);
     if (current?.subscriptionId) return cancelWithProvider(order.id);
-    if (current?.checkoutPaid) return cancelRemovedAccountPayment(current, await checkoutPayment(current));
+    if (current?.checkoutPaid) {
+      const { payment, subscription } = await checkoutPayment(current);
+      return cancelRemovedAccountPayment(current, payment, subscription);
+    }
   }
 
   async function reconcile(event) {
@@ -450,7 +481,8 @@ export function createPersonalBilling({
       if (!bound.userId) {
         if (status === 'ACTIVE' || status === 'PAID') await recoverRemovedCheckout(bound);
       } else if (status === 'PAID' && !bound.subscriptionId) {
-        await reconcileCycle(bound, event, await checkoutPayment(bound));
+        const { payment, subscription } = await checkoutPayment(bound);
+        await reconcileCycle(bound, event, payment, subscription);
       }
       return;
     }
@@ -495,12 +527,28 @@ export function createPersonalBilling({
     // A confirmed first charge can appear before Asaas has populated both linkage fields.
     // Retry only with a positive provider-side link and matching terms.
     if (order.userId && !order.subscriptionId && (!found.subscriptionId || !found.checkoutId) &&
-        RECEIPTS.has(event.type) && PAID.has(found.status) && found.amountCents === order.plan.amountCents &&
+        !found.installmentLinked && RECEIPTS.has(event.type) && PAID.has(found.status) && found.amountCents === order.plan.amountCents &&
         found.billingType === 'CREDIT_CARD' && !found.invalidReference &&
         (found.checkoutId ? sameCheckoutPayment(order, found) : found.reference === order.id)) {
       throw new Error('sandbox payment is awaiting its checkout or subscription reference');
     }
     if (!canonical) return;
+    // An adverse notice may have bound a suspended/refunded first charge without granting seats.
+    const initialPayment = !order.subscriptionId || ((prior || (order.checkoutId && found.checkoutId === order.checkoutId)) &&
+      !order.payments.some(payment => payment.paid || payment.anchorDay));
+    if (order.userId && initialPayment && !ADVERSE.has(event.type) && paymentStatus(found) === 'paid') {
+      if (found.installmentLinked || found.invalidLink || found.amountCents !== order.plan.amountCents ||
+          found.billingType !== 'CREDIT_CARD') return;
+      if (prior && !found.checkoutId) throw awaitingCheckoutPayment();
+      if (!sameCheckoutPayment(order, found)) return;
+      // Use a verified direct notice as evidence even if the checkout list still omits its ID.
+      if (!order.checkoutPaid && !updateCheckoutStatus(order, found.checkoutId, 'PAID')) return;
+      const bound = orderBy(order.id);
+      if (!bound) return;
+      const { payment, subscription } = await checkoutPayment(bound, found);
+      if (payment?.id === found.id) await reconcileCycle(bound, event, payment, subscription);
+      return;
+    }
     await reconcileCycle(order, event, found);
   }
 
@@ -667,9 +715,9 @@ export function createPersonalBilling({
         if (!needsCheckoutRecovery(order)) continue;
         processingEvent = true;
         try {
-          const payment = await checkoutPayment(order);
+          const { payment, subscription } = await checkoutPayment(order);
           const current = orderBy(order.id);
-          if (current) await reconcileCycle(current, { type: 'CHECKOUT_PAID' }, payment);
+          if (current) await reconcileCycle(current, { type: 'CHECKOUT_PAID' }, payment, subscription);
         } catch { console.warn('Could not verify a pending Sandbox Personal checkout payment'); }
         finally { processingEvent = false; }
       }

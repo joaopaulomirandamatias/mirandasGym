@@ -195,6 +195,109 @@ test('a checkout payment already refunded in its detail never activates the Pers
     [['initial', false, 'refunded']]);
 });
 
+for (const directFirst of [false, true]) {
+  test(`a ${directFirst ? 'payment' : 'checkout'} notice cannot choose between competing Personal charges`, async t => {
+    const f = fixture(t);
+    await f.start();
+    const checkout = f.checkout();
+    const detail = id => f.pay('PAYMENT_RECEIVED', 'direct-first-payment', id, { checkoutSession: checkout.id });
+    const paid = () => f.event('CHECKOUT_PAID', 'checkout-paid-event', 'checkout', checkout);
+    const journal = () => JSON.parse(fs.readFileSync(f.file, 'utf8'));
+    f.subscription();
+    f.payment('pay_original', { checkoutId: checkout.id });
+    f.payment('pay_competing', { checkoutId: checkout.id });
+    const list = f.mock.listCheckoutPayments;
+    f.mock.listCheckoutPayments = async id => (await list(id)).map(payment =>
+      payment.id === 'pay_competing' ? { ...payment, status: 'PENDING' } : payment);
+
+    assert.equal((await (directFirst ? detail('pay_original') : paid())).status, 503);
+    assert.equal((await (directFirst ? paid() : detail('pay_original'))).status, 503);
+    assert.equal(f.seatPlan(uid).limit, 0);
+    assert.equal(journal().orders[0].checkoutPaid, true);
+    assert.deepEqual(journal().orders[0].payments, []);
+    assert.deepEqual(journal().events, []);
+    assert.equal((await f.start()).status, 409);
+    assert.equal((await f.cancelCheckout(checkout.externalReference)).status, 409);
+
+    f.boot({ cfg: null });
+    const lookup = f.mock.lookupPayment;
+    f.mock.lookupPayment = async id => {
+      if (id === 'pay_competing') throw new Error('temporary lookup failure');
+      return lookup(id);
+    };
+    await f.retryPendingCheckouts();
+    assert.equal((await f.status()).body.plan.limit, 0, 'the other candidate must be verified');
+    f.mock.lookupPayment = lookup;
+    f.payment('pay_competing', { checkoutId: checkout.id, status: 'PENDING' });
+    await f.retryPendingCheckouts();
+    assert.equal((await f.status()).body.plan.limit, 0, 'canonical pending evidence also holds the checkout');
+    f.payment('pay_competing', { checkoutId: checkout.id, subscriptionId: null });
+    await f.retryPendingCheckouts();
+    assert.equal((await f.status()).body.plan.limit, 0, 'incomplete evidence holds the checkout');
+
+    f.payment('pay_competing', { checkoutId: checkout.id, amountCents: 1490 });
+    await f.retryPendingCheckouts();
+    assert.equal(f.seatPlan(uid).limit, 2);
+    assert.deepEqual(journal().orders[0].payments.map(({ id }) => id), ['pay_original']);
+    assert.equal((await paid()).status, 200);
+    assert.equal((await detail('pay_original')).status, 200);
+    assert.deepEqual(journal().orders[0].payments.map(({ id }) => id), ['pay_original']);
+    assert.deepEqual(f.cancelCalls, []);
+  });
+}
+
+test('a directly confirmed payment can fill an incomplete checkout list while installments cannot bind', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  const detail = (id, notice) => f.pay('PAYMENT_RECEIVED', notice, id, { checkoutSession: checkout.id });
+  f.subscription();
+  f.payment('pay_installments', { checkoutId: checkout.id, installmentLinked: true });
+  assert.equal((await detail('pay_installments', 'installment-notice')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 0);
+
+  const lookupList = f.mock.listCheckoutPayments;
+  f.payment('pay_direct', { checkoutId: checkout.id });
+  f.mock.listCheckoutPayments = async id => (await lookupList(id)).filter(payment => payment.id !== 'pay_direct');
+  assert.equal((await detail('pay_direct', 'recurring-notice')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 2);
+  const journal = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.deepEqual(journal.orders[0].payments.map(({ id }) => id), ['pay_direct']);
+});
+
+test('overdue and adverse notices cannot bypass selection before the first Personal grant', async t => {
+  const f = fixture(t);
+  await f.start();
+  const checkout = f.checkout();
+  const notice = (type, id) => f.pay(type, id, 'pay_original', { checkoutSession: checkout.id });
+  const confirmed = (id, fields = {}) => f.payment(id, { checkoutId: checkout.id, ...fields });
+  const order = () => JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0];
+  f.subscription();
+  confirmed('pay_original', { status: 'PENDING' });
+  assert.equal((await notice('PAYMENT_OVERDUE', 'pending-detail')).status, 200);
+  assert.deepEqual(order().payments, []);
+
+  confirmed('pay_original');
+  confirmed('pay_competing');
+  assert.equal((await notice('PAYMENT_OVERDUE', 'already-confirmed-detail')).status, 503);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.equal(order().subscriptionId, undefined);
+
+  confirmed('pay_original', { status: 'REFUND_IN_PROGRESS' });
+  assert.equal((await notice('PAYMENT_REFUND_IN_PROGRESS', 'refund-hold')).status, 200);
+  assert.equal(order().subscriptionId, 'sub_test');
+  assert.equal(order().payments[0].status, 'suspended');
+  f.boot();
+  confirmed('pay_original');
+  assert.equal((await notice('PAYMENT_REFUND_DENIED', 'resume-grant')).status, 503);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.equal(order().payments[0].status, 'suspended');
+  confirmed('pay_competing', { amountCents: 1990 });
+  assert.equal((await notice('PAYMENT_REFUND_DENIED', 'resume-grant')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 2);
+  assert.equal(order().payments[0].status, 'paid');
+});
+
 test('a replaced checkout offer cannot be resumed at stale terms', async t => {
   const f = fixture(t);
   const original = (await f.start()).body.checkout;

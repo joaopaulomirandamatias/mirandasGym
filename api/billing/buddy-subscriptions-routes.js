@@ -24,6 +24,17 @@ const reserved = (order, at) => open(order) || subscriptionOpen(order) || hasPai
 const requiresReactivation = (order, payment) => order.providerInactive && (!payment || payment.status === 'pending');
 const checkoutMatches = (order, id, resource) => !!id && !resource.invalidReference &&
   (!order.checkoutId || order.checkoutId === id) && (resource.reference ? resource.reference === order.id : order.checkoutId === id);
+const candidateMatches = (order, payment) => !payment.invalidReference && !payment.invalidLink && !payment.installmentLinked &&
+  (payment.reference == null || payment.reference === order.id) &&
+  (payment.checkoutId == null || !order.checkoutId || payment.checkoutId === order.checkoutId) &&
+  (payment.billingType == null || payment.billingType === 'CREDIT_CARD') &&
+  (payment.amountCents == null || payment.amountCents === order.plan.amountCents);
+const subscriptionMatches = (order, subscription, id) => subscription.id === id && !subscription.invalidReference &&
+  subscription.amountCents === order.plan.amountCents && subscription.cycle === 'MONTHLY' && subscription.billingType === 'CREDIT_CARD' &&
+  (subscription.reference == null || subscription.reference === order.id);
+const subscriptionTermsMissing = subscription => subscription.amountCents == null || subscription.cycle == null || subscription.billingType == null;
+const needsCheckoutPayment = order => !!order.checkoutId && (order.checkoutPaymentPending ||
+  (!order.subscriptionId && order.checkoutStatus === 'review' && !!order.reviewPaymentId));
 const samePlan = (ordered, offered) => ordered.id === offered.id && ordered.kind === offered.kind &&
   ordered.amountCents === offered.amountCents && ordered.credits === offered.credits;
 
@@ -207,16 +218,19 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
 
   function recordPaymentReview(order, paymentId) {
     if (!order.subscriptionId) order.checkoutStatus = 'review';
-    delete order.checkoutPaymentPending;
+    else delete order.checkoutPaymentPending;
     order.reviewPaymentId = paymentId;
     order.revision = randomUUID();
   }
 
-  async function reconcilePayment(order, event, paymentId, checkoutId) {
+  async function reconcilePayment(order, event, paymentId, checkoutId, candidate) {
     const known = order.payments.find(row => row.id === paymentId);
-    let payment, lookupError;
-    try { payment = await asaas.lookupPayment(paymentId); }
-    catch (error) { lookupError = error; }
+    let payment = candidate?.payment;
+    let lookupError;
+    if (!payment) {
+      try { payment = await asaas.lookupPayment(paymentId); }
+      catch (error) { lookupError = error; }
+    }
     if (payment && payment.id !== paymentId) return;
     if (!payment) {
       if (known && FINAL_REFUNDS.has(event.type)) {
@@ -225,6 +239,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         payment = { id: paymentId, deleted: true, subscriptionId: order.subscriptionId };
       } else throw lookupError || retry();
     }
+    if (!order.subscriptionId && payment.installmentLinked) return;
     if (payment.invalidReference || ((payment.invalidLink || event.payment?.invalidLink) && !ADVERSE_PAYMENT.has(event.type)) ||
         (payment.reference && payment.reference !== order.id) ||
         (order.subscriptionId && payment.subscriptionId && order.subscriptionId !== payment.subscriptionId) ||
@@ -237,10 +252,13 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
           (receipt.checkoutId && receipt.checkoutId !== (order.checkoutId || payment.checkoutId)) ||
           (receipt.subscriptionId && receipt.subscriptionId !== order.subscriptionId)) return;
     }
-    if (!payment.subscriptionId || (!payment.checkoutId && (!order.subscriptionId || checkoutId))) {
+    const initialTermsMissing = !order.subscriptionId &&
+      (payment.amountCents == null || payment.billingType == null || (!payment.originalDueDate && !payment.dueDate));
+    if (initialTermsMissing || !payment.subscriptionId || (!payment.checkoutId && (!order.subscriptionId || checkoutId))) {
       const matchesOrder = payment.reference === order.id || (order.checkoutId && payment.checkoutId === order.checkoutId);
-      // A confirmation can arrive before the first payment's checkout and subscription links are visible.
-      if (!order.subscriptionId && matchesOrder && (CONFIRM_PAYMENT.has(event.type) || event.type === 'CHECKOUT_PAID')) throw retry();
+      // A confirmation can arrive before the first payment's linkage or terms are present.
+      if (!order.subscriptionId && matchesOrder && candidateMatches(order, payment) &&
+          (CONFIRM_PAYMENT.has(event.type) || event.type === 'CHECKOUT_PAID')) throw retry();
       return;
     }
     if (!order.subscriptionId && !checkoutMatches(order, payment.checkoutId, payment)) return;
@@ -255,14 +273,21 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     let cycle = known && !recheckPending ? { startsAt: known.startsAt, expiresAt: known.expiresAt, anchorDay: known.anchorDay }
       : billingPaymentCycle(order, payment);
     if (!cycle) { markReview(); return; }
+    if (!order.subscriptionId && !candidate) {
+      const linked = await asaas.listCheckoutPayments(payment.checkoutId);
+      const selection = await selectCheckoutCandidate({ ...order, checkoutId: payment.checkoutId }, linked, payment);
+      if (selection.ambiguous) throw retry();
+      if (selection.candidate?.payment.id !== paymentId) { markReview(); return; }
+      candidate = selection.candidate;
+    }
     let observedSubscription;
     if (!order.subscriptionId || ((cycle.changedAnchor || cycle.ambiguousAnchor) && !order.cancelledAt) ||
         (requiresReactivation(order, known) && !ADVERSE_PAYMENT.has(event.type))) {
-      const subscription = await asaas.lookupSubscription(payment.subscriptionId);
+      const subscription = candidate?.subscription ?? await asaas.lookupSubscription(payment.subscriptionId);
       if (!subscription) throw retry();
-      if (subscription.id !== payment.subscriptionId || subscription.amountCents !== order.plan.amountCents ||
-          subscription.cycle !== 'MONTHLY' || subscription.billingType !== 'CREDIT_CARD' ||
-          (subscription.reference && subscription.reference !== order.id)) { markReview(); return; }
+      if (!order.subscriptionId && subscription.id === payment.subscriptionId && !subscription.invalidReference &&
+          (subscription.reference == null || subscription.reference === order.id) && subscriptionTermsMissing(subscription)) throw retry();
+      if (!subscriptionMatches(order, subscription, payment.subscriptionId)) { markReview(); return; }
       observedSubscription = subscription;
       if (cycle.ambiguousAnchor && subscription.status === 'ACTIVE') {
         cycle = billingPaymentCycle(order, payment, { nextDueDate: subscription.nextDueDate });
@@ -290,11 +315,13 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         }
       }
       if (observation.payment) {
+        if (!draft.subscriptionId) delete draft.reviewPaymentId;
         draft.checkoutId ||= payment.checkoutId;
         draft.subscriptionId ||= payment.subscriptionId;
         draft.checkoutStatus = 'bound';
         delete draft.checkoutCancelRequested;
         delete draft.checkoutPaymentPending;
+        delete draft.checkoutPaymentAmbiguous;
         const conflicting = !draft.deleted && orders.some(other => other.id !== draft.id && other.userId === draft.userId &&
           other.plan.kind === draft.plan.kind && (subscriptionOpen(other) || hasPaidPeriod(other, now())));
         if (draft.deleted || conflicting || (draft.plan.kind === 'group' && !ownsGroup(draft.userId, draft.groupId))) {
@@ -319,13 +346,60 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     if (result === RETRY) throw retry();
   }
 
+  async function checkoutCandidate(order, id, verifiedPayment) {
+    // Undefined leaves incomplete evidence retryable. Null means the detail contradicts the order.
+    const payment = verifiedPayment ?? await asaas.lookupPayment(id);
+    if (!payment) return;
+    if (payment.id !== id || !candidateMatches(order, payment)) return null;
+    if (!payment.checkoutId || !payment.subscriptionId || payment.amountCents == null || payment.billingType == null ||
+        (!payment.dueDate && !payment.originalDueDate)) return;
+    if (!billingPaymentCycle(order, payment)) return null;
+    const subscription = await asaas.lookupSubscription(payment.subscriptionId);
+    if (!subscription) return;
+    if (subscription.id !== payment.subscriptionId || subscription.invalidReference ||
+        (subscription.reference && subscription.reference !== order.id)) return null;
+    if (subscriptionTermsMissing(subscription)) return;
+    return subscriptionMatches(order, subscription, payment.subscriptionId) ? { payment, subscription } : null;
+  }
+
+  async function selectCheckoutCandidate(order, linked, verifiedPayment) {
+    const ids = new Set(linked.filter(item => item.checkoutId === order.checkoutId).map(item => item.id));
+    // A direct receipt can precede the entry in a successfully queried checkout listing.
+    if (verifiedPayment) ids.add(verifiedPayment.id);
+    const eligible = [];
+    let incomplete = 0;
+    for (const id of ids) {
+      const candidate = await checkoutCandidate(order, id, verifiedPayment?.id === id ? verifiedPayment : undefined).catch(() => undefined);
+      if (candidate === undefined) incomplete++;
+      else if (candidate) eligible.push(candidate);
+      if (eligible.length === 2) break;
+    }
+    if (eligible.length + incomplete > 1 && !order.checkoutPaymentAmbiguous) {
+      update(order.id, draft => {
+        draft.checkoutPaymentAmbiguous = true;
+        if (OPEN.has(draft.checkoutStatus)) draft.checkoutStatus = 'review';
+        draft.revision = randomUUID();
+      });
+    }
+    if (eligible.length === 2) return { ambiguous: true };
+    if (incomplete) throw retry();
+    return { candidate: eligible[0] };
+  }
+
   async function reconcileCheckoutPayments(order, event = { type: 'CHECKOUT_PAID' }) {
     const linked = await asaas.listCheckoutPayments(order.checkoutId);
-    const candidates = linked.filter(item => item.checkoutId === order.checkoutId && item.subscriptionId && billingPaymentCycle(order, item))
-      .sort((a, b) => (a.originalDueDate || a.dueDate).localeCompare(b.originalDueDate || b.dueDate));
-    if (!candidates.length) throw retry();
     const bound = store.read().orders.find(item => item.id === order.id);
-    if (bound) await reconcilePayment(bound, event, candidates[0].id, order.checkoutId);
+    if (!bound) return;
+    if (bound.subscriptionId) {
+      const renewal = linked.filter(item => item.checkoutId === order.checkoutId && item.subscriptionId === bound.subscriptionId &&
+        billingPaymentCycle(bound, item)).sort((a, b) => (a.originalDueDate || a.dueDate).localeCompare(b.originalDueDate || b.dueDate))[0];
+      if (!renewal) throw retry();
+      return reconcilePayment(bound, event, renewal.id, order.checkoutId);
+    }
+    const { candidate, ambiguous } = await selectCheckoutCandidate(bound, linked);
+    if (ambiguous) return;
+    if (!candidate) throw retry();
+    await reconcilePayment(bound, event, candidate.payment.id, order.checkoutId, candidate);
   }
 
   async function reconcileCheckout(order, event) {
@@ -335,7 +409,10 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       // The checkout event can precede the first charge. Bind its ID and require the payment API.
       update(order.id, draft => {
         draft.checkoutId ||= checkout.id;
-        if (!draft.subscriptionId && draft.checkoutStatus !== 'review') recordCheckoutOutcome(draft, 'PAID');
+        if (!draft.subscriptionId) {
+          if (draft.checkoutStatus === 'review') draft.checkoutPaymentPending = true;
+          else recordCheckoutOutcome(draft, 'PAID');
+        }
       });
       const bound = store.read().orders.find(item => item.id === order.id);
       if (bound) await reconcileCheckoutPayments(bound, event);
@@ -517,10 +594,10 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         try { await cancelWithProvider(order.id); }
         catch { onError('Could not complete a pending Sandbox Buddy subscription cancellation.'); }
       }
-      for (const order of store.read().orders.filter(item => item.checkoutPaymentPending)) {
+      for (const order of store.read().orders.filter(needsCheckoutPayment)) {
         if (processingEvent) break;
         const current = store.read().orders.find(item => item.id === order.id);
-        if (!current?.checkoutPaymentPending || !current.checkoutId) continue;
+        if (!current || !needsCheckoutPayment(current)) continue;
         processingEvent = true;
         try { await reconcileCheckoutPayments(current); }
         catch { onError('Could not verify the payment of a Sandbox Buddy checkout.'); }

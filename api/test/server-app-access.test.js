@@ -62,6 +62,10 @@ async function start(t, { initialFreeState, billingUnavailable = false, buddyEna
         id: 'sub_essencial', externalReference: checkout.externalReference,
         status: 'ACTIVE', cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: ${PLAN.amountCents / 100},
       });
+      if (options.method === 'GET' && url.pathname === '/v3/payments') {
+        assert.equal(url.searchParams.get('checkoutSession'), 'checkout_essencial');
+        return Response.json({ data: [], hasMore: false });
+      }
       if (options.method === 'GET' && url.pathname === '/v3/payments/pay_essencial') return Response.json({
         id: 'pay_essencial', externalReference: checkout.externalReference, checkoutSession: 'checkout_essencial',
         subscription: 'sub_essencial', status: 'CONFIRMED', billingType: 'CREDIT_CARD', value: ${PLAN.amountCents / 100},

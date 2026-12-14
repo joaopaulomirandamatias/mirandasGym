@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
-test('a pending Personal checkout activates the original paid cycle on a paused restart without a second webhook', async t => {
+test('a pending Personal checkout finds the compatible first payment on a paused restart without a second webhook', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-personal-http-'));
   const now = Date.parse('2026-01-31T13:00:00Z');
   const secret = randomBytes(32).toString('hex');
@@ -55,11 +55,15 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
       const listedPayment = { id: paymentId, status: 'CONFIRMED', checkoutSession: checkoutId,
         subscription: existsSync(linked) ? subscriptionId : null, externalReference: order.externalReference,
         dueDate: order.subscription.nextDueDate, billingType: 'CREDIT_CARD', value: order.items[0].value, refunds: null };
+      const competingPayment = { ...listedPayment, id: paymentId + '_other', subscription: 'sub_personal_other', status: 'PENDING' };
       if (parsed.pathname === '/v3/payments' && parsed.searchParams.get('checkoutSession') === checkoutId) {
-        return Response.json({ data: [listedPayment], hasMore: false });
+        return Response.json({ data: [competingPayment, listedPayment], hasMore: false });
+      }
+      if (parsed.pathname === '/v3/payments/' + competingPayment.id) {
+        return Response.json({ ...competingPayment, status: 'CONFIRMED', value: order.items[0].value + 10 });
       }
       if (parsed.pathname === '/v3/payments/' + paymentId) {
-        while (!existsSync(detailMayAnswer)) await delay(10);
+        while (existsSync(linked) && !existsSync(detailMayAnswer)) await delay(10);
         const status = existsSync(detailConfirmed) ? 'CONFIRMED' : 'PENDING';
         return Response.json({ ...listedPayment, status });
       }
@@ -206,6 +210,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
 
   const settled = journal();
   assert.deepEqual(settled.events, [created.id]);
+  assert.ok(providerCalls().includes('GET /v3/payments/' + paymentId + '_other\n'));
   assert.equal(settled.orders[0].subscriptionId, subscriptionId);
   assert.deepEqual(settled.orders[0].payments.map(({ id, paid }) => [id, paid]), [[paymentId, true]]);
   const cycleBefore = journalBytes();

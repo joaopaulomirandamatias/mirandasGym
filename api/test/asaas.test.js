@@ -168,14 +168,16 @@ test('payment list is scoped to its matching checkout and lookups authorize GETs
   const { adapter, calls } = fakeProvider(url => {
     const path = new URL(url).pathname;
     if (path === '/v3/payments') {
-      return { data: [rawPayment, { ...rawPayment, id: 'pay_stranger', checkoutSession: 'different' }, { ...rawPayment, id: 'pay_unattributed', checkoutSession: null }, null], hasMore: false };
+      return { data: [rawPayment, { ...rawPayment, id: 'pay_incomplete', status: null },
+        { ...rawPayment, id: 'pay_stranger', checkoutSession: 'different' },
+        { ...rawPayment, id: 'pay_unattributed', checkoutSession: null }, null], hasMore: false };
     }
     if (path === '/v3/payments/pay_123') return rawPayment;
     if (path === '/v3/subscriptions/sub_123') return rawSubscription;
     return new Response(null, { status: 404 });
   });
   const payments = await adapter.listCheckoutPayments(checkoutId);
-  assert.equal(payments.length, 1);
+  assert.deepEqual(payments.map(item => [item.id, item.status]), [['pay_123', 'CONFIRMED'], ['pay_incomplete', null]]);
   assert.equal(payments[0].subscriptionId, 'sub_123');
   assert.deepEqual(await adapter.lookupPayment('pay_123'), payments[0]);
   assert.equal((await adapter.lookupSubscription('sub_123')).status, 'INACTIVE');
@@ -202,6 +204,30 @@ test('payment lookups and webhooks distinguish an absent optional link from a ma
     assert.equal(calls[0].options.method, 'GET');
     assert.equal(payment.invalidLink, invalid);
     assert.deepEqual(normalizeAsaasWebhook({ id: 'evt_links', event: 'PAYMENT_RECEIVED', payment: raw }).payment, payment);
+  }
+});
+
+test('preserves installment presence even when the payment is also linked to a subscription', async () => {
+  for (const installment of [undefined, null, 'ins_fixture', 'malformed/id']) {
+    const raw = { ...rawPayment, installment };
+    const { adapter } = fakeProvider(() => raw);
+    const payment = await adapter.lookupPayment(raw.id);
+    assert.equal(payment.installmentLinked, installment == null ? undefined : true);
+    assert.equal(payment.detached, false);
+    assert.equal(Object.hasOwn(payment, 'installment'), false);
+    assert.deepEqual(normalizeAsaasWebhook({ id: 'evt_installment_link', event: 'PAYMENT_RECEIVED', payment: raw }).payment, payment);
+  }
+});
+
+test('distinguishes a malformed canonical subscription reference from an omitted one', async () => {
+  for (const [externalReference, invalid] of [
+    [undefined, undefined], [null, undefined], ['', undefined], ['another-order', undefined], [' invalid ', true], [false, true],
+  ]) {
+    const raw = { ...rawSubscription, externalReference };
+    const { adapter } = fakeProvider(() => raw);
+    const subscription = await adapter.lookupSubscription(raw.id);
+    assert.equal(subscription.invalidReference, invalid);
+    assert.deepEqual(normalizeAsaasWebhook({ id: 'evt_subscription_ref', event: 'SUBSCRIPTION_UPDATED', subscription: raw }).subscription, subscription);
   }
 });
 

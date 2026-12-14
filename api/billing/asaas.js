@@ -107,6 +107,7 @@ function normalizePayment(raw) {
     refundPending: Array.isArray(raw.refunds) && raw.refunds.some(refund => refund?.status === 'PENDING'),
     refundsValid: raw.refunds == null || (Array.isArray(raw.refunds) && raw.refunds.every(refund => ['DONE', 'PENDING', 'CANCELLED'].includes(refund?.status))),
     detached: raw.subscription == null && raw.installment == null,
+    ...(raw.installment != null ? { installmentLinked: true } : {}),
     checkoutId, subscriptionId,
     ...((raw.checkoutSession != null && !checkoutId) || (raw.subscription != null && !subscriptionId) ? { invalidLink: true } : {}),
     dueDate: dateOf(raw.dueDate), originalDueDate: dateOf(raw.originalDueDate),
@@ -115,9 +116,11 @@ function normalizePayment(raw) {
 }
 
 function normalizeSubscription(raw) {
+  const reference = referenceOf(raw.externalReference);
   return {
     id: idOf(raw.id), status: stateOf(raw.status), amountCents: centsOf(raw.value),
-    reference: referenceOf(raw.externalReference), nextDueDate: dateOf(raw.nextDueDate),
+    reference, nextDueDate: dateOf(raw.nextDueDate),
+    ...(raw.externalReference != null && raw.externalReference !== '' && !reference ? { invalidReference: true } : {}),
     cycle: stateOf(raw.cycle), billingType: stateOf(raw.billingType), deleted: raw.deleted === true,
   };
 }
@@ -298,7 +301,7 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     const query = new URLSearchParams({ checkoutSession: checkoutId, limit: '10' });
     const result = await request(`/payments?${query}`);
     if (!Array.isArray(result.data) || result.data.length > 10 || result.hasMore === true) throw badResponse();
-    return result.data.filter(object).map(normalizePayment).filter(p => p.id && p.status && p.checkoutId === checkoutId);
+    return result.data.filter(object).map(normalizePayment).filter(p => p.id && p.checkoutId === checkoutId);
   }
 
   async function cancelSubscription(id) {
