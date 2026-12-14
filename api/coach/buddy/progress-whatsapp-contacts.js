@@ -166,7 +166,7 @@ export function createBuddyProgressWhatsAppContacts({
     else if (!contacts.delete(uid)) return false;
     commit(contacts, previous.rates, at);
     const wasActive = !!previous.contacts.get(uid)?.preference;
-    if (contact?.preference || wasActive || trackOptOut) changed(uid, { preserveAttempts: !!contact?.preference && !wasActive });
+    if (contact?.preference || wasActive || trackOptOut) changed(uid, { preserveAttempts: !!contact?.preference });
     if (trackOptOut && wasActive && !contact?.preference) observeOptOut(uid);
     return true;
   }
@@ -244,7 +244,10 @@ export function createBuddyProgressWhatsAppContacts({
       const contact = store().contacts.get(uid);
       if (!contact?.preference || (!forReceipt && !matchesSender(contact))) return null;
       const { cadence, timeZone, since } = contact.preference;
-      return { to: decryptPhone(uid, contact), cadence, timeZone, since: { ...since } };
+      const to = decryptPhone(uid, contact);
+      // Each confirmation encrypts the phone with its own random IV. Settings changes keep that proof intact.
+      const receiptGeneration = mac('receipt-generation', uid, contact.address, contact.phone.iv).digest('hex');
+      return { to, cadence, timeZone, since: { ...since }, receiptGeneration };
     } catch (error) {
       if (forReceipt) throw error;
       reportError();

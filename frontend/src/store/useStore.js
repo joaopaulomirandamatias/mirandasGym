@@ -2687,10 +2687,10 @@ export const useStore = create((set, get) => {
         if (BUDBOOST_SERVER) {
           get().setUser(null)
           get().setGuest(false)
-          const session = currentSession()
-          await get().loadConfig()
-          if (!isCurrent(session)) return
           finishBoot({ needsMobileOnboarding: !hasData(get().S) })
+          // Sign-in is available once the stored profile has been checked. Registration can
+          // share this request for the public invite policy without blocking the entry screen.
+          void get().loadConfig()
           return
         }
         if (get().user) {

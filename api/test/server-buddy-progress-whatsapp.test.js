@@ -390,6 +390,74 @@ test('the scheduled worker sends once across a restart and accepts signed receip
   assert.equal(notices.length, 1);
 });
 
+test('SAIR keeps receipts from the prior confirmation unbound even after failed cleanup and the same number reconnects', { timeout: 15_000 }, async t => {
+  const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');
+  const firstSend = Date.parse('2026-06-01T21:00:00Z');
+  const nextSend = Date.parse('2026-06-08T21:00:00Z');
+  const { call, dataDir, restart, notices, tick, at } = await start(t, { clock: enrollmentAt });
+  const signed = body => call('POST', webhook, { body, signature: sign(body) });
+  const get = () => call('GET', base, { uid: pilot });
+  const preference = (timeZone = 'America/Sao_Paulo') => call('PUT', base, { uid: pilot, body: { cadence: 'weekly', timeZone } });
+  const journal = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
+  const row = () => new Map(JSON.parse(fs.readFileSync(journal, 'utf8')).accounts).get(pilot);
+  async function enroll(when) {
+    await at(when);
+    const issued = await call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } });
+    assert.equal(issued.status, 202);
+    const code = new URL(issued.data.challenge.url).searchParams.get('text');
+    assert.equal((await signed(metaMessage(code, undefined, when))).status, 200);
+    assert.equal((await get()).data.cadence, 'off');
+    assert.equal((await preference()).status, 200);
+  }
+
+  await enroll(enrollmentAt);
+  const saved = await call('PUT', '/api/data', { uid: pilot, body: { baseRev: 0,
+    state: { weekStart: 1, workouts: [{ id: 'old', d: '2026-05-29' }, { id: 'new', d: '2026-06-07' }] },
+  } });
+  assert.equal(saved.status, 200);
+  await at(firstSend);
+  assert.equal(await tick(), true);
+  assert.equal(notices.length, 1);
+  const [accepted] = row().attempts;
+  assert.equal(accepted.status, 'accepted');
+  assert.match(accepted.receiptGeneration, /^[a-f0-9]{64}$/);
+
+  fs.mkdirSync(journal + '.tmp');
+  try {
+    const cancelled = await signed(metaMessage('SAIR', undefined, firstSend));
+    assert.deepEqual(cancelled, { status: 200, data: { ok: true } });
+    assert.equal((await get()).data.verified, false);
+    assert.deepEqual(row().attempts, [accepted]);
+  } finally { fs.rmdirSync(journal + '.tmp'); }
+  const late = metaReceipt(messageId, 'delivered');
+  assert.equal((await signed(late)).status, 200);
+  assert.deepEqual(row().attempts, [accepted]);
+
+  await enroll(firstSend + 60_000);
+  await restart({ enabled: false });
+  assert.equal((await signed(late)).status, 200);
+  assert.deepEqual(row().attempts, [accepted]);
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+  await restart({ pilotAccounts: pilot, instance: 'new-instance-for-same-official-number' });
+  assert.equal(await tick(), true);
+  assert.equal(notices.length, 1);
+
+  await at(nextSend);
+  assert.equal(await tick(), true);
+  assert.equal(notices.length, 2);
+  const [, current] = row().attempts;
+  assert.equal(current.status, 'accepted');
+  assert.notEqual(current.receiptGeneration, accepted.receiptGeneration);
+  assert.equal(current.receiptScope, accepted.receiptScope);
+  assert.equal((await preference('UTC')).status, 200);
+  await restart({ enabled: false });
+  assert.equal((await signed(late)).status, 200);
+  assert.equal((await signed(metaReceipt(messageId + '_OTHER', 'delivered'))).status, 200);
+  assert.deepEqual(row().attempts, [accepted, { ...current, status: 'delivered' }]);
+  assert.equal(row().attemptedThrough.week, '2026-06-07');
+  assert.equal(notices.length, 2);
+});
+
 test('changing the official WhatsApp number suspends summaries even when the prior number returns', { timeout: 15_000 }, async t => {
   const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');
   const opens = Date.parse('2026-06-01T21:00:00Z');

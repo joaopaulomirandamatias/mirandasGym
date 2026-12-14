@@ -67,6 +67,8 @@ eas submit --platform ios --id "$BUDBOOST_IOS_BUILD_ID"
 ```
 
 - **Instalação.** Instale pelo grupo interno do TestFlight. Abra o BudBoost, confirme o português, o servidor integrado e o primeiro login com uma conta de QA do BudBoost.
+- **Entrada com rede lenta.** Em uma instalação sem sessão, atrase a consulta à configuração da conta no ambiente de QA. A tela de entrada deve aparecer depois da leitura local do app. Abra **Criar conta** antes de a consulta responder e confira que o formulário aguarda a regra de convite. Quando a resposta chegar, verifique se o campo de convite aparece quando exigido.
+- **Recuperação do cadastro.** Faça a primeira consulta à configuração falhar, restabeleça a rede e toque em **Tentar novamente** na tela de cadastro. Confira se o formulário aparece com a regra de convite do servidor, sem precisar voltar à tela de entrada.
 - **App nativo.** Confira treino, incentivo e check-in com a tela bloqueada e o app em segundo plano. Teste a pausa e a retomada em horários futuros. Separe a entrega de alertas já agendados da consulta em segundo plano, cuja execução o iOS decide.
 - **Academia salva.** Depois de atualizar sem apagar o app, confira se a academia configurada continua disponível. Reinicie o iPhone, desbloqueie uma vez e bloqueie de novo antes de testar o lembrete por localização.
 - **Alterações em outro aparelho.** Agende treino, incentivo e check-in no iPhone. Com o app em segundo plano, altere a pausa, o horário silencioso, os dias permitidos ou o destino em outra sessão. Quando o iOS conceder uma consulta em segundo plano, o app deve suprimir apenas os avisos afetados que ainda estavam na fila. Registre quando a consulta ocorreu e quais avisos restaram.

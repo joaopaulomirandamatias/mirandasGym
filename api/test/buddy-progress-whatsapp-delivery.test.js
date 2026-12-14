@@ -8,11 +8,12 @@ import { createBuddyProgressWhatsAppDelivery } from '../coach/buddy/progress-wha
 const digestKey = 'buddy-whatsapp-fixture-key';
 const to = '+15550101010';
 const other = '+15550102020';
+const receiptGeneration = 'a'.repeat(64);
 const messageId = 'wamid.first-whatsapp-notice';
 const closedAt = Date.parse('2026-06-01T21:00:00Z');
 const accepted = { outcome: 'accepted', messageId };
 const destination = (settings = {}) => ({ to, cadence: 'both', timeZone: 'America/Sao_Paulo',
-  since: { week: 0, month: 0 }, ...settings });
+  since: { week: 0, month: 0 }, receiptGeneration, ...settings });
 const savedWorkout = { d: '2026-05-31', title: 'treino confidencial', entries: [{ recoveryNotes: 'notas privadas' }] };
 const profile = (...workouts) => ({ weekStart: 1, workouts });
 
@@ -65,6 +66,7 @@ test('closes the local calendar periods, coalesces coincident dates and persists
   const [attempted, acknowledged] = observed;
   const attemptKey = claim.attempts[0].key;
   assert.match(attemptKey, /^[0-9a-f]{64}$/);
+  assert.equal(claim.attempts[0].receiptGeneration, receiptGeneration);
   assert.deepEqual(attempted, { uid: 'ana', attemptKey, status: 'attempted', stored: claim.attempts[0], periods: [
     { period: 'week', start: '2026-05-25', through: '2026-05-31' },
     { period: 'month', start: '2026-05-01', through: '2026-05-31' },
@@ -348,7 +350,7 @@ test('reports a receipt persistence failure so the signed callback can be retrie
   assert.deepEqual(observed, ['attempted', 'accepted', 'delivered']);
 });
 
-test('preserves legacy acknowledgements without inventing telemetry for their attempts', async t => {
+test('preserves a bound acknowledgement without inventing telemetry when its metrics key is absent', async t => {
   const observed = [];
   const f = fixture(t);
   await f.queue.tick();
@@ -359,6 +361,37 @@ test('preserves legacy acknowledgements without inventing telemetry for their at
   assert.equal(restarted.onStatus({ messageId, status: 'delivered', from: to }), true);
   assert.equal(f.row().attempts[0].status, 'delivered');
   assert.deepEqual(observed, []);
+});
+
+test('does not associate historical acknowledgements without their recorded confirmation generation', async t => {
+  const observed = [];
+  const f = fixture(t);
+  await f.queue.tick();
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  delete saved.accounts[0][1].attempts[0].receiptGeneration;
+  fs.writeFileSync(f.file, JSON.stringify(saved));
+  const reopened = f.make({ onDelivery: (_, event) => observed.push(event) });
+  assert.equal(reopened.onStatus({ messageId, status: 'delivered', from: to }), false);
+  await reopened.tick();
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')), saved);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(observed, []);
+});
+
+test('a new confirmation prevents a response from binding an in-flight attempt even with the same phone and settings', async t => {
+  const f = fixture(t);
+  let finish;
+  f.send(() => new Promise(resolve => { finish = resolve; }));
+  const pending = f.queue.tick();
+  assert.equal(f.queue.onStatus({ messageId, status: 'read', from: to }), true);
+  f.contacts.set('ana', destination({ receiptGeneration: 'b'.repeat(64) }));
+  finish(accepted);
+  await pending;
+  assert.equal(f.row().attempts[0].status, 'ambiguous');
+  assert.equal(f.row().attempts[0].message, null);
+  assert.equal(f.queue.onStatus({ messageId, status: 'read', from: to }), false);
+  await f.make().tick();
+  assert.equal(f.calls.length, 1);
 });
 
 test('an observation that throws or rejects cannot affect outbound delivery or reception', async t => {

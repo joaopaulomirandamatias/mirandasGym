@@ -13,10 +13,10 @@ const TIME = Date.UTC(2026, 11, 5, 12);
 const DAY = 86_400_000;
 
 for (const source of ['group', 'trainer']) {
-  test(`Asaas confirmation funds the real ${source} wallet, then refunds only the original lot`, async t => {
+  test(`the ${source} wallet keeps authorized quotas after renewal and refunds only the original lot`, async t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-shared-topups-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-    const users = new Map(['admin', 'owner', 'member'].map(id => [id, { id, name: id }]));
+    const users = new Map(['admin', 'owner', 'member', 'guest'].map(id => [id, { id, name: id }]));
     const accounts = new Set(['owner', 'member']);
     const readSession = req => users.get(req.uid);
     const readBody = async req => req.body;
@@ -24,6 +24,7 @@ for (const source of ['group', 'trainer']) {
     let time = TIME;
     const now = () => time;
     const personalCycle = { ownerId: 'owner', startsAt: TIME, expiresAt: TIME + DAY, buddyCredits: 1 };
+    let groupRenewal;
     const cfg = {
       accounts,
       catalog: [{ id: 'extra', label: 'Teste', credits: 2, amountCents: 501, sources: [source] }],
@@ -33,6 +34,8 @@ for (const source of ['group', 'trainer']) {
     let state = 'CONFIRMED';
     let lookupUnavailable = false;
     let listCalls = 0;
+    const reply = { ok: true, answer: 'Comece com uma caminhada.', sources: [] };
+    let answer = async () => reply;
     const provider = {
       async createCheckout(order) {
         checkout = order;
@@ -50,16 +53,19 @@ for (const source of ['group', 'trainer']) {
           amountCents: 501, billingType: 'CREDIT_CARD', detached: true, refundedAmountCents: state === 'REFUNDED' ? 501 : 0 };
       },
     };
-    const buddy = createBuddyRoutes({
+    const startBuddy = () => createBuddyRoutes({
       dir: path.join(dir, 'buddy'), secret: 'fixture-shared-credits', now, enabled: true, json, readSession, readBody,
       requireAdmin: req => req.uid === 'admin' ? users.get('admin') : null,
       userById: uid => users.get(uid),
       ownerCycle: uid => source === 'trainer' && uid === 'owner' ? personalCycle : null,
-      memberCycle: uid => source === 'trainer' && uid === 'member' ? { ...personalCycle, grantId: 'link' } : null,
-      personalMembers: uid => uid === 'owner' ? [{ uid: 'member', grantId: 'link' }] : [],
+      memberCycle: uid => source === 'trainer' && uid === 'owner' ? personalCycle :
+        source === 'trainer' && ['member', 'guest'].includes(uid) ? { ...personalCycle, grantId: 'link-' + uid } : null,
+      personalMembers: uid => uid === 'owner' ? ['member', 'guest'].map(uid => ({ uid, grantId: 'link-' + uid })) : [],
+      paidGroupCycle: (uid, groupId) => uid === 'owner' && groupRenewal && groupRenewal.groupId === groupId ? groupRenewal : null,
       sharedTopupConsumer: uid => accounts.has(uid),
-      answer: async () => ({ ok: true, answer: 'Comece com uma caminhada.', sources: [] }),
+      answer: (...args) => answer(...args),
     });
+    let buddy = startBuddy();
     const startBilling = (sales = cfg) => createBuddyTopups({
       cfg: sales, file: path.join(dir, 'orders.json'), readSession, readBody, json, wallet: buddy.wallet, now, provider,
     });
@@ -72,7 +78,7 @@ for (const source of ['group', 'trainer']) {
     };
     if (source === 'group') {
       const started = await call(buddy, 'PUT /api/admin/buddy/friends', 'admin', {
-        ownerId: 'owner', revision: null, action: 'start', limit: 1, expiresAt: TIME + DAY, memberIds: ['owner', 'member'],
+        ownerId: 'owner', revision: null, action: 'start', limit: 1, expiresAt: TIME + DAY, memberIds: ['owner', 'member', 'guest'],
       });
       assert.equal(started.status, 200);
     }
@@ -94,9 +100,9 @@ for (const source of ['group', 'trainer']) {
     billing = startBilling();
     assert.equal(await paymentEvent('confirmed-replay', 'PAYMENT_CONFIRMED'), true);
 
-    const funding = async () => (await call(buddy, 'GET /api/buddy', 'member')).body.fundingOptions.find(option => option.source === source);
+    const funding = async (uid = 'member') => (await call(buddy, 'GET /api/buddy', uid)).body.fundingOptions.find(option => option.source === source);
     const begin = async () => call(buddy, 'POST /api/buddy/chat', 'member', {
-      requestId: `${TIME}-${randomUUID()}`, question: 'Como começar a caminhar?', funding: source, fundingKey: (await funding()).fundingKey,
+      requestId: `${now()}-${randomUUID()}`, question: 'Como começar a caminhar?', funding: source, fundingKey: (await funding()).fundingKey,
     });
     assert.equal((await call(buddy, 'POST /api/buddy/consent', 'member', { accepted: true, version: 1 })).status, 200);
     assert.equal((await funding()).credits, 3);
@@ -140,10 +146,73 @@ for (const source of ['group', 'trainer']) {
     assert.equal(inbox.accept(restored), false);
     assert.equal(await inbox.run(), 0);
 
-    state = 'REFUNDED';
-    assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED', 4), true);
+    const originalGroup = source === 'group' ? buddy.groupSubscriptionTarget('owner') : null;
+    time = TIME + DAY + 1;
+    if (originalGroup) {
+      groupRenewal = { groupId: originalGroup, billingId: 'paid-group-cycle', startsAt: time, expiresAt: time + DAY, buddyCredits: 1 };
+    } else Object.assign(personalCycle, { startsAt: time, expiresAt: time + DAY });
+    accounts.delete('owner');
+    billing.stop();
+    buddy = startBuddy();
+    billing = startBilling(null);
+    assert.equal((await funding()).credits, 2);
+    assert.equal((await funding()).extraCredits, 1);
+    assert.equal((await funding('owner')).credits, 1);
+    assert.equal((await funding('owner')).extraCredits, undefined);
+    assert.equal((await funding('guest')).credits, 1);
+    assert.equal((await funding('guest')).extraCredits, undefined);
+
+    const allocations = source === 'group' ? '/api/buddy/friends/allocations' : '/api/buddy/personal-credits/allocations';
+    const allocationState = () => call(buddy, `GET ${allocations}`, 'owner').then(result => result.body);
+    const allocate = async (userId, limit) => call(buddy, `PUT ${allocations}`, 'owner', {
+      revision: (await allocationState()).revision, allocations: [{ userId, limit }],
+    });
+    const pool = await allocationState();
+    assert.deepEqual([pool.available, pool.ownerAvailable, pool.extraCredits], [2, 1, 1]);
+    assert.equal((await allocate('guest', 2)).body.code, 'allocation-over-budget');
+    const both = await call(buddy, `PUT ${allocations}`, 'owner', {
+      revision: (await allocationState()).revision, allocations: [{ userId: 'member', limit: 1 }, { userId: 'guest', limit: 1 }],
+    });
+    assert.equal(both.status, 200);
+    const guest = await funding('guest');
+    assert.equal(guest.credits, 1);
+    assert.equal(guest.extraCredits, undefined);
+    const member = await funding();
+    assert.deepEqual([member.monthlyCredits, member.extraCredits], [0, 1]);
+
+    assert.equal((await allocate('member', 1)).status, 200);
+    assert.equal((await allocationState()).ownerAvailable, 1);
+    assert.equal((await funding('owner')).credits, 1);
+    assert.equal((await allocate('member', 2)).status, 200);
+    assert.equal((await funding('owner')).credits, 0);
+
+    accounts.delete('member');
+    assert.equal((await allocationState()).available, 1);
+    assert.equal((await funding()).extraCredits, undefined);
+    assert.equal((await allocate('member', 2)).body.code, 'allocation-over-budget');
+    accounts.add('member');
+
+    assert.equal((await begin()).body.credits, 1);
+    const entered = Promise.withResolvers();
+    const pendingReply = Promise.withResolvers();
+    answer = () => { entered.resolve(); return pendingReply.promise; };
+    const pendingChat = begin();
+    await entered.promise;
+    const peopleKey = source === 'group' ? 'members' : 'students';
+    const memberQuota = async () => (await allocationState())[peopleKey].find(row => row.userId === 'member');
+    try {
+      const held = await memberQuota();
+      assert.deepEqual([held.used, held.pending, held.available], [1, 1, 0]);
+      assert.equal((await allocate('member', 1)).body.code, 'allocation-below-use');
+
+      state = 'REFUNDED';
+      assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED', Math.ceil((time - TIME) / 1_000)), true);
+    } finally { pendingReply.resolve(reply); }
+    assert.equal((await pendingChat).body.code, 'cancelled');
+    const refunded = await memberQuota();
+    assert.deepEqual([refunded.used, refunded.pending, refunded.available], [1, 0, 0]);
     assert.equal((await funding()).credits, 0);
-    assert.equal((await call(buddy, 'GET /api/buddy', 'member')).body.history.length, 2);
+    assert.equal((await call(buddy, 'GET /api/buddy', 'member')).body.history.length, 3);
     // The confirmed v1 link still owns this lot, including its spent credit, after restarts and sales pause.
     assert.equal(listCalls, 1);
   });

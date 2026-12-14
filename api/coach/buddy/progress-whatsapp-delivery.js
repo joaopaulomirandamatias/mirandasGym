@@ -23,6 +23,7 @@ function validAttempt(attempt) {
   if (!attempt || !validProgressEpoch(attempt.at) || !isDigest(attempt.address)) return false;
   if (Object.hasOwn(attempt, 'key') && !isDigest(attempt.key)) return false;
   if (Object.hasOwn(attempt, 'receiptScope') && !isDigest(attempt.receiptScope)) return false;
+  if (Object.hasOwn(attempt, 'receiptGeneration') && !isDigest(attempt.receiptGeneration)) return false;
   if (attempt.message === null) return attempt.status === 'ambiguous' || attempt.status === 'rejected';
   return isDigest(attempt.message) && Object.hasOwn(STATUS_ORDER, attempt.status);
 }
@@ -115,13 +116,14 @@ export function createBuddyProgressWhatsAppDelivery({
   function currentDestination(uid, { forReceipt = false } = {}) {
     if (!forReceipt && !enabled()) return null;
     const destination = destinationFor(uid, { forReceipt });
-    return validWhatsAppRecipient(destination?.to) && validProgressZone(destination.timeZone)
+    return validWhatsAppRecipient(destination?.to) && validProgressZone(destination.timeZone) && isDigest(destination.receiptGeneration)
       ? { ...destination, address: digest('destination', destination.to) } : null;
   }
 
   function sendPreferenceUnchanged(current, previous, periods) {
-    return current?.address === previous.address && current.timeZone === previous.timeZone && periods.every(({ period }) =>
-      cadenceCoversPeriod(current.cadence, period) && current.since?.[period] === previous.since?.[period]);
+    return current?.address === previous.address && current.receiptGeneration === previous.receiptGeneration &&
+      current.timeZone === previous.timeZone && periods.every(({ period }) =>
+        cadenceCoversPeriod(current.cadence, period) && current.since?.[period] === previous.since?.[period]);
   }
 
   async function send(uid, destination, periods, previous, at) {
@@ -133,6 +135,7 @@ export function createBuddyProgressWhatsAppDelivery({
     // Consume these periods before the request. An interrupted process leaves an ambiguous
     // attempt behind, so a restart cannot send a possibly accepted summary again.
     const attempt = { key: randomBytes(32).toString('hex'), at, address: current.address, message: null, status: 'ambiguous',
+      receiptGeneration: current.receiptGeneration,
       ...(receiptScope ? { receiptScope } : {}) };
     const attempts = [...(previous?.attempts ?? []), attempt].slice(-MAX_TRACKED_ATTEMPTS);
     commit(uid, { attemptedThrough, attempts });
@@ -197,14 +200,17 @@ export function createBuddyProgressWhatsAppDelivery({
         for (const attempt of row.attempts) {
           if (attempt.message !== message) continue;
           found = true;
-          if ((address && address !== attempt.address) || (attempt.receiptScope && attempt.receiptScope !== receiptScope)) continue;
+          // A predecessor without a saved generation cannot prove uninterrupted consent for this receipt.
+          if (!attempt.receiptGeneration || (address && address !== attempt.address) ||
+              (attempt.receiptScope && attempt.receiptScope !== receiptScope)) continue;
           if (target) return false;
           target = { uid, row, attempt };
         }
       }
       if (target) {
         const { uid, row, attempt } = target;
-        if (currentDestination(uid, { forReceipt: true })?.address !== attempt.address) return false;
+        const destination = currentDestination(uid, { forReceipt: true });
+        if (destination?.address !== attempt.address || destination.receiptGeneration !== attempt.receiptGeneration) return false;
         const status = advance(attempt.status, update);
         if (status !== attempt.status) {
           const receipt = { ...attempt, status };

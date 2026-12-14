@@ -66,6 +66,8 @@ function LoginLayout({ children, publicEntry, createAccount }) {
 function RegisterSheet({ close, embedded = false }) {
   const { setUser, pushState, pullState, loadConfig } = useStore()
   const config = useStore(s => s.config)
+  const [checkingConfig, setCheckingConfig] = useState(() => !!BUDBOOST_SERVER && !config)
+  const [configAttempt, setConfigAttempt] = useState(0)
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
   const inviteOnly = !!config?.invite_only
@@ -76,9 +78,12 @@ function RegisterSheet({ close, embedded = false }) {
   const [how, setHow] = useState(passkey ? 'passkey' : 'password')
   const ref = useRef(null)
   useEffect(() => { setTimeout(() => ref.current?.focus(), 250) }, [])
-  // Boot already fetched this; retry here only if that attempt failed, so the invite field still
-  // appears on an instance whose config arrived late rather than never.
-  useEffect(() => { loadConfig() }, [loadConfig])
+  // On the BudBoost app, the welcome screen and this sheet can share an in-flight config request.
+  useEffect(() => {
+    let open = true
+    void loadConfig().then(() => { if (open && BUDBOOST_SERVER) setCheckingConfig(false) })
+    return () => { open = false }
+  }, [loadConfig, configAttempt])
   const go = async () => {
     const n = name.trim()
     if (!n) { useUI.getState().toast(t('Enter a name')); return }
@@ -94,6 +99,14 @@ function RegisterSheet({ close, embedded = false }) {
     <Segmented options={[{ value: 'passkey', label: t('Passkey'), icon: 'fingerprint' }, { value: 'password', label: t('Password'), icon: 'key' }]}
       value={how} onChange={setHow} />
   </div>
+  if (BUDBOOST_SERVER && !config) return <>
+    {!embedded && <h3>{t('Create your profile')}</h3>}
+    <p className="auth-form-intro" role="status">{checkingConfig ? t('Loading…') : t('Could not connect')}</p>
+    {!checkingConfig && <Button onClick={() => {
+      setCheckingConfig(true)
+      setConfigAttempt(attempt => attempt + 1)
+    }}>{t('Try again')}</Button>}
+  </>
   if (pwOn && how === 'password') return <>
     {!embedded && <h3>{t('Create your profile')}</h3>}
     {choose}

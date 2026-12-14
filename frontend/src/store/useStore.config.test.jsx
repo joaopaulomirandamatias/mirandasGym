@@ -6,13 +6,15 @@
 // enabled" to a server whose admin was looking at a green test.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const native = vi.hoisted(() => ({ base: null, enabled: false, readJsonFile: vi.fn(), nativeSave: vi.fn(), writeJsonFile: vi.fn() }))
-vi.mock('../lib/api.js', () => ({ api: vi.fn(), serverConfig: vi.fn() }))
+const native = vi.hoisted(() => ({ base: null, enabled: false, readJsonFile: vi.fn(), nativeSave: vi.fn(),
+  nativeReadMirror: vi.fn(), writeJsonFile: vi.fn() }))
+vi.mock('../lib/api.js', () => ({ api: vi.fn(), serverConfig: vi.fn(), setAccessHeaders: vi.fn() }))
 vi.mock('../lib/budboost.js', () => ({ get BUDBOOST_SERVER() { return native.base } }))
+vi.mock('../lib/remote.js', async importOriginal => ({ ...await importOriginal(), loadRemote: async () => null }))
 vi.mock('../lib/mobile.js', async importOriginal => ({
   ...await importOriginal(),
   get MOBILE() { return native.enabled },
-  readJsonFile: native.readJsonFile, nativeSave: native.nativeSave, writeJsonFile: native.writeJsonFile
+  readJsonFile: native.readJsonFile, nativeSave: native.nativeSave, nativeReadMirror: native.nativeReadMirror, writeJsonFile: native.writeJsonFile
 }))
 
 import { api, serverConfig } from '../lib/api.js'
@@ -32,6 +34,7 @@ beforeEach(() => {
   native.base = null
   native.readJsonFile.mockReset().mockResolvedValue(null)
   native.nativeSave.mockReset().mockResolvedValue(true)
+  native.nativeReadMirror.mockReset().mockResolvedValue(null)
   native.writeJsonFile.mockReset().mockResolvedValue(true)
   localStorage.clear()
   useStore.setState({ config: null })
@@ -180,6 +183,32 @@ describe('BudBoost mobile sign-in config', () => {
     native.enabled = true
     native.base = base
     useStore.setState({ adoptProfile: vi.fn(async () => {}) })
+  })
+
+  it('finishes a signed-out launch after reading the mirror even while the public configuration is pending', async () => {
+    const mirror = deferred()
+    const guest = deferred()
+    native.nativeReadMirror.mockReturnValueOnce(mirror.promise)
+    serverConfig.mockReturnValueOnce(guest.promise)
+    useStore.setState({ ready: false, user: null, S: structuredClone(DEF) })
+    const boot = useStore.getState().boot()
+    try {
+      await vi.waitFor(() => expect(native.nativeReadMirror).toHaveBeenCalledOnce())
+      expect(useStore.getState().ready).toBe(false)
+      expect(serverConfig).not.toHaveBeenCalled()
+      mirror.resolve(null)
+      await vi.waitFor(() => expect(serverConfig).toHaveBeenCalledExactlyOnceWith(base))
+      expect(useStore.getState()).toMatchObject({ ready: true, needsMobileOnboarding: true, user: null, config: null })
+      const sameRequest = useStore.getState().loadConfig()
+      guest.resolve(publicConfig)
+      expect(await sameRequest).toEqual(publicConfig)
+      expect(useStore.getState().config).toEqual(publicConfig)
+      expect(serverConfig).toHaveBeenCalledOnce()
+    } finally {
+      mirror.resolve(null)
+      guest.resolve(publicConfig)
+      await boot
+    }
   })
 
   it('requests the signed-in configuration once before adopting a fresh profile', async () => {

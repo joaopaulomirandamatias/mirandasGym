@@ -93,7 +93,9 @@ test('verification uses the authenticated WhatsApp sender and consent is a separ
 
   const week = h.now();
   assert.deepEqual((await h.save('weekly')).body, { ...VERIFIED, cadence: 'weekly', timeZone: ZONE });
-  assert.deepEqual(h.destination('ana'), { to: PHONE, cadence: 'weekly', timeZone: ZONE, since: { week, month: null } });
+  const { receiptGeneration } = h.destination('ana');
+  assert.match(receiptGeneration, /^[a-f0-9]{64}$/);
+  assert.deepEqual(h.destination('ana'), { to: PHONE, cadence: 'weekly', timeZone: ZONE, since: { week, month: null }, receiptGeneration });
   assert.equal(h.destination('bia'), null);
   h.advance(MINUTE);
   const month = h.now();
@@ -101,22 +103,45 @@ test('verification uses the authenticated WhatsApp sender and consent is a separ
   assert.deepEqual(h.destination('ana').since, { week, month });
   h.advance(MINUTE);
   assert.equal((await h.save('monthly', 'ana', 'UTC')).status, 200);
-  assert.deepEqual(h.destination('ana'), { to: PHONE, cadence: 'monthly', timeZone: 'UTC', since: { week: null, month } });
+  assert.deepEqual(h.destination('ana'), { to: PHONE, cadence: 'monthly', timeZone: 'UTC', since: { week: null, month }, receiptGeneration });
   assert.equal((await h.save('both')).status, 200);
   assert.deepEqual(h.destination('ana').since, { week: h.now(), month });
 
   const stored = fs.readFileSync(h.file, 'utf8');
   assert.ok(!stored.includes(PHONE));
   assert.ok(!stored.includes(code));
+  assert.ok(!stored.includes(receiptGeneration));
   assert.equal(fs.statSync(h.file).mode & 0o777, 0o600);
   h.reload();
   assert.equal(h.destination('ana').to, PHONE);
+  assert.equal(h.destination('ana').receiptGeneration, receiptGeneration);
   const copy = h.destination('ana');
   copy.since.week = 0;
   assert.equal(h.destination('ana').since.week, h.now());
   assert.deepEqual((await h.call('PUT', BASE, 'ana', { cadence: 'off' })).body, OFF);
   assert.equal(h.destination('ana'), null);
   assert.equal(h.verify(PHONE, code), false);
+});
+
+test('reconfirming the same number at the same instant creates distinct receipt evidence', async t => {
+  const h = setup(t);
+  const first = h.codeOf(await h.request());
+  h.advance(MINUTE);
+  assert.equal(h.verify(PHONE, first), true);
+  assert.equal((await h.save('weekly')).status, 200);
+  const { receiptGeneration, ...destination } = h.destination('ana');
+  assert.equal(h.optOut(PHONE), true);
+  assert.equal(h.destination('ana', { forReceipt: true }), null);
+
+  const second = h.codeOf(await h.request());
+  assert.notEqual(second, first);
+  assert.equal(h.verify(PHONE, second), true);
+  assert.equal((await h.save('weekly')).status, 200);
+  const current = h.destination('ana');
+  assert.notEqual(current.receiptGeneration, receiptGeneration);
+  assert.deepEqual(current, { ...destination, receiptGeneration: current.receiptGeneration });
+  h.reload();
+  assert.deepEqual(h.destination('ana'), current);
 });
 
 test('revocation is offered for a valid pending or verified link across pilot changes', async t => {

@@ -127,8 +127,10 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
   const used = (state, uid, extra) => usedBy(state, uid) + (extra?.usedBy(uid) || 0);
   const pending = (state, uid, extra) => heldBy(state, uid) + (extra?.pending.get(uid) || 0);
   const extraAvailable = (extra, uid) => extra?.eligible(uid) ? extra.available : 0;
-  const totals = (cycle, state, extra) => {
-    const avulso = extraAvailable(extra, ownerOf(cycle));
+  const totals = (cycle, state, extra, links) => {
+    const recipientCanUseExtra = extra && links && [...links.keys()].some(uid => extra.eligible(uid));
+    const ownerExtra = cycle.ownerIsMember === false ? 0 : extraAvailable(extra, ownerOf(cycle));
+    const avulso = recipientCanUseExtra ? extra.available : ownerExtra;
     const extraUsed = extra?.used || 0;
     const extraPending = extra ? sum(extra.pending.values()) : 0;
     return { limit: cycle.buddyCredits + avulso + extraUsed + extraPending, used: state.used + extraUsed,
@@ -144,13 +146,19 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
     if (!state.allocations || !links) return { monthlyCredits, extraCredits, credits: monthlyCredits + extraCredits };
     const reservedByOther = state.allocations.filter(item => item.uid !== uid && links.get(item.uid) === item.grantId)
       .map(item => [item.uid, afterUse(state, item.limit, item.uid, extra)]);
+    const reserved = sum(reservedByOther.map(([, amount]) => amount));
+    const monthlyReserved = extra
+      ? sum(reservedByOther.filter(([member]) => !extra.eligible(member)).map(([, amount]) => amount))
+      : reserved;
+    // Extra credits the owner cannot spend can still cover eligible recipients' quotas.
+    const extraForOtherMembers = extraCredits ? 0 : extra?.available || 0;
+    const reservedFromOwner = Math.max(monthlyReserved, reserved - extraForOtherMembers);
     const remaining = monthlyCredits + extraCredits;
     const credits = uid === ownerOf(cycle)
-      ? Math.max(0, remaining - sum(reservedByOther.map(([, amount]) => amount)))
+      ? Math.max(0, remaining - reservedFromOwner)
       : Math.min(remaining, afterUse(state, allocationOf(state, uid, links)?.limit || 0, uid, extra));
     // Leave enough monthly credits for members whose quota cannot use sandbox top-ups.
-    if (extraCredits) monthlyCredits = Math.max(0, monthlyCredits -
-      sum(reservedByOther.filter(([member]) => !extra.eligible(member)).map(([, amount]) => amount)));
+    if (extraCredits) monthlyCredits = Math.max(0, monthlyCredits - monthlyReserved);
     monthlyCredits = Math.min(credits, monthlyCredits);
     extraCredits = Math.min(credits - monthlyCredits, extraCredits);
     return { monthlyCredits, extraCredits, credits: monthlyCredits + extraCredits };
@@ -203,7 +211,7 @@ export function createSponsorStore({ dir, secret, now, readReceipt }) {
 
   function allocationSnapshot(cycle, state, links, extra) {
     return {
-      ...totals(cycle, state, extra),
+      ...totals(cycle, state, extra, links),
       revision: state.revision || 0,
       ownerAvailable: cycle.ownerIsMember === false ? 0 : breakdown(cycle, state, ownerOf(cycle), links, extra).credits,
       managed: !!state.allocations,
