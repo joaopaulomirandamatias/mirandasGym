@@ -8,6 +8,7 @@ import { createPersonalBilling } from '../billing/routes.js';
 import { billingCycle } from '../billing/store.js';
 import { createOrgStore } from '../trainers/org-store.js';
 import { personalBuddyAccess } from '../coach/buddy/personal-access.js';
+import { createPermissions } from '../permissions.js';
 import { eventually, pendingAsaasEvents } from './helpers.mjs';
 
 const card = 'CREDIT_CARD';
@@ -596,6 +597,106 @@ test('a rescheduled renewal cannot overlap a recognized period and a moved cycle
   assert.equal((await f.status()).body.plan.expiresAt, when('2026-04-15T03:00:00Z'));
   const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
   assert.deepEqual(saved.orders[0].payments.map(row => row.id), ['pay_initial', 'rescheduled']);
+});
+
+async function activatePersonalWithInbox(t) {
+  const f = fixture(t);
+  const dir = path.dirname(f.file);
+  const secret = 'personal-partial-payment-fixture';
+  const webhookInbox = { file: path.join(dir, 'billing/asaas-inbox.enc'), secret, now: f.now };
+  const pending = id => pendingAsaasEvents(dir, secret).find(row => row.event.id === id);
+  f.boot({ webhookInbox });
+  assert.equal((await f.start()).status, 201);
+  const checkout = f.checkout();
+  const first = f.payment('pay_initial', { checkoutId: checkout.id, reference: checkout.externalReference });
+  f.subscription({ reference: first.reference });
+  assert.equal((await f.event('CHECKOUT_PAID', 'initial-checkout', 'checkout', { ...checkout, status: 'PAID' })).status, 200);
+  await eventually(() => f.seatPlan(uid).limit === 2);
+  return { f, first, webhookInbox, pending };
+}
+
+test('an incomplete Personal renewal resumes after restart and lets the trainer accept and assign plans to a student', async t => {
+  const { f, first, webhookInbox, pending } = await activatePersonalWithInbox(t);
+  const student = 'u_student';
+  const code = f.org.createCode({ ownerId: uid }).row;
+  const connection = f.org.connect({ memberId: student, code, scopes: { plans: 'apply' } }).grant;
+  const permissions = createPermissions({
+    org: f.org, userById: id => ({ id }), isAdmin: () => false, flags: () => ({ trainers: true }),
+  });
+  const canAssign = () => permissions.can({ id: uid }, 'apply', { memberId: student }, 'plans').ok;
+
+  f.setTime('2026-02-28T13:00:00Z');
+  const renewal = f.payment('pay_renewal', { status: 'RECEIVED', dueDate: '2026-02-28', subscriptionId: null, reference: first.reference });
+  const eventId = 'renewal-awaiting-subscription';
+  const notify = () => f.pay('PAYMENT_RECEIVED', eventId, renewal.id, { externalReference: first.reference }, '2026-02-28 13:00:00');
+  assert.equal((await notify()).status, 200);
+  await eventually(() => pending(eventId)?.attempts > 0);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.throws(() => f.org.answer(uid, connection.id, true), { code: 'trainer-seats-expired' });
+  assert.equal(canAssign(), false);
+
+  f.payment(renewal.id, { ...renewal, subscriptionId: first.subscriptionId });
+  f.setTime('2026-02-28T13:00:10Z');
+  f.boot({ webhookInbox, cfg: null });
+  await eventually(() => f.seatPlan(uid).limit === 2 && !pending(eventId));
+  assert.equal((await notify()).status, 200);
+  assert.equal(f.org.answer(uid, connection.id, true).status, 'active');
+  assert.equal(canAssign(), true);
+  assert.equal(f.org.trainerSeats(uid).available, 1);
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-03-31T03:00:00Z'));
+  assert.equal(f.createCalls.length, 1);
+});
+
+test('an incomplete receipt preserves paid Personal seats until the original amount can be checked', async t => {
+  const { f, first, webhookInbox, pending } = await activatePersonalWithInbox(t);
+  const start = f.seatPlan(uid);
+  f.payment(first.id, { ...first, status: 'RECEIVED', amountCents: null });
+  const eventId = 'receipt-awaiting-amount';
+  const terms = { checkoutSession: first.checkoutId, externalReference: first.reference, billingType: card, value: first.amountCents / 100 };
+  assert.equal((await f.pay('PAYMENT_RECEIVED', 'receipt-wrong-reference', first.id,
+    { ...terms, externalReference: 'another-order' }, '2026-01-31 13:01:00')).status, 200);
+  assert.equal((await f.pay('PAYMENT_RECEIVED', eventId, first.id, terms, '2026-01-31 13:02:00')).status, 200);
+  await eventually(() => !pending('receipt-wrong-reference') && pending(eventId)?.attempts > 0);
+  assert.deepEqual(f.seatPlan(uid), start);
+
+  f.payment(first.id, { ...first, status: 'RECEIVED' });
+  f.setTime('2026-01-31T13:03:00Z');
+  f.boot({ webhookInbox });
+  await eventually(() => !pending(eventId));
+  assert.deepEqual(f.seatPlan(uid), start);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0].payments.map(row => row.id), [first.id]);
+});
+
+test('an incomplete refund suspends only the known Personal cycle until the link is confirmed after restart', async t => {
+  const { f, first, webhookInbox, pending } = await activatePersonalWithInbox(t);
+  const eventId = 'refund-awaiting-subscription';
+  const terms = { checkoutSession: first.checkoutId, externalReference: first.reference, billingType: card, value: first.amountCents / 100 };
+  const periods = () => JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0].payments;
+  const refund = (id, paymentId = first.id) => f.pay('PAYMENT_REFUNDED', id, paymentId, terms, '2026-01-31 13:01:00');
+  const refunded = { ...first, status: 'REFUNDED', refundedAmountCents: first.amountCents };
+  f.payment(first.id, { ...refunded, subscriptionId: 'wrong-subscription' });
+  assert.equal((await refund('refund-wrong-subscription')).status, 200);
+  await eventually(() => !pending('refund-wrong-subscription'));
+  assert.equal(f.seatPlan(uid).limit, 2);
+
+  f.payment(first.id, { ...refunded, subscriptionId: null });
+  const unknown = f.payment('pay_unknown', { ...refunded, id: 'pay_unknown', subscriptionId: null });
+  assert.equal((await refund('refund-unknown-payment', unknown.id)).status, 200);
+  await eventually(() => !pending('refund-unknown-payment'));
+  assert.equal(f.seatPlan(uid).limit, 2);
+
+  assert.equal((await refund(eventId)).status, 200);
+  await eventually(() => pending(eventId)?.attempts > 0);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.equal(periods()[0].status, 'suspended');
+
+  f.payment(first.id, refunded);
+  f.setTime('2026-01-31T13:10:00Z');
+  f.boot({ webhookInbox });
+  await eventually(() => !pending(eventId));
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.deepEqual(periods().map(row => [row.id, row.status]), [[first.id, 'refunded']]);
+  assert.equal((await refund(eventId)).status, 200);
 });
 
 test('a pending refund suspends a legacy paid cycle until a later provider confirmation', async t => {

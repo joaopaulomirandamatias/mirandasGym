@@ -22,6 +22,7 @@ const isDigest = value => typeof value === 'string' && DIGEST.test(value);
 function validAttempt(attempt) {
   if (!attempt || !validProgressEpoch(attempt.at) || !isDigest(attempt.address)) return false;
   if (Object.hasOwn(attempt, 'key') && !isDigest(attempt.key)) return false;
+  if (Object.hasOwn(attempt, 'receiptScope') && !isDigest(attempt.receiptScope)) return false;
   if (attempt.message === null) return attempt.status === 'ambiguous' || attempt.status === 'rejected';
   return isDigest(attempt.message) && Object.hasOwn(STATUS_ORDER, attempt.status);
 }
@@ -58,10 +59,11 @@ function deliveryEvidence(status) {
 }
 
 export function createBuddyProgressWhatsAppDelivery({
-  dataDir, digestKey, userIds, destinationFor, readState, readSummary, deliver,
+  dataDir, digestKey, userIds, destinationFor, readState, readSummary, deliver, receiptScope,
   now = Date.now, enabled = () => false, allowMonth = () => true, onError = () => {}, onDelivery = () => {},
 }) {
-  if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
+  if (!(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16 ||
+      (receiptScope != null && !isDigest(receiptScope))) {
     throw new TypeError('Buddy WhatsApp delivery digest key missing');
   }
   const file = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
@@ -98,8 +100,9 @@ export function createBuddyProgressWhatsAppDelivery({
     controller.abort();
   }
 
-  function invalidate(uid) {
+  function invalidate(uid, { preserveAttempts = false } = {}) {
     stopFlight(uid);
+    if (preserveAttempts) return;
     const row = accounts().get(uid);
     if (row?.attempts.length) commit(uid, { ...row, attempts: [] });
   }
@@ -129,7 +132,8 @@ export function createBuddyProgressWhatsAppDelivery({
     for (const { period, through } of eligible) attemptedThrough[period] = through;
     // Consume these periods before the request. An interrupted process leaves an ambiguous
     // attempt behind, so a restart cannot send a possibly accepted summary again.
-    const attempt = { key: randomBytes(32).toString('hex'), at, address: current.address, message: null, status: 'ambiguous' };
+    const attempt = { key: randomBytes(32).toString('hex'), at, address: current.address, message: null, status: 'ambiguous',
+      ...(receiptScope ? { receiptScope } : {}) };
     const attempts = [...(previous?.attempts ?? []), attempt].slice(-MAX_TRACKED_ATTEMPTS);
     commit(uid, { attemptedThrough, attempts });
 
@@ -190,12 +194,13 @@ export function createBuddyProgressWhatsAppDelivery({
       let found = false;
       let target;
       for (const [uid, row] of accounts()) {
-        const attempt = row.attempts.find(item => item.message === message);
-        if (!attempt) continue;
-        found = true;
-        if (address && address !== attempt.address) continue;
-        if (target) return false;
-        target = { uid, row, attempt };
+        for (const attempt of row.attempts) {
+          if (attempt.message !== message) continue;
+          found = true;
+          if ((address && address !== attempt.address) || (attempt.receiptScope && attempt.receiptScope !== receiptScope)) continue;
+          if (target) return false;
+          target = { uid, row, attempt };
+        }
       }
       if (target) {
         const { uid, row, attempt } = target;

@@ -9,6 +9,7 @@ const MINUTE = 60_000;
 const PHONE = '+15550100001';
 const OTHER_PHONE = '+15550100002';
 const BUSINESS = '+15550100003';
+const SENDER = 'a'.repeat(64);
 const ZONE = 'America/Sao_Paulo';
 const BASE = '/api/buddy/progress/whatsapp';
 const REQUEST = BASE + '/verify/request';
@@ -16,6 +17,7 @@ const SUBSCRIPTION = BASE + '/subscription';
 const OFF = { cadence: 'off', timeZone: null, verified: false, phoneMasked: null, verificationPending: false };
 const VERIFIED = { ...OFF, verified: true, phoneMasked: '•••• 0001' };
 const PENDING = { ...OFF, verificationPending: true };
+const REVERIFY = { ...OFF, reverificationRequired: true };
 
 function setup(t) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-progress-wa-'));
@@ -25,7 +27,7 @@ function setup(t) {
   const allowed = new Set(users.keys());
   const issues = [];
   const options = {
-    dataDir, businessNumber: BUSINESS, digestKey: 'whatsapp-contact-fixture-not-a-production-key',
+    dataDir, businessNumber: BUSINESS, senderIdentity: SENDER, digestKey: 'whatsapp-contact-fixture-not-a-production-key',
     json: (response, status, body) => Object.assign(response, { status, body }),
     readBody: async request => request.beforeBody ? request.beforeBody(request) : request.body,
     readSession: request => users.get(request.uid),
@@ -55,7 +57,7 @@ function setup(t) {
   };
   const verify = (from, code) => api.acceptVerification({ from, code });
   const save = (cadence, uid = 'ana', timeZone = ZONE) => call('PUT', BASE, uid, { cadence, timeZone });
-  const destination = uid => api.destinationFor(uid);
+  const destination = (uid, opts) => api.destinationFor(uid, opts);
   const optOut = (phone, options) => api.optOut(phone, options);
   return {
     call, request, codeOf, verify, save, destination, optOut, reload,
@@ -134,6 +136,58 @@ test('revocation is offered for a valid pending or verified link across pilot ch
   h.users.get('ana').disabled = true;
   assert.equal(h.canRevoke('ana'), false);
   assert.equal((await h.revoke('ana')).status, 401);
+});
+
+test('a pending code cannot verify another official number or become valid again after switching back', async t => {
+  const h = setup(t);
+  const old = h.codeOf(await h.request());
+  h.reload({ senderIdentity: 'b'.repeat(64) });
+  assert.deepEqual((await h.get()).body, REVERIFY);
+  assert.equal(h.verify(PHONE, old), false);
+  h.reload();
+  assert.deepEqual((await h.get()).body, REVERIFY);
+  assert.equal(h.verify(PHONE, old), false);
+  assert.equal(h.canRevoke('ana'), true);
+  assert.equal((await h.request()).status, 429);
+  h.advance(MINUTE);
+  const fresh = h.codeOf(await h.request());
+  assert.equal(h.verify(PHONE, old), false);
+  assert.equal(h.verify(PHONE, fresh), true);
+  assert.deepEqual((await h.get()).body, VERIFIED);
+  assert.equal(h.destination('ana'), null);
+});
+
+test('a legacy contact can revoke or reverify, but cannot send based on a link without sender proof', async t => {
+  const h = setup(t);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  await h.save('weekly');
+  const legacy = JSON.parse(fs.readFileSync(h.file, 'utf8'));
+  delete legacy.sender;
+  delete legacy.contacts[0][1].senderGeneration;
+  fs.writeFileSync(h.file, JSON.stringify(legacy));
+  h.reload();
+  assert.deepEqual((await h.get()).body, REVERIFY);
+  assert.equal(h.destination('ana'), null);
+  assert.equal(h.destination('ana', { forReceipt: true }).to, PHONE);
+  assert.equal((await h.save('weekly')).status, 409);
+  assert.equal(h.canRevoke('ana'), true);
+  assert.deepEqual((await h.revoke('ana')).body, { ok: true });
+  assert.deepEqual((await h.get()).body, OFF);
+});
+
+test('a fresh proof may replace a stale link while preserving unique current number ownership', async t => {
+  const h = setup(t);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  await h.save('weekly');
+  h.reload({ senderIdentity: 'b'.repeat(64) });
+  h.advance(MINUTE);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request('bia'))), true);
+  assert.deepEqual((await h.get('ana')).body, OFF);
+  assert.deepEqual((await h.get('bia')).body, VERIFIED);
+  h.advance(MINUTE);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request('caio'))), false);
+  assert.deepEqual((await h.get('bia')).body, VERIFIED);
+  assert.deepEqual((await h.get('caio')).body, OFF);
 });
 
 test('revocation cancels only the authenticated subscription and is idempotent while paused', async t => {

@@ -64,9 +64,24 @@ function enterPhone(value = PHONE) {
 }
 
 describe('Buddy WhatsApp summary preferences', () => {
+  it('offers confirmation and removal for a suspended link with the pilot open', async () => {
+    api.mockResolvedValueOnce({ ...OFF, reverificationRequired: true })
+    await mount()
+    expect(host.textContent).toContain('Confirme seu número na conversa atual do BudBoost')
+    expect(host.querySelector('input[type="tel"]').value).toBe('')
+    expect(button('Gerar link de verificação')).toBeDefined()
+    expect(button('Ativar avisos no WhatsApp')).toBeUndefined()
+    expect(link()).toBeNull()
+    await click('Remover vínculo anterior')
+    expect(writes()).toEqual([[ENDPOINT, { method: 'DELETE' }]])
+    expect(button('Remover vínculo anterior')).toBeUndefined()
+    expect(button('Gerar link de verificação')).toBeDefined()
+  })
+
   it('creates a link after a valid phone request and separates verification from activation', async () => {
     await mount()
     expect(api.mock.calls).toEqual([[ENDPOINT]])
+    expect(button('Remover vínculo anterior')).toBeUndefined()
     expect(button('Gerar link de verificação').disabled).toBe(true)
     enterPhone('0012025550118')
     expect(button('Gerar link de verificação').disabled).toBe(true)

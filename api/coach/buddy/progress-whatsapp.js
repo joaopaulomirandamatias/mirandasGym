@@ -33,14 +33,18 @@ export function createBuddyProgressWhatsApp({
   const enabled = () => !!transport;
   const available = uid => enabled() && !!uid && pilotAccounts.has(uid);
   const digestKey = createHmac('sha256', secret).update('budboost-progress-whatsapp-v1').digest();
+  const receiptScope = webhookConfig && createHmac('sha256', digestKey)
+    .update(JSON.stringify(['receipt-scope', webhookConfig.wabaId, webhookConfig.numberId])).digest('hex');
+  const senderIdentity = receiptScope && validWhatsAppRecipient(businessNumber) ? createHmac('sha256', digestKey)
+    .update(JSON.stringify(['sender-identity', receiptScope, businessNumber])).digest('hex') : null;
   const contacts = createBuddyProgressWhatsAppContacts({
     dataDir, json, readBody, readSession, userById, digestKey, enabled: available, onError, onOptOut,
-    businessNumber: validWhatsAppRecipient(businessNumber) ? businessNumber : '+12025550100',
-    onChange: uid => delivery.invalidate(uid),
+    senderIdentity, businessNumber: validWhatsAppRecipient(businessNumber) ? businessNumber : '+12025550100',
+    onChange: (uid, options) => delivery.invalidate(uid, options),
   });
   const delivery = createBuddyProgressWhatsAppDelivery({
     dataDir, digestKey, userIds: () => pilotAccounts, readState, readSummary, enabled, allowMonth, onError, onDelivery,
-    destinationFor: contacts.destinationFor,
+    receiptScope, destinationFor: contacts.destinationFor,
     deliver: (message, options) => transport(message, options),
   });
   const webhook = createBuddyProgressWhatsAppWebhook({

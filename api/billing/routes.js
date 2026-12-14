@@ -212,6 +212,9 @@ export function createPersonalBilling({
     (!payment.reference || payment.reference === order.id) &&
     (!order.checkoutId || !payment.checkoutId || payment.checkoutId === order.checkoutId) &&
     (!order.subscriptionId || !payment.subscriptionId || payment.subscriptionId === order.subscriptionId);
+  const paymentTermsAgree = (order, payment) => paymentLinkAgrees(order, payment) && !payment.invalidLink && !payment.installmentLinked &&
+    (payment.billingType == null || payment.billingType === 'CREDIT_CARD') &&
+    (payment.amountCents == null || payment.amountCents === order.plan.amountCents);
 
   function knowsWebhookOrder(event) {
     const { checkout, payment, subscription } = event;
@@ -507,16 +510,17 @@ export function createPersonalBilling({
     if (linkedOrder && !order.userId && order.subscriptionId) return cancelWithProvider(order.id);
     const prior = order.payments.find(item => item.id === event.payment.id);
     if (prior?.status === 'refunded') return;
+    const recordedPayment = prior && { id: prior.id, subscriptionId: order.subscriptionId,
+      amountCents: order.plan.amountCents, billingType: 'CREDIT_CARD' };
     let found, lookupFailed;
     try { found = await asaas.lookupPayment(event.payment.id); }
     catch { lookupFailed = true; }
     if (!found) {
       const deleted = !lookupFailed && event.type === 'PAYMENT_DELETED';
-      if (prior && ADVERSE.has(event.type)) {
+      if (recordedPayment && ADVERSE.has(event.type)) {
         // An authenticated notice can suspend an already verified charge during a lookup outage.
         // Only a successful provider observation (including a deletion 404) can settle the notice.
-        await reconcileCycle(order, event, { id: prior.id, subscriptionId: order.subscriptionId,
-          amountCents: order.plan.amountCents, billingType: 'CREDIT_CARD', deleted });
+        await reconcileCycle(order, event, { ...recordedPayment, deleted });
       }
       if (!deleted) throw new Error('sandbox payment unavailable');
       return;
@@ -524,6 +528,21 @@ export function createPersonalBilling({
     if (found.id !== event.payment.id || (referencedOrder && !paymentLinkAgrees(order, found))) return;
     const canonical = byPayment(found);
     if (canonical && canonical.id !== order.id) return;
+    const subscriptionMissing = !found.subscriptionId;
+    const termsMissing = found.billingType == null || found.amountCents == null || (!prior && !found.originalDueDate && !found.dueDate);
+    if (order.userId && order.subscriptionId && (subscriptionMissing || termsMissing) && paymentTermsAgree(order, found)) {
+      const noticeMatches = paymentTermsAgree(order, event.payment) &&
+        (event.payment.subscriptionId === order.subscriptionId || event.payment.reference === order.id);
+      if (noticeMatches && subscriptionMissing && recordedPayment && FINAL_REFUNDS.has(event.type)) {
+        await reconcileCycle(order, event, recordedPayment);
+        throw new Error('sandbox refund link pending');
+      }
+      const status = paymentStatus(found);
+      if (RECEIPTS.has(event.type) && (subscriptionMissing || status === 'paid' || status === 'pending')) {
+        if (noticeMatches) throw new Error('sandbox payment detail pending');
+        return;
+      }
+    }
     // A confirmed first charge can appear before Asaas has populated both linkage fields.
     // Retry only with a positive provider-side link and matching terms.
     if (order.userId && !order.subscriptionId && (!found.subscriptionId || !found.checkoutId) &&

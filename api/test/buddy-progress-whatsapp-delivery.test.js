@@ -261,6 +261,24 @@ test('a paused queue rejects receipts when the current verified number differs f
   assert.equal(f.calls.length, 1);
 });
 
+test('the configured callback can reconcile only its own attempt when the provider ID appears under two numbers', async t => {
+  const originalScope = 'a'.repeat(64);
+  const nextScope = 'b'.repeat(64);
+  const f = fixture(t, { receiptScope: originalScope });
+  await f.queue.tick();
+  f.at('2026-06-08T21:00:00Z');
+  f.profiles.set('ana', profile({ d: '2026-06-07' }));
+  await f.make({ receiptScope: nextScope }).tick();
+  assert.deepEqual(f.row().attempts.map(attempt => attempt.status), ['accepted', 'accepted']);
+
+  const paused = f.make({ receiptScope: nextScope, enabled: () => false });
+  assert.equal(paused.onStatus({ messageId, status: 'delivered', from: to }), true);
+  assert.deepEqual(f.row().attempts.map(attempt => attempt.status), ['accepted', 'delivered']);
+  const original = f.make({ enabled: () => false });
+  assert.equal(original.onStatus({ messageId, status: 'read', from: to }), true);
+  assert.deepEqual(f.row().attempts.map(attempt => attempt.status), ['read', 'delivered']);
+});
+
 test('keeps an earlier status received during a new outbound request and records both acknowledgements', async t => {
   const f = fixture(t);
   await f.queue.tick();

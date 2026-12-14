@@ -23,7 +23,6 @@ const verifyToken = 'b'.repeat(48);
 const sign = body => 'sha256=' + createHmac('sha256', appSecret).update(body).digest('hex');
 const evolutionOrigin = 'https://evolution.example.test';
 const evolutionInstance = 'budboost-fixture';
-const evolutionEndpoint = `${evolutionOrigin}/message/sendTemplate/${evolutionInstance}`;
 const messageId = 'wamid.SERVER_TICK_FIXTURE';
 const blockExternalFetch = 'globalThis.fetch = async () => { throw new Error("Unexpected provider call from WhatsApp fixture"); };';
 const controlledWorker = `
@@ -44,9 +43,12 @@ const controlledWorker = `
     process.send({ progressTick: !!scheduled });
   });
   globalThis.fetch = async (url, options) => {
-    if (String(url) !== ${JSON.stringify(evolutionEndpoint)}) throw new Error('Unexpected provider origin');
+    const instance = process.env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE;
+    const endpoint = ${JSON.stringify(evolutionOrigin + '/message/sendTemplate/')} + instance;
+    if (String(url) !== endpoint) throw new Error('Unexpected provider origin');
     process.send({ notice: { method: options.method, body: JSON.parse(options.body) } });
-    return Response.json({ key: { id: ${JSON.stringify(messageId)} } }, { status: 201 });
+    const id = ${JSON.stringify(messageId)} + (instance === ${JSON.stringify(evolutionInstance)} ? '' : '_OTHER');
+    return Response.json({ key: { id } }, { status: 201 });
   };
 `;
 
@@ -88,19 +90,20 @@ async function start(t, options = {}) {
       await stopped;
     }
   }
-  async function restart({ enabled = true, pilotAccounts, webhookConfigured = true } = { pilotAccounts: pilot }) {
+  async function restart({ enabled = true, pilotAccounts, webhookConfigured = true, businessNumber = business,
+    metaNumber = numberId, instance = evolutionInstance } = { pilotAccounts: pilot }) {
     await stop();
     const env = {
       ...process.env, DATA_DIR: dataDir, PORT: '0', ORIGIN: origin,
       BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_PUSH: '0',
       BUDDY_PROGRESS_WHATSAPP: enabled ? '1' : '0',
-      BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER: business,
+      BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER: businessNumber,
       BUDDY_PROGRESS_WHATSAPP_META_WABA_ID: wabaId,
-      BUDDY_PROGRESS_WHATSAPP_META_NUMBER_ID: numberId,
+      BUDDY_PROGRESS_WHATSAPP_META_NUMBER_ID: metaNumber,
       BUDDY_PROGRESS_WHATSAPP_META_APP_SECRET: appSecret,
       BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN: verifyToken,
       BUDDY_PROGRESS_WHATSAPP_EVOLUTION_ORIGIN: evolutionOrigin,
-      BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE: evolutionInstance,
+      BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE: instance,
       BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY: 'fixture-only',
       BUDDY_PROGRESS_WHATSAPP_TEMPLATE: 'budboost_resumo',
       BUDDY_PROGRESS_WHATSAPP_LANGUAGE: 'pt_BR',
@@ -158,19 +161,19 @@ async function start(t, options = {}) {
   };
 }
 
-function metaMessage(text, from = recipient.slice(1), at = Date.now()) {
+function metaMessage(text, from = recipient.slice(1), at = Date.now(), metaNumber = numberId) {
   return JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: wabaId, changes: [{
     field: 'messages',
-    value: { metadata: { phone_number_id: numberId }, messages: [{
+    value: { metadata: { phone_number_id: metaNumber }, messages: [{
       id: 'wamid.TEST_01', from, timestamp: String(Math.floor(at / 1000)), type: 'text', text: { body: text },
     }] },
   }] }] });
 }
 
-function metaReceipt(id, status, from = recipient.slice(1)) {
+function metaReceipt(id, status, from = recipient.slice(1), metaNumber = numberId) {
   return JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: wabaId, changes: [{
     field: 'messages',
-    value: { metadata: { phone_number_id: numberId }, statuses: [{ id, status, recipient_id: from }] },
+    value: { metadata: { phone_number_id: metaNumber }, statuses: [{ id, status, recipient_id: from }] },
   }] }] });
 }
 
@@ -339,7 +342,7 @@ test('the scheduled worker sends once across a restart and accepts signed receip
   fs.renameSync(contactsFile, savedContacts);
   fs.mkdirSync(contactsFile);
   try {
-    await restart({ enabled: false });
+    await restart({ enabled: false, businessNumber: '' });
     assert.equal(await tick(), false);
     assert.equal((await call('GET', base, { uid: pilot })).status, 404);
     assert.equal((await call('POST', webhook, { body: delivery })).status, 401);
@@ -385,6 +388,85 @@ test('the scheduled worker sends once across a restart and accepts signed receip
   await at(Date.parse('2026-06-08T21:00:00Z'));
   assert.equal(await tick(), true);
   assert.equal(notices.length, 1);
+});
+
+test('changing the official WhatsApp number suspends summaries even when the prior number returns', { timeout: 15_000 }, async t => {
+  const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');
+  const opens = Date.parse('2026-06-01T21:00:00Z');
+  const { call, dataDir, restart, notices, tick, at } = await start(t, { pilotAccounts: pilot, clock: enrollmentAt });
+  const signed = body => call('POST', webhook, { body, signature: sign(body) });
+  const request = () => call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } });
+  const get = () => call('GET', base, { uid: pilot });
+  const preference = () => call('PUT', base, { uid: pilot, body: { cadence: 'weekly', timeZone: 'America/Sao_Paulo' } });
+  const journal = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
+  const row = () => new Map(JSON.parse(fs.readFileSync(journal, 'utf8')).accounts).get(pilot);
+  const contactsFile = path.join(dataDir, 'buddy-progress-whatsapp-contacts.json');
+  const binding = () => JSON.parse(fs.readFileSync(contactsFile, 'utf8')).sender;
+  const expectedSuspension = { verified: false, cadence: 'off', timeZone: null, phoneMasked: null,
+    verificationPending: false, reverificationRequired: true };
+
+  const old = await request();
+  const oldLink = new URL(old.data.challenge.url);
+  assert.equal(oldLink.pathname, '/' + business.slice(1));
+  assert.equal((await signed(metaMessage(oldLink.searchParams.get('text'), undefined, enrollmentAt))).status, 200);
+  assert.equal((await preference()).status, 200);
+  const original = await call('PUT', '/api/data', { uid: pilot, body: { baseRev: 0,
+    state: { weekStart: 1, workouts: [{ id: 'one', d: '2026-05-29' }, { id: 'two', d: '2026-06-07' }, { id: 'three', d: '2026-06-12' }] },
+  } });
+  assert.equal(original.status, 200);
+  await at(opens);
+  await tick();
+  assert.equal(notices.length, 1);
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+  const firstBinding = binding();
+
+  await restart({ pilotAccounts: pilot, instance: 'same-number-new-instance' });
+  assert.deepEqual(binding(), firstBinding);
+  assert.equal((await get()).data.cadence, 'weekly');
+  const newMeta = '100000001010';
+  // Just observing the new complete configuration must be sufficient, without a settings request or worker tick.
+  await restart({ enabled: false, businessNumber: '+12025550109', metaNumber: newMeta });
+  assert.notEqual(binding().generation, firstBinding.generation);
+  assert.equal((await signed(metaMessage('SAIR', undefined, opens))).status, 200);
+  assert.equal((await signed(metaReceipt(messageId, 'delivered', undefined, newMeta))).status, 200);
+  assert.equal(row().attempts[0].status, 'accepted');
+
+  await restart({ pilotAccounts: pilot });
+  assert.equal(binding().identity, firstBinding.identity);
+  assert.notEqual(binding().generation, firstBinding.generation);
+  assert.deepEqual((await get()).data, expectedSuspension);
+  assert.equal((await preference()).status, 409);
+  assert.equal((await call('GET', '/api/config', { uid: pilot })).data.buddyProgressWhatsAppCanRevoke, true);
+  assert.equal((await signed(metaReceipt(messageId, 'delivered'))).status, 200);
+  assert.equal(row().attempts[0].status, 'delivered');
+  await at(Date.parse('2026-06-08T21:00:00Z'));
+  await tick();
+  assert.equal(notices.length, 1);
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+
+  const current = await request();
+  assert.equal(current.status, 202);
+  const currentLink = new URL(current.data.challenge.url);
+  const now = Date.parse('2026-06-08T21:00:00Z');
+  assert.equal((await signed(metaMessage(oldLink.searchParams.get('text'), undefined, now))).status, 200);
+  assert.equal((await get()).data.verificationPending, true);
+  assert.equal((await signed(metaMessage(currentLink.searchParams.get('text'), undefined, now))).status, 200);
+  assert.equal((await get()).data.cadence, 'off');
+  await tick();
+  assert.equal(notices.length, 1);
+  assert.equal((await preference()).status, 200);
+  assert.equal(row().attempts[0].status, 'delivered');
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+
+  await at(Date.parse('2026-06-15T21:00:00Z'));
+  await tick();
+  assert.equal(notices.length, 2);
+  assert.equal(row().attemptedThrough.week, '2026-06-14');
+  assert.equal(row().attempts[0].status, 'delivered');
+  const stored = fs.readFileSync(contactsFile, 'utf8');
+  for (const privateValue of [recipient, business, numberId, wabaId, currentLink.searchParams.get('text')]) {
+    assert.ok(!stored.includes(privateValue));
+  }
 });
 
 test('the pilot limits settings and enrollment while signed opt-out still revokes an excluded account', async t => {

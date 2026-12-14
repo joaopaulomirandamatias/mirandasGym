@@ -39,6 +39,7 @@ function preferencesFrom(body) {
 
 function validContact(contact) {
   if (!isObject(contact) || !matches(DIGEST, contact.address) || !validEpoch(contact.authorizedAt)) return false;
+  if (Object.hasOwn(contact, 'senderGeneration') && !matches(DIGEST, contact.senderGeneration)) return false;
   if (contact.pending) {
     return contact.verifiedAt === null && contact.phone === null && contact.preference === null &&
       matches(DIGEST, contact.pending.digest) && validEpoch(contact.pending.expiresAt);
@@ -52,7 +53,7 @@ function validContact(contact) {
         ? validEpoch(preference.since?.[period]) : preference.since?.[period] === null)));
 }
 
-function withIndexes(contacts, rates) {
+function withIndexes(contacts, rates, sender) {
   const pending = new Map();
   const verified = new Map();
   for (const [uid, contact] of contacts) {
@@ -61,7 +62,7 @@ function withIndexes(contacts, rates) {
     if (index.has(key)) throw new Error('Invalid duplicate Buddy WhatsApp contact');
     index.set(key, uid);
   }
-  return { contacts, rates, pending, verified };
+  return { contacts, rates, pending, verified, sender };
 }
 
 function load(file) {
@@ -72,7 +73,8 @@ function load(file) {
     throw error;
   }
   const saved = JSON.parse(raw);
-  if (saved?.version !== 1 || !Array.isArray(saved.contacts) || !Array.isArray(saved.rates)) {
+  if (saved?.version !== 1 || !Array.isArray(saved.contacts) || !Array.isArray(saved.rates) ||
+      (Object.hasOwn(saved, 'sender') && (!matches(DIGEST, saved.sender?.identity) || !matches(DIGEST, saved.sender?.generation)))) {
     throw new Error('Invalid Buddy WhatsApp contact store');
   }
   const contacts = new Map(saved.contacts);
@@ -84,7 +86,7 @@ function load(file) {
         !Array.isArray(times) || times.length > MAX_REQUESTS || !times.every(validEpoch))) {
     throw new Error('Invalid Buddy WhatsApp contact records');
   }
-  return withIndexes(contacts, rates);
+  return withIndexes(contacts, rates, saved.sender);
 }
 
 function retryAt(times, at) {
@@ -96,22 +98,37 @@ function retryAt(times, at) {
 
 /** Receipt of a WhatsApp message verifies the number; only the authenticated settings PUT opts in. */
 export function createBuddyProgressWhatsAppContacts({
-  dataDir, json, readBody, readSession, userById, businessNumber, digestKey,
+  dataDir, json, readBody, readSession, userById, businessNumber, digestKey, senderIdentity,
   now = Date.now, enabled = () => true, onError = () => {}, onChange = () => {}, onOptOut = () => {},
 }) {
-  if (!matches(PHONE, businessNumber) ||
+  if (!matches(PHONE, businessNumber) || (senderIdentity != null && !matches(DIGEST, senderIdentity)) ||
       !(typeof digestKey === 'string' || Buffer.isBuffer(digestKey)) || Buffer.byteLength(digestKey) < 16) {
     throw new TypeError('Invalid Buddy WhatsApp contact configuration');
   }
   const file = path.join(dataDir, 'buddy-progress-whatsapp-contacts.json');
   let state;
-  const store = () => state ??= load(file);
   const mac = (purpose, ...parts) => createHmac('sha256', digestKey)
     .update(JSON.stringify([SCOPE, purpose, ...parts]));
   const addressOf = phone => mac('number', phone).digest('hex');
   const codeDigest = (address, code) => mac('code', address, code).digest('hex');
   const encryptionKey = mac('contact-encryption').digest();
   const associatedData = (uid, address) => Buffer.from(JSON.stringify([SCOPE, 1, uid, address]));
+
+  function store() {
+    state ??= load(file);
+    if (senderIdentity && state.sender?.identity !== senderIdentity) {
+      // A new generation keeps old consent from returning if the number is changed back.
+      const generation = mac('sender-generation', senderIdentity, randomBytes(16).toString('hex')).digest('hex');
+      const sender = { identity: senderIdentity, generation };
+      if (state.contacts.size) commit(state.contacts, state.rates, now(), sender);
+      else state = { ...state, sender };
+    }
+    return state;
+  }
+
+  function matchesSender(contact) {
+    return !!senderIdentity && state.sender?.identity === senderIdentity && contact?.senderGeneration === state.sender?.generation;
+  }
 
   function encryptPhone(uid, address, phone) {
     const iv = randomBytes(12);
@@ -130,15 +147,15 @@ export function createBuddyProgressWhatsAppContacts({
     return value;
   }
 
-  function commit(contacts, rates, at) {
+  function commit(contacts, rates, at, sender = state?.sender) {
     const currentContacts = new Map([...contacts].filter(([, contact]) => !contact.pending || contact.pending.expiresAt > at));
     const currentRates = new Map();
     for (const [key, times] of rates) {
       const active = recent(times, at);
       if (active.length) currentRates.set(key, active);
     }
-    const next = withIndexes(currentContacts, currentRates);
-    atomicWrite(file, JSON.stringify({ version: 1, contacts: [...currentContacts], rates: [...currentRates] }), 0o600);
+    const next = withIndexes(currentContacts, currentRates, sender);
+    atomicWrite(file, JSON.stringify({ version: 1, contacts: [...currentContacts], rates: [...currentRates], ...(sender ? { sender } : {}) }), 0o600);
     state = next;
   }
 
@@ -149,7 +166,7 @@ export function createBuddyProgressWhatsAppContacts({
     else if (!contacts.delete(uid)) return false;
     commit(contacts, previous.rates, at);
     const wasActive = !!previous.contacts.get(uid)?.preference;
-    if (contact?.preference || wasActive) changed(uid);
+    if (contact?.preference || wasActive || trackOptOut) changed(uid, { preserveAttempts: !!contact?.preference && !wasActive });
     if (trackOptOut && wasActive && !contact?.preference) observeOptOut(uid);
     return true;
   }
@@ -184,8 +201,8 @@ export function createBuddyProgressWhatsAppContacts({
     try { onError(area); } catch { /* Diagnostics must not change a consent decision. */ }
   }
 
-  function changed(uid) {
-    try { void Promise.resolve(onChange(uid)).catch(() => reportError('invalidate')); }
+  function changed(uid, options) {
+    try { void Promise.resolve(onChange(uid, options)).catch(() => reportError('invalidate')); }
     catch { reportError('invalidate'); }
   }
 
@@ -208,6 +225,8 @@ export function createBuddyProgressWhatsAppContacts({
   }
 
   function contactStatus(uid, contact, at) {
+    if (!matchesSender(contact)) return contact && (validEpoch(contact.verifiedAt) || contact.pending?.expiresAt > at)
+      ? { ...OFF, reverificationRequired: true } : OFF;
     if (contact?.pending && contact.pending.expiresAt > at) return { ...OFF, verificationPending: true };
     if (!validEpoch(contact?.verifiedAt)) return OFF;
     return {
@@ -223,7 +242,7 @@ export function createBuddyProgressWhatsAppContacts({
     if (!activeUser(uid) || (!forReceipt && !enabled(uid))) return null;
     try {
       const contact = store().contacts.get(uid);
-      if (!contact?.preference) return null;
+      if (!contact?.preference || (!forReceipt && !matchesSender(contact))) return null;
       const { cadence, timeZone, since } = contact.preference;
       return { to: decryptPhone(uid, contact), cadence, timeZone, since: { ...since } };
     } catch (error) {
@@ -242,16 +261,20 @@ export function createBuddyProgressWhatsAppContacts({
       const uid = previous.pending.get(codeDigest(address, code));
       if (!activeUser(uid) || !enabled(uid)) return false;
       const contact = previous.contacts.get(uid);
-      if (contact.pending.expiresAt <= at) return false;
-      if (previous.verified.has(address)) {
+      if (!matchesSender(contact) || contact.pending.expiresAt <= at) return false;
+      const linkedUid = previous.verified.get(address);
+      if (linkedUid && matchesSender(previous.contacts.get(linkedUid))) {
         // Consume a valid duplicate attempt without exposing another profile's existence.
         updateContact(uid, null, at);
         return false;
       }
-      updateContact(uid, {
-        address, authorizedAt: contact.authorizedAt, verifiedAt: at, pending: null, preference: null,
+      const contacts = new Map(previous.contacts);
+      if (linkedUid) contacts.delete(linkedUid);
+      contacts.set(uid, {
+        address, senderGeneration: contact.senderGeneration, authorizedAt: contact.authorizedAt, verifiedAt: at, pending: null, preference: null,
         phone: encryptPhone(uid, address, from),
-      }, at);
+      });
+      commit(contacts, previous.rates, at);
       return true;
     } catch {
       reportError();
@@ -267,7 +290,7 @@ export function createBuddyProgressWhatsAppContacts({
       const receivedAt = now();
       const cutoff = Math.min(at, receivedAt);
       const contacts = new Map(previous.contacts);
-      const optedOut = [];
+      const removed = [];
       for (const [uid, contact] of contacts) {
         if (contact.address !== address) continue;
         // Older records may have moved authorizedAt forward on a preference edit.
@@ -276,11 +299,14 @@ export function createBuddyProgressWhatsAppContacts({
         // stays valid, even if an old opt-out arrives again after that signup.
         if (Math.floor(enrolledAt / 1000) * 1000 > cutoff) continue;
         contacts.delete(uid);
-        if (contact.preference) optedOut.push(uid);
+        removed.push([uid, !!contact.preference]);
       }
       if (contacts.size === previous.contacts.size) return false;
       commit(contacts, previous.rates, receivedAt);
-      for (const uid of optedOut) { changed(uid); observeOptOut(uid); }
+      for (const [uid, hadPreference] of removed) {
+        changed(uid);
+        if (hadPreference) observeOptOut(uid);
+      }
       return true;
     } catch {
       reportError();
@@ -325,7 +351,7 @@ export function createBuddyProgressWhatsAppContacts({
           return json(res, 200, OFF);
         }
         const contact = store().contacts.get(uid);
-        if (!validEpoch(contact?.verifiedAt)) return json(res, 409, { code: SCOPE + '-verification-required' });
+        if (!matchesSender(contact) || !validEpoch(contact?.verifiedAt)) return json(res, 409, { code: SCOPE + '-verification-required' });
         const since = Object.fromEntries(PERIODS.map(period => [
           period, covers(settings.cadence, period) ? contact.preference?.since[period] ?? at : null,
         ]));
@@ -363,7 +389,9 @@ export function createBuddyProgressWhatsAppContacts({
       try {
         const at = now();
         const previous = store();
-        if (validEpoch(previous.contacts.get(uid)?.verifiedAt)) {
+        if (!senderIdentity) return unavailable(res, 'configuration');
+        const previousContact = previous.contacts.get(uid);
+        if (matchesSender(previousContact) && validEpoch(previousContact.verifiedAt)) {
           return json(res, 409, { code: SCOPE + '-already-verified' });
         }
         const address = addressOf(body.phone);
@@ -376,7 +404,7 @@ export function createBuddyProgressWhatsAppContacts({
         const code = randomBytes(16).toString('base64url');
         const expiresAt = at + CODE_TTL;
         const contact = {
-          address, authorizedAt: at, verifiedAt: null, phone: null,
+          address, senderGeneration: previous.sender.generation, authorizedAt: at, verifiedAt: null, phone: null,
           pending: { digest: codeDigest(address, code), expiresAt }, preference: null,
         };
         const contacts = new Map(previous.contacts).set(uid, contact);
@@ -389,5 +417,8 @@ export function createBuddyProgressWhatsAppContacts({
     },
   };
 
+  if (senderIdentity) {
+    try { store(); } catch { reportError(); }
+  }
   return { routes, destinationFor, canRevoke, acceptVerification, optOut, removeUser };
 }

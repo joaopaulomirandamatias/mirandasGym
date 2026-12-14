@@ -19,13 +19,14 @@ const MESSAGE = /^BUDBOOST [A-Za-z0-9_-]{22}$/
 const EMPTY = { settings: null, cadence: 'weekly', phone: '', challenge: null, busy: false, problem: '', checked: false }
 
 function readSettings(data) {
-  const { cadence, timeZone, verified, phoneMasked, verificationPending } = data ?? {}
+  const { cadence, timeZone, verified, phoneMasked, verificationPending, reverificationRequired = false } = data ?? {}
   if (typeof cadence !== 'string' || !Object.hasOwn(CADENCES, cadence) || typeof verified !== 'boolean' || typeof verificationPending !== 'boolean' ||
+      typeof reverificationRequired !== 'boolean' || (reverificationRequired && (verified || verificationPending)) ||
       (verified ? typeof phoneMasked !== 'string' || !MASKED_PHONE.test(phoneMasked) || verificationPending : phoneMasked !== null) ||
       (cadence === 'off' ? timeZone !== null : !verified || typeof timeZone !== 'string' || !timeZone)) {
     throw new Error('Invalid WhatsApp summary settings')
   }
-  return { cadence, timeZone, verified, phoneMasked, verificationPending }
+  return { cadence, timeZone, verified, phoneMasked, verificationPending, reverificationRequired }
 }
 
 function readChallenge(value) {
@@ -199,6 +200,13 @@ export default function BuddyProgressWhatsAppSettings({ userId, pt, monthlyAllow
       {enabled && <p className="small muted">{text('Você também pode cancelar enviando SAIR na conversa do WhatsApp.', 'You can also unsubscribe by sending SAIR in the WhatsApp chat.')}</p>}
     </>}
     {settings && !settings.verified && <>
+      {settings.reverificationRequired && <>
+        <p className="small" role="status">{text('Confirme seu número na conversa atual do BudBoost e ative os avisos novamente.',
+          'Confirm your number in the current BudBoost chat and turn alerts back on.')}</p>
+        <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => operate('clear', { method: 'DELETE' })}>
+          {text('Remover vínculo anterior', 'Remove previous link')}
+        </Button>
+      </>}
       {settings.verificationPending && <>
         <p className="small" role="status">{text('Aguardando confirmação do número.', 'Waiting for phone number verification.')}</p>
         {link && <p className="small muted">{text(`Envie a mensagem pronta pelo WhatsApp até ${expiry}. Depois volte e atualize a confirmação.`,
