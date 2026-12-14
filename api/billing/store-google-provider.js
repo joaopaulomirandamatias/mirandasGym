@@ -6,7 +6,7 @@ const PUBLISHER = 'https://androidpublisher.googleapis.com/androidpublisher/v3';
 const SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 const EXPIRY_MARGIN_MS = 60_000;
 const VOIDED_PAGE_SIZE = 100;
-const MAX_PRODUCT_BYTES = 128 * 1024;
+const MAX_METADATA_BYTES = 128 * 1024;
 const PRODUCT_FIELDS = 'packageName,productId,purchaseOptions(purchaseOptionId,state,buyOption,rentOption,regionalPricingAndAvailabilityConfigs(regionCode,availability,price(currencyCode,units,nanos)))';
 
 export class PlayProviderError extends Error {
@@ -20,10 +20,10 @@ export class PlayProviderError extends Error {
 const encoded = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const bearer = token => typeof token === 'string' && token.length > 0 && token.length <= 16384 && /^[-A-Za-z0-9._~+/]+=*$/.test(token);
 
-async function readProductJson(response) {
-  if (!response.body || Number(response.headers.get('content-length')) > MAX_PRODUCT_BYTES) {
+async function readBoundedJson(response) {
+  if (!response.body || Number(response.headers.get('content-length')) > MAX_METADATA_BYTES) {
     await response.body?.cancel().catch(() => {});
-    throw new Error('invalid product response length');
+    throw new Error('invalid Publisher response length');
   }
   const reader = response.body.getReader();
   const chunks = [];
@@ -33,7 +33,7 @@ async function readProductJson(response) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > MAX_PRODUCT_BYTES) throw new Error('invalid product response length');
+      if (size > MAX_METADATA_BYTES) throw new Error('invalid Publisher response length');
       chunks.push(value);
     }
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
@@ -89,7 +89,7 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
   }
   const root = `${PUBLISHER}/applications/${encodeURIComponent(packageName)}`;
 
-  async function request(path, method, { allowGone = false, readJson = response => response.json() } = {}) {
+  async function request(path, method, { allowGone = false, refreshOnUnauthorized = true, readJson = response => response.json() } = {}) {
     async function send(token) {
       if (!bearer(token)) throw new PlayProviderError('store-provider-auth-unavailable', 503);
       try {
@@ -99,7 +99,7 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
     }
     const token = await getAccessToken();
     let response = await send(token);
-    if (response.status === 401) {
+    if (response.status === 401 && refreshOnUnauthorized) {
       await response.body?.cancel().catch(() => {});
       response = await send(await getAccessToken({ rejected: token }));
     }
@@ -147,11 +147,15 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
   return {
     packageName,
     listVoidedPurchases,
+    async checkVoidedPurchasesAccess() {
+      const query = new URLSearchParams({ type: '0', maxResults: '1', fields: 'pageInfo' });
+      await request(`/purchases/voidedpurchases?${query}`, 'GET', { readJson: readBoundedJson, refreshOnUnauthorized: false });
+    },
     lookupPurchase: purchaseToken => request(`/purchases/productsv2/tokens/${safeToken(purchaseToken)}`, 'GET', { allowGone: true }),
     lookupOneTimeProduct(productId) {
       if (typeof productId !== 'string' || !PLAY_PRODUCT.test(productId)) throw new Error('invalid Google Play product');
       const query = new URLSearchParams({ fields: PRODUCT_FIELDS });
-      return request(`/oneTimeProducts/${encodeURIComponent(productId)}?${query}`, 'GET', { readJson: readProductJson });
+      return request(`/oneTimeProducts/${encodeURIComponent(productId)}?${query}`, 'GET', { readJson: readBoundedJson });
     },
     consumePurchase(productId, purchaseToken) {
       if (typeof productId !== 'string' || !PLAY_PRODUCT.test(productId)) throw new Error('invalid Google Play product');

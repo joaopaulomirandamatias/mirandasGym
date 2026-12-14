@@ -20,11 +20,11 @@ function pushConfiguration(env) {
   } catch { return 'ausente-ou-invalido'; }
 }
 
-function upstreamStatus(error) {
+function upstreamStatus(error, notFound = 'produto-nao-localizado') {
   if (error instanceof PlayProviderError) {
     if (error.code === 'store-provider-auth-unavailable' || error.status === 401) return 'autenticacao-indisponivel';
     if (error.status === 403) return 'acesso-negado';
-    if (error.status === 404) return 'produto-nao-localizado';
+    if (error.status === 404) return notFound;
     if (error.status === 429) return 'limite-do-provedor';
     if (error.code === 'store-provider-invalid-response') return 'resposta-invalida';
   }
@@ -65,7 +65,7 @@ function catalogStatus(product, region, currency) {
   return regionalPrice(price, currency);
 }
 
-/** Reads the candidate Play catalog without enabling the pilot or submitting a purchase. */
+/** Checks the Play catalog and access to refund recovery without enabling the pilot. */
 export async function runGooglePlayPreflight({ origin, region, currency, env = process.env, fetchImpl } = {}) {
   const site = typeof origin === 'string' && URL.parse(origin);
   if (!site || site.protocol !== 'https:' || site.username || site.password || site.href !== `${site.origin}/` ||
@@ -75,7 +75,7 @@ export async function runGooglePlayPreflight({ origin, region, currency, env = p
   const report = {
     pilotEnabled: env.GOOGLE_PLAY_STORE_PILOT === '1', region, currency,
     candidate: 'ausente-ou-invalido', rtdnConfiguration: pushConfiguration(env),
-    publisherCredentials: UNCHECKED, publisherCatalogAccess: UNCHECKED,
+    publisherCredentials: UNCHECKED, publisherCatalogAccess: UNCHECKED, publisherVoidedPurchasesAccess: UNCHECKED,
     catalogVerified: false, products: [],
     notVerified: ['regiao-e-licenca-do-testador', 'consulta-de-recibo-e-consumo', 'entrega-rtdn', 'compra-e-estorno'],
   };
@@ -112,6 +112,14 @@ export async function runGooglePlayPreflight({ origin, region, currency, env = p
     }
   }
   report.catalogVerified = report.products.every(product => product.status === AVAILABLE);
+  if (!report.products.some(product => product.status === 'autenticacao-indisponivel')) {
+    try {
+      await provider.checkVoidedPurchasesAccess();
+      report.publisherVoidedPurchasesAccess = AVAILABLE;
+    } catch (error) {
+      report.publisherVoidedPurchasesAccess = upstreamStatus(error, 'pacote-nao-localizado');
+    }
+  }
   return report;
 }
 
@@ -121,7 +129,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (extra.length) throw new Error();
     const report = await runGooglePlayPreflight({ origin, region, currency });
     console.log(JSON.stringify(report, null, 2));
-    if (!report.catalogVerified || report.rtdnConfiguration !== 'formato-valido') process.exitCode = 1;
+    if (!report.catalogVerified || report.publisherVoidedPurchasesAccess !== AVAILABLE ||
+        report.rtdnConfiguration !== 'formato-valido') process.exitCode = 1;
   } catch {
     console.error('Uso: node api/billing/store-google-preflight.js <origem HTTPS> <região> <moeda>');
     process.exitCode = 2;

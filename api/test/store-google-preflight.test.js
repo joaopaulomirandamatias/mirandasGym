@@ -6,6 +6,7 @@ import { runGooglePlayPreflight } from '../billing/store-google-preflight.js';
 const PACKAGE = 'com.example.pilot';
 const SKU = 'credits_test';
 const OAUTH = 'https://oauth2.googleapis.com/token';
+const VOIDED_PATH = `/androidpublisher/v3/applications/${PACKAGE}/purchases/voidedpurchases`;
 const ORIGIN = 'https://budboost.example';
 const CREDENTIAL = 'fixture-oauth-token-keep-private';
 const EMAIL = 'publisher-private@example-fixture.iam.gserviceaccount.com';
@@ -15,7 +16,7 @@ const PRICE = { currencyCode: 'BRL', units: '9', nanos: 900_000_000 };
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' });
 
-function setup(fixtures = {}, overrides = {}) {
+function setup(fixtures = {}, overrides = {}, voidedResponse = {}) {
   const responses = new Map(Object.entries(fixtures));
   const calls = [];
   const env = Object.freeze({ GOOGLE_PLAY_STORE_PILOT: '0', GOOGLE_PLAY_STORE_PACKAGE: PACKAGE,
@@ -39,6 +40,9 @@ function setup(fixtures = {}, overrides = {}) {
       assert.equal(request.body, undefined);
       assert.equal(request.redirect, 'error');
       assert.equal(request.headers.Authorization, `Bearer ${CREDENTIAL}`);
+      if (target.pathname === VOIDED_PATH) return typeof voidedResponse === 'number'
+        ? new Response('private refund diagnostics', { status: voidedResponse })
+        : Response.json(voidedResponse);
       const prefix = `/androidpublisher/v3/applications/${PACKAGE}/oneTimeProducts/`;
       assert.ok(target.pathname.startsWith(prefix));
       const sku = target.pathname.slice(prefix.length);
@@ -66,11 +70,15 @@ test('reads a valid candidate while the configured pilot stays off and emits onl
   assert.equal(report.currency, 'BRL');
   assert.equal(report.rtdnConfiguration, 'formato-valido');
   assert.equal(report.publisherCatalogAccess, 'confirmado');
+  assert.equal(report.publisherVoidedPurchasesAccess, 'confirmado');
   assert.equal(report.catalogVerified, true);
   assert.deepEqual(report.products, [{ productId: SKU, status: 'confirmado' }]);
   assert.ok(report.notVerified.includes('entrega-rtdn'));
   assert.ok(report.notVerified.includes('regiao-e-licenca-do-testador'));
-  assert.equal(s.calls.length, 2);
+  assert.equal(s.calls.length, 3);
+  const voided = new URL(s.calls.at(-1)[0]);
+  assert.equal(voided.pathname, VOIDED_PATH);
+  assert.equal(voided.searchParams.get('fields'), 'pageInfo');
 
   const serialized = JSON.stringify(report);
   for (const value of [ACCOUNT, EMAIL, SUBJECT, 'fixture-private-subscription', CREDENTIAL, 'BEGIN PRIVATE KEY',
@@ -100,7 +108,26 @@ test('requires one direct buy option with the expected region, quantity and paya
     wrong_currency: 'moeda-divergente', free: 'preco-invalido', submicro: 'preco-invalido', too_large: 'preco-invalido',
     wrong_identity: 'identidade-divergente',
   });
-  assert.equal(s.calls.length, 12);
+  assert.equal(s.calls.length, 13);
+});
+
+test('checks refund access separately from a valid Play catalog and does not expose purchase data', async () => {
+  const fixtures = { [SKU]: { purchaseOptions: [option()] } };
+  for (const [response, status] of [
+    [403, 'acesso-negado'],
+    [404, 'pacote-nao-localizado'],
+    [429, 'limite-do-provedor'],
+    [[], 'resposta-invalida'],
+    [{ voidedPurchases: [{ purchaseToken: 'private-fixture-purchase' }] }, 'confirmado'],
+  ]) {
+    const s = setup(fixtures, {}, response);
+    const report = await s.run();
+    assert.equal(report.rtdnConfiguration, 'formato-valido');
+    assert.equal(report.catalogVerified, true);
+    assert.equal(report.publisherVoidedPurchasesAccess, status);
+    assert.equal(s.calls.filter(([url]) => new URL(url).pathname === VOIDED_PATH).length, 1);
+    assert.doesNotMatch(JSON.stringify(report), /private refund diagnostics|private-fixture-purchase/);
+  }
 });
 
 test('distinguishes denied and missing products without exposing the upstream error', async () => {
@@ -121,6 +148,7 @@ test('invalid local inputs or missing Publisher credentials never make a network
   const report = await missingCredentials.run();
   assert.equal(report.candidate, 'valido');
   assert.equal(report.publisherCredentials, 'ausentes-ou-invalidas');
+  assert.equal(report.publisherVoidedPurchasesAccess, 'nao-verificado');
   assert.deepEqual(report.products, [{ productId: SKU, status: 'nao-verificado' }]);
   await assert.rejects(missingCredentials.run({ origin: 'https://user:private@budboost.example' }));
   await assert.rejects(missingCredentials.run({ region: 'br' }));
