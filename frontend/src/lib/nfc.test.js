@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { nfcSupport, writeTag, writeErrorCode, _resetNfcForTests } from './nfc.js'
+import { nfcSupport, writeTag, readTag, cancelWrite, writeErrorCode, _resetNfcForTests } from './nfc.js'
 
 afterEach(() => { delete globalThis.NDEFReader; _resetNfcForTests() })
 
@@ -30,5 +30,39 @@ describe('Web NFC (Chrome on Android)', () => {
   it('rejects with a code the sheet understands', async () => {
     globalThis.NDEFReader = function NDEFReader() { this.write = () => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })) }
     await expect(writeTag('https://opengym.ch/nfc?do=start')).rejects.toMatchObject({ code: 'denied' })
+  })
+
+  function webReader() {
+    let reading, signal
+    globalThis.NDEFReader = class {
+      addEventListener(type, listener) { if (type === 'reading') reading = listener }
+      async scan(options) { signal = options.signal }
+    }
+    return {
+      read(records) { reading({ serialNumber: 'unsent-uid', message: { records } }) },
+      get signal() { return signal },
+    }
+  }
+
+  it('returns only the first URI, without the tag serial or another record', async () => {
+    const reader = webReader()
+    const result = readTag()
+    const bytes = s => new TextEncoder().encode(s)
+    reader.read([
+      { recordType: 'text', data: bytes('not a URI') },
+      { recordType: 'url', data: bytes('https://opengym.ch/nfc?do=start') },
+      { recordType: 'url', data: bytes('https://example.com/not-used') },
+    ])
+    await expect(result).resolves.toBe('https://opengym.ch/nfc?do=start')
+    expect(reader.signal.aborted).toBe(true)
+  })
+
+  it('cancels an active read, even if Chrome later delivers a tag', async () => {
+    const reader = webReader()
+    const cancelled = expect(readTag()).rejects.toMatchObject({ code: 'cancelled' })
+    await cancelWrite()
+    reader.read([{ recordType: 'url', data: new TextEncoder().encode('https://opengym.ch/nfc?do=start') }])
+    await cancelled
+    expect(reader.signal.aborted).toBe(true)
   })
 })

@@ -72,6 +72,19 @@ describe('switching on arrival', () => {
     expect(d.store.getState().S.activeEquipId).toBe('home')
   })
 
+  it.each(['permissions', 'locate'])('drops a location result if the NFC account changes during %s', async step => {
+    let owner = 'origin', release
+    const check = vi.fn(() => new Promise(resolve => { release = resolve }))
+    const d = deps(state(), { validate: () => owner === 'origin', [step]: check })
+    const result = autoGymHere(d)
+    await vi.waitFor(() => expect(check).toHaveBeenCalledOnce())
+    owner = 'next'
+    release(step === 'permissions' ? { location: 'granted' } : near(BIG))
+    expect(await result).toBe(false)
+    expect(d.store.getState().S.activeEquipId).toBe('home')
+    expect(d.toast).not.toHaveBeenCalled()
+  })
+
   it('nothing on the web, without gyms, or with no place linked', async () => {
     expect(await autoGymHere(deps(state(), { mobile: false }))).toBe(false)
     expect(await autoGymHere(deps({ unit: 'kg', equipProfiles: [] }))).toBe(false)

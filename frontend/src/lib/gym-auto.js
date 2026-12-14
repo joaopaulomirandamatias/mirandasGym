@@ -37,14 +37,17 @@ export function applyAutoGym(id, { store = useStore, toast = m => useUI.getState
 export async function autoGymHere(deps = {}) {
   const {
     mobile = MOBILE, store = useStore, load = loadGymConfig, permissions = gymPermissions, locate = currentPosition, toast,
+    validate,
   } = deps
+  const allowed = () => !validate || validate() === true
   try {
-    if (!mobile || !gymsOf(store.getState().S).length) return false
+    if (!mobile || !allowed() || !gymsOf(store.getState().S).length) return false
     const { config } = await load()
-    if (!(config?.gyms || []).some(g => g && g.equip)) return false
+    if (!allowed() || !(config?.gyms || []).some(g => g && g.equip)) return false
     const p = await permissions()
-    if (p?.location !== 'granted') return false
+    if (!allowed() || p?.location !== 'granted') return false
     const pos = await locate()
+    if (!allowed()) return false
     const id = pos ? equipAt(config, pos, store.getState().S) : null
     return id ? applyAutoGym(id, { store, ...(toast ? { toast } : {}) }) : false
   } catch {

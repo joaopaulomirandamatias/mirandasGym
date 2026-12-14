@@ -82,6 +82,19 @@ describe('the daily check-in on Start', () => {
     expect(S().active.noProg).toBeUndefined()
   })
 
+  it('does not save a guarded check-in or start a workout after the account changed', () => {
+    install({ dailyForm: true })
+    useStore.setState({ user: { id: 'initial' } })
+    act(() => startFlow(['A'], { validate: () => useStore.getState().user?.id === 'initial' }))
+    const host = mountTopSheet()
+    act(() => pip(host, 0, 4).click())
+    act(() => { useStore.setState({ user: { id: 'next' } }) })
+    act(() => button(host, 'Start workout').click())
+    expect(S().dayForm).toEqual({})
+    expect(S().active).toBeNull()
+    useStore.setState({ user: null })
+  })
+
   it('explains the synced sleep rating and submits only the rating', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)

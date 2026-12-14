@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { tagUrl, parseTagUrl, routeTag, tagDebouncer } from './nfc-tags.js'
+import { budboostNfcHashTag, tagUrl, parseTagUrl, routeTag, tagDebouncer } from './nfc-tags.js'
+import { BUD_BRANDING } from './brand.js'
+
+const STICKER = BUD_BRANDING ? 'https://budboost.com.br/nfc#/nfc?' : 'https://opengym.ch/nfc?'
 
 const TODAY = '2026-10-27' // a Tuesday
 const plan = (extra = {}) => ({
@@ -20,12 +23,12 @@ describe('tagUrl / parseTagUrl', () => {
     ]) expect(parseTagUrl(tagUrl(tag))).toEqual(tag)
   })
 
-  it('writes short https links on opengym.ch', () => {
-    expect(tagUrl({ kind: 'checkin', start: true })).toBe('https://opengym.ch/nfc?do=start')
-    expect(tagUrl({ kind: 'checkin', start: false, card: 'c1' })).toBe('https://opengym.ch/nfc?do=checkin&card=c1')
-    expect(tagUrl({ kind: 'exercise', id: '0025' })).toBe('https://opengym.ch/nfc?ex=0025')
-    // NTAG213 holds 137 bytes of NDEF: even a long custom id stays far below.
-    expect(tagUrl({ kind: 'exercise', id: 'x'.repeat(64) }).length).toBeLessThan(110)
+  it('writes short HTTPS links on the build’s sticker origin', () => {
+    expect(tagUrl({ kind: 'checkin', start: true })).toBe(STICKER + 'do=start')
+    expect(tagUrl({ kind: 'checkin', start: false, card: 'c1' })).toBe(STICKER + 'do=checkin&card=c1')
+    expect(tagUrl({ kind: 'exercise', id: '0025' })).toBe(STICKER + 'ex=0025')
+    // Even the long URL and record overhead fit in an NTAG213.
+    expect(tagUrl({ kind: 'checkin', card: 'x'.repeat(64) }).length).toBeLessThan(120)
   })
 
   it('refuses to write what it could not read back', () => {
@@ -33,7 +36,7 @@ describe('tagUrl / parseTagUrl', () => {
     expect(() => tagUrl({ kind: 'exercise', id: '' })).toThrow()
     expect(() => tagUrl({ kind: 'nope' })).toThrow()
     // A card id that is not one is left off, not written.
-    expect(tagUrl({ kind: 'checkin', card: 'a b' })).toBe('https://opengym.ch/nfc?do=checkin')
+    expect(tagUrl({ kind: 'checkin', card: 'a b' })).toBe(STICKER + 'do=checkin')
   })
 
   it('reads the opengym:// forms, from opengym.ch/nfc and written by hand', () => {
@@ -51,12 +54,28 @@ describe('tagUrl / parseTagUrl', () => {
     expect(parseTagUrl('https://opengym.ch/nfc.html?ex=0025')).toEqual({ kind: 'exercise', id: '0025' })
   })
 
+  it('only accepts canonical BudBoost NFC links and the matching browser fragment', () => {
+    const link = 'https://budboost.com.br/nfc#/nfc?do=checkin&card=c1'
+    expect(parseTagUrl(link)).toEqual({ kind: 'checkin', start: false, card: 'c1' })
+    expect(budboostNfcHashTag('#/nfc?ex=0025')).toEqual({ kind: 'exercise', id: '0025' })
+    expect(budboostNfcHashTag('#/nfc?do=start')).toEqual({ kind: 'checkin', start: true, card: null })
+    for (const invalid of [
+      link.replace('https:', 'http:'), link.replace('com.br', 'com.br.example.test'),
+      link.replace('://', '://person@'), link.replace('com.br', 'com.br:443'),
+      link.replace('br/nfc#', 'br/nfc/?card=c1#'), link.replace('#/nfc', '#/workout'),
+      link.replace('&card=c1', '&card=c1&card=c2'), link + '&ex=0025', link + '#/other',
+      link.replace('c1', '%63%31'), link.replace('c1', 'c1%0A'),
+    ]) expect(parseTagUrl(invalid), invalid).toBeNull()
+    expect(budboostNfcHashTag('#/nfc?do=start\n')).toBeNull()
+  })
+
   it('answers null for anything that is not one of ours', () => {
     for (const raw of [
       null, undefined, 42, '', 'not a url', 'https://evil.example/nfc?do=start', 'https://opengym.ch.evil.example/nfc?do=start',
       'https://opengym.ch/privacy?do=start', 'https://opengym.ch/nfc', 'https://opengym.ch/nfc?do=launch-missiles',
       'https://opengym.ch/nfc?ex=', 'https://opengym.ch/nfc?ex=%3Cscript%3E', 'opengym://exercise/', 'opengym://exercise/a/b',
       'opengym://settings', 'opengym://checkin/extra', 'javascript:alert(1)', 'tel:123', 'opengym://nfc?ex=' + 'x'.repeat(65),
+      'opengym://start?r=push', 'opengym://start?today=1', 'opengym://start?do=finish',
       'https://opengym.ch/nfc?ex=' + 'x'.repeat(600),
     ]) expect(parseTagUrl(raw), String(raw)).toBeNull()
   })
@@ -87,6 +106,7 @@ describe('routeTag', () => {
   it('a check-in sticker with no code to show (none saved, or check-in off) opens Start, never starts', () => {
     expect(routeTag(plan(), { kind: 'checkin', start: false }, { today: TODAY })).toEqual({ do: 'open-start' })
     expect(routeTag(plan({ checkIn: false, gymCards: [{ id: 'c1' }] }), { kind: 'checkin', start: false }, { today: TODAY })).toEqual({ do: 'open-start' })
+    expect(routeTag(plan({ modules: { checkin: false }, gymCards: [{ id: 'c1' }] }), { kind: 'checkin', start: false }, { today: TODAY })).toEqual({ do: 'open-start' })
     expect(routeTag(plan({ active: { entries: [] } }), { kind: 'checkin', start: false }, { today: TODAY })).toEqual({ do: 'open-workout' })
   })
 

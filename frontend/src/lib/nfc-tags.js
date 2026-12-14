@@ -1,22 +1,27 @@
-// NFC stickers (v1.4.4): what an openGym sticker says, and what a tap on one does.
+// NFC stickers: what the sticker says, and what a tap on one does.
 //
 // The app writes plain NDEF URI records itself (lib/nfc.js, NfcTagsPlugin on the phones, Web NFC
-// in Chrome on Android). Two kinds:
+// in Chrome on Android). BudBoost writes a short URL with its action in the fragment:
+//   https://budboost.com.br/nfc#/nfc?do=start
+//   https://budboost.com.br/nfc#/nfc?do=checkin&card=ID
+//   https://budboost.com.br/nfc#/nfc?ex=ID
+// The fragment travels to the native app or browser and stays out of HTTP requests.
+// Legacy stickers and upstream builds use these links:
 //
 //   https://opengym.ch/nfc?do=start            start today's workout (or open the one running)
 //   https://opengym.ch/nfc?do=checkin&card=ID  show the gym membership code (views/CheckIn.jsx)
 //   https://opengym.ch/nfc?ex=ID               a machine: jump to that exercise in the workout
 //
 // An https link and not only our own scheme, because that is what a phone reads with the app
-// closed: Android hands the tag to the app through the NDEF_DISCOVERED filter in the manifest,
-// and iOS background tag reading only routes web links (custom schemes are not supported there);
-// until opengym.ch is an associated domain of the iPhone app, the link opens opengym.ch/nfc in
-// Safari, which hands it on as opengym://nfc?... A phone without openGym lands on that page too.
+// closed: Android routes the newer app link via VIEW (NDEF_DISCOVERED on older versions), and
+// iOS background reading also uses HTTPS. The old web page can hand off opengym://nfc?... .
 // The short opengym:// forms (opengym://checkin, opengym://exercise/ID) are read as well.
 //
 // Only our own stickers: nothing here reads, copies or emulates a gym's access card.
 import { effectiveRoutineIds, effectiveRoutines } from './history.js'
 import { canonicalExId } from './exercises.js'
+import { BUD_BRANDING, BUDBOOST_ORIGIN } from './brand.js'
+import { isOn } from './modules.js'
 
 export const TAG_HOST = 'opengym.ch'
 export const TAG_PATH = '/nfc'
@@ -38,7 +43,9 @@ export function tagUrl(tag) {
   } else {
     throw new Error('unknown tag')
   }
-  return `https://${TAG_HOST}${TAG_PATH}?${q}`
+  return BUD_BRANDING
+    ? `${BUDBOOST_ORIGIN}${TAG_PATH}#${TAG_PATH}?${q}`
+    : `https://${TAG_HOST}${TAG_PATH}?${q}`
 }
 
 const fromQuery = q => {
@@ -50,6 +57,17 @@ const fromQuery = q => {
   return null
 }
 
+/** The browser sees this hash route after nginx redirects the public sticker path to the app. */
+export function budboostNfcHashTag(hash) {
+  if (typeof hash !== 'string' || !hash.startsWith(`#${TAG_PATH}?`) || hash.length > 120 || /\s/.test(hash)) return null
+  const query = hash.slice(TAG_PATH.length + 2)
+  if (/^ex=[A-Za-z0-9_-]{1,64}$/.test(query) || query === 'do=start' ||
+      /^do=checkin(?:&card=[A-Za-z0-9_-]{1,64})?$/.test(query)) {
+    return fromQuery(new URLSearchParams(query))
+  }
+  return null
+}
+
 /**
  * What a link read from a sticker (or handed over by opengym.ch/nfc) asks for, or null for
  * anything that is not one of ours. Never throws.
@@ -58,6 +76,10 @@ export function parseTagUrl(raw) {
   if (typeof raw !== 'string' || raw.length > 512) return null
   let u
   try { u = new URL(raw.trim()) } catch { return null }
+  if (u.origin === BUDBOOST_ORIGIN) {
+    if (u.pathname !== TAG_PATH || raw !== `${BUDBOOST_ORIGIN}${TAG_PATH}${u.hash}`) return null
+    return budboostNfcHashTag(u.hash)
+  }
   const proto = u.protocol.toLowerCase()
   if (proto === 'https:' || proto === 'http:') {
     const host = u.hostname.toLowerCase().replace(/^www\./, '')
@@ -70,7 +92,8 @@ export function parseTagUrl(raw) {
   const host = (u.hostname || '').toLowerCase()
   const rest = u.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
   if (host === 'nfc' && !rest) return fromQuery(u.searchParams)
-  if (host === 'start' && !rest) return { kind: 'checkin', start: true, card: null }
+  // A bare alias is an NFC shortcut. Parameters on /start belong to the workout widget.
+  if (host === 'start' && !rest && !u.search && !u.hash) return { kind: 'checkin', start: true, card: null }
   if (host === 'checkin' && !rest) return { kind: 'checkin', start: u.searchParams.get('start') === '1', card: cleanId(u.searchParams.get('card')) }
   if (host === 'exercise') { const id = cleanId(rest); return id ? { kind: 'exercise', id } : null }
   return null
@@ -95,7 +118,7 @@ export function routeTag(S, tag, { today, hasExercise = () => false } = {}) {
   if (!tag || !S) return { do: 'ignore' }
   if (tag.kind === 'checkin') {
     if (!tag.start) {
-      const cards = S.checkIn !== false && Array.isArray(S.gymCards) ? S.gymCards : []
+      const cards = isOn(S, 'checkin') && Array.isArray(S.gymCards) ? S.gymCards : []
       if (cards.length) return { do: 'checkin', card: cards.some(c => c?.id === tag.card) ? tag.card : null }
       // No code to show: the same as a start sticker, minus starting anything on its own.
       return { do: S.active ? 'open-workout' : 'open-start' }

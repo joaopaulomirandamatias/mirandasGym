@@ -6,7 +6,7 @@
 "NSHealthUpdateUsageDescription" = "Se você ativar a integração, o BudBoost pode salvar no app Saúde seus treinos concluídos, a frequência cardíaca, a estimativa de calorias e os registros de peso.";
 "NSLocationWhenInUseUsageDescription" = "Permite usar sua posição para marcar uma academia no mapa e configurar um lembrete. Sua localização fica neste iPhone.";
 "NSLocationAlwaysAndWhenInUseUsageDescription" = "Permite lembrar você ao chegar a uma academia que cadastrou, mesmo com o BudBoost fechado. O iPhone monitora apenas os locais que você adicionou, e sua localização fica no aparelho.";
-"NFCReaderUsageDescription" = "Permite gravar links do BudBoost em etiquetas NFC para iniciar um treino ou abrir um exercício com um toque.";
+"NFCReaderUsageDescription" = "Permite ler e gravar links em etiquetas NFC do BudBoost para abrir um treino, um exercício ou a tela de check-in da academia.";
 "NSBluetoothAlwaysUsageDescription" = "Permite conectar o relógio Garmin escolhido para mostrar o treino no pulso e receber no iPhone as séries registradas no relógio.";
 "NSBluetoothPeripheralUsageDescription" = "Permite conectar o relógio Garmin escolhido para mostrar o treino no pulso e receber no iPhone as séries registradas no relógio.";
 "NSFaceIDUsageDescription" = "Usamos o Face ID para confirmar sua identidade antes de excluir a conta do BudBoost.";

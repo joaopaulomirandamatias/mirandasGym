@@ -24,20 +24,25 @@
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
             android:exported="true">
-            <!-- openGym's own NFC stickers (NfcTagsPlugin, lib/nfc-tags.js): a tap opens the app,
-                 closed or not. Only links on our own stickers, nothing else NFC. -->
+            <!-- Before Android 16 NFC web links arrive as NDEF_DISCOVERED. Keep older stickers working. -->
             <intent-filter>
                 <action android:name="android.nfc.action.NDEF_DISCOVERED" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:scheme="https" android:host="opengym.ch" android:pathPrefix="/nfc" />
             </intent-filter>
-            <!-- Only the two BudBoost share paths are associated with the signed app. -->
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="https" android:host="budboost.com.br" android:path="/nfc" />
+            </intent-filter>
+            <!-- Android 16+ delivers NFC web links as ACTION_VIEW. Keep the other App Links exact. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="https" android:host="budboost.com.br" android:path="/abrir/desafios" />
                 <data android:scheme="https" android:host="budboost.com.br" android:path="/abrir/rotina" />
+                <data android:scheme="https" android:host="budboost.com.br" android:path="/nfc" />
             </intent-filter>
             <!-- opengym://nfc?... from opengym.ch/nfc, the page a sticker opens in a browser, and
                  opengym://r#<routine> from opengym.ch/r. -->

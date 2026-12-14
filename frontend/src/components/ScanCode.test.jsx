@@ -26,6 +26,7 @@ vi.mock('../lib/routine-library.js', () => ({ indexUrl: () => 'https://opengym.c
 import { handleScannedText, scanQrCode } from './ScanCode.jsx'
 import { openLibraryLink, _resetLibraryLinksForTests } from './LibraryLink.jsx'
 import { libraryLinkFromUrl } from '../lib/library-link.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 const plan = { opengym_plan: 1, name: 'Bar and floor', unit: 'kg', week: { 1: ['r0'] }, routines: [{ id: 'r0', name: 'Day A', ex: [{ id: '0025', sets: 3, reps: 8 }] }], customEx: [] }
 const ok = body => async () => ({ ok: true, status: 200, text: async () => JSON.stringify(body) })
@@ -43,14 +44,15 @@ describe('a scanned code goes to its handler', () => {
     expect(m.routine).toEqual(['1.j.e30'])
   })
 
-  it('a sticker link does what the sticker does', async () => {
-    await handleScannedText('https://opengym.ch/nfc?do=start', { indexAddress: null })
-    expect(m.tags).toEqual(['https://opengym.ch/nfc?do=start'])
+  it.each(['https://opengym.ch/nfc?do=start', 'https://budboost.com.br/nfc#/nfc?do=start'])('handles a QR with the sticker link %s', async url => {
+    await handleScannedText(url, { indexAddress: null })
+    expect(m.tags).toEqual([url])
   })
 
   it('anything else is shown back, not acted on', async () => {
     await handleScannedText('WIFI:S:gym;T:WPA;P:hunter2;;', { indexAddress: null })
-    expect(m.toasts).toEqual(['That’s not an openGym code: WIFI:S:gym;T:WPA;P:hunter2;;'])
+    const format = BUD_BRANDING ? 'a BudBoost code' : 'an openGym code'
+    expect(m.toasts).toEqual([`That’s not ${format}: WIFI:S:gym;T:WPA;P:hunter2;;`])
     expect(m.routine.length + m.tags.length + m.imports.length).toBe(0)
   })
 

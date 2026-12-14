@@ -127,7 +127,7 @@ import { THEMES, shownThemes, inSeason, seasonChoice, activeSeason } from '../li
 import { hasMotion, askMotion } from '../lib/shake.js'
 import { adventOf, adventOpenable } from '../lib/advent.js'
 import { openSeasonal } from '../components/Seasonal.jsx'
-import { useNfcSupported, nfcStickerSheet } from '../components/Nfc.jsx'
+import { useNfcSupported, nfcStickerSheet, nfcReadLabel, nfcReadSheet } from '../components/Nfc.jsx'
 import { dailyModeOf, settleAll } from '../lib/weigh-ins.js'
 import { voiceShortcutsSheet, voiceRowTitle } from '../components/VoiceShortcuts.jsx'
 import { readOrientation, setOrientation } from '../lib/orientation.js'
@@ -1198,6 +1198,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
         {/* NFC stickers (components/Nfc.jsx): only where the phone or the browser can write one. */}
         {nfcOK && on('checkin') && <Row icon="nfc" iconTint="var(--blue)" title={t('Set up an NFC sticker')}
           subtitle={t('Tap it at the gym to start your workout or show your code.')} accessory="chevron" onClick={nfcStickerSheet} />}
+        {BUD_BRANDING && nfcOK && <Row icon="nfc" iconTint="var(--blue)" title={nfcReadLabel()} accessory="chevron" onClick={nfcReadSheet} />}
         {/* Siri & Shortcuts / Assistant (components/VoiceShortcuts.jsx): the phone app only. */}
         {MOBILE && platformNow() && <Row icon="chat" iconTint="var(--purple)" title={voiceRowTitle()}
           subtitle={platformNow() === 'android' ? t('Start a workout or log your weight from the app icon.') : t('Start a workout or log your weight by voice.')} accessory="chevron" onClick={voiceShortcutsSheet} />}

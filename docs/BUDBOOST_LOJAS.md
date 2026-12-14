@@ -15,6 +15,16 @@ No domínio HTTPS, confira `/.well-known/assetlinks.json` e `/.well-known/apple-
 
 Os endereços HTTPS antigos do domínio `opengym.ch` seguem para o site de origem. Para abrir diretamente no BudBoost, use um link compartilhado pelo próprio BudBoost.
 
+### Etiquetas NFC do BudBoost
+
+As novas etiquetas gravam um endereço como `https://budboost.com.br/nfc#/nfc?do=start`. A ação fica no fragmento e chega ao navegador depois do redirecionamento para a entrada do app. Quem ainda estiver fora da conta pode entrar e confirmar a ação quando o perfil estiver pronto. Abrir um exercício, iniciar o treino e mostrar o check-in usam os mesmos registros da conta.
+
+Em **Configurações**, use a opção de ler a etiqueta dentro do app para recuperar adesivos antigos. O leitor interpreta os links já gravados, inclusive os que apontam para `opengym.ch`, no próprio aparelho. A leitura aceita a URI NDEF da etiqueta do BudBoost.
+
+O Android 16 entrega etiquetas com URL HTTPS como links comuns. O App Link verificado inclui `/nfc`, e o filtro NDEF também aceita essa rota nas versões anteriores do Android. No iPhone, `/nfc` entra no documento de associação quando o identificador do app assinado estiver configurado no Railway. Até essa configuração, o navegador pode abrir a URL do BudBoost e oferecer a mesma ação após o login. [NFC no Android](https://developer.android.com/develop/connectivity/nfc/nfc) · [Leitura em segundo plano no iPhone](https://developer.apple.com/documentation/CoreNFC/adding-support-for-background-tag-reading)
+
+Para homologar no aparelho, grave uma etiqueta e leia com o app aberto e fechado. Repita com uma etiqueta antiga pela opção de leitura. Confira a abertura em outro navegador, a espera pelo login, o descarte depois de cancelar e o endereço associado da versão assinada. Use um cartão de check-in fictício e verifique se o identificador permanece no fragmento.
+
 ## Piloto Android
 
 O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A tela exige uma sessão de app pareado, permissão no piloto e a variante Play. A distribuição padrão exige uma instalação pela loja. O piloto inicia desligado. O aceite de ponta a ponta com uma conta licenciada para testes continua pendente.

@@ -4,14 +4,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t } from '../lib/i18n.js'
+import { getLang, t } from '../lib/i18n.js'
 import { todayISO, exerciseNameText } from '../lib/format.js'
 import { EXIDX } from '../lib/exercises.js'
 import { basicCatalogueMessage, exerciseSelectionAllowed } from '../lib/plan-exercise-access.js'
 import { nav, navToWorkout } from '../lib/nav.js'
 import { platformNow } from '../lib/platform-now.js'
-import { tagUrl, parseTagUrl, routeTag, tagDebouncer } from '../lib/nfc-tags.js'
-import { nfcSupport, writeTag, cancelWrite, onTagLink } from '../lib/nfc.js'
+import { tagUrl, parseTagUrl, routeTag, tagDebouncer, budboostNfcHashTag, TAG_PATH } from '../lib/nfc-tags.js'
+import { nfcSupport, writeTag, readTag, cancelWrite, onTagLink } from '../lib/nfc.js'
+import { BUD_BRANDING, BUDBOOST_ORIGIN } from '../lib/brand.js'
+import { BUDBOOST_SERVER } from '../lib/budboost.js'
+import { clearSharedLink, pendingSharedLink, rememberSharedLink } from '../lib/shared-link-intent.js'
 import { autoGymHere } from '../lib/gym-auto.js'
 import { freestyleConfig, pickedExerciseConfig, supersetUnits } from '../lib/history.js'
 import { insertionIndexAfterCurrentUnit } from '../lib/supersetFlow.js'
@@ -100,6 +103,57 @@ function StickerSetup({ close }) {
 }
 export const nfcStickerSheet = () => ui().openSheet(close => <StickerSetup close={close} />)
 
+const nfcText = (pt, en) => getLang().split('-')[0] === 'pt' ? pt : en
+export const nfcReadLabel = () => nfcText('Ler adesivo NFC', 'Read NFC sticker')
+
+function ReadSticker({ close }) {
+  const pending = useRef(null)
+  const [reading, setReading] = useState(false)
+  const [error, setError] = useState('')
+  const cancel = () => {
+    if (!pending.current) return
+    pending.current = null
+    void cancelWrite()
+  }
+  useEffect(() => cancel, [])
+  const go = async () => {
+    if (pending.current) return
+    const scope = nfcScope()
+    if (!scopeCurrent(scope)) return
+    const attempt = {}
+    pending.current = attempt
+    setReading(true)
+    setError('')
+    try {
+      const url = await readTag({ alert: t('Hold the top of your iPhone near the sticker.'),
+        done: nfcText('Adesivo lido.', 'Sticker read.') })
+      if (pending.current !== attempt || !scopeCurrent(scope)) return
+      if (!parseTagUrl(url)) {
+        setError(nfcText('Este adesivo não contém um link de treino reconhecido.', 'This sticker does not contain a recognized workout link.'))
+        return
+      }
+      pending.current = null
+      close()
+      handleTagLink(url, Date.now(), () => scopeCurrent(scope))
+      quietAfterWrite()
+    } catch (e) {
+      if (pending.current === attempt && scopeCurrent(scope) && e?.code !== 'cancelled') setError(errorText(e?.code))
+    } finally {
+      if (pending.current === attempt) { pending.current = null; setReading(false) }
+    }
+  }
+  return <>
+    <h3>{nfcReadLabel()}</h3>
+    <p className="small muted">{platformNow() === 'ios' ? t('Hold the top of your iPhone near the sticker.') : t('Hold the back of your phone to the sticker.')}</p>
+    {error && <p className="small" role="alert">{error}</p>}
+    {reading
+      ? <Button onClick={() => { cancel(); setReading(false) }}>{t('Cancel')}</Button>
+      : <Button variant="primary" icon="nfc" onClick={go}>{error ? t('Try again') : t('Scan')}</Button>}
+  </>
+}
+
+export const nfcReadSheet = () => ui().openSheet(close => <ReadSticker close={close} />)
+
 function ExerciseSticker({ ex, close }) {
   return <>
     <h3>{t('NFC sticker for this exercise')}</h3>
@@ -138,25 +192,40 @@ export function addExerciseToSession(id) {
 const toWorkout = () => { if (!String(globalThis.location?.hash || '').startsWith('#/workout')) navToWorkout() }
 const nameOf = id => exerciseNameText(EXIDX[id] || { id, n: id })
 let fresh = tagDebouncer()
+let freshIncoming = tagDebouncer({ sameMs: 5000 })
 // The phone is still on the sticker it just wrote: Android hands that sticker to the app again the
 // moment the write lets go of it, and a fresh sticker should not start a workout there and then.
 const QUIET_MS = 4000
 let quietUntil = 0
 const quietAfterWrite = (now = Date.now()) => { quietUntil = now + QUIET_MS }
 
+function nfcScope(store = useStore.getState()) {
+  return { user: store.user ?? null, server: store.sync?.server ?? null }
+}
+
+function scopeCurrent(scope) {
+  const store = useStore.getState()
+  const current = nfcScope(store)
+  return store.ready !== false && !store.sync?.held && !store.sync?.auth && !store.tourSandbox &&
+    scope.user === current.user && scope.server === current.server
+}
+
 /** Does what the sticker behind `url` asks. Answers false for a link that is not one of ours. */
-export function handleTagLink(url, now = Date.now()) {
+export function handleTagLink(url, now = Date.now(), validate) {
   const tag = parseTagUrl(url)
   if (!tag) return false
-  if (now < quietUntil || !fresh(url, now)) return true
+  if ((validate && !validate()) || now < quietUntil || !fresh(url, now)) return true
   const store = useStore.getState()
   const S = store.S
   const r = routeTag(S, tag, { today: todayISO(), hasExercise: id => !!EXIDX[id] })
   // A check-in sticker at a place linked to an equipment profile switches to that gym (#808). A
   // start sticker gets there through beginWorkout, which does the same.
-  if (tag.kind === 'checkin' && r.do !== 'start') autoGymHere()
+  if (tag.kind === 'checkin' && r.do !== 'start') autoGymHere(validate ? { validate } : undefined)
   switch (r.do) {
-    case 'start': startFlow(r.ids); break
+    case 'start':
+      if (validate) startFlow(r.ids, { validate })
+      else startFlow(r.ids)
+      break
     case 'open-workout':
     case 'open-start': toWorkout(); break
     case 'checkin':
@@ -177,6 +246,7 @@ export function handleTagLink(url, now = Date.now()) {
       confirmSheet({
         title: t('Add {0}?', name), message: t('It isn’t in this workout yet.'), confirmText: t('Add to this workout'),
         onConfirm: () => {
+          if (validate && !validate()) return
           const current = useStore.getState()
           const active = current.S.active
           if (current.user?.id !== owner || !active || active.id !== session.id || active.start !== session.start) return
@@ -192,25 +262,102 @@ export function handleTagLink(url, now = Date.now()) {
   return true
 }
 
+function offerTag(url, validate) {
+  const tag = parseTagUrl(url)
+  if (!tag || !validate()) return
+  const store = useStore.getState()
+  const route = routeTag(store.S, tag, { today: todayISO(), hasExercise: id => !!EXIDX[id] })
+  const action = tag.kind === 'exercise'
+    ? nfcText('Abrir exercício', 'Open exercise')
+    : route.do === 'checkin' ? nfcText('Mostrar código da academia', 'Show gym membership code')
+      : route.do === 'start' ? t('Start today’s workout') : nfcText('Abrir treinos', 'Open workouts')
+  const exercise = tag.kind === 'exercise' ? EXIDX[route.id ?? store.S.active?.entries?.[route.idx]?.id] : null
+  confirmSheet({
+    title: action,
+    message: exercise ? exerciseNameText(exercise) : nfcText('Confirme para usar o adesivo no perfil atual.', 'Confirm to use this sticker with the current profile.'),
+    onConfirm: () => handleTagLink(url, Date.now(), validate),
+  })
+}
+
+const RETURN_PAGES = new Set(['/', '/entrar', '/cadastro', '/home', TAG_PATH])
+
+function tagFromBrowserRoute(pathname, search, hash) {
+  if (pathname !== TAG_PATH || hash) return null
+  const fragment = `#${pathname}${search}`
+  return budboostNfcHashTag(fragment) ? `${BUDBOOST_ORIGIN}${TAG_PATH}${fragment}` : null
+}
+
 /**
  * Listens for sticker links for the whole app. One that arrives before the app is set up (a cold
  * start, the sign-in screen) waits until it is.
  */
-export function useNfcTagLinks(ready) {
+export function useNfcTagLinks(ready, { location, leaveRoute, branded = BUD_BRANDING } = {}) {
   const readyRef = useRef(ready)
+  const leaveRef = useRef(leaveRoute)
   const pending = useRef(null)
   readyRef.current = ready
+  leaveRef.current = leaveRoute
+  const run = ({ url, scope, bootBinding }) => {
+    const activeScope = scope ?? nfcScope()
+    if (bootBinding && (activeScope.user?.id !== bootBinding.uid || activeScope.server !== bootBinding.server)) return
+    const validate = () => readyRef.current && scopeCurrent(activeScope)
+    if (branded && /^https?:/i.test(url)) offerTag(url, validate)
+    else if (branded) handleTagLink(url, Date.now(), validate)
+    else handleTagLink(url)
+  }
   useEffect(() => onTagLink(url => {
-    if (!parseTagUrl(url)) return
-    if (readyRef.current) handleTagLink(url)
-    else pending.current = url
-  }), [])
+    if (!parseTagUrl(url)) return false
+    const now = Date.now()
+    if (now < quietUntil || !freshIncoming(url, now)) return true
+    const store = useStore.getState()
+    const scope = nfcScope(store)
+    // Mobile boot replaces the cached user and loads the paired server. Keep the expected
+    // identity until then, then bind the confirmation to the exact authenticated session.
+    const bootBinding = branded && store.ready === false && scope.user
+      ? { uid: scope.user.id, server: scope.server ?? BUDBOOST_SERVER }
+      : null
+    const item = { url, scope: scope.user && !bootBinding ? scope : null, bootBinding }
+    if (readyRef.current) run(item)
+    else pending.current = item
+    return true
+  }), [branded])
+  const { pathname, search = '', hash = '', key } = location ?? {}
   useEffect(() => {
-    if (!ready || !pending.current) return
-    const url = pending.current
+    if (!branded || !pathname) return
+    if (pathname !== TAG_PATH) {
+      if (!RETURN_PAGES.has(pathname)) {
+        clearSharedLink('nfc')
+        if (pending.current?.fromBrowser) pending.current = null
+      }
+      return
+    }
+    const url = tagFromBrowserRoute(pathname, search, hash)
+    if (!url) {
+      clearSharedLink('nfc')
+      if (pending.current?.fromBrowser) pending.current = null
+    } else if (freshIncoming(url)) {
+      const store = useStore.getState()
+      const scope = nfcScope(store)
+      const confirmed = !!scope.user && store.ready !== false
+      pending.current = { url, scope: confirmed ? scope : null, fromBrowser: true }
+      if (confirmed) clearSharedLink('nfc')
+      else rememberSharedLink('nfc', url)
+    }
+    leaveRef.current?.()
+  }, [branded, pathname, search, hash, key])
+  useEffect(() => {
+    if (!ready) return
+    const remembered = branded && RETURN_PAGES.has(pathname) && pendingSharedLink('nfc')
+    const item = pending.current ?? (parseTagUrl(remembered) ? { url: remembered, scope: null } : null)
+    if (!item) return
     pending.current = null
-    setTimeout(() => handleTagLink(url), 0)
-  }, [ready])
+    if (branded) clearSharedLink('nfc')
+    run(item)
+  }, [ready, branded, pathname, search, hash, key])
 }
 
-export function _resetNfcRunForTests() { fresh = tagDebouncer(); quietUntil = 0 }
+export function _resetNfcRunForTests() {
+  fresh = tagDebouncer()
+  freshIncoming = tagDebouncer({ sameMs: 5000 })
+  quietUntil = 0
+}

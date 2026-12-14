@@ -36,7 +36,7 @@ case "$identifier" in
     *[!A-Z0-9.a-z]*) echo 'BudBoost: invalid iOS application identifier' >&2 ;;
     *)
         if printf '%s\n' "$identifier" | grep -Eq '^[A-Z0-9]{10}\.com\.mirandastech\.budboost$'; then
-            printf '{"applinks":{"details":[{"appIDs":["%s"],"components":[{"/":"/abrir/desafios"},{"/":"/abrir/rotina"}]}]}}\n' "$identifier" > "$ios"
+            printf '{"applinks":{"details":[{"appIDs":["%s"],"components":[{"/":"/abrir/desafios"},{"/":"/abrir/rotina"},{"/":"/nfc"}]}]}}\n' "$identifier" > "$ios"
         else
             echo 'BudBoost: invalid iOS application identifier' >&2
         fi

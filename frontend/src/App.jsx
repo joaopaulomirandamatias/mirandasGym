@@ -414,8 +414,6 @@ function Shell() {
     signedIn: !!user, ready: !!setupDone && inviteSessionReady && !profileHeld })
   // Google Play: the one-time offer of sharper animations, once set up and not mid-workout.
   useAnimOffer(setupDone && !inWorkout)
-  // A tapped NFC sticker (components/Nfc.jsx): one that opened the app waits for the setup.
-  useNfcTagLinks(setupDone)
   // A friend's routine link (components/RoutineShare.jsx): the same wait for the setup.
   useRoutineLinks(setupDone && !profileHeld, code => {
     const target = challengeInvitePath(code)
@@ -435,6 +433,11 @@ function Shell() {
   // The homepage has its own Portuguese copy. Sign-in and the account wait for their first
   // dictionary when switching between them, including after an expired local session.
   const canShow = sessionReady && (!BUD_BRANDING || onWelcome || localizedScreen === screen || localeReady)
+  const nfcWebRoute = BUD_BRANDING && !MOBILE && !DEMO
+  useNfcTagLinks(!DEMO && !!setupDone && !profileHeld && canShow, {
+    location: nfcWebRoute ? loc : null,
+    leaveRoute: () => navigate(user ? '/home' : '/entrar', { replace: true }),
+  })
   useEffect(() => {
     if (BUD_BRANDING && sessionReady && !onWelcome && localeReady) setLocalizedScreen(screen)
   }, [sessionReady, onWelcome, screen, localeReady])
@@ -456,6 +459,7 @@ function Shell() {
     <Routes location={l}>
       <Route path="/home" element={<Home />} />
       <Route path="/central" element={<BudBoostWeek />} />
+      {nfcWebRoute && <Route path="/nfc" element={<Home />} />}
       {BUD_BRANDING && <Route path="/adapt-workout" element={<AdaptWorkout />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/trainer/billing" element={<PersonalBilling key={user.id} />} />}
       {BUD_BRANDING && user && !MOBILE && <Route path="/personal-split" element={

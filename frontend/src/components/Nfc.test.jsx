@@ -12,6 +12,8 @@ const m = vi.hoisted(() => {
   state.store = () => ({
     S: state.S,
     user: state.user,
+    ready: state.ready,
+    sync: state.sync,
     config: state.config,
     update: mut => { const next = structuredClone(state.S); mut(next); state.S = next },
   })
@@ -33,17 +35,21 @@ vi.mock('../lib/nav.js', () => ({ nav: (...a) => m.navs.push(a[0]), navToWorkout
 vi.mock('../lib/nfc.js', () => ({
   nfcSupport: vi.fn(() => Promise.resolve({ supported: true, enabled: true })),
   writeTag: vi.fn((url, opts) => m.write(url, opts)),
+  readTag: vi.fn(opts => m.read(opts)),
   cancelWrite: vi.fn(() => Promise.resolve()),
   onTagLink: vi.fn(cb => { m.onLink = cb; return () => { m.onLink = null } }),
 }))
 vi.mock('../sheets.jsx', () => ({
   startFlow: vi.fn(), confirmSheet: vi.fn(), exerciseDetailSheet: vi.fn(),
 }))
+vi.mock('../lib/budboost.js', () => ({ BUDBOOST_SERVER: 'https://budboost.com.br' }))
 
-import { nfcStickerSheet, nfcExerciseSheet, handleTagLink, useNfcTagLinks, addExerciseToSession, _resetNfcRunForTests } from './Nfc.jsx'
+import { nfcStickerSheet, nfcExerciseSheet, nfcReadSheet, handleTagLink, useNfcTagLinks, addExerciseToSession, _resetNfcRunForTests } from './Nfc.jsx'
 import { startFlow, confirmSheet, exerciseDetailSheet } from '../sheets.jsx'
-import { writeTag } from '../lib/nfc.js'
+import { cancelWrite, writeTag } from '../lib/nfc.js'
 import { EXIDX } from '../lib/exercises.js'
+import { BUD_BRANDING } from '../lib/brand.js'
+import { setLang } from '../lib/i18n.js'
 
 let host, root
 const flush = () => act(async () => { await Promise.resolve(); await Promise.resolve() })
@@ -54,12 +60,17 @@ const button = text => [...host.querySelectorAll('button')].find(b => b.textCont
 const today = () => new Date().getDay()
 const EX_A = Object.keys(EXIDX)[0]
 const EX_B = Object.keys(EXIDX)[1]
+const NEW_STICKER = 'https://budboost.com.br/nfc#/nfc?'
+const STICKER = BUD_BRANDING ? NEW_STICKER : 'https://opengym.ch/nfc?'
 
 beforeEach(() => {
   m.S = { routines: [{ id: 'r1', name: 'Push', ex: [{ id: EX_A }] }], week: { [today()]: ['r1'] }, dayPlan: {}, workouts: [], queue: { ids: [] }, gymCards: [], customEx: [] }
   m.user = null; m.config = null
+  m.ready = true; m.sync = { server: 'https://budboost.com.br' }
   m.sheets = []; m.toasts = []; m.navs = []
   m.write = () => Promise.resolve(true)
+  m.read = () => Promise.resolve('https://opengym.ch/nfc?do=start')
+  sessionStorage.clear()
   _resetNfcRunForTests()
   vi.clearAllMocks()
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
@@ -75,7 +86,7 @@ describe('setting up a sticker', () => {
     // Without a membership code there is nothing to check in with: only the start choice shows.
     expect(host.textContent).not.toContain('Just check in')
     await click(button('Write sticker'))
-    expect(writeTag).toHaveBeenCalledWith('https://opengym.ch/nfc?do=start', expect.objectContaining({ alert: expect.any(String) }))
+    expect(writeTag).toHaveBeenCalledWith(STICKER + 'do=start', expect.objectContaining({ alert: expect.any(String) }))
     expect(host.textContent).toContain('Sticker ready')
   })
 
@@ -88,7 +99,7 @@ describe('setting up a sticker', () => {
     expect(host.textContent).toContain('Which code')
     await click(button('City'))
     await click(button('Write sticker'))
-    expect(writeTag).toHaveBeenCalledWith('https://opengym.ch/nfc?do=checkin&card=c1', expect.anything())
+    expect(writeTag).toHaveBeenCalledWith(STICKER + 'do=checkin&card=c1', expect.anything())
   })
 
   it('a failed write says why and offers to try again; a cancel goes quietly back', async () => {
@@ -107,7 +118,7 @@ describe('setting up a sticker', () => {
     nfcExerciseSheet(EXIDX[EX_B])
     await openSheet()
     await click(button('Write sticker'))
-    expect(writeTag).toHaveBeenCalledWith('https://opengym.ch/nfc?ex=' + EX_B, expect.anything())
+    expect(writeTag).toHaveBeenCalledWith(STICKER + 'ex=' + EX_B, expect.anything())
   })
 })
 
@@ -208,7 +219,7 @@ describe('a tapped sticker', () => {
   })
 
   it('one that opened the app waits until the app is set up', async () => {
-    function Probe({ ready }) { useNfcTagLinks(ready); return null }
+    function Probe({ ready }) { useNfcTagLinks(ready, { branded: false }); return null }
     vi.useFakeTimers()
     try {
       await render(<Probe ready={false} />)
@@ -218,6 +229,150 @@ describe('a tapped sticker', () => {
       await act(async () => { vi.runAllTimers() })
       expect(startFlow).toHaveBeenCalledWith(['r1'])
     } finally { vi.useRealTimers() }
+  })
+})
+
+function LinkProbe({ ready = true, path = '/home', search = '', hash = '', leaveRoute }) {
+  useNfcTagLinks(ready, { branded: true, location: { pathname: path, search, hash }, leaveRoute })
+  return null
+}
+
+describe('the BudBoost NFC entry', () => {
+  it('keeps a browser sticker across registration and login, then asks after the profile is adopted', async () => {
+    const leaveRoute = vi.fn()
+    m.ready = false
+    await render(<LinkProbe ready={false} path="/nfc" search="?do=start" leaveRoute={leaveRoute} />)
+    expect(leaveRoute).toHaveBeenCalledOnce()
+    expect(confirmSheet).not.toHaveBeenCalled()
+    await render(<LinkProbe ready={false} path="/cadastro" />)
+    await render(null)
+
+    m.ready = true
+    m.user = { id: 'new-account' }
+    m.sync.held = true
+    await render(<LinkProbe ready={false} path="/entrar" />)
+    expect(confirmSheet).not.toHaveBeenCalled()
+    m.sync.held = false
+    await render(<LinkProbe path="/home" />)
+    expect(confirmSheet).toHaveBeenCalledOnce()
+    expect(confirmSheet.mock.calls[0][0].title).toBe('Start today’s workout')
+    expect(startFlow).not.toHaveBeenCalled()
+    confirmSheet.mock.calls[0][0].onConfirm()
+    expect(startFlow).toHaveBeenCalledWith(['r1'], { validate: expect.any(Function) })
+    await render(null)
+    await render(<LinkProbe />)
+    expect(confirmSheet).toHaveBeenCalledOnce()
+  })
+
+  it('ignores a malformed hash and handles duplicate delivery only once', async () => {
+    m.user = { id: 'owner' }
+    await render(<LinkProbe path="/nfc" search="?do=start&do=checkin" />)
+    await render(<LinkProbe path="/nfc" search="?do=start" hash="#workout" />)
+    expect(confirmSheet).not.toHaveBeenCalled()
+    await render(<LinkProbe path="/nfc" search="?do=start" />)
+    m.onLink(NEW_STICKER + 'do=start')
+    m.onLink(NEW_STICKER + 'do=start')
+    expect(confirmSheet).toHaveBeenCalledOnce()
+    await render(<LinkProbe />)
+    expect(startFlow).not.toHaveBeenCalled()
+  })
+
+  it.each(['same', 'pairing still loading', 'other account', 'other server'])('checks the recovered owner on a native cold start (%s)', async outcome => {
+    function NativeProbe({ ready }) { useNfcTagLinks(ready, { branded: true }); return null }
+    m.ready = false
+    m.user = { id: 'owner', name: 'Cached name' }
+    if (outcome === 'pairing still loading') m.sync.server = null
+    await render(<NativeProbe ready={false} />)
+    expect(m.onLink(NEW_STICKER + 'do=start')).toBe(true)
+    expect(confirmSheet).not.toHaveBeenCalled()
+    m.ready = true
+    m.user = { id: outcome === 'other account' ? 'other' : 'owner', name: 'Verified name' }
+    if (outcome === 'other server') m.sync.server = 'https://other.example'
+    if (outcome === 'pairing still loading') m.sync.server = 'https://budboost.com.br'
+    await render(<NativeProbe ready />)
+    expect(startFlow).not.toHaveBeenCalled()
+    if (outcome === 'same' || outcome === 'pairing still loading') {
+      expect(confirmSheet).toHaveBeenCalledOnce()
+      confirmSheet.mock.calls[0][0].onConfirm()
+      expect(startFlow).toHaveBeenCalledWith(['r1'], { validate: expect.any(Function) })
+    } else expect(confirmSheet).not.toHaveBeenCalled()
+  })
+
+  it.each(['account', 'session', 'server', 'held'])('cannot confirm after a change of %s', async change => {
+    m.user = { id: 'owner' }
+    await render(<LinkProbe />)
+    m.onLink(NEW_STICKER + 'do=checkin&card=c1')
+    const { onConfirm } = confirmSheet.mock.calls[0][0]
+    m.S.gymCards = [{ id: 'c1', value: 'private' }]
+    if (change === 'account') m.user = { id: 'other' }
+    if (change === 'session') m.user = { id: 'owner' }
+    if (change === 'server') m.sync.server = 'https://other.example'
+    if (change === 'held') m.sync.held = true
+    onConfirm()
+    expect(m.navs).toEqual([])
+    expect(m.S.lastGymCardId).toBeUndefined()
+    expect(startFlow).not.toHaveBeenCalled()
+  })
+
+  it('does not reopen the request after cancelling a confirmation', async () => {
+    m.ready = false
+    await render(<LinkProbe ready={false} path="/nfc" search="?ex=0025" />)
+    m.ready = true
+    m.user = { id: 'owner' }
+    await render(<LinkProbe />)
+    expect(confirmSheet).toHaveBeenCalledOnce()
+    // Dismissing the confirmation leaves its callback unused, including after a full reload.
+    await render(null)
+    await render(<LinkProbe />)
+    expect(confirmSheet).toHaveBeenCalledOnce()
+    expect(exerciseDetailSheet).not.toHaveBeenCalled()
+  })
+})
+
+describe('reading a sticker inside the app', () => {
+  it('shows the reader in Portuguese (Brazil)', async () => {
+    await setLang('pt-BR')
+    try {
+      nfcReadSheet()
+      await openSheet()
+      expect(host.textContent).toContain('Ler adesivo NFC')
+      expect(button('Escanear')).toBeTruthy()
+    } finally { await setLang('en') }
+  })
+
+  it('handles a legacy sticker without loading its old website', async () => {
+    m.user = { id: 'owner' }
+    m.S.gymCards = [{ id: 'city', value: 'p1' }, { id: 'park', value: 'p2' }]
+    m.read = () => Promise.resolve('https://opengym.ch/nfc?do=checkin&card=park')
+    nfcReadSheet()
+    await openSheet()
+    await click(button('Scan'))
+    expect(m.S.lastGymCardId).toBe('park')
+    expect(m.navs).toEqual(['/checkin'])
+  })
+
+  it('cancels the native operation and ignores a tag that arrives afterwards', async () => {
+    let resolve
+    m.read = () => new Promise(r => { resolve = r })
+    nfcReadSheet()
+    await openSheet()
+    await click(button('Scan'))
+    await click(button('Cancel'))
+    await act(async () => resolve(NEW_STICKER + 'do=start'))
+    expect(cancelWrite).toHaveBeenCalledOnce()
+    expect(startFlow).not.toHaveBeenCalled()
+  })
+
+  it('ignores a tag from a read started before the account changed', async () => {
+    let resolve
+    m.user = { id: 'owner' }
+    m.read = () => new Promise(r => { resolve = r })
+    nfcReadSheet()
+    await openSheet()
+    await click(button('Scan'))
+    m.user = { id: 'other' }
+    await act(async () => resolve(NEW_STICKER + 'do=start'))
+    expect(startFlow).not.toHaveBeenCalled()
   })
 })
 

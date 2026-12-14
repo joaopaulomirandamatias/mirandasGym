@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
@@ -38,5 +39,31 @@ describe('the weigh-in before a workout is a setting', () => {
     expect(active).not.toBeNull()
     expect(active.bw).toBeNull()
     expect(active.routineIds).toEqual([])
+  })
+
+  it.each([false, true])('saves a guarded weigh-in only while the original account remains (switch: %s)', switched => {
+    useStore.setState({ user: { id: 'initial' } })
+    act(() => startFlow([], { validate: () => useStore.getState().user?.id === 'initial' }))
+    const sheet = useUI.getState().sheets.at(-1)
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const root = createRoot(host)
+    try {
+      act(() => root.render(sheet.render(() => useUI.getState().closeSheet(sheet.id))))
+      if (switched) act(() => { useStore.setState({ user: { id: 'next' } }) })
+      act(() => [...host.querySelectorAll('button')].find(b => b.textContent === 'Save & start workout').click())
+      const { active, bodyweight } = useStore.getState().S
+      if (switched) {
+        expect(active).toBeNull()
+        expect(bodyweight).toEqual([])
+      } else {
+        expect(active.bw).toBe(70)
+        expect(bodyweight).toHaveLength(1)
+      }
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+      useStore.setState({ user: null })
+    }
   })
 })

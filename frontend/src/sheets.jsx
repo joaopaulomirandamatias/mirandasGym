@@ -4191,7 +4191,9 @@ export function DayNoteRow({ iso, note }) {
 // `routineIds` accepts `string | string[] | null` — `[r.id]` for one routine,
 // `effectiveRoutineIds(...)` for today's planned session, `[]` / null for explicit freestyle.
 // `opts.lead`: exercises a last session did not get to (lib/leftovers.js, #985), done first.
+const canStartWorkout = validate => !validate || (validate() === true && !S().active)
 export function startFlow(routineIds, opts = {}) {
+  if (!canStartWorkout(opts.validate)) return
   // The daily-form check-in comes first (v1.4.5, lib/daily-form.js): only when switched on
   // (Settings → Workout), never with the Health module off, once a day.
   if (!opts.checked && checkinMode(S(), todayISO())) { dailyCheckinSheet(routineIds, opts); return }
@@ -4199,7 +4201,8 @@ export function startFlow(routineIds, opts = {}) {
   // into the session with no body weight on it, same as "Start without weighing in".
   // Off in Settings → Workout, or with the Body module (Settings → Modules): straight into the session.
   if (S().weighIn === false || !isOn(S(), 'body')) { beginWorkout(routineIds, null, opts); return }
-  bwSheet({ required: true, onDone: bw => beginWorkout(routineIds, bw, opts) })
+  bwSheet({ required: true, deferSave: !!opts.validate,
+    onDone: (bw, weighInReading) => beginWorkout(routineIds, bw, weighInReading ? { ...opts, weighInReading } : opts) })
 }
 function dailyCheckinSheet(routineIds, opts) {
   const st = S()
@@ -4214,6 +4217,7 @@ function dailyCheckinSheet(routineIds, opts) {
   ui().openSheet(close => <DailyCheckin lighter={lighter} sleep={sleep}
     onDone={({ form, lighter: kind }) => {
       close()
+      if (!canStartWorkout(opts.validate)) return
       if (readForm(form)) update(s => { s.dayForm = withForm(s.dayForm, today, { ...form, lighter: kind }) })
       go(kind ? { lighter: kind } : {})
     }}
@@ -4221,7 +4225,8 @@ function dailyCheckinSheet(routineIds, opts) {
 }
 // `opts` from the Apple Watch (lib/watch-sync.js): a session started there keeps the watch's id,
 // so the sets ticked on it find it, and its start time, however late the phone hears of it.
-export function beginWorkout(routineIds, bw, { id = null, start = null, lead = null, lighter = null, onStarted } = {}) {
+export function beginWorkout(routineIds, bw, { id = null, start = null, lead = null, lighter = null, onStarted, validate, weighInReading } = {}) {
+  if (!canStartWorkout(validate)) return
   const st = S()
   const built = buildCombinedEntries(st, routineIds)
   const { routineIds: rids, routines } = built
@@ -4232,6 +4237,7 @@ export function beginWorkout(routineIds, bw, { id = null, start = null, lead = n
   const startAt = Number.isFinite(start) && start > 0 ? start : Date.now()
   const workoutId = id || uid()
   update(s => {
+    if (weighInReading) addWeighIn(s, weighInReading)
     s.active = {
       id: workoutId, d: id && start ? isoOf(new Date(startAt)) : todayISO(), start: startAt,
       // A session tracks its routines as a list; per-entry `rid` carries which one each
@@ -4244,6 +4250,7 @@ export function beginWorkout(routineIds, bw, { id = null, start = null, lead = n
       workoutView: st.workoutView || 'cards',
     }
   })
+  if (validate && S().active?.id !== workoutId) return
   // "Go lighter" from the check-in (lib/daily-form.js): today's numbers only, said so.
   if (lighter) {
     let n = 0
@@ -4253,7 +4260,7 @@ export function beginWorkout(routineIds, bw, { id = null, start = null, lead = n
   useUI.getState().stopRest()
   navToWorkout()
   // Started inside a gym reminder place linked to an equipment profile: that gym's (#808).
-  autoGymHere()
+  autoGymHere(validate ? { validate } : undefined)
   // Today's rows from a coach or planner that did not fit this routine (#972): said, not applied.
   const refused = refusalsFor(st, routines, todayISO(), { modeOf, isPerSide })
   if (refused.length) toast(t('Today’s planned rows for {0} didn’t fit, so the routine’s own are up: {1}', refused[0].routine, refused[0].errors[0]))

@@ -13,7 +13,7 @@ const appId = 'com.mirandastech.budboost'
 const identifier = 'ABCDEFGHIJ.' + appId
 const certificate = Array(32).fill('A1').join(':')
 const secondCertificate = Array(32).fill('BF').join(':')
-const paths = ['/abrir/desafios', '/abrir/rotina']
+const paths = ['/abrir/desafios', '/abrir/rotina', '/nfc']
 let directory
 
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'budboost-app-links-test.')) })
@@ -64,5 +64,16 @@ describe('BudBoost association documents', () => {
     expect(targets.map(target => target.slice(1))).toEqual(paths.map(path => ['https', 'budboost.com.br', path]))
     const domains = ios.match(/<key>com\.apple\.developer\.associated-domains<\/key>\s*<array>([\s\S]*?)<\/array>/)
     expect([...domains[1].matchAll(/<string>([^<]+)<\/string>/g)].map(match => match[1])).toEqual(['applinks:budboost.com.br'])
+  })
+
+  test('accepts the BudBoost NFC path in NDEF on existing Android devices and keeps the original filter', () => {
+    const manifest = readFileSync(new URL('../../android/app/src/main/AndroidManifest.xml', import.meta.url), 'utf8')
+    const nfc = [...manifest.matchAll(/<intent-filter\b[^>]*>([\s\S]*?)<\/intent-filter>/g)]
+      .map(([, filter]) => filter).filter(filter => filter.includes('android.nfc.action.NDEF_DISCOVERED'))
+    expect(nfc.some(filter => filter.includes('android:host="opengym.ch"') && filter.includes('android:pathPrefix="/nfc"'))).toBe(true)
+    const firstParty = nfc.find(filter => filter.includes('android:host="budboost.com.br"'))
+    expect(firstParty).toContain('android:scheme="https"')
+    expect(firstParty).toContain('android:path="/nfc"')
+    expect(firstParty).not.toContain('android:pathPrefix')
   })
 })
