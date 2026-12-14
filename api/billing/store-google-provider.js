@@ -6,6 +6,8 @@ const PUBLISHER = 'https://androidpublisher.googleapis.com/androidpublisher/v3';
 const SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 const EXPIRY_MARGIN_MS = 60_000;
 const VOIDED_PAGE_SIZE = 100;
+const MAX_PRODUCT_BYTES = 128 * 1024;
+const PRODUCT_FIELDS = 'packageName,productId,purchaseOptions(purchaseOptionId,state,buyOption,rentOption,regionalPricingAndAvailabilityConfigs(regionCode,availability,price(currencyCode,units,nanos)))';
 
 export class PlayProviderError extends Error {
   constructor(code, status) {
@@ -17,6 +19,29 @@ export class PlayProviderError extends Error {
 
 const encoded = value => Buffer.from(JSON.stringify(value)).toString('base64url');
 const bearer = token => typeof token === 'string' && token.length > 0 && token.length <= 16384 && /^[-A-Za-z0-9._~+/]+=*$/.test(token);
+
+async function readProductJson(response) {
+  if (!response.body || Number(response.headers.get('content-length')) > MAX_PRODUCT_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error('invalid product response length');
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_PRODUCT_BYTES) throw new Error('invalid product response length');
+      chunks.push(value);
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)));
+  } finally {
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
 
 /** Obtain scoped credentials server-side. The account key never leaves the process. */
 export function createGooglePublisherTokenProvider({ clientEmail, privateKey, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 8000 }) {
@@ -62,9 +87,9 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
   if (typeof packageName !== 'string' || packageName.length > 255 || !PLAY_PACKAGE.test(packageName) || typeof getAccessToken !== 'function') {
     throw new Error('invalid Google Play publisher configuration');
   }
-  const root = `${PUBLISHER}/applications/${encodeURIComponent(packageName)}/purchases`;
+  const root = `${PUBLISHER}/applications/${encodeURIComponent(packageName)}`;
 
-  async function request(path, method, { allowGone = false } = {}) {
+  async function request(path, method, { allowGone = false, readJson = response => response.json() } = {}) {
     async function send(token) {
       if (!bearer(token)) throw new PlayProviderError('store-provider-auth-unavailable', 503);
       try {
@@ -86,7 +111,7 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
     }
     if (method === 'POST') return;
     try {
-      const data = await response.json();
+      const data = await readJson(response);
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
       return data;
     } catch { throw new PlayProviderError('store-provider-invalid-response', 502); }
@@ -109,7 +134,7 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
       query.set('startTime', String(startMs));
       query.set('endTime', String(endMs));
     } else query.set('token', pageToken);
-    const data = await request(`/voidedpurchases?${query}`, 'GET');
+    const data = await request(`/purchases/voidedpurchases?${query}`, 'GET');
     const purchases = data.voidedPurchases ?? [];
     const next = data.tokenPagination?.nextPageToken ?? null;
     if (!Array.isArray(purchases) || purchases.length > VOIDED_PAGE_SIZE ||
@@ -122,10 +147,15 @@ export function createGooglePlayPublisher({ packageName, getAccessToken, fetchIm
   return {
     packageName,
     listVoidedPurchases,
-    lookupPurchase: purchaseToken => request(`/productsv2/tokens/${safeToken(purchaseToken)}`, 'GET', { allowGone: true }),
+    lookupPurchase: purchaseToken => request(`/purchases/productsv2/tokens/${safeToken(purchaseToken)}`, 'GET', { allowGone: true }),
+    lookupOneTimeProduct(productId) {
+      if (typeof productId !== 'string' || !PLAY_PRODUCT.test(productId)) throw new Error('invalid Google Play product');
+      const query = new URLSearchParams({ fields: PRODUCT_FIELDS });
+      return request(`/oneTimeProducts/${encodeURIComponent(productId)}?${query}`, 'GET', { readJson: readProductJson });
+    },
     consumePurchase(productId, purchaseToken) {
       if (typeof productId !== 'string' || !PLAY_PRODUCT.test(productId)) throw new Error('invalid Google Play product');
-      return request(`/products/${encodeURIComponent(productId)}/tokens/${safeToken(purchaseToken)}:consume`, 'POST');
+      return request(`/purchases/products/${encodeURIComponent(productId)}/tokens/${safeToken(purchaseToken)}:consume`, 'POST');
     }
   };
 }

@@ -38,6 +38,24 @@ Configure a entrega autenticada em `POST /api/billing/store/google-play/rtdn`. O
 
 Para cada recarga, configure uma única opção de compra regular com preço na região do testador. O BudBoost exibe esse preço e espera uma opção regular por produto. [Opções de compra e ofertas do Google Play](https://developer.android.com/google/play/billing/one-time-product-multi-purchase-options-offers)
 
+### Verificar o catálogo antes do teste
+
+No ambiente privado que já tem as variáveis do servidor, execute a consulta com a origem HTTPS do BudBoost, a região a conferir e a moeda esperada. O resultado mostra como `GOOGLE_PLAY_STORE_PILOT` está configurada. A leitura de catálogo também funciona com novas compras pausadas.
+
+```sh
+node api/billing/store-google-preflight.js https://budboost.com.br BR BRL
+```
+
+No contêiner da API no Railway, o caminho começa em `billing`.
+
+```sh
+node billing/store-google-preflight.js https://budboost.com.br BR BRL
+```
+
+Compare o pacote do relatório com o pacote do AAB. A consulta confirma o SKU, a existência de uma única opção de compra direta ativa e disponível na região informada, a quantidade unitária e o preço na moeda esperada. Ela usa a conta de serviço já configurada para ler o catálogo. O resultado distingue acesso negado de produto que não pôde ser localizado. [Consulta de produto no Google Play](https://developers.google.com/android-publisher/api-ref/rest/v3/monetization.onetimeproducts/get) · [Opções e disponibilidade por região](https://developers.google.com/android-publisher/api-ref/rest/v3/monetization.onetimeproducts)
+
+O relatório inclui apenas a conferência do formato local da configuração de RTDN. A região efetiva do testador, o licenciamento, a entrega da notificação e o fluxo de compra, consumo e estorno exigem testes separados. O comando retorna código de saída 1 se faltar a confirmação de algum SKU ou se o formato do RTDN estiver incompleto. [Ambiente de teste do Google Play](https://developer.android.com/google/play/billing/test/setup) · [Notificações do Google Play](https://developer.android.com/google/play/billing/rtdn-reference)
+
 O diário cifrado fica sob `billing/google-play/` no volume de dados. Quando o Google Play confirma que um pedido vinculado ainda aguarda pagamento, o servidor registra o produto e a quantidade de créditos da oferta. A API retoma esse pedido ao iniciar e novamente durante a execução. Após a confirmação do pagamento, o titular ainda autorizado recebe a quantidade registrada, inclusive se a oferta mudar ou sair do catálogo. O preço continua definido pelo Play. A exclusão da conta remove o vínculo com a compra mesmo com o piloto desligado e conserva identificadores protegidos que impedem um crédito duplicado. [Ciclo de compra no Google Play](https://developer.android.com/google/play/billing/lifecycle/one-time)
 
 ### Fluxo esperado no aplicativo

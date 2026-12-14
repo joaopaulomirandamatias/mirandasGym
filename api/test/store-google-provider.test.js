@@ -64,6 +64,50 @@ test('publisher refreshes once after a rejected access token and hides upstream 
   await assert.rejects(app.consumePurchase(PRODUCT, 'testtoken-a'), error => error.message === 'store-provider-rejected' && error.status === 403);
 });
 
+test('one-time product lookup reads only the official package and SKU and requests catalog fields', async () => {
+  const calls = [];
+  const body = { packageName: PACKAGE, productId: PRODUCT, purchaseOptions: [] };
+  const provider = createGooglePlayPublisher({ packageName: PACKAGE, getAccessToken: async () => CREDENTIAL,
+    async fetchImpl(url, options) {
+      calls.push([new URL(url), options]);
+      return Response.json(body);
+    } });
+  assert.deepEqual(await provider.lookupOneTimeProduct(PRODUCT), body);
+  assert.equal(calls.length, 1);
+  const [[url, request]] = calls;
+  assert.equal(url.origin, 'https://androidpublisher.googleapis.com');
+  assert.equal(url.pathname, `/androidpublisher/v3/applications/${PACKAGE}/oneTimeProducts/${PRODUCT}`);
+  assert.match(url.searchParams.get('fields'), /^packageName,productId,purchaseOptions\(/);
+  assert.equal(request.method, 'GET');
+  assert.equal(request.redirect, 'error');
+  assert.equal(request.body, undefined);
+  assert.ok(request.signal instanceof AbortSignal);
+  assert.equal(request.headers.Authorization, `Bearer ${CREDENTIAL}`);
+  assert.throws(() => provider.lookupOneTimeProduct('../escape'));
+  assert.equal(calls.length, 1);
+});
+
+test('one-time product lookup rejects oversized streaming responses and refuses redirects', async () => {
+  let reads = 0;
+  let cancelled = false;
+  const stream = new ReadableStream({
+    pull(controller) { controller.enqueue(new Uint8Array(70 * 1024)); },
+    cancel() { cancelled = true; },
+  });
+  const responses = [
+    new Response('{}', { headers: { 'content-length': '999999' } }),
+    new Response(stream),
+    new Response(null, { status: 302, headers: { location: 'https://fixture.invalid' } }),
+  ];
+  const provider = createGooglePlayPublisher({ packageName: PACKAGE, getAccessToken: async () => CREDENTIAL,
+    async fetchImpl() { return responses[reads++]; } });
+  await assert.rejects(provider.lookupOneTimeProduct(PRODUCT), { code: 'store-provider-invalid-response' });
+  await assert.rejects(provider.lookupOneTimeProduct(PRODUCT), { code: 'store-provider-invalid-response' });
+  assert.equal(cancelled, true);
+  await assert.rejects(provider.lookupOneTimeProduct(PRODUCT), { code: 'store-provider-rejected', status: 302 });
+  assert.equal(reads, 3);
+});
+
 test('Voided Purchases reads this package, requests complete one-time voids and follows the official token', async () => {
   const calls = [];
   const pageToken = 'continuation+/=?fixture';
