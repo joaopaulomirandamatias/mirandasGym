@@ -9,6 +9,7 @@ import org.junit.Test;
 /** What the Home Screen widget's blocks say for a snapshot (lib/widgets.js writes it). */
 public class WidgetContentTest {
     private static final String TODAY = "2026-10-14";
+    private static final String APP_NAME = "BudBoost";
 
     private static JSONObject snap() throws Exception {
         return new JSONObject("{\"v\":2,\"today\":\"2026-10-14\",\"weekFrom\":\"2026-10-12\",\"weekUntil\":\"2026-10-19\","
@@ -25,7 +26,7 @@ public class WidgetContentTest {
 
     @Test
     public void streakWithBestAndFreezes() throws Exception {
-        WidgetContent c = WidgetContent.of("streak", snap(), TODAY, "empty");
+        WidgetContent c = WidgetContent.of("streak", snap(), TODAY, APP_NAME, "empty");
         assertEquals("5", c.value);
         assertEquals("Best: 9", c.caption);
         assertEquals(1, c.freezes);
@@ -35,34 +36,34 @@ public class WidgetContentTest {
 
     @Test
     public void nextWorkoutSkipsTodayOnceDoneAndStartsItsRoutines() throws Exception {
-        WidgetContent c = WidgetContent.of("next", snap(), TODAY, "empty");
+        WidgetContent c = WidgetContent.of("next", snap(), TODAY, APP_NAME, "empty");
         assertEquals("Legs", c.value);
         assertEquals("Friday", c.caption);
         assertEquals("opengym://start?r=r2", c.link);
         // A day later the snapshot's "done" no longer counts, and a past day is never next.
-        assertEquals("Legs", WidgetContent.of("next", snap(), "2026-10-16", "").value);
-        assertEquals("Heute", WidgetContent.of("next", snap(), "2026-10-16", "").caption);
-        assertEquals("opengym://home", WidgetContent.of("next", snap(), "2026-10-20", "").link);
+        assertEquals("Legs", WidgetContent.of("next", snap(), "2026-10-16", APP_NAME, "").value);
+        assertEquals("Heute", WidgetContent.of("next", snap(), "2026-10-16", APP_NAME, "").caption);
+        assertEquals("opengym://home", WidgetContent.of("next", snap(), "2026-10-20", APP_NAME, "").link);
     }
 
     @Test
     public void weightWeekRecordsVolume() throws Exception {
-        WidgetContent w = WidgetContent.of("weight", snap(), TODAY, "");
+        WidgetContent w = WidgetContent.of("weight", snap(), TODAY, APP_NAME, "");
         assertEquals("86 kg", w.value);
         assertEquals("opengym://weigh-in", w.link);
         assertArrayEquals(new double[] {88, 87, 86}, w.trend, 0.001);
-        assertEquals("1 / 2", WidgetContent.of("week", snap(), TODAY, "").value);
+        assertEquals("1 / 2", WidgetContent.of("week", snap(), TODAY, APP_NAME, "").value);
         // last week's snapshot: nothing done this week yet
-        assertEquals("0 / 2", WidgetContent.of("week", snap(), "2026-10-20", "").value);
-        WidgetContent r = WidgetContent.of("records", snap(), TODAY, "");
+        assertEquals("0 / 2", WidgetContent.of("week", snap(), "2026-10-20", APP_NAME, "").value);
+        WidgetContent r = WidgetContent.of("records", snap(), TODAY, APP_NAME, "");
         assertEquals("3", r.value);
         assertEquals("Squat · 120 kg", r.caption);
-        assertEquals("12.4k kg", WidgetContent.of("volume", snap(), TODAY, "").value);
+        assertEquals("12.4k kg", WidgetContent.of("volume", snap(), TODAY, APP_NAME, "").value);
     }
 
     @Test
     public void challengesDoneAndTheNextOpenOne() throws Exception {
-        WidgetContent c = WidgetContent.of("challenges", snap(), TODAY, "");
+        WidgetContent c = WidgetContent.of("challenges", snap(), TODAY, APP_NAME, "");
         assertEquals("challenges", c.kind);
         assertEquals("1 / 3", c.value);
         assertEquals("14 workouts this month · 7 / 14", c.caption);
@@ -71,15 +72,16 @@ public class WidgetContentTest {
         // Switched off in the app (no block): a dash, never a crash.
         JSONObject off = snap();
         off.remove("challenges");
-        assertEquals("–", WidgetContent.of("challenges", off, TODAY, "").value);
+        assertEquals("–", WidgetContent.of("challenges", off, TODAY, APP_NAME, "").value);
     }
 
     @Test
     public void noSnapshotAndUnknownKinds() throws Exception {
-        WidgetContent c = WidgetContent.of("weight", null, TODAY, "Open openGym once");
-        assertEquals("Open openGym once", c.caption);
+        WidgetContent c = WidgetContent.of("weight", null, TODAY, "BudBoost Test", "Abra o aplicativo para começar");
+        assertEquals("BudBoost Test", c.title);
+        assertEquals("Abra o aplicativo para começar", c.caption);
         assertEquals("opengym://home", c.link);
-        assertEquals("streak", WidgetContent.of("nonsense", snap(), TODAY, "").kind);
+        assertEquals("streak", WidgetContent.of("nonsense", snap(), TODAY, APP_NAME, "").kind);
         assertEquals("week", WidgetContent.defaultSecond("streak"));
         assertEquals("streak", WidgetContent.defaultSecond("week"));
     }

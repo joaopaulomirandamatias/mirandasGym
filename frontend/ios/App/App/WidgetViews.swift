@@ -288,8 +288,8 @@ struct StreakLine: View {
 struct WidgetEmpty: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            OpenGymMark(width: 30)
-            Text("Open openGym once to see your plan here.").font(.caption).foregroundStyle(.secondary)
+            BudBoostMark(width: 30)
+            Text("Open BudBoost once to see your plan here.").font(.caption).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
@@ -806,7 +806,7 @@ extension WorkoutActivityAttributes {
     /// The line with no set to show: all done, or sets left that the activity does not carry
     /// (many taps with the page asleep), where "All sets done" was simply wrong (Discord).
     func noSetText(_ state: ContentState) -> String {
-        state.done < state.total ? (labels.openApp ?? "Open openGym for the next set") : labels.allDone
+        state.done < state.total ? (labels.openApp ?? "Open BudBoost for the next set") : labels.allDone
     }
 
     /// The word over the clock: the count-in, the hold, or the rest.
@@ -947,7 +947,7 @@ struct LiveMinimal: View {
                 .foregroundStyle(Color(hex: attributes.accent) ?? .budBoostCoral)
                 .frame(width: 34)
         } else {
-            OpenGymMark()
+            BudBoostMark()
         }
     }
 }
@@ -1467,7 +1467,7 @@ struct GlanceCompactLeading: View {
         if state.g?.pic == true, let p = state.cur?.img, LiveStills.image(p) != nil {
             LiveStillView(path: p, size: 24)
         } else {
-            OpenGymMark()
+            BudBoostMark()
         }
     }
 }
@@ -1564,29 +1564,22 @@ struct GlanceIslandBottom: View {
 
 // MARK: - the logo
 
-/// openGym's logo mark (assets/logo/opengym-mark.svg): five plain rectangles on a 352 x 174 grid,
-/// square corners. Where the app shows who it is (the Dynamic Island, an empty widget), not an SF Symbol.
-struct OpenGymMarkShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let boxes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (0, 73, 352, 28), (0, 30, 36, 114), (51, 0, 47, 174), (254, 0, 47, 174), (316, 30, 36, 114),
-        ]
-        let scale = min(rect.width / 352, rect.height / 174)
-        let ox = rect.midX - 176 * scale, oy = rect.midY - 87 * scale
-        var p = Path()
-        for (x, y, w, h) in boxes { p.addRect(CGRect(x: ox + x * scale, y: oy + y * scale, width: w * scale, height: h * scale)) }
-        return p
-    }
-}
-
-/// The mark in brand coral, `width` points wide. The logo's colour, never the accent.
-struct OpenGymMark: View {
+/// The same symbol as the launch screen, with its original colours.
+struct BudBoostMark: View {
     var width: CGFloat = 20
 
     var body: some View {
-        OpenGymMarkShape()
-            .fill(Color.budBoostCoral)
-            .frame(width: width, height: width * 174 / 352)
-            .accessibilityHidden(true)
+        Group {
+            if let mark = UIImage(named: "BudBoostMark") {
+                Image(uiImage: mark)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Text(verbatim: "B").font(.system(size: width * 0.7, weight: .bold))
+                    .foregroundStyle(Color.budBoostCoral)
+            }
+        }
+        .frame(width: width, height: width)
+        .accessibilityHidden(true)
     }
 }

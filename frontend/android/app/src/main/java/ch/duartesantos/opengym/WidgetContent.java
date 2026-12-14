@@ -67,9 +67,9 @@ final class WidgetContent {
      * `today` is the phone's date, YYYY-MM-DD: the snapshot carries a week of plan, so the next
      * workout is still right days after the app was last opened.
      */
-    static WidgetContent of(String kindIn, JSONObject snap, String today, String emptyText) {
+    static WidgetContent of(String kindIn, JSONObject snap, String today, String appName, String emptyText) {
         String kind = validKind(kindIn);
-        if (snap == null) return new WidgetContent(kind, Icon.DUMBBELL, "openGym", "", emptyText, "opengym://home", null, 0);
+        if (snap == null) return new WidgetContent(kind, Icon.DUMBBELL, appName, "", emptyText, "opengym://home", null, 0);
         JSONObject labels = snap.optJSONObject("labels");
         switch (kind) {
             case "weight": {

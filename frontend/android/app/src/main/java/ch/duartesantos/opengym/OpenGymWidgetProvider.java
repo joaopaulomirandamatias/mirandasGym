@@ -124,6 +124,7 @@ public class OpenGymWidgetProvider extends AppWidgetProvider {
         String second = WidgetContent.validKind(p.getString(secondKey(id), WidgetContent.defaultSecond(first)));
         JSONObject snap = snapshot(context);
         String today = today();
+        String appName = context.getString(R.string.app_name);
         String empty = context.getString(R.string.widget_empty);
         // Text, an icon and the sparkline in the accent, on the widget's own card (widget.xml).
         int accent = readableOn(accentOf(snap), context.getColor(R.color.widget_bg));
@@ -138,11 +139,11 @@ public class OpenGymWidgetProvider extends AppWidgetProvider {
 
         int layout = shape == Shape.WIDE ? R.layout.widget_medium : row ? R.layout.widget_row : R.layout.widget_small;
         RemoteViews v = new RemoteViews(context.getPackageName(), layout);
-        WidgetContent a = WidgetContent.of(first, snap, today, empty);
+        WidgetContent a = WidgetContent.of(first, snap, today, appName, empty);
         fill(context, v, a, accent, row, R.id.icon_a, R.id.title_a, R.id.value_a, R.id.caption_a, R.id.trend_a);
         v.setOnClickPendingIntent(R.id.widget_root, open(context, a.link, id * 4));
         if (shape == Shape.WIDE) {
-            WidgetContent b = WidgetContent.of(second, snap, today, empty);
+            WidgetContent b = WidgetContent.of(second, snap, today, appName, empty);
             fill(context, v, b, accent, false, R.id.icon_b, R.id.title_b, R.id.value_b, R.id.caption_b, R.id.trend_b);
             v.setOnClickPendingIntent(R.id.col_a, open(context, a.link, id * 4 + 1));
             v.setOnClickPendingIntent(R.id.col_b, open(context, b.link, id * 4 + 2));

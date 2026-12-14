@@ -76,7 +76,7 @@ const controlledPush = `
   });
 `;
 
-async function server(t, subs, { manual = false, defaultLang = '' } = {}) {
+async function server(t, subs, { manual = false, defaultLang = '', brand = '' } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-reminder-destination-'));
   const dbPath = path.join(dataDir, 'db.json');
   const users = [userId, 'another-account'].map(id => ({ id, name: id }));
@@ -85,7 +85,7 @@ async function server(t, subs, { manual = false, defaultLang = '' } = {}) {
   const inject = manual ? ['--import', 'data:text/javascript,' + encodeURIComponent(controlledPush)] : [];
   const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', ...inject, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', REMINDER_TICK_MS: '60', DEFAULT_LANG: defaultLang },
+    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', RP_NAME: brand, REMINDER_TICK_MS: '60', DEFAULT_LANG: defaultLang },
   });
   let log = '';
   child.stdout.on('data', data => { log += data; });
@@ -221,6 +221,22 @@ test('a pending rest timer uses the language last synchronized before delivery',
   await until(h, () => h.log().split('push-attempt ').length === 3);
   await h.tick();
   assert.deepEqual(h.messages().at(-1), { endpoint: browser.endpoint, payload: restTimerPush('en') });
+});
+
+test('a nudge uses the instance brand only for an unnamed routine', async t => {
+  const unnamed = pwa('unnamed-routine');
+  const named = { ...pwa('named-routine'), userId: otherAccount.userId };
+  const h = await server(t, [unnamed, named], { manual: true, defaultLang: 'pt-BR', brand: 'Estúdio Águia' });
+  const state = { ...due('nudge', { preferredBrowserId }), lang: 'pt-BR',
+    workouts: [{ id: 'w1', d: '2026-12-13', routineId: 'r1' }] };
+  h.write({ ...state, routines: [{ ...state.routines[0], name: '' }] });
+  h.write({ ...state, routines: [{ ...state.routines[0], name: 'Treino openGym' }] }, named.userId);
+  await h.at('2026-12-14T20:05:00Z');
+  await h.tick();
+  assert.deepEqual(h.messages().map(({ endpoint, payload }) => [endpoint, payload.tag, payload.body]), [
+    [unnamed.endpoint, 'nudge', 'Hoje não teve Estúdio Águia? Amanhã até um treino curto conta.'],
+    [named.endpoint, 'nudge', 'Hoje não teve Treino openGym? Amanhã até um treino curto conta.'],
+  ]);
 });
 
 test('old profiles still reach every subscribed browser of the account', async t => {

@@ -5,6 +5,7 @@ import { zipStore, readZip } from './zip.js'
 import { sha256Hex } from './sha256.js'
 import { jpeg, png, mp4 } from './media-samples.test-util.js'
 import { workoutMediaOf } from './media-refs.js'
+import { BUD_BRANDING } from './brand.js'
 
 const refFor = async (bytes, mime, kind = 'image') => ({ kind, hash: await sha256Hex(bytes), mime, size: bytes.length, width: 4, height: 3, at: 1 })
 const stateWith = customEx => ({ unit: 'kg', workouts: [], routines: [], bodyweight: [], customEx })
@@ -27,8 +28,12 @@ describe('export with photos & videos', () => {
     expect(out.included).toBe(3)
     expect(fetched).toEqual(['f'.repeat(64)])
     const entries = await readZip(out.blob)
-    expect(entries.map(e => e.name)).toEqual([BACKUP_JSON, `media/${main.poster.hash}.png`, `media/${main.hash}.jpg`, `media/${vid.hash}.mov`, 'README.txt'])
+    expect(entries.map(e => e.name)).toEqual(['opengym-backup.json', `media/${main.poster.hash}.png`, `media/${main.hash}.jpg`, `media/${vid.hash}.mov`, 'README.txt'])
     expect(JSON.parse(await entries[0].blob.text())).toEqual(JSON.parse(JSON.stringify(S, null, 2)))
+    const appName = BUD_BRANDING ? 'BudBoost' : 'openGym'
+    const readme = await entries.at(-1).blob.text()
+    expect(readme).toContain(`${appName} backup with photos and videos`)
+    expect(readme).toContain(`To bring it back: ${appName} -> Settings`)
   })
 
   it('only exports archives the import path accepts at the entry limit', async () => {
@@ -103,7 +108,7 @@ describe('import', () => {
   // German QA: 'Import fehlgeschlagen: not-zip', '... not an openGym backup', 'Unexpected token ...'.
   it('says why an import failed in words, never the thrown developer text', async () => {
     const why = async (content, name) => { try { await readBackupFile(new File([content], name)) } catch (e) { return backupImportError(e) } }
-    const notOurs = 'That file isn’t an openGym backup.'
+    const notOurs = BUD_BRANDING ? 'That file isn’t a BudBoost backup.' : 'That file isn’t an openGym backup.'
     expect(await why('[1,2]', 'x.json')).toBe(notOurs)
     expect(await why('hello there', 'x.txt')).toBe(notOurs)
     expect(await why(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]), 'fake.zip')).toBe(notOurs)

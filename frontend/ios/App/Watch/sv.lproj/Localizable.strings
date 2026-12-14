@@ -70,7 +70,7 @@
 "%@ bpm" = "%@ bpm";
 "No workout running" = "Inget pass pågår";
 "Not synced yet" = "Inte synkat än";
-"Open openGym on your iPhone once and your routines show up here." = "Öppna openGym på din iPhone en gång så dyker dina rutiner upp här.";
+"Open openGym on your iPhone once and your routines show up here." = "Öppna BudBoost på din iPhone en gång så dyker dina rutiner upp här.";
 "Start one on your iPhone and it shows up here." = "Starta ett på din iPhone så dyker det upp här.";
 "All sets done" = "Alla set klara";
 "measuring" = "mäter …";
@@ -94,7 +94,7 @@
 "Tap to change it." = "Tryck för att ändra.";
 "Added weight" = "Extra vikt";
 "Your rest, your next set, or today's workout." = "Din vila, ditt nästa set eller dagens pass.";
-"Opens openGym." = "Öppnar openGym.";
+"Opens openGym." = "Öppnar BudBoost.";
 "Hold to finish" = "Håll in för att avsluta";
 "iPhone out of reach" = "iPhone utom räckhåll";
 "Phone away" = "iPhone borta";
@@ -108,7 +108,7 @@
 "No effort rated yet" = "Ingen ansträngning betygsatt än";
 "max" = "max";
 "min" = "min";
-"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Slå på Apple Hälsa på iPhone så stannar openGym kvar på skärmen under vila och hållningar.";
+"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Slå på Apple Hälsa på iPhone så stannar BudBoost kvar på skärmen under vila och hållningar.";
 "No sets yet" = "Inga set än";
 "+%lld more" = "+%lld till";
 "On iPhone" = "På iPhone";

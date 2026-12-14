@@ -153,24 +153,22 @@ struct TodayCard: View {
     }
 }
 
-/// The logo mark in brand green (not the accent: the logo is not the user's colour), for a screen
-/// with nothing else to show.
+/// The BudBoost mark on the welcome screen.
 struct LogoMark: View {
     var body: some View {
-        OpenGymLogo()
-            .fill(OpenGymLogo.green)
-            .frame(width: 60, height: 30)
+        BudBoostWatchMark()
+            .frame(width: 50, height: 50)
             .accessibilityHidden(true)
     }
 }
 
-/// "openGym 1.4.5 (49)", small at the end of the start screen: which build is on the watch.
+/// "BudBoost 1.4.5 (49)", small at the end of the start screen: which build is on the watch.
 struct VersionLine: View {
     var body: some View {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? ""
         let build = info?["CFBundleVersion"] as? String ?? ""
-        Text(verbatim: "openGym \(version)" + (build.isEmpty ? "" : " (\(build))"))
+        Text(verbatim: "BudBoost \(version)" + (build.isEmpty ? "" : " (\(build))"))
             .font(.system(size: 12, design: .rounded))
             .foregroundStyle(Theme.label3)
             .frame(maxWidth: .infinity)

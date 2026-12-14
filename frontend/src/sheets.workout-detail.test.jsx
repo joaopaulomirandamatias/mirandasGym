@@ -10,6 +10,7 @@ import { useUI } from './store/useUI.js'
 import { workoutDetailSheet } from './sheets.jsx'
 import { EXDB } from './lib/exercises-data.js'
 import { workoutOption } from './lib/workout-options.test-util.js'
+import { BUD_BRANDING } from './lib/brand.js'
 
 const lifts = EXDB.filter(e => e.bp !== 'cardio' && e.eq === 'barbell').slice(0, 3).map(e => e.id)
 const clone = v => JSON.parse(JSON.stringify(v))
@@ -184,7 +185,7 @@ describe('export as .fit', () => {
     const option = workoutOption(host, 'Export as .fit file')
     await act(async () => { option.click() })
     expect(clicked).toHaveLength(1)
-    expect(clicked[0]).toMatch(/^opengym-2026-09-15-\d{4}\.fit$/)
+    expect(clicked[0]).toMatch(BUD_BRANDING ? /^budboost-2026-09-15-\d{4}\.fit$/ : /^opengym-2026-09-15-\d{4}\.fit$/)
     const bytes = new Uint8Array(await blobs[0].arrayBuffer())
     expect(String.fromCharCode(...bytes.slice(8, 12))).toBe('.FIT')
     expect(toast).toHaveBeenCalledWith('Saved. Garmin Connect can take it from here.')

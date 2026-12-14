@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from './Settings.jsx'
 import { bindUI } from '../components/ui.jsx'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -95,6 +96,20 @@ describe('App icon row in Look & Home', () => {
     delete globalThis.Capacitor
     await mount('look')
     expect(picker()).toBe(false)
+  })
+})
+
+describe('Exercise icon style in Look & Home', () => {
+  it.each([false, true])('names the default style for this build (phone: %s)', async mobile => {
+    mocks.MOBILE = mobile
+    await mount('look')
+    const buttons = [...rowOf('Icons').querySelectorAll('button')]
+    expect(buttons.map(button => button.textContent)).toEqual([BUD_BRANDING ? 'BudBoost' : 'openGym', 'Emoji'])
+    expect(buttons[0].getAttribute('aria-pressed')).toBe('true')
+    await act(async () => { buttons[1].click() })
+    expect(mocks.S.icons).toBe('emoji')
+    await act(async () => { buttons[0].click() })
+    expect(mocks.S.icons).toBeUndefined()
   })
 })
 

@@ -70,7 +70,7 @@
 "%@ bpm" = "%@ bpm";
 "No workout running" = "Nessun allenamento in corso";
 "Not synced yet" = "Non ancora sincronizzato";
-"Open openGym on your iPhone once and your routines show up here." = "Apri openGym una volta sull’iPhone e le tue routine compariranno qui.";
+"Open openGym on your iPhone once and your routines show up here." = "Apri BudBoost una volta sull’iPhone e le tue routine compariranno qui.";
 "Start one on your iPhone and it shows up here." = "Avviane uno sull’iPhone e comparirà qui.";
 "All sets done" = "Tutte le serie fatte";
 "measuring" = "misuro …";
@@ -94,7 +94,7 @@
 "Tap to change it." = "Tocca per cambiarlo.";
 "Added weight" = "Peso aggiunto";
 "Your rest, your next set, or today's workout." = "Il tuo recupero, la prossima serie o l’allenamento di oggi.";
-"Opens openGym." = "Apre openGym.";
+"Opens openGym." = "Apre BudBoost.";
 "Hold to finish" = "Tieni premuto per finire";
 "iPhone out of reach" = "iPhone fuori portata";
 "Phone away" = "iPhone lontano";
@@ -108,7 +108,7 @@
 "No effort rated yet" = "Nessuno sforzo valutato";
 "max" = "max";
 "min" = "min";
-"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Attiva Apple Salute sull’iPhone e openGym resta sullo schermo durante recuperi e tenute.";
+"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Attiva Apple Salute sull’iPhone e BudBoost resta sullo schermo durante recuperi e tenute.";
 "No sets yet" = "Ancora nessuna serie";
 "+%lld more" = "+%lld altri";
 "On iPhone" = "Sull’iPhone";

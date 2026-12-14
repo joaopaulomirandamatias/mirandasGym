@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 
 /*
  * What the watch app shows, for its complications and the Smart Stack widget (ios/App/Watch/
@@ -27,7 +28,7 @@ struct WidgetState: Codable, Equatable {
     /// Sets logged on the watch that have not reached the iPhone yet (nil: none).
     var unsent: Int?
 
-    static let idle = WidgetState(mode: "idle", title: "openGym", detail: "", restEndsAt: nil)
+    static let idle = WidgetState(mode: "idle", title: "BudBoost", detail: "", restEndsAt: nil)
     static let groupId = "group.com.mirandastech.budboost"
     private static let key = "widgetState"
 
@@ -72,24 +73,20 @@ extension WidgetState {
     }
 }
 
-/// openGym's mark (assets/logo/opengym-mark.svg): five plain rectangles on a 352 x 174 grid, square
-/// corners. One shape, so it takes the watch face's tint and stays sharp at every complication size.
-struct OpenGymLogo: Shape {
-    /// The brand green (#A3E635): the logo's colour wherever it is not tinted by the face.
-    static let green = Color(red: 163 / 255, green: 230 / 255, blue: 53 / 255)
+/// The same symbol on the watch and its complications.
+struct BudBoostWatchMark: View {
+    static let coral = Color(red: 0xff / 255, green: 0x6b / 255, blue: 0x35 / 255)
 
-    func path(in rect: CGRect) -> Path {
-        let boxes: [(CGFloat, CGFloat, CGFloat, CGFloat)] = [
-            (80, 242, 352, 28), (80, 199, 36, 114), (131, 169, 47, 174), (334, 169, 47, 174), (396, 199, 36, 114),
-        ]
-        let minX: CGFloat = 80, minY: CGFloat = 169, w: CGFloat = 352, h: CGFloat = 174
-        let scale = min(rect.width / w, rect.height / h)
-        let ox = rect.midX - w * scale / 2, oy = rect.midY - h * scale / 2
-        var p = Path()
-        for (x, y, bw, bh) in boxes {
-            p.addRect(CGRect(x: ox + (x - minX) * scale, y: oy + (y - minY) * scale, width: bw * scale, height: bh * scale))
+    var body: some View {
+        Group {
+            if let mark = UIImage(named: "BudBoostMark") {
+                Image(uiImage: mark)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                Text(verbatim: "B").font(.headline.bold()).foregroundStyle(Self.coral)
+            }
         }
-        return p
+        .accessibilityHidden(true)
     }
 }
-

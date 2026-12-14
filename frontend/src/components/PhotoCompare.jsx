@@ -7,6 +7,7 @@
 // through the phone's share sheet or a download, never to the server or the community library.
 import { MOBILE } from '../lib/mobile.js'
 import { useLayoutEffect, useRef, useState } from 'react'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { t, tn } from '../lib/i18n.js'
 import { fmtDate } from '../lib/format.js'
 import { compareRows, cellAspect, panBy, zoomBy, zoomOf, daysApart } from '../lib/photo-compare.js'
@@ -128,7 +129,8 @@ export default function PhotoCompare({ photos, close, toast }) {
       if (items.some(it => !it.url)) { toast?.(t('Still loading the photos. Try again in a second.')); return }
       const blob = await renderCompare({ items, rows: slider ? [1] : rows, aspect, mode: slider ? 'slider' : 'side', pct, caption: span })
       if (!blob) { toast?.(t('This device could not draw the picture.')); return }
-      await (save ? saveImage : shareImage)(blob, `opengym-progress-${first.d}-${last.d}.png`, t('Progress photos'), toast)
+      const name = `${BUD_BRANDING ? 'budboost' : 'opengym'}-progress-${first.d}-${last.d}.png`
+      await (save ? saveImage : shareImage)(blob, name, t('Progress photos'), toast)
     } finally { setSharing(false) }
   }
 

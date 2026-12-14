@@ -109,6 +109,8 @@ const DATA = process.env.DATA_DIR || '/data';
 const RP_ID = process.env.RP_ID || 'localhost';
 const ORIGIN = process.env.ORIGIN || 'http://localhost:8080';
 const RP_NAME = process.env.RP_NAME || 'BudBoost';
+const EXPORT_BASENAME = RP_NAME.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+  .replace(/[^a-z0-9]+/g, '-').slice(0, 64).replace(/^-+|-+$/g, '') || 'budboost';
 // Admin dashboard (issue): admins are matched by uid (or the admin flag FIRST_USER_ADMIN sets);
 // INVITE_ONLY gates new signups behind a code the admin generates. Off by default, so a fresh
 // self-hosted instance stays open.
@@ -880,7 +882,8 @@ function nudgeTick(user, S, now) {
   if (!rid) return;
   const routine = (S.routines || []).find(r => r?.id === rid);
   const late = hhmmToMin(now.hhmm) - nudgeMinute(S.reminder.time);
-  if (sendScheduledPush(user, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(reminderPushLanguage(S, DEFAULT_LANG), toneOf(S.reminder), routine, now.date))) {
+  const payload = nudgePush(reminderPushLanguage(S, DEFAULT_LANG), toneOf(S.reminder), routine, now.date, RP_NAME);
+  if (sendScheduledPush(user, S, 'nudge', now, late, S.reminder.tz || 'UTC', payload)) {
     console.log('nudge firing', user.id, rid);
   }
 }
@@ -937,7 +940,7 @@ function wrappedTick(user, sum, year) {
   console.log('wrapped push firing', user.id, year);
   user.wrappedPush = year;
   saveDb();
-  sendPush(user.id, wrappedPush(sum.wrapped.lang, year));
+  sendPush(user.id, wrappedPush(sum.wrapped.lang, year, RP_NAME));
 }
 setInterval(() => {
   // Server time, read through Date.now() so the tests' clock moves it too.
@@ -2827,7 +2830,7 @@ const trainerRolesOf = uid => {
   return { trainer: r.freeTrainer || r.staff.some(x => x.role === 'trainer' && org.activeGym(x.gymId)), lead: r.staff.some(x => x.role === 'lead' && org.activeGym(x.gymId)) };
 };
 const trainerApi = trainerRoutes({
-  json, readBody, readSession, requireAdmin, isAdmin, audit, origin: ORIGIN,
+  json, readBody, readSession, requireAdmin, isAdmin, audit, origin: ORIGIN, exportBasename: EXPORT_BASENAME,
   userById: id => db.users.find(u => u.id === id) || null,
   addressOf: req => limitAddress(req),
   org, perms, log: shareLog, budgets, codeGuard, on: () => TRAINERS, notify: trainerNotify, nutrition: NUTRITION
@@ -3850,8 +3853,10 @@ const routes = {
       const user = db.users.find(u => u.id === row.userId);
       const state = readStateStrict(user.id);
       if (state === UNREADABLE) return json(res, 503, { error: 'state unreadable' });
-      const ics = buildIcs(state ? scopedState(state, row.scopes) : {}, { uid: user.id, done: row.scopes?.workouts === 'view', tz: state?.reminder?.tz, name: user.name || '' });
-      res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900', 'Content-Disposition': 'inline; filename="opengym.ics"', 'X-Content-Type-Options': 'nosniff' });
+      const ics = buildIcs(state ? scopedState(state, row.scopes) : {}, {
+        uid: user.id, done: row.scopes?.workouts === 'view', tz: state?.reminder?.tz, name: user.name || '', brand: RP_NAME,
+      });
+      res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Cache-Control': 'private, max-age=900', 'Content-Disposition': `inline; filename="${EXPORT_BASENAME}.ics"`, 'X-Content-Type-Options': 'nosniff' });
       res.end(ics);
     },
 

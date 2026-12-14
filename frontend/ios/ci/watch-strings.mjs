@@ -381,6 +381,7 @@ for (const [k, v] of Object.entries({ 'Phone away': 'iPhone væk', 'iPhone in re
 for (const [k, v] of Object.entries({"NSHealthShareUsageDescription": "openGym viser din puls under træningen og ved hvert sæt og bruger din fødselsdato til pulszonerne.", "NSHealthUpdateUsageDescription": "openGym gemmer dine træninger i Apple Sundhed, hvis du slår det til."})) PLIST[k].da = v
 
 const esc = s => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')
+const branded = text => text.replaceAll("openGym", "BudBoost")
 let problems = 0
 for (const [pack, lproj] of Object.entries(LANGS)) {
   const { default: dict } = await import(pathToFileURL(join(root, 'src', 'locales', pack + '.js')).href)
@@ -388,7 +389,7 @@ for (const [pack, lproj] of Object.entries(LANGS)) {
   const put = (k, v) => {
     if (!v) { console.error(`${lproj}: no word for "${k}"`); problems++; return }
     if (/—/.test(v)) { console.error(`${lproj}: em dash in "${k}"`); problems++ }
-    lines.push(`"${esc(k)}" = "${esc(v)}";`)
+    lines.push(`"${esc(k)}" = "${esc(branded(v))}";`)
   }
   for (const [k, appKey] of Object.entries(FROM_APP)) put(k, SHORTER[k]?.[lproj] || dict[appKey])
   for (const [k, [appKey, f]] of Object.entries(COMPOSED)) put(k, dict[appKey] && f(dict[appKey]))
@@ -401,7 +402,7 @@ for (const [pack, lproj] of Object.entries(LANGS)) {
   const plist = [`/* openGym on the Apple Watch, ${lproj}: Info.plist. Written by ios/ci/watch-strings.mjs. */`, '']
   for (const [k, tr] of Object.entries(PLIST)) {
     if (!tr[lproj] || /—/.test(tr[lproj])) { console.error(`${lproj}: ${k} missing or with an em dash`); problems++; continue }
-    plist.push(`"${k}" = "${esc(tr[lproj])}";`)
+    plist.push(`"${k}" = "${esc(branded(tr[lproj]))}";`)
   }
   writeFileSync(join(out, `${lproj}.lproj`, 'InfoPlist.strings'), plist.join('\n') + '\n')
 }
@@ -411,7 +412,7 @@ for (const [pack, lproj] of Object.entries(LANGS)) {
   const keys = [...Object.keys(FROM_APP), ...Object.keys(COMPOSED), ...Object.keys(OWN)]
   const lines = ['/* openGym on the Apple Watch, en. Written by ios/ci/watch-strings.mjs: change that, not this. */', '']
   // A borrowed word says the app's English ("min (minutes)" → "min"); every other key is its own English.
-  for (const k of keys) lines.push(`"${esc(k)}" = "${esc(FROM_APP[k] || k)}";`)
+  for (const k of keys) lines.push(`"${esc(k)}" = "${esc(branded(FROM_APP[k] || k))}";`)
   for (const dir of [out, widgets]) {
     mkdirSync(join(dir, 'en.lproj'), { recursive: true })
     writeFileSync(join(dir, 'en.lproj', 'Localizable.strings'), lines.join('\n') + '\n')

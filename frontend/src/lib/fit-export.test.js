@@ -7,6 +7,7 @@ import {
   fitCategory, cardioSport, CATEGORY, SPORT, SUB_SPORT, MSG,
 } from './fit-export.js'
 import { EXIDX } from './exercises.js'
+import { BUD_BRANDING } from './brand.js'
 
 /* ---------------------------------------------------------------- decoder -- */
 
@@ -386,7 +387,8 @@ describe('categories and sports', () => {
   })
   it('names the file after the day and the start time', () => {
     const local = new Date(2026, 9, 9, 18, 5).getTime()
-    expect(fitFileName({ start: local })).toBe('opengym-2026-10-09-1805.fit')
-    expect(fitFileName({})).toBe('opengym-workout.fit')
+    const prefix = BUD_BRANDING ? 'budboost' : 'opengym'
+    expect(fitFileName({ start: local })).toBe(`${prefix}-2026-10-09-1805.fit`)
+    expect(fitFileName({})).toBe(`${prefix}-workout.fit`)
   })
 })

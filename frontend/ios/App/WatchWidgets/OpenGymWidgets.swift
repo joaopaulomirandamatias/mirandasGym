@@ -130,7 +130,7 @@ struct WidgetView: View {
             } else {
                 ZStack {
                     AccessoryWidgetBackground()
-                    OpenGymLogo().fill(OpenGymLogo.green).padding(10)
+                    BudBoostWatchMark().padding(10)
                 }
             }
         case .accessoryInline:
@@ -187,7 +187,7 @@ struct WidgetView: View {
                     }
                 } else {
                     HStack(spacing: 6) {
-                        OpenGymLogo().fill(OpenGymLogo.green).frame(width: 26, height: 13)
+                        BudBoostWatchMark().frame(width: 20, height: 20)
                         BrandWord().font(.headline)
                     }
                 }
@@ -215,7 +215,7 @@ struct OpenGymWidget: Widget {
                 // A tap on "Start" opens the watch app and starts today's workout.
                 .widgetURL(entry.state.mode == "today" ? URL(string: "opengym-watch://start") : URL(string: "opengym-watch://open"))
         }
-        .configurationDisplayName("openGym")
+        .configurationDisplayName("BudBoost")
         .description("Your rest, your next set, or today's workout.")
         .supportedFamilies([.accessoryRectangular, .accessoryCircular, .accessoryInline, .accessoryCorner])
     }
@@ -242,18 +242,17 @@ struct LauncherView: View {
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
-                OpenGymLogo().fill(OpenGymLogo.green).padding(9)
+                BudBoostWatchMark().padding(9)
             }
         case .accessoryCorner:
-            OpenGymLogo()
-                .fill(OpenGymLogo.green)
+            BudBoostWatchMark()
                 .padding(4)
-                .widgetLabel { Text(verbatim: "openGym") }
+                .widgetLabel { Text(verbatim: "BudBoost") }
         case .accessoryInline:
-            Text(verbatim: "openGym")
+            Text(verbatim: "BudBoost")
         default:
             HStack(spacing: 8) {
-                OpenGymLogo().fill(OpenGymLogo.green).frame(width: 30, height: 15)
+                BudBoostWatchMark().frame(width: 24, height: 24)
                 VStack(alignment: .leading, spacing: 0) {
                     BrandWord().font(.headline)
                     if entry.state.mode == "today" {
@@ -274,16 +273,16 @@ struct OpenGymLauncher: Widget {
                 .containerBackground(.black, for: .widget)
                 .widgetURL(URL(string: "opengym-watch://open"))
         }
-        .configurationDisplayName("openGym")
+        .configurationDisplayName("BudBoost")
         .description("Opens openGym.")
         .supportedFamilies([.accessoryCircular, .accessoryCorner, .accessoryInline, .accessoryRectangular])
     }
 }
 
 
-/// "open" plus "Gym" in brand green, the wordmark of the logo (assets/logo).
+/// The app name with the brand’s coral accent.
 struct BrandWord: View {
     var body: some View {
-        Text(verbatim: "open") + Text(verbatim: "Gym").foregroundColor(OpenGymLogo.green)
+        Text(verbatim: "Bud") + Text(verbatim: "Boost").foregroundColor(BudBoostWatchMark.coral)
     }
 }

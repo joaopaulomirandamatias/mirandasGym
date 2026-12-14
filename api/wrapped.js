@@ -63,7 +63,7 @@ const copyFor = lang => {
   return WRAPPED_COPY[lang] || WRAPPED_COPY.en;
 };
 /** The push itself: a fixed title and body with the year in, nothing from the profile. */
-export function wrappedPush(lang, year) {
+export function wrappedPush(lang, year, brand = 'BudBoost') {
   const c = copyFor(lang);
-  return { title: c.title.replace('{0}', () => String(year)), body: c.body, tag: 'wrapped' };
+  return { title: c.title.replace('{0}', () => String(year)).replace('openGym', () => brand), body: c.body, tag: 'wrapped' };
 }

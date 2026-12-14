@@ -70,7 +70,7 @@
 "%@ bpm" = "%@ bpm";
 "No workout running" = "Devam eden antrenman yok";
 "Not synced yet" = "Henüz eşitlenmedi";
-"Open openGym on your iPhone once and your routines show up here." = "openGym’i iPhone’unda bir kez aç, rutinlerin burada görünür.";
+"Open openGym on your iPhone once and your routines show up here." = "BudBoost’i iPhone’unda bir kez aç, rutinlerin burada görünür.";
 "Start one on your iPhone and it shows up here." = "iPhone’unda bir tane başlat, burada görünür.";
 "All sets done" = "Tüm setler tamam";
 "measuring" = "ölçülüyor …";
@@ -94,7 +94,7 @@
 "Tap to change it." = "Değiştirmek için dokun.";
 "Added weight" = "Ek ağırlık";
 "Your rest, your next set, or today's workout." = "Dinlenmen, sıradaki setin ya da bugünkü antrenman.";
-"Opens openGym." = "openGym’i açar.";
+"Opens openGym." = "BudBoost’i açar.";
 "Hold to finish" = "Bitirmek için basılı tut";
 "iPhone out of reach" = "iPhone menzil dışında";
 "Phone away" = "iPhone yok";
@@ -108,7 +108,7 @@
 "No effort rated yet" = "Henüz çaba puanlanmadı";
 "max" = "maks.";
 "min" = "min.";
-"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "iPhone’da Apple Sağlık’ı aç, openGym dinlenmelerde ve tutuşlarda ekranda kalsın.";
+"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "iPhone’da Apple Sağlık’ı aç, BudBoost dinlenmelerde ve tutuşlarda ekranda kalsın.";
 "No sets yet" = "Henüz set yok";
 "+%lld more" = "+%lld daha";
 "On iPhone" = "iPhone’da";

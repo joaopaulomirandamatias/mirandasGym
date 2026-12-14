@@ -79,8 +79,8 @@ final class SessionStore: NSObject, ObservableObject, WCSessionDelegate, UNUserN
 
     /// The app's accent as the phone sends it (its dark shade), and the ink on it; green and black
     /// until the phone has said.
-    var accent: Color { Color(hex: state.settings.accent) ?? Theme.green }
-    var onAccent: Color { Color(hex: state.settings.onAccent) ?? Theme.onGreen }
+    var accent: Color { Color(hex: state.settings.accent) ?? Theme.accent }
+    var onAccent: Color { Color(hex: state.settings.onAccent) ?? Theme.onAccent }
 
     /// Apple Health: the workout session, its heart rate, and the switch (WorkoutManager).
     let health = WorkoutManager()

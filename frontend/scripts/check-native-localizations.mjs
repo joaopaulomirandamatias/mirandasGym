@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -98,6 +98,21 @@ for (const locale of ['en', 'it', 'pt-BR']) {
 }
 if (/\w+(?:-\w+)?\.lproj\/InfoPlist\.strings/.test(project.replace(/(?:en|it|pt-BR)\.lproj\/InfoPlist\.strings/g, ''))) {
   fail('Xcode project includes an unexpected localized InfoPlist.strings resource')
+}
+
+// Lookup keys can keep their Swift spelling. Only the values reach the screen or Siri.
+for (const target of ['App', 'OpenGymWidgets', 'Watch', 'WatchWidgets']) {
+  const directory = join(frontend, 'ios/App', target)
+  for (const locale of readdirSync(directory).filter(name => name.endsWith('.lproj'))) {
+    const localization = join(directory, locale)
+    for (const file of readdirSync(localization).filter(name => ['Localizable.strings', 'InfoPlist.strings'].includes(name))) {
+      const source = readFileSync(join(localization, file), 'utf8')
+      const entries = source.matchAll(/^\s*"(?:\\.|[^"\\])*"\s*=\s*"((?:\\.|[^"\\])*)";/gm)
+      if ([...entries].some(([, value]) => /openGym|MirandasGym/i.test(value))) {
+        fail(`${target}/${locale}/${file}: visible copy uses the old product name`)
+      }
+    }
+  }
 }
 
 if (errors.length) {

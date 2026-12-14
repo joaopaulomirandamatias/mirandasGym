@@ -70,7 +70,7 @@
 "%@ bpm" = "%@ nhịp/phút";
 "No workout running" = "Không có buổi tập nào đang chạy";
 "Not synced yet" = "Chưa đồng bộ";
-"Open openGym on your iPhone once and your routines show up here." = "Mở openGym trên iPhone một lần, các lịch tập sẽ hiện ở đây.";
+"Open openGym on your iPhone once and your routines show up here." = "Mở BudBoost trên iPhone một lần, các lịch tập sẽ hiện ở đây.";
 "Start one on your iPhone and it shows up here." = "Bắt đầu trên iPhone và nó sẽ hiện ở đây.";
 "All sets done" = "Đã xong tất cả hiệp";
 "measuring" = "đang đo …";
@@ -94,7 +94,7 @@
 "Tap to change it." = "Chạm để thay đổi.";
 "Added weight" = "Tạ thêm";
 "Your rest, your next set, or today's workout." = "Thời gian nghỉ, hiệp tiếp theo hoặc buổi tập hôm nay.";
-"Opens openGym." = "Mở openGym.";
+"Opens openGym." = "Mở BudBoost.";
 "Hold to finish" = "Giữ để kết thúc";
 "iPhone out of reach" = "iPhone ngoài tầm kết nối";
 "Phone away" = "Xa iPhone";
@@ -108,7 +108,7 @@
 "No effort rated yet" = "Chưa đánh giá mức nỗ lực";
 "max" = "tối đa";
 "min" = "tối thiểu";
-"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Bật Apple Sức khỏe trên iPhone để openGym luôn ở trên màn hình khi nghỉ và giữ tư thế.";
+"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Bật Apple Sức khỏe trên iPhone để BudBoost luôn ở trên màn hình khi nghỉ và giữ tư thế.";
 "No sets yet" = "Chưa có hiệp nào";
 "+%lld more" = "+%lld nữa";
 "On iPhone" = "Trên iPhone";

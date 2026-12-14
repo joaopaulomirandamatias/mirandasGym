@@ -16,6 +16,7 @@
 // seconds a rep when it does not. Workouts from before the tick was kept spread their sets over
 // the session. No heart rate, no calories: openGym never had them.
 import { exOr } from './exercises.js'
+import { BUD_BRANDING } from './brand.js'
 import { modeOf, workoutAt } from './history.js'
 import { isSideSet, dropsOf } from './workout-model.js'
 
@@ -411,10 +412,11 @@ export function workoutFitMessages(w, { unit = 'kg', version = '', exOf = exOr }
 /** The finished workout `w` as the bytes of a .fit file. Options as workoutFitMessages. */
 export const workoutFit = (w, options) => encodeFit(workoutFitMessages(w, options))
 
-/** "opengym-2026-10-09-1830.fit": the day and the start time, so two sessions a day stay apart. */
+/** Include the day and the start time, so two sessions a day stay apart. */
 export function fitFileName(w) {
+  const prefix = BUD_BRANDING ? 'budboost' : 'opengym'
   const d = new Date(workoutAt(w))
-  if (!Number.isFinite(d.getTime())) return 'opengym-workout.fit'
+  if (!Number.isFinite(d.getTime())) return `${prefix}-workout.fit`
   const p = n => String(n).padStart(2, '0')
-  return `opengym-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.fit`
+  return `${prefix}-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.fit`
 }

@@ -5,6 +5,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MyTrainerPage from './MyTrainer.jsx'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -63,7 +64,10 @@ beforeEach(() => {
     'POST /api/sharing/code': { trainer: { id: 'sara', name: 'Sara' }, gym: null, leadMode: 'row', defaults: scopes, leadDefaults: null, consent: { ...consent, hash: 'h2' } },
   }
 })
-afterEach(() => { act(() => { mounted.splice(0).forEach(root => root.unmount()) }) })
+afterEach(() => {
+  act(() => { mounted.splice(0).forEach(root => root.unmount()) })
+  vi.restoreAllMocks()
+})
 
 describe('Trainer & gym page', () => {
   it('says what Marco and the gym lead see, per category, and lists the log', async () => {
@@ -76,6 +80,20 @@ describe('Trainer & gym page', () => {
     expect(text).toContain('You connected Marco')
     expect(text).toContain('Leave')
     expect(text).toContain('Download my sharing record')
+  })
+
+  it('downloads the sharing record with the app name and keeps the server JSON', async () => {
+    const record = { connections: mocks.answers['/api/sharing'].connections }
+    mocks.answers['/api/sharing/export'] = record
+    const objectUrl = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:sharing-record')
+    const downloads = []
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () { downloads.push(this.download) })
+    const page = render(<MyTrainerPage />)
+    await settle()
+    const row = [...page.querySelectorAll('.lrow')].find(el => el.querySelector('.lrow-t')?.textContent === 'Download my sharing record')
+    await act(async () => { row.click() })
+    expect(downloads).toEqual([BUD_BRANDING ? 'budboost-sharing.json' : 'opengym-sharing.json'])
+    expect(JSON.parse(await objectUrl.mock.calls[0][0].text())).toEqual(record)
   })
 
   it('a code opens the consent screen; Connect sends the scopes with the consent version and hash', async () => {

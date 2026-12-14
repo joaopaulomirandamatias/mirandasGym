@@ -41,6 +41,8 @@ shared = SHARED.map do |f|
   ref
 end
 ext.add_file_references(shared)
+mark = app_group.new_file('Assets.xcassets/BudBoostMark.imageset/BudBoostMark.png')
+ext.add_resources([mark])
 group.new_file('Info.plist')
 group.new_file("#{NAME}.entitlements")
 # The gallery's words in every language the app speaks (ios/ci/widget-strings.mjs).

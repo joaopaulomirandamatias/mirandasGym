@@ -18,11 +18,11 @@ import java.io.OutputStream;
 
 /**
  * Saves a picture the app drew (the share card after a workout, a progress comparison) into the
- * gallery, under Pictures/openGym. MediaStore needs no permission for the app's own new files on
+ * gallery, in an album named for the installed app. MediaStore needs no permission for its own new files on
  * Android 10 and later; older phones answer "unsupported" and the page offers the share sheet.
  *
  *   const SaveImage = registerPlugin('SaveImage')
- *   await SaveImage.save({ path: 'file:///…/cache/opengym-workout.png' })   // { saved: true }
+ *   await SaveImage.save({ path: 'file:///…/cache/budboost-workout.png' })   // { saved: true }
  */
 @CapacitorPlugin(name = "SaveImage")
 public class SaveImagePlugin extends Plugin {
@@ -40,7 +40,7 @@ public class SaveImagePlugin extends Plugin {
         ContentValues values = new ContentValues();
         values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
         values.put(MediaStore.Images.Media.MIME_TYPE, mime);
-        values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/openGym");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/" + getContext().getString(R.string.app_name));
         values.put(MediaStore.Images.Media.IS_PENDING, 1);
         Uri item = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values);
         if (item == null) { call.reject("Could not save"); return; }

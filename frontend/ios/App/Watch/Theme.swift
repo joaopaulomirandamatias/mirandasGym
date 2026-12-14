@@ -11,12 +11,11 @@ import WatchKit
  * screen is updated rarely then and every lit pixel costs.
  */
 enum Theme {
-    /// The brand's green (#a3e635, the logo's and a new profile's accent since 1.4.5), until the
-    /// phone has said which accent it wears. It is light, so the ink on it is near-black (onAccent).
+    /// Green for positive statuses and the pulse scale.
     static let green = Color(red: 0xa3 / 255, green: 0xe6 / 255, blue: 0x35 / 255)
-    static let accent = green
-    /// The brand's near-black (#0c0e12): what reads on the green.
-    static let onGreen = Color(red: 0x0c / 255, green: 0x0e / 255, blue: 0x12 / 255)
+    static let accent = BudBoostWatchMark.coral
+    /// Navy text (#101826) for the fallback coral accent.
+    static let onAccent = Color(red: 0x10 / 255, green: 0x18 / 255, blue: 0x26 / 255)
     static let orange = Color(red: 1, green: 0x9f / 255, blue: 0x0a / 255)
     static let red = Color(red: 1, green: 0x45 / 255, blue: 0x3a / 255)
     static let yellow = Color(red: 1, green: 0xd6 / 255, blue: 0x0a / 255)
@@ -38,8 +37,8 @@ enum Theme {
     static let tap: CGFloat = 44
 }
 
-private struct AccentKey: EnvironmentKey { static let defaultValue: Color = Theme.green }
-private struct OnAccentKey: EnvironmentKey { static let defaultValue: Color = Theme.onGreen }
+private struct AccentKey: EnvironmentKey { static let defaultValue: Color = Theme.accent }
+private struct OnAccentKey: EnvironmentKey { static let defaultValue: Color = Theme.onAccent }
 
 extension EnvironmentValues {
     /// The app's accent, as the phone sends it.

@@ -85,7 +85,7 @@ struct WorkoutLiveActivity: Widget {
                 }
             }
         } compactLeading: {
-            OpenGymMark()
+            BudBoostMark()
         } compactTrailing: {
             LiveCompactTrailing(attributes: context.attributes, state: context.state)
         } minimal: {

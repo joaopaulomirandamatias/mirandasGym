@@ -43,10 +43,15 @@ function seed() {
   for (const [id, p] of Object.entries(PEOPLE)) fs.writeFileSync(path.join(dataDir, `state-${id}.json`), JSON.stringify(p.state));
   return dataDir;
 }
-async function start(t, dataDir) {
-  const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', 'server.js'], {
+async function start(t, dataDir, { brand = '', capturePush = false } = {}) {
+  const capture = capturePush ? ['--import', 'data:text/javascript,' + encodeURIComponent(`
+    import { createRequire } from 'node:module';
+    const webpush = createRequire(process.cwd() + '/package.json')('web-push');
+    webpush.sendNotification = async (_subscription, body) => process.send({ wrappedPayload: JSON.parse(body) });
+  `)] : [];
+  const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', ...capture, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, TZ: 'UTC', PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', REMINDER_TICK_MS: '100' },
+    env: { ...process.env, TZ: 'UTC', PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', RP_NAME: brand, REMINDER_TICK_MS: '100' },
   });
   const h = { child, log: '' };
   child.stdout.on('data', d => h.log += d);
@@ -61,6 +66,29 @@ async function start(t, dataDir) {
   h.stop = () => new Promise(resolve => { child.once('exit', resolve); child.kill('SIGKILL'); });
   return h;
 }
+
+test('the wrapped reminder dispatch uses the configured instance brand', { timeout: 5000 }, async t => {
+  const dataDir = seed();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, 'db.json');
+  const db = JSON.parse(fs.readFileSync(file, 'utf8'));
+  db.subs.find(row => row.userId === 'u_owed').endpoint = 'https://push.example/wrapped';
+  fs.writeFileSync(file, JSON.stringify(db));
+  fs.writeFileSync(path.join(dataDir, 'state-u_owed.json'), JSON.stringify({ ...PEOPLE.u_owed.state, lang: 'pt-BR' }));
+  const h = await start(t, dataDir, { brand: 'Estúdio Águia', capturePush: true });
+  const dispatched = new Promise(resolve => {
+    const receive = message => {
+      if (!message?.wrappedPayload) return;
+      h.child.off('message', receive);
+      resolve(message.wrappedPayload);
+    };
+    h.child.on('message', receive);
+  });
+  await h.at(at('2026-12-01T18:05:00Z'));
+  const payload = await dispatched;
+  assert.equal(payload.title, 'Seu 2026 no Estúdio Águia está pronto 🎉');
+  assert.equal(payload.tag, 'wrapped');
+});
 
 test('Dec 1 from 18:00: one push per user and year, only to whoever is owed one, and never again', async t => {
   const dataDir = seed();

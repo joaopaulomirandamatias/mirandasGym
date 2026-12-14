@@ -106,9 +106,9 @@ const nudgeCopyFor = lang => {
   }
   return NUDGE_COPY[lang] || NUDGE_COPY.en;
 };
-export function nudgePush(lang, tone, routine, iso) {
+export function nudgePush(lang, tone, routine, iso, brand = 'BudBoost') {
   const copy = nudgeCopyFor(lang)[NUDGE_COPY.en[tone] ? tone : 'friendly'];
   const line = copy.lines[lineIndex(iso, copy.lines.length)];
-  const name = routine?.name || 'openGym';
+  const name = routine?.name || brand;
   return { title: copy.title, body: line.replace('{0}', () => name), tag: 'nudge' };
 }

@@ -70,7 +70,7 @@
 "%@ bpm" = "%@ bpm";
 "No workout running" = "Tidak ada latihan berjalan";
 "Not synced yet" = "Belum disinkronkan";
-"Open openGym on your iPhone once and your routines show up here." = "Buka openGym sekali di iPhone kamu, rutinitasmu akan muncul di sini.";
+"Open openGym on your iPhone once and your routines show up here." = "Buka BudBoost sekali di iPhone kamu, rutinitasmu akan muncul di sini.";
 "Start one on your iPhone and it shows up here." = "Mulai di iPhone kamu, nanti muncul di sini.";
 "All sets done" = "Semua set selesai";
 "measuring" = "mengukur …";
@@ -94,7 +94,7 @@
 "Tap to change it." = "Ketuk untuk mengubah.";
 "Added weight" = "Beban tambahan";
 "Your rest, your next set, or today's workout." = "Istirahatmu, set berikutnya, atau latihan hari ini.";
-"Opens openGym." = "Membuka openGym.";
+"Opens openGym." = "Membuka BudBoost.";
 "Hold to finish" = "Tahan untuk selesai";
 "iPhone out of reach" = "iPhone di luar jangkauan";
 "Phone away" = "iPhone jauh";
@@ -108,7 +108,7 @@
 "No effort rated yet" = "Belum ada usaha yang dinilai";
 "max" = "maks";
 "min" = "min";
-"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Aktifkan Apple Health di iPhone, dan openGym tetap di layar saat istirahat dan durasi tahan.";
+"Turn on Apple Health on your iPhone and openGym stays on screen through rests and holds." = "Aktifkan Apple Health di iPhone, dan BudBoost tetap di layar saat istirahat dan durasi tahan.";
 "No sets yet" = "Belum ada set";
 "+%lld more" = "+%lld lagi";
 "On iPhone" = "Di iPhone";

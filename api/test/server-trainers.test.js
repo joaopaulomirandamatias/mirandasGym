@@ -316,7 +316,7 @@ test('the whole road: gym, trainer, code, consent, confirm, change, disconnect, 
 
   // The export has the grants, the consents with version and hash, and the log.
   const ex = await call('u_lea', 'GET', '/api/sharing/export');
-  assert.match(ex.headers.get('content-disposition'), /attachment/);
+  assert.equal(ex.headers.get('content-disposition'), 'attachment; filename="budboost-sharing.json"');
   assert.equal(ex.body.consents.every(c => c.hash && c.v), true);
   assert.equal(ex.body.consents[0].lang, 'de');
   assert.equal(ex.body.log.length, 6);

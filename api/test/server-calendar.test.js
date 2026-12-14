@@ -38,7 +38,7 @@ async function startServer(t, env = {}) {
   for (const u of USERS) fs.writeFileSync(path.join(dataDir, `state-${u.id}.json`), JSON.stringify(STATE(u.id)));
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', ADMIN_UIDS: 'u_t_1', ...env }
+    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', RP_NAME: '', ADMIN_UIDS: 'u_t_1', ...env }
   });
   const h = { log: '', dataDir };
   child.stdout.on('data', d => h.log += d);
@@ -49,7 +49,7 @@ async function startServer(t, env = {}) {
     const r = await fetch(h.api + p, { method, headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers, body: body && JSON.stringify(body) });
     return { status: r.status, body: await r.json().catch(() => null), headers: r.headers };
   };
-  h.text = async p => { const r = await fetch(h.api + p); return { status: r.status, text: await r.text(), type: r.headers.get('content-type') }; };
+  h.text = async p => { const r = await fetch(h.api + p); return { status: r.status, text: await r.text(), type: r.headers.get('content-type'), headers: r.headers }; };
   return h;
 }
 const page = (uid, sv) => ({ Cookie: `gymsid=${mintSession(uid, sv)}`, 'Sec-Fetch-Site': 'same-origin' });
@@ -73,6 +73,8 @@ test('a feed: on with a session, the plan as iCalendar, the address shown again,
   const feed = await h.text(feedPath(on.body.url));
   assert.equal(feed.status, 200);
   assert.match(feed.type, /^text\/calendar/);
+  assert.equal(feed.headers.get('content-disposition'), 'inline; filename="budboost.ics"');
+  assert.match(feed.text, /X-WR-CALNAME:BudBoost · One\r\n/);
   assert.match(feed.text, /^BEGIN:VCALENDAR\r\n/);
   assert.match(feed.text, /SUMMARY:Push\r\n/);
   assert.match(feed.text, /DTSTART;VALUE=DATE:\d{8}\r\n/);
@@ -86,6 +88,21 @@ test('a feed: on with a session, the plan as iCalendar, the address shown again,
   // its token takes no other route, and the token routes do not take it
   assert.equal((await h.call('GET', '/api/token/data', { headers: bearer(tok) })).status, 401);
   assert.equal((await h.call('GET', '/api/data', { headers: bearer(tok) })).status, 401);
+});
+
+test('the calendar and sharing download use the configured instance brand', async t => {
+  const h = await startServer(t, { RP_NAME: 'Estúdio Águia, Sul', TRAINERS: '1' });
+  const headers = page('u_t_1');
+  const on = await h.call('POST', '/api/calendar', { headers, body: {} });
+  assert.equal(on.status, 200);
+  const feed = await h.text(feedPath(on.body.url));
+  assert.equal(feed.headers.get('content-disposition'), 'inline; filename="estudio-aguia-sul.ics"');
+  assert.ok(feed.text.includes('X-WR-CALNAME:Estúdio Águia\\, Sul · One\r\n'));
+  assert.ok(feed.text.includes('CATEGORIES:Estúdio Águia\\, Sul,Plan\r\n'));
+  assert.match(feed.text, /UID:plan-\d{4}-\d{2}-\d{2}-r1-u_t_1@opengym\r\n/);
+  const sharing = await h.call('GET', '/api/sharing/export', { headers });
+  assert.equal(sharing.status, 200);
+  assert.equal(sharing.headers.get('content-disposition'), 'attachment; filename="estudio-aguia-sul-sharing.json"');
 });
 
 test('a new address ends the old one; Turn off and sign out everywhere end it', async t => {

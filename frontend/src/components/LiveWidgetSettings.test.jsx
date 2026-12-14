@@ -6,6 +6,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -151,6 +152,7 @@ describe('the page, top to bottom', () => {
     await render(<LiveWidgetSettings />)
     expect(subOf('Weight and reps')).toBe('− and + on the weight and the reps, and a tap to rate the effort.')
     await click(tab('Notification'))
+    expect(host.querySelector('.gl-and-head span')?.textContent).toBe(BUD_BRANDING ? 'BudBoost' : 'openGym')
     expect(subOf('Weight and reps')).toMatch(/^Less weight and More weight in the notification/)
     expect(subOf('Record hints')).toBe('“2 more reps for a record”, on the Home Screen widget.')
     expect(subOf('Time since start')).toBe('A running clock in the corner while a set is up.')

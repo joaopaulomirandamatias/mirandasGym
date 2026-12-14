@@ -94,14 +94,14 @@ struct WorkoutRow: View {
     }
 }
 
-/// openGym's mark in a circle where Apple's Workout shows the workout's symbol: brand green on a dark tint of it.
+/// The BudBoost mark in a circle where the watch normally shows the workout symbol.
 struct WorkoutBadge: View {
     let size: CGFloat
     var body: some View {
-        OpenGymLogo().fill(OpenGymLogo.green)
-            .frame(width: size * 0.62, height: size * 0.31)
+        BudBoostWatchMark()
+            .frame(width: size * 0.62, height: size * 0.62)
             .frame(width: size, height: size)
-            .background(Circle().fill(OpenGymLogo.green.opacity(0.22)))
+            .background(Circle().fill(BudBoostWatchMark.coral.opacity(0.22)))
             .accessibilityHidden(true)
     }
 }

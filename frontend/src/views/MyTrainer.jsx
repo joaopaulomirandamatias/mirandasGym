@@ -9,6 +9,7 @@ import { useUI } from '../store/useUI.js'
 import { t, baseLang } from '../lib/i18n.js'
 import { fmtDate, weekStartOf } from '../lib/format.js'
 import { MOBILE, onAppActive, shareExport } from '../lib/mobile.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { CATEGORY_IDS, TRAINER_DEFAULTS, leadScopes, sharesNothing } from '../lib/sharing-scopes.js'
 import {
   getSharing, checkCode, connectTrainer, declineCode, updateGrant, disconnectGrant, leaveGym, sharingLog, sharingExport,
@@ -292,7 +293,7 @@ function MyTrainerAccount({ scope }) {
     onConfirm: () => leaveGym(gym.id).then(() => { toast(t('You left {0}', gym.name)); load() }).catch(e => toast(sharingError(e))),
   })
   const download = () => sharingExport().then(r => {
-    const json = JSON.stringify(r, null, 2), name = 'opengym-sharing.json'
+    const json = JSON.stringify(r, null, 2), name = BUD_BRANDING ? 'budboost-sharing.json' : 'opengym-sharing.json'
     if (MOBILE) return shareExport(json, name)
     const a = document.createElement('a')
     a.href = URL.createObjectURL(new Blob([json], { type: 'application/json' }))

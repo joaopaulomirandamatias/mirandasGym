@@ -94,15 +94,16 @@ export function dayRoutines(S, iso, today) {
 }
 
 /**
- * The feed's text. `opts`: { uid, now, tz, done (with finished workouts), name (the profile's) }.
+ * The feed's text. `opts`: { uid, now, tz, done (with finished workouts), name (the profile's), brand }.
  * Every event has a stable UID, so a calendar updates an event in place instead of doubling it.
  */
-export function buildIcs(S, { uid = 'u', now = Date.now(), tz = S?.reminder?.tz, done = false, name = '' } = {}) {
+export function buildIcs(S, { uid = 'u', now = Date.now(), tz = S?.reminder?.tz, done = false, name = '', brand = 'BudBoost' } = {}) {
   const today = dayIn(now, tz);
   const routines = new Map(list(S?.routines).map(r => [r.id, r]));
+  const brandText = icsText(brand);
   const lines = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//openGym//Calendar feed//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
-    'X-WR-CALNAME:' + icsText(name ? `openGym · ${name}` : 'openGym'),
+    'BEGIN:VCALENDAR', 'VERSION:2.0', `PRODID:-//${brandText}//Calendar feed//EN`, 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    'X-WR-CALNAME:' + icsText(name ? `${brand} · ${name}` : brand),
     'X-PUBLISHED-TTL:PT1H', 'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
   ];
   let n = 0;
@@ -130,7 +131,7 @@ export function buildIcs(S, { uid = 'u', now = Date.now(), tz = S?.reminder?.tz,
         'DTSTART:' + stamp(start), 'DTEND:' + stamp(end),
         'SUMMARY:' + icsText('✓ ' + (String(w.name || '').slice(0, NAME_MAX) || 'Workout')),
         'DESCRIPTION:' + icsText([`${sets} ${sets === 1 ? 'set' : 'sets'}`, ...names].join('\n')),
-        'CATEGORIES:openGym,Workout', 'TRANSP:TRANSPARENT',
+        `CATEGORIES:${brandText},Workout`, 'TRANSP:TRANSPARENT',
       ]);
     }
   }
@@ -153,7 +154,7 @@ export function buildIcs(S, { uid = 'u', now = Date.now(), tz = S?.reminder?.tz,
         'DTSTART;VALUE=DATE:' + dateValue(iso), 'DTEND;VALUE=DATE:' + dateValue(addDays(iso, 1)),
         'SUMMARY:' + icsText([r.emoji && String(r.emoji).slice(0, ICON_MAX), String(r.name || 'Workout').slice(0, NAME_MAX)].filter(Boolean).join(' ')),
         ...(exNames.length ? ['DESCRIPTION:' + icsText(exNames.join('\n'))] : []),
-        'CATEGORIES:openGym,Plan', 'TRANSP:TRANSPARENT',
+        `CATEGORIES:${brandText},Plan`, 'TRANSP:TRANSPARENT',
       ]);
     }
   }

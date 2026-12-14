@@ -35,7 +35,8 @@ test('a past day pinned to a session done in an earlier week is not that session
 test('the feed: all-day plan events with stable ids, escaped, folded', () => {
   const ics = buildIcs(S, { uid: 'u1', now: NOW, tz: 'UTC', name: 'Duarte' });
   assert.match(ics, /^BEGIN:VCALENDAR\r\nVERSION:2.0\r\n/);
-  assert.match(ics, /X-WR-CALNAME:openGym · Duarte\r\n/);
+  assert.match(ics, /PRODID:-\/\/BudBoost\/\/Calendar feed\/\/EN\r\n/);
+  assert.match(ics, /X-WR-CALNAME:BudBoost · Duarte\r\n/);
   assert.ok(ics.endsWith('END:VCALENDAR\r\n'));
   for (const line of ics.split('\r\n')) assert.ok(Buffer.byteLength(line) <= 75, 'folded: ' + line);
   const ev = events(ics);
@@ -43,6 +44,7 @@ test('the feed: all-day plan events with stable ids, escaped, folded', () => {
   assert.deepEqual(wed.map(e => e.SUMMARY), ['💪 Push\\, heavy', 'Core']);
   assert.equal(wed[0]['DTEND;VALUE=DATE'], '20261105');
   assert.equal(wed[0].UID, 'plan-2026-11-04-a-u1@opengym');
+  assert.equal(wed[0].CATEGORIES, 'BudBoost,Plan');
   assert.ok(!ev.some(e => e['DTSTART;VALUE=DATE'] === '20261106'), 'rest override');
   assert.ok(ev.some(e => e['DTSTART;VALUE=DATE'] === '20261107' && e.SUMMARY.endsWith('Push\\, heavy')));
   assert.ok(!ics.includes('✓'), 'no workouts unless asked');
@@ -57,6 +59,7 @@ test('with done: the finished workouts as timed events, and their day without it
   assert.equal(w.DTSTART, '20261102T170000Z');
   assert.equal(w.DTEND, '20261102T180500Z');
   assert.equal(w.SUMMARY, '✓ Monday thing');
+  assert.equal(w.CATEGORIES, 'BudBoost,Workout');
   assert.match(w.DESCRIPTION, /^1 set\\n/);
   assert.ok(!ev.some(e => e['DTSTART;VALUE=DATE'] === '20261102'), 'the plan of a day with its workout is left out');
 });
