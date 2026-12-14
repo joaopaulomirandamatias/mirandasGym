@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import {
   routineLinkBundle, encodePayload, decodePayload, routineLink, routinePayloadFromUrl, readRoutineBundle,
   importRoutineLink, importedRoutineName, linkFor, ownServer, ownPayloadFromLocation, toBase64Url, fromBase64Url, cleanFrom, LINK_FMT, MAX_LINK,
@@ -173,6 +173,23 @@ describe('routine links: a self-hosted server links to itself (#1337)', () => {
     expect(link.url.startsWith('https://gym.example.com/sub/#/r/1.')).toBe(true)
     expect(routinePayloadFromUrl(link.url)).toBe(link.payload)
     expect(linkFor(P)).toBe('https://opengym.ch/r#' + P)
+  })
+  it('uses the BudBoost site in branded phone builds and keeps reading earlier routine links', async () => {
+    vi.resetModules()
+    vi.stubEnv('VITE_BUDBOOST_BRAND', '1')
+    try {
+      const { routineLink, routinePayloadFromUrl, ownServer } = await import('./routine-link.js')
+      const server = ownServer(at('capacitor://localhost/'), { mobile: true })
+      const link = await routineLink(state(), { ...push, ex: [push.ex[0]] }, { server })
+      const url = new URL(link.url)
+      expect(url.origin + url.pathname + url.search).toBe('https://budboost.com.br/')
+      expect(url.hash).toBe('#/r/' + link.payload)
+      expect(routinePayloadFromUrl(link.url)).toBe(link.payload)
+      expect(routinePayloadFromUrl('https://opengym.ch/r#' + link.payload)).toBe(link.payload)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
   })
   it('a hand-made <server>/r#P, sent to the root by the server, still opens', () => {
     expect(ownPayloadFromLocation('https://gym.example.com/#' + P)).toBe(P)

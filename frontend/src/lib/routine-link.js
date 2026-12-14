@@ -1,4 +1,4 @@
-// "Share with a friend" (v1.4.4): one routine as a link, https://opengym.ch/r#<payload>.
+// "Share with a friend": one routine in the fragment of a link.
 //
 // The payload is a plan file (lib/plan-share.js buildPlanBundle) holding just that routine, so it
 // carries the same `opengym_plan` format version and the receiving app reads it with the same
@@ -13,10 +13,8 @@
 // app as opengym://r#<payload>, Android's https://opengym.ch/r filter, or a web app at
 // <server>/#/r/<payload>.
 //
-// Which of those a link names (#1337): the phone apps and the demo link to opengym.ch/r, which
-// opens the app on the friend's phone and has a box for "I run my own server". The web app on a
-// self-hosted server links to itself, <server>/#/r/<payload>, so a friend on the same server
-// lands straight in it (and the hash route works on every server version, old ones included).
+// BudBoost's phone apps share the BudBoost site with the same hash route used by the web app.
+// Self-hosted servers share their own address with that route, subpath included (#1337).
 //
 // Besides the plan file, the bundle carries two things an older app simply ignores: `from`, the
 // sender's name when they chose to add it, and `names`, the English catalogue names of the
@@ -25,6 +23,7 @@ import { EXIDX, isCustomEx } from './exercises.js'
 import { buildPlanBundle, parsePlan, mergePlan } from './plan-share.js'
 import { t } from './i18n-core.js'
 import { appBase } from './app-base.js'
+import { BUD_BRANDING, BUDBOOST_ORIGIN } from './brand.js'
 
 export const LINK_FMT = 1
 export const LINK_BASE = 'https://opengym.ch/r'
@@ -161,8 +160,11 @@ export async function decodePayload(payload) {
   return data
 }
 
-/** A link for the payload: opengym.ch/r, or `server`'s own hash route when one is given. */
-export const linkFor = (payload, server = '') => (server ? `${server}#/r/${payload}` : `${LINK_BASE}#${payload}`)
+/** A link for the payload. Hosted apps can provide their address, including any subpath. */
+export function linkFor(payload, server = '') {
+  const app = server || (BUD_BRANDING ? `${BUDBOOST_ORIGIN}/` : '')
+  return app ? `${app}#/r/${payload}` : `${LINK_BASE}#${payload}`
+}
 
 /**
  * The server a web app's links point at (#1337): its own address with the subpath it is served
@@ -194,6 +196,7 @@ export async function routineLink(S, routine, opts = {}) {
 /* ------------------------------- reading a link ------------------------------- */
 
 const PAYLOAD_RE = /^\d{1,4}\.[a-z]\.[A-Za-z0-9_-]+$/
+export const validRoutinePayload = value => typeof value === 'string' && value.length <= MAX_PAYLOAD && PAYLOAD_RE.test(value)
 
 /**
  * The payload of a routine link, or null for anything else. Never throws. Reads
@@ -206,7 +209,7 @@ export function routinePayloadFromUrl(raw) {
   let u
   try { u = new URL(raw.trim()) } catch { return null }
   const hash = (u.hash || '').replace(/^#/, '')
-  const ok = s => (PAYLOAD_RE.test(s) && s.length <= MAX_PAYLOAD ? s : null)
+  const ok = s => (validRoutinePayload(s) ? s : null)
   const proto = u.protocol.toLowerCase()
   const route = /^\/r\/([^/?#]+)\/?$/.exec(hash)
   if (route) return ok(route[1])
@@ -235,7 +238,7 @@ export function ownPayloadFromLocation(href) {
   let u
   try { u = new URL(String(href || '')) } catch { return null }
   const hash = (u.hash || '').replace(/^#/, '')
-  return PAYLOAD_RE.test(hash) && hash.length <= MAX_PAYLOAD ? hash : null
+  return validRoutinePayload(hash) ? hash : null
 }
 
 /**

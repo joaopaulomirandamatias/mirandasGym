@@ -4,6 +4,7 @@ import { useDailyWebdav } from './lib/use-daily-webdav.js'
 import { offlineBuild } from './lib/build-caps.js'
 import { hideBoot } from './lib/boot.js'
 import { oidcRegistrationOn } from './lib/oidc.js'
+import { useChallengeInvite } from './lib/challenge-invite.js'
 import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation, useNavigationType } from 'react-router-dom'
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
@@ -403,12 +404,16 @@ function Shell() {
   // after a tap, and only once the copy is the account's own.
   const tour = useTour()
   const setupDone = authed && ready && !needsMobileOnboarding && !permSteps
+  const profileHeld = useStore(s => !!s.sync?.held)
+  const inviteSessionReady = useStore(s => !s.sync?.auth && !s.sync?.offline)
+  const challengeReturn = useChallengeInvite({ enabled: BUD_BRANDING && !DEMO, location: loc,
+    signedIn: !!user, ready: !!setupDone && inviteSessionReady && !profileHeld })
   // Google Play: the one-time offer of sharper animations, once set up and not mid-workout.
   useAnimOffer(setupDone && !inWorkout)
   // A tapped NFC sticker (components/Nfc.jsx): one that opened the app waits for the setup.
   useNfcTagLinks(setupDone)
   // A friend's routine link (components/RoutineShare.jsx): the same wait for the setup.
-  useRoutineLinks(setupDone)
+  useRoutineLinks(setupDone && !profileHeld)
   useTourOffer(setupDone, loadTour)
   // The boot screen in index.html covers the start; it goes once there is something to show.
   useEffect(() => { if (ready || authed) hideBoot() }, [ready, authed])
@@ -488,7 +493,8 @@ function Shell() {
       {/* The dashboard decides for itself once the config is in, so a deep link survives the boot. */}
       {user && <Route path="/trainer" element={<Trainer />} />}
       {user && <Route path="/trainer/m/:id" element={<Trainer />} />}
-      <Route path="*" element={<Navigate to="/home" replace />} />
+      <Route path="*" element={l === loc && challengeReturn?.waiting ? <Home />
+        : <Navigate to={(l === loc && challengeReturn?.to) || '/home'} replace />} />
     </Routes>
   ))
   const showPreview = !!preview && preview !== loc.pathname && authed && !needsMobileOnboarding && !permSteps

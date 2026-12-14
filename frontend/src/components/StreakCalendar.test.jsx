@@ -3,12 +3,12 @@
 // a mark per week, the frozen week washed, a tapped week's reason, the how-to once. And your own
 // flame and freeze (components/StreakIconPicker.jsx) replacing the defaults everywhere.
 import React, { act } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { DEF, useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { calendarSheet } from '../sheets.jsx'
-import { isoOf, todayISO, weekKey } from '../lib/format.js'
+import { isoOf, weekKey } from '../lib/format.js'
 import { StreakFlame, Freezes } from './Streak.jsx'
 import { StreakIconPicker } from './StreakIconPicker.jsx'
 import { readFileSync } from 'node:fs'
@@ -25,16 +25,21 @@ const renderTop = () => { const sh = useUI.getState().sheets.at(-1); return moun
 const plus = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return isoOf(d) }
 
 // This week open, last week frozen, the four weeks before trained (they earned the freeze).
-const thisWeek = weekKey(todayISO(), 1)
+const now = new Date(2026, 10, 18, 12)
+const thisWeek = weekKey(isoOf(now), 1)
 const seeded = () => ({ ...clone(DEF), weekStart: 1, workouts: [2, 3, 4, 5].map((k, i) => ({ id: 'w' + i, d: plus(thisWeek, -7 * k + 1), start: 1, end: 2, name: 'Push', entries: [] })) })
 
 beforeEach(() => {
+  vi.setSystemTime(now)
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   useUI.setState({ sheets: [] })
   useStore.setState({ S: seeded(), user: null, tourSandbox: false })
   document.body.innerHTML = ''
 })
-afterEach(() => { act(() => { mounted.splice(0).forEach(r => r.unmount()) }) })
+afterEach(() => {
+  act(() => { mounted.splice(0).forEach(r => r.unmount()) })
+  vi.useRealTimers()
+})
 
 describe('the calendar explains the streak', () => {
   it('marks every week, washes the frozen one and says why when tapped', () => {

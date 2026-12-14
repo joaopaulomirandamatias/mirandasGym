@@ -233,9 +233,15 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     return data;
   }
 
-  async function createCheckout({ kind, reference, amountCents, name, description, callback, minutesToExpire = 30, nextDueDate, split, customerId } = {}) {
+  async function createCheckout({ kind, reference, amountCents, name, description, callback, minutesToExpire = 30,
+    nextDueDate, split, customerId, billingTypes } = {}) {
     const recurring = kind === 'subscription';
     if (!recurring && kind !== 'topup') throw badRequest('Invalid checkout kind.');
+    if (billingTypes !== undefined && (recurring || !Array.isArray(billingTypes) ||
+        !billingTypes.length || billingTypes.length > 2 || new Set(billingTypes).size !== billingTypes.length ||
+        billingTypes.some(method => method !== 'CREDIT_CARD' && method !== 'PIX'))) {
+      throw badRequest('Invalid checkout payment methods.');
+    }
     if (!referenceOf(reference)) throw badRequest('Invalid checkout reference.');
     if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || centsOf(amountCents / 100) !== amountCents) throw badRequest('Invalid checkout amount.');
     if (!Number.isInteger(minutesToExpire) || minutesToExpire < 10 || minutesToExpire > 1440) throw badRequest('Invalid checkout expiration.');
@@ -247,7 +253,7 @@ export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThi
     const details = description?.trim() || label;
     const itemDescription = itemName !== label && details !== label ? `${label} · ${details}` : details;
     const body = {
-      billingTypes: ['CREDIT_CARD'], chargeTypes: [recurring ? 'RECURRENT' : 'DETACHED'],
+      billingTypes: billingTypes ?? ['CREDIT_CARD'], chargeTypes: [recurring ? 'RECURRENT' : 'DETACHED'],
       minutesToExpire, externalReference: reference,
       callback: {
         successUrl: callbackUrl(callback?.successUrl), cancelUrl: callbackUrl(callback?.cancelUrl),

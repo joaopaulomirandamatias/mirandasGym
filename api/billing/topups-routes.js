@@ -9,6 +9,7 @@ const CHECKOUT_MS = CHECKOUT_MINUTES * 60_000;
 const MAX_EVENTS = 3000;
 const PAYMENT_RETRY_BATCH = 8;
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
+const CARD_ONLY = ['CREDIT_CARD'];
 const HOLD = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
   'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
@@ -31,13 +32,19 @@ const publicPack = ({ id, label, credits, amountCents }) => ({ id, label, credit
 const samePack = (stored, offered) => stored.id === offered.id && stored.credits === offered.credits &&
   stored.amountCents === offered.amountCents;
 const amountOf = order => order.removed ? order.amountCents : order.pack.amountCents;
-const matchesPack = (order, payment) => payment.detached === true && payment.billingType === 'CREDIT_CARD' &&
+function acceptsMethod(order, method) {
+  const billingTypes = order.billingTypes ?? CARD_ONLY;
+  return (method === 'CREDIT_CARD' || method === 'PIX') && Array.isArray(billingTypes) && billingTypes.includes(method);
+}
+
+const matchesPack = (order, payment) => payment.detached === true && acceptsMethod(order, payment.billingType) &&
   payment.amountCents === amountOf(order);
 
 function paymentState(payment) {
   if (payment.refundedAmountCents > 0 || payment.status === 'REFUNDED' || payment.status === 'PARTIALLY_REFUNDED') return 'refunded';
   if (payment.deleted || payment.refundPending || HOLD.has(payment.status)) return 'suspended';
-  if (PAID.has(payment.status) && payment.refundedAmountCents === 0 && payment.refundsValid !== false) return 'paid';
+  const paid = payment.billingType === 'PIX' ? payment.status === 'RECEIVED' : PAID.has(payment.status);
+  if (paid && payment.refundedAmountCents === 0 && payment.refundsValid !== false) return 'paid';
   return null;
 }
 
@@ -53,7 +60,7 @@ function awaitingCheckoutLink(order, payment, knownCheckoutId) {
 
 function compatibleCheckoutPayment(order, payment) {
   return !payment.invalidReference && !payment.invalidLink && sameCheckout(order, payment.checkoutId, payment.reference) &&
-    payment.detached !== false && (!payment.billingType || payment.billingType === 'CREDIT_CARD') &&
+    payment.detached !== false && (!payment.billingType || acceptsMethod(order, payment.billingType)) &&
     (payment.amountCents == null || payment.amountCents === amountOf(order));
 }
 
@@ -495,13 +502,14 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       }
 
       const order = { id: PREFIX + randomUUID(), userId: user.id, pack: publicPack(pack), status: 'creating',
+        billingTypes: cfg.pixEnabled ? ['CREDIT_CARD', 'PIX'] : CARD_ONLY,
         checkoutUntil: now() + CHECKOUT_MS + 120_000,
         ...(shared ? { target: { source, scopeId: target.scopeId } } : {}) };
       try {
         store.write(state => { state.orders.push(order); });
         const callback = { successUrl: cfg.returnUrl, cancelUrl: cfg.returnUrl, expiredUrl: cfg.returnUrl };
         const created = await asaas.createCheckout({ kind: 'topup', reference: order.id, amountCents: pack.amountCents,
-          name: pack.label, callback, minutesToExpire: CHECKOUT_MINUTES });
+          name: pack.label, callback, minutesToExpire: CHECKOUT_MINUTES, billingTypes: order.billingTypes });
         updateOrder(order.id, (draft, orders) => {
           if (draft.status !== 'creating' && !draft.removed) return;
           if (!sameCheckout(draft, created.id, draft.id) || orders.some(item => item.id !== draft.id && item.checkoutId === created.id)) {
@@ -543,6 +551,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         if (!UNRESOLVED.has(order.status) && order.status !== 'suspended') return [];
         // The provider correlation remains pseudonymous. Neither the account nor its destination survives here.
         const marker = { id: order.id, removed: true, amountCents: order.pack.amountCents,
+          ...(acceptsMethod(order, 'PIX') ? { billingTypes: order.billingTypes } : {}),
           status: order.paymentConflict ? 'payment-conflict' : order.targetUnavailable ? 'payment-review' :
             (order.paymentId || order.status === 'pending') ? 'awaiting-payment' : 'closing',
           ...(order.checkoutId ? { checkoutId: order.checkoutId } : {}), ...(order.paymentId ? { paymentId: order.paymentId } : {}),

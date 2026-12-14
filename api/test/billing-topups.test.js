@@ -133,6 +133,10 @@ test('top-up sandbox config is explicitly enabled with its own HTTPS checkout ca
     [fixture, sharedPack]);
   assert.deepEqual(buddyTopupConfig(env, origin).catalog, [fixture]);
   assert.equal(buddyTopupConfig(env, origin).returnUrl, 'https://budboost.example/#/buddy/credits');
+  assert.equal(buddyTopupConfig(env, origin).pixEnabled, false);
+  assert.equal(buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: 'true' }, origin).pixEnabled, false);
+  assert.equal(buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: '1' }, origin).pixEnabled, true);
+  assert.equal(buddyTopupConfig({ ...disabled, ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: '1' }, origin), null);
 });
 
 test('shared catalogs reveal only eligible destinations of the buyer and reject unauthorized fields or destination keys', async t => {
@@ -384,7 +388,7 @@ test('only the approved web account starts an avulso checkout and input cannot s
   assert.equal((await s.begin({ packId: 'fake' })).status, 400);
   assert.deepEqual((await s.call()).body, { mode: 'sandbox', providerAvailable: true, packs: [fixture], canStartCheckout: true, checkout: null });
 
-  const started = await s.begin({ packId: fixture.id, credits: 100_000, amountCents: 1 });
+  const started = await s.begin({ packId: fixture.id, credits: 100_000, amountCents: 1, billingTypes: ['PIX'] });
   assert.equal(started.status, 201);
   assert.deepEqual(started.body.checkout, { packId: fixture.id, packLabel: fixture.label, status: 'ready',
     url: `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}` });
@@ -401,6 +405,25 @@ test('only the approved web account starts an avulso checkout and input cannot s
   assert.equal((await s.begin()).status, 200);
   assert.equal((await s.begin({ packId: fixture.id, source: 'individual' })).status, 200);
   assert.equal(s.calls.length, 1);
+});
+
+test('enabling Pix later does not allow a Pix receipt on an existing card order', async t => {
+  const s = setup(t);
+  const original = await s.begin();
+  const cfg = buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: '1' }, origin);
+  s.reopen({ cfg });
+  assert.deepEqual((await s.begin()).body.checkout, original.body.checkout);
+  const pix = s.payment({ billingType: 'PIX', status: 'RECEIVED' });
+  s.lookup.set(id, pix);
+  assert.equal(await s.paymentEvent('PAYMENT_RECEIVED', 'evt_wrong_method', 1), true);
+  assert.equal(await s.status(), 'review');
+  assert.equal(s.grants.size, 0);
+
+  s.lookup.set(id, s.payment());
+  assert.equal(await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_card_paid', 2), true);
+  assert.equal(await s.status(), 'paid');
+  assert.equal([...s.grants.values()][0].credits, fixture.credits);
+  assert.equal(s.calls.filter(call => call.request.pathname === '/v3/checkouts').length, 1);
 });
 
 test('an in-flight checkout reservation stops two simultaneous starts', async t => {
@@ -1072,6 +1095,30 @@ test('after a create timeout only a matching webhook can bind the removed checko
   assert.equal(s.orders()[0].status, 'expired');
   assert.equal(await s.checkoutEvent('CHECKOUT_CREATED', 'evt_started_late', 3, { status: 'ACTIVE' }), true);
   assert.equal(s.orders()[0].status, 'expired');
+});
+
+test('an account deletion leaves only the Pix checkout proof needed to reconcile a late receipt and refund', async t => {
+  const s = setup(t);
+  const cfg = buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: '1' }, origin);
+  s.reopen({ cfg });
+  assert.equal((await s.begin()).status, 201);
+  s.api.removeUser('ana');
+  await s.api.retryRemovedCheckouts();
+  assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: fixture.amountCents,
+    billingTypes: ['CREDIT_CARD', 'PIX'], status: 'closing', checkoutId }]);
+
+  s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
+  assert.equal((await s.call()).status, 404);
+  const paid = s.payment({ billingType: 'PIX', status: 'RECEIVED' });
+  s.lookup.set(id, paid);
+  s.list = [paid];
+  assert.equal(await s.checkoutEvent('CHECKOUT_PAID', 'evt_removed_pix_checkout_paid', 1), true);
+  assert.equal(s.orders()[0].paymentId, id);
+  assert.equal(s.orders()[0].status, 'payment-review');
+  s.lookup.set(id, { ...paid, status: 'REFUNDED' });
+  assert.equal(await s.paymentEvent('PAYMENT_REFUNDED', 'evt_removed_pix_refunded', 2), true);
+  assert.equal(s.orders()[0].status, 'refunded');
+  assert.equal(s.grants.size + s.sharedGrants.size, 0);
 });
 
 test('closing a removed shared checkout does not touch an already paid lot in another wallet', async t => {

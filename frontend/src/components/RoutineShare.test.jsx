@@ -46,6 +46,7 @@ const push = { id: 'r1', name: 'Push Day', ex: [{ id: BENCH, sets: 3, reps: 8, w
 beforeEach(() => {
   m.S = { unit: 'kg', routines: [push], week: {}, customEx: [], workouts: [] }
   m.sheets = []; m.toasts = []; m.navs = []; m.user = { name: 'Alex' }
+  sessionStorage.clear()
   _resetRoutineLinksForTests()
   host = document.createElement('div')
   document.body.appendChild(host)
@@ -92,8 +93,8 @@ describe('Share with a friend', () => {
     expect(data.from).toBe('Alex')
   })
 
-  it('a routine too big for a link goes as a plan file', async () => {
-    const big = { id: 'b', name: 'Everything', ex: Object.keys(EXIDX).slice(0, 120).map(id => ({ id, sets: 3, reps: 8, note: 'a note to make it long ' + id })) }
+  it('a routine too big for a link goes as a plan file with the chosen sharing options', async () => {
+    const big = { id: 'b', name: 'Everything', ex: Object.keys(EXIDX).slice(0, 120).map(id => ({ id, sets: 3, reps: 8, weight: 80, note: 'a note to make it long ' + id })) }
     const share = vi.fn()
     navigator.share = share
     URL.createObjectURL = vi.fn(() => 'blob:x'); URL.revokeObjectURL = vi.fn()
@@ -104,12 +105,48 @@ describe('Share with a friend', () => {
     // Compressing 120 exercises can outlast a few ticks on a slow CI runner: wait for the result.
     await vi.waitFor(() => expect(clicks).toHaveBeenCalled(), { timeout: 5000 })
     expect(share).not.toHaveBeenCalled()
+    const [file] = URL.createObjectURL.mock.calls[0]
+    const bundle = JSON.parse(await file.text())
+    expect(bundle.routines[0].ex).toHaveLength(120)
+    expect(bundle.routines[0].ex.every(e => e.weight === undefined)).toBe(true)
+    expect(bundle.from).toBeUndefined()
     expect(m.toasts.at(-1)).toMatch(/plan file/)
     clicks.mockRestore()
   })
 })
 
 describe('an incoming routine link', () => {
+  it('keeps a BudBoost share through a sign-in reload and opens it once after setup', async () => {
+    const address = location.href
+    const payload = await encodePayload(routineLinkBundle(m.S, push), { compress: false })
+    const mount = useRoutineLinks => function LinkListener({ ready }) { useRoutineLinks(ready); return null }
+    vi.stubEnv('VITE_BUDBOOST_BRAND', '1')
+    try {
+      history.replaceState(null, '', '/#/r/' + payload)
+      vi.resetModules()
+      const FirstPage = mount((await import('./RoutineShare.jsx')).useRoutineLinks)
+      await render(<FirstPage ready={false} />)
+      expect(location.hash).toBe('#/plan')
+      expect(m.sheets).toHaveLength(0)
+
+      history.replaceState(null, '', '/?oidc=signed-in#/')
+      await render(null)
+      vi.resetModules()
+      const AfterLogin = mount((await import('./RoutineShare.jsx')).useRoutineLinks)
+      await render(<AfterLogin ready={false} />)
+      expect(m.sheets).toHaveLength(0)
+      await render(<AfterLogin ready />)
+      await vi.waitFor(() => expect(m.sheets).toHaveLength(1))
+      expect(m.S.routines).toHaveLength(1)
+      await render(null)
+      await render(<AfterLogin ready />)
+      expect(m.sheets).toHaveLength(1)
+    } finally {
+      history.replaceState(null, '', address)
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
   it('opens a preview, and Add puts a new routine next to yours', async () => {
     const payload = await encodePayload(routineLinkBundle(m.S, push, { weights: true, from: 'Sam' }))
     expect(await openRoutinePayload(payload)).toBe(true)

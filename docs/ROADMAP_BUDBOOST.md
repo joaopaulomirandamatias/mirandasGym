@@ -23,6 +23,7 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 O piloto inclui convite com leitura do regulamento, check-in com foto, revisão e classificação. O atalho fica no treino registrado. O fluxo de convite, foto privada e aprovação já foi validado com duas contas no Railway. A meta coletiva soma os dias aprovados da turma. O organizador pode propor também uma meta individual, e cada pessoa vê seu próprio progresso com a mesma regra de fuso e pontuação do ranking.
 
 - Criar um desafio privado, com convite por link, período, fuso horário e regulamento visível antes da adesão.
+- Retomar a prévia do convite após cadastro ou login no navegador, inclusive no celular. A entrada no desafio exige confirmação depois da leitura do regulamento.
 - Fazer check-in com uma foto da atividade. Os participantes veem os próprios envios e o conteúdo compartilhado com o grupo. Quem organiza pode validar ou rejeitar um envio com justificativa.
 - Montar o ranking por **dias com check-in válido**, com até um ponto por participante por dia e posição compartilhada em caso de empate. O servidor calcula a classificação e atualiza o ranking ao mudar a validação.
 - Permitir a retirada da foto e a saída do desafio. Exibir no envio quem verá a imagem, remover os metadados de localização e limitar o acesso aos participantes autorizados.
@@ -126,6 +127,8 @@ O piloto inclui controle de vagas e vencimento, convite, consentimento do aluno,
 O primeiro fluxo implementado é a assinatura de vagas do personal com checkout hospedado em Sandbox. Ele aceita contas de teste habilitadas no servidor e um catálogo de valores de teste. A integração consulta o pagamento no provedor e registra o ciclo uma vez por cobrança. Em **Configurações → Conta → Assinatura do Personal**, o titular pode cancelar um checkout aberto ou a renovação. Se o pagamento for confirmado durante o cancelamento do checkout, a compra é preservada. Um ciclo pago permanece válido até o vencimento, sujeito ao acesso do personal. Um aviso de estorno ou contestação suspende as vagas daquele ciclo durante a conferência. Se o provedor ainda mostrar o estado anterior, o aviso pode ser reprocessado. Os vínculos dos alunos continuam sujeitos ao consentimento.
 
 O piloto de recargas individuais tem um saldo separado da franquia mensal. A API usa a franquia primeiro e concilia cada compra e estorno pela referência do pedido. O checkout é restrito ao navegador e às contas de teste autorizadas. A validação com o Asaas Sandbox continua pendente.
+
+O operador pode oferecer Pix com cartão nas novas recargas avulsas do piloto Sandbox. Cada pedido registra os meios oferecidos no checkout. Para Pix, a liberação depende de o Asaas mostrar o recebimento da cobrança no detalhe consultado pela API. [Roteiro do Sandbox](BUDBOOST_SPLIT.md#aceite-com-as-contas-do-asaas)
 
 **A6 · Recargas compartilhadas do Grupo e do Personal.** Permitir que o titular autorizado compre uma recarga para o saldo que administra. O checkout mostra o destino antes do pagamento e recupera o pedido nesse mesmo destino ao voltar. Alunos e participantes autorizados usam a franquia primeiro e depois a recarga, respeitando as cotas definidas pelo titular. O avulso permanece vinculado ao saldo original e pode ser usado enquanto houver plano e vínculo ativos.
 

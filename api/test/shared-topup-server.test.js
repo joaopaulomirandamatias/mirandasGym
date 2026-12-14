@@ -8,7 +8,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
-for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and refunds the original ${source} balance while purchases are paused`, async t => {
+const checkouts = [
+  { source: 'individual', pix: false }, { source: 'group', pix: false }, { source: 'trainer', pix: false },
+  { source: 'individual', pix: true }, { source: 'group', pix: true },
+];
+for (const { source, pix } of checkouts) test(`HTTP confirms and refunds the original ${source} ${pix ? 'Pix' : 'card'} balance while purchases are paused`, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-shared-topup-http-'));
   const secret = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
@@ -39,10 +43,13 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   const held = path.join(dir, 'provider-hold');
   const checkoutFile = path.join(dir, 'provider-checkout.json');
   const linkReady = path.join(dir, 'provider-link-ready');
+  const pixReceived = path.join(dir, 'provider-pix-received');
+  const wrongValue = path.join(dir, 'provider-wrong-value');
   const providerLog = path.join(dir, 'provider-calls');
+  const journalFile = path.join(dir, 'billing', 'buddy-topups-sandbox.json');
   fs.writeFileSync(shim, `
     import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-    const [checkoutFile, linkReady, refunded, held] = ${JSON.stringify([checkoutFile, linkReady, refunded, held])};
+    const [checkoutFile, linkReady, refunded, held, pixReceived, wrongValue] = ${JSON.stringify([checkoutFile, linkReady, refunded, held, pixReceived, wrongValue])};
     const realNow = Date.now;
     Date.now = () => realNow() + Number(process.env.FIXTURE_CLOCK_ADVANCE);
     globalThis.fetch = async (url, opts) => {
@@ -51,18 +58,25 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
       appendFileSync(${JSON.stringify(providerLog)}, opts.method + ' ' + parsed.pathname + '\\n');
       if (parsed.pathname === '/v3/checkouts' && opts.method === 'POST') {
         const checkout = JSON.parse(opts.body);
-        if (checkout.chargeTypes.join() !== 'DETACHED' || checkout.billingTypes.join() !== 'CREDIT_CARD' ||
-            checkout.items[0].value !== ${pack.amountCents / 100}) throw Error('Checkout mismatch.');
+        const methods = process.env.ASAAS_BUDDY_TOPUPS_SANDBOX_PIX === '1' ? 'CREDIT_CARD,PIX' : 'CREDIT_CARD';
+        const callbackUrl = ${JSON.stringify(origin + '/#/buddy/credits')};
+        if (checkout.chargeTypes.join() !== 'DETACHED' || checkout.billingTypes.join() !== methods ||
+            checkout.items[0].value !== ${pack.amountCents / 100} || checkout.subscription ||
+            ['successUrl', 'cancelUrl', 'expiredUrl'].some(key => checkout.callback[key] !== callbackUrl)) {
+          throw Error('Checkout mismatch.');
+        }
         writeFileSync(checkoutFile, JSON.stringify(checkout), { flag: 'wx' });
         if (${source === 'individual'}) return new Response(null, { status: 503 });
         return Response.json({ id: 'checkout_shared_test' });
       }
       const checkout = JSON.parse(readFileSync(checkoutFile, 'utf8'));
+      const usesPix = checkout.billingTypes.includes('PIX');
       const reversed = existsSync(refunded);
       const payment = { id: 'pay_shared_test',
-        status: reversed ? 'REFUNDED' : existsSync(held) ? 'AWAITING_CHARGEBACK_REVERSAL' : 'CONFIRMED',
+        status: reversed ? 'REFUNDED' : existsSync(held) ? 'AWAITING_CHARGEBACK_REVERSAL' :
+          usesPix && existsSync(pixReceived) ? 'RECEIVED' : 'CONFIRMED',
         checkoutSession: existsSync(linkReady) ? 'checkout_shared_test' : null, externalReference: checkout.externalReference,
-        value: ${pack.amountCents / 100}, billingType: 'CREDIT_CARD',
+        value: ${pack.amountCents / 100} + (existsSync(wrongValue) ? 1 : 0), billingType: usesPix ? 'PIX' : 'CREDIT_CARD',
         refunds: reversed ? [{ status: 'DONE', value: ${pack.amountCents / 100} }] : null };
       if (parsed.pathname === '/v3/payments' && opts.method === 'GET' &&
           parsed.searchParams.get('checkoutSession') === 'checkout_shared_test') {
@@ -80,7 +94,7 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
     child = null;
   }
   t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  async function start(enabled, accounts = 'ana,caio', { key = true, webhookToken = true, clockAdvance = 0 } = {}) {
+  async function start(enabled, accounts = 'ana,caio', { key = true, webhookToken = true, clockAdvance = 0, pixEnabled = false } = {}) {
     await stop();
     child = spawn(process.execPath, ['--import', shim, 'server.js'], {
       cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
@@ -89,6 +103,7 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
         TRAINERS: trainer ? 'on' : 'off', BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-key-unused',
         ...(trainer ? { ASAAS_PERSONAL_SANDBOX: '0', ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'ana,caio' } : {}),
         ASAAS_BUDDY_TOPUPS_SANDBOX: enabled, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: accounts,
+        ...(pixEnabled ? { ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: '1' } : {}),
         ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([pack]), ...(key ? { ASAAS_SANDBOX_API_KEY: 'synthetic-key-unused' } : {}),
         ...(webhookToken ? { ASAAS_SANDBOX_WEBHOOK_TOKEN: token } : {}) },
     });
@@ -108,7 +123,7 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
     return { status: response.status, body: await response.json() };
   }
 
-  await start('1');
+  await start('1', undefined, { pixEnabled: pix });
   let groupRevision;
   if (group) {
     const started = await call('/api/admin/buddy/friends', { uid: 'admin', method: 'PUT',
@@ -124,23 +139,35 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   const base = '/api/billing/buddy/topups';
   const catalog = await call(base, owner);
   assert.equal(catalog.status, 200);
-  const buy = shared ? { source, targetKey: catalog.body.destinations[0].targetKey, packId: pack.id } : { packId: pack.id };
+  const buy = shared ? { source, targetKey: catalog.body.destinations[0].targetKey, packId: pack.id } :
+    { packId: pack.id, billingTypes: [pix ? 'BOLETO' : 'PIX'] };
   const purchase = () => call(base, { ...owner, method: 'POST', body: buy });
   const webhook = '/api/billing/asaas/webhook';
   const signedEvent = body => call(webhook, { method: 'POST', body, headers: { 'asaas-access-token': token } });
+  const initialMethods = pix ? ['CREDIT_CARD', 'PIX'] : ['CREDIT_CARD'];
   let created = await purchase();
+  const upstream = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
+  assert.deepEqual(upstream.billingTypes, initialMethods);
+  assert.deepEqual(JSON.parse(fs.readFileSync(journalFile, 'utf8')).orders[0].billingTypes, initialMethods);
   if (shared) assert.equal(created.status, 201);
   else {
     assert.equal(created.status, 503);
     assert.equal((await call(base, owner)).body.checkout.status, 'creating');
     assert.equal((await purchase()).status, 409);
-    const upstream = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
     const resumed = { id: 'evt_fixture_checkout_created', event: 'CHECKOUT_CREATED',
       checkout: { id: 'checkout_shared_test', status: 'ACTIVE', externalReference: upstream.externalReference, chargeTypes: ['DETACHED'] } };
     assert.equal((await call(webhook, { method: 'POST', body: resumed })).status, 401);
     assert.deepEqual(await signedEvent(resumed), { status: 200, body: { ok: true } });
     await eventually(async () => (await call(base, owner)).body.checkout.status === 'ready');
-    await start('1');
+    if (!pix) {
+      // Orders written before the method field was introduced remain card-only.
+      await stop();
+      const legacy = JSON.parse(fs.readFileSync(journalFile, 'utf8'));
+      delete legacy.orders[0].billingTypes;
+      fs.writeFileSync(journalFile, JSON.stringify(legacy));
+    }
+    // Reopen both a legacy card order after enabling Pix and a Pix order after disabling it.
+    await start('1', undefined, { pixEnabled: !pix });
     assert.deepEqual(await signedEvent(resumed), { status: 200, body: { ok: true } });
     created = await purchase();
     assert.equal(created.status, 200);
@@ -152,13 +179,13 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   assert.equal(created.body.checkout.scopeId, undefined);
 
   const funding = async (uid = owner.uid) => (await call('/api/buddy', { uid })).body.fundingOptions.find(item => item.source === source);
-  const retried = id => pendingAsaasEvents(dir, secret).some(row => row.event.id === id && row.attempts > 0);
-  const paid = { id: 'evt_fixture_paid', event: 'PAYMENT_CONFIRMED',
+  const retried = (id, attempts = 1) => pendingAsaasEvents(dir, secret).some(row => row.event.id === id && row.attempts >= attempts);
+  const paid = { id: 'evt_fixture_paid', event: pix ? 'PAYMENT_RECEIVED' : 'PAYMENT_CONFIRMED',
     payment: { id: 'pay_shared_test', checkoutSession: 'checkout_shared_test' } };
   const paidCheckout = { id: 'evt_fixture_checkout_paid', event: 'CHECKOUT_PAID',
     checkout: { id: 'checkout_shared_test', status: 'PAID', chargeTypes: ['DETACHED'] } };
   const providerCalls = () => fs.readFileSync(providerLog, 'utf8');
-  const journal = () => fs.readFileSync(path.join(dir, 'billing', 'buddy-topups-sandbox.json'));
+  const journal = () => fs.readFileSync(journalFile);
   async function assertGroupLocked() {
     const close = await call('/api/admin/buddy/friends', { uid: 'admin', method: 'PUT',
       body: { ownerId: 'ana', revision: groupRevision, action: 'close' } });
@@ -206,15 +233,36 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   assert.equal(account.topupSources, undefined);
   assert.equal((await call('/api/buddy', { uid: 'caio' })).body.topupOrderAvailable, undefined);
   assert.equal((await funding()).credits, 1);
+  if (pix) {
+    fs.writeFileSync(linkReady, '');
+    fs.writeFileSync(pixReceived, '');
+    fs.writeFileSync(wrongValue, '');
+    const divergent = { ...paid, id: 'evt_fixture_wrong_amount' };
+    assert.equal((await signedEvent(divergent)).status, 200);
+    await eventually(() => JSON.parse(journal()).events.includes(divergent.id));
+    assert.equal((await call(base, owner)).body.checkout.status, 'review');
+    assert.equal((await funding()).credits, 1);
+    fs.unlinkSync(wrongValue);
+    fs.unlinkSync(pixReceived);
+    fs.unlinkSync(linkReady);
+  }
   assert.deepEqual(await signedEvent(paid), { status: 200, body: { ok: true } });
   await eventually(() => retried(paid.id));
   assert.deepEqual(await signedEvent(paidCheckout), { status: 200, body: { ok: true } });
   await eventually(() => retried(paidCheckout.id));
-  assert.equal((await call(base, owner)).body.checkout.status, 'pending');
+  assert.equal((await call(base, owner)).body.checkout.status, pix ? 'review' : 'pending');
   assert.equal((await funding()).credits, 1);
 
   fs.writeFileSync(linkReady, '');
-  await start('0');
+  if (pix) {
+    // The paid notices have arrived. A canonical CONFIRMED Pix still cannot grant credits.
+    await start('0', undefined, { clockAdvance: 6_000 });
+    await eventually(() => retried(paid.id, 2));
+    assert.equal((await call(base, owner)).body.checkout.status, 'review');
+    assert.equal((await funding()).credits, 1);
+    fs.writeFileSync(pixReceived, '');
+  }
+  await start('0', undefined, { clockAdvance: pix ? 30_000 : 0 });
   await eventually(async () => (await call(base, owner)).body.checkout.status === 'paid');
   assert.equal((await funding()).credits, 11);
   assert.equal((await call(base, { uid: 'caio' })).status, 404);
@@ -254,7 +302,7 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
     assert.equal((await funding('caio')).extraCredits, undefined);
   }
 
-  if (group) {
+  if (group && !pix) {
     fs.writeFileSync(held, '');
     const reported = Date.now();
     const notice = (id, event, time) => ({ ...paid, id, event, dateCreated: new Date(time).toISOString().slice(0, 19) });
@@ -283,6 +331,7 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   await start('1');
   assert.equal((await call(base, owner)).body.checkout.status, 'refunded');
   assert.equal((await funding()).credits, 1);
+  assert.equal(providerCalls().split('\n').filter(line => line === 'POST /v3/checkouts').length, 1);
 });
 
 test('after disabling the pilot, deleting an account still closes and reconciles its known checkout', async t => {

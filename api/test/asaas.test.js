@@ -71,6 +71,22 @@ test('creates a single charge for top-ups and only returns a Sandbox URL for tha
   }
 });
 
+test('offers Pix and card together only on the detached checkout', async () => {
+  const { adapter, calls } = fakeProvider(() => ({ id: checkoutId }));
+  const topup = { ...order, kind: 'topup', minutesToExpire: 20, billingTypes: ['CREDIT_CARD', 'PIX'] };
+  assert.equal((await adapter.createCheckout(topup)).id, checkoutId);
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    billingTypes: ['CREDIT_CARD', 'PIX'], chargeTypes: ['DETACHED'], minutesToExpire: 20,
+    externalReference: order.reference, callback,
+    items: [{ name: order.name, description: order.name, quantity: 1, value: 19.99 }],
+  });
+  for (const billingTypes of [[], ['BOLETO'], ['PIX', 'PIX'], 'PIX']) {
+    await assert.rejects(adapter.createCheckout({ ...topup, billingTypes }), { code: 'asaas-invalid-request' });
+  }
+  await assert.rejects(adapter.createCheckout({ ...topup, kind: 'subscription' }), { code: 'asaas-invalid-request' });
+  assert.equal(calls.length, 1);
+});
+
 test('keeps the full checkout label in its description and fits the provider text limits', async () => {
   const { adapter, calls } = fakeProvider((_url, options) => {
     const [item] = JSON.parse(options.body).items;

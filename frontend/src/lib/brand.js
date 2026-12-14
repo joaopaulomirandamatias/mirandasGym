@@ -1,5 +1,6 @@
 export const APP_NAME = 'BudBoost'
 export const APP_LANGUAGE = 'pt-BR'
+export const BUDBOOST_ORIGIN = 'https://budboost.com.br'
 export const BUD_BRANDING = import.meta.env?.VITE_BUDBOOST_BRAND === '1'
 
 // Translate the product name after dictionary lookup. Word boundaries keep filenames, links

@@ -14,8 +14,9 @@ import { nav } from '../lib/nav.js'
 import { MOBILE, shareExport } from '../lib/mobile.js'
 import { DEMO } from '../lib/demo.js'
 import { copyText } from '../lib/clipboard.js'
-import { buildPlanBundle } from '../lib/plan-share.js'
-import { routineLink, routinePayloadFromUrl, ownPayloadFromLocation, ownServer, decodePayload, readRoutineBundle, importRoutineLink, FROM_MAX } from '../lib/routine-link.js'
+import { APP_NAME, BUD_BRANDING } from '../lib/brand.js'
+import { clearSharedLink, pendingSharedLink, rememberSharedLink } from '../lib/shared-link-intent.js'
+import { routineLink, routinePayloadFromUrl, ownPayloadFromLocation, ownServer, decodePayload, readRoutineBundle, importRoutineLink, validRoutinePayload, FROM_MAX } from '../lib/routine-link.js'
 import { libraryLinkFromUrl } from '../lib/library-link.js'
 import { openLibraryLink } from './LibraryLink.jsx'
 import { Button, Switch } from './ui.jsx'
@@ -43,10 +44,10 @@ async function shareLink(url, text, title) {
 }
 
 // Too long for a link: the routine alone as a plan file, the way the Plan menu exports one.
-async function shareAsPlanFile(st, routine) {
-  const bundle = buildPlanBundle({ ...st, routines: [routine], week: {}, programmes: {} }, routine.name || '')
+async function shareAsPlanFile(bundle) {
   const json = JSON.stringify(bundle, null, 2)
-  const name = 'opengym-routine-' + todayISO() + '.json'
+  const prefix = BUD_BRANDING ? APP_NAME.toLowerCase() : 'opengym'
+  const name = prefix + '-routine-' + todayISO() + '.json'
   if (MOBILE) { try { await shareExport(json, name) } catch (e) { /* dismissed */ } return }
   const blob = new Blob([json], { type: 'application/json' })
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); URL.revokeObjectURL(a.href)
@@ -67,7 +68,7 @@ function ShareRoutine({ routine, close }) {
       close()
       if (link.tooLong) {
         toast(t('That one’s too big for a link, so it goes as a plan file.'))
-        await shareAsPlanFile(st, routine)
+        await shareAsPlanFile(link.bundle)
         return
       }
       await shareLink(link.url, t('Here’s my {0} on openGym 💪', name), name)
@@ -175,8 +176,10 @@ export async function openRoutinePayload(payload, now = Date.now()) {
 const BOOT = (() => {
   try {
     const p = ownPayloadFromLocation(globalThis.location?.href || '')
-    if (p && /^#(\/r\/)?\d/.test(globalThis.location.hash)) history.replaceState(history.state, '', location.pathname + location.search + '#/plan')
-    return p ? { payload: p } : null
+    if (!p) return null
+    if (BUD_BRANDING) rememberSharedLink('routine', p)
+    if (/^#(\/r\/)?\d/.test(globalThis.location.hash)) history.replaceState(history.state, '', location.pathname + location.search + '#/plan')
+    return { payload: p }
   } catch { return null }
 })()
 
@@ -200,12 +203,21 @@ const openIncoming = item => (item.payload ? openRoutinePayload(item.payload) : 
  */
 export function useRoutineLinks(ready) {
   const readyRef = useRef(ready)
-  const pending = useRef(BOOT)
+  const pending = useRef(BUD_BRANDING ? null : BOOT)
   readyRef.current = ready
   useEffect(() => {
     const take = item => {
-      if (readyRef.current) openIncoming(item)
-      else pending.current = item
+      if (readyRef.current) {
+        pending.current = null
+        if (BUD_BRANDING) clearSharedLink('routine')
+        openIncoming(item)
+      } else if (BUD_BRANDING && item.payload) {
+        pending.current = null
+        rememberSharedLink('routine', item.payload)
+      } else {
+        pending.current = item
+        if (BUD_BRANDING) clearSharedLink('routine')
+      }
     }
     const got = url => {
       const item = incomingLink(url)
@@ -235,10 +247,15 @@ export function useRoutineLinks(ready) {
     }
   }, [])
   useEffect(() => {
-    if (!ready || !pending.current) return
-    const item = pending.current
-    pending.current = null
-    setTimeout(() => openIncoming(item), 0)
+    if (!ready) return
+    const timer = setTimeout(() => {
+      const payload = BUD_BRANDING ? pendingSharedLink('routine') : null
+      const item = pending.current || (validRoutinePayload(payload) ? { payload } : null)
+      pending.current = null
+      if (BUD_BRANDING) clearSharedLink('routine')
+      if (item) openIncoming(item)
+    }, 0)
+    return () => clearTimeout(timer)
   }, [ready])
 }
 

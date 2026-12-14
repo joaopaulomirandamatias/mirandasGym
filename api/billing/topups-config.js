@@ -40,5 +40,6 @@ export function buddyTopupConfig(env, origin) {
       ...(pack.sources === undefined ? {} : { sources: pack.sources }) };
   });
   if (new Set(catalog.map(pack => pack.id)).size !== catalog.length) throw new Error('duplicate Buddy top-up sandbox pack');
-  return { ...credentials, accounts, catalog, returnUrl: new URL('/#/buddy/credits', site).href };
+  return { ...credentials, accounts, catalog, pixEnabled: env.ASAAS_BUDDY_TOPUPS_SANDBOX_PIX === '1',
+    returnUrl: new URL('/#/buddy/credits', site).href };
 }
