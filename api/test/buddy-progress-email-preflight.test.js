@@ -108,6 +108,44 @@ test('compares exact custom return-path and Forge records from a local snapshot 
   for (const value of [DKIM, SPF, MX, 'send.forge.rmta.net', 'ignored.example']) assert.ok(!JSON.stringify(result).includes(value));
 });
 
+test('checks Resend hosts copied from the parent DNS zone without duplicating the sender subdomain', async () => {
+  const zone = 'budboost.example';
+  const records = [
+    { record: 'DKIM', type: 'TXT', name: 'resend._domainkey.notifica', value: DKIM },
+    { record: 'SPF', type: 'MX', name: 'send.notifica', priority: 10, value: MX },
+    { record: 'SPF', type: 'TXT', name: 'send.notifica', value: SPF },
+    { record: 'SPF', type: 'CNAME', name: `rsend.${DOMAIN}.`, value: 'send.forge.rmta.net' },
+  ];
+  const f = fixture({ replies: [detail({ records })], dns: {
+    [`TXT resend._domainkey.${DOMAIN}.`]: [[DKIM]], [`MX send.${DOMAIN}.`]: [{ exchange: MX, priority: 10 }],
+    [`TXT send.${DOMAIN}.`]: [[SPF]], [`CNAME rsend.${DOMAIN}.`]: ['send.forge.rmta.net.'],
+  } });
+  const expectedNames = [`TXT resend._domainkey.${DOMAIN}.`, `MX send.${DOMAIN}.`, `TXT send.${DOMAIN}.`, `CNAME rsend.${DOMAIN}.`];
+  for (const [source, options] of [
+    ['registros-informados', { expectedDns: { name: DOMAIN, records } }],
+    ['registros-do-resend', { domainId: ID }],
+  ]) {
+    const report = await f.run({ dnsZone: zone.toUpperCase() + '.', ...options });
+    assert.equal(report.dns.zone, zone);
+    assert.equal(report.dns.source, source);
+    assert.deepEqual(report.dns.records.map(row => row.status), Array(4).fill('encontrado'));
+  }
+  assert.deepEqual(f.lookups, [...expectedNames, ...expectedNames]);
+  assert.equal(f.calls.length, 1);
+});
+
+test('does not look up a parent apex or sibling when using a parent DNS zone', async () => {
+  const f = fixture();
+  const dnsZone = 'budboost.example';
+  for (const name of ['@', 'send.another', 'send.another.budboost.example.']) {
+    const expectedDns = { name: DOMAIN, records: [{ record: 'SPF', type: 'TXT', name, value: SPF }] };
+    assert.equal((await f.run({ dnsZone, expectedDns })).dns.source, 'registros-informados-invalidos');
+  }
+  await assert.rejects(f.run({ dnsZone: 'boost.example', domainId: ID }), /Zona DNS incompatível/);
+  assert.deepEqual(f.lookups, []);
+  assert.deepEqual(f.calls, []);
+});
+
 function detail(overrides = {}) {
   return Response.json({ object: 'domain', id: ID, name: DOMAIN, status: 'not_started', capabilities: { sending: 'enabled' },
     records: customRecords, ...overrides });

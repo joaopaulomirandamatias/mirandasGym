@@ -633,17 +633,23 @@ function markReminderHandled(user, marker, date) {
   saveDb();
 }
 
-function sendScheduledPush(userId, state, kind, local, lateMinutes, timeZone, payload) {
-  if (!reminderOccursOn(state, kind, local.weekday)) return false;
+const REMINDER_MARKER = { workout: 'lastReminder', nudge: 'lastNudge', checkin: 'lastCheckin' };
+
+function sendScheduledPush(user, state, kind, local, lateMinutes, timeZone, payload) {
   const scheduledAt = (Math.floor(local.at / 60_000) - lateMinutes) * 60_000;
-  if (!reminderAllowedAt(state, scheduledAt, timeZone) || !reminderAllowedAt(state, local.at, timeZone)) return false;
+  const allowed = reminderOccursOn(state, kind, local.weekday) &&
+    reminderAllowedAt(state, scheduledAt, timeZone) && reminderAllowedAt(state, local.at, timeZone);
+  const preferred = preferredReminderBrowser(state);
+  // An eligible occurrence can still reach its chosen browser if the subscription returns within this window.
+  if (allowed && preferred && !db.subs.some(s => s.userId === user.id && s.deviceId === preferred)) return false;
+  // Settle policy skips and reserve an actual send before contacting the push service, even if that send fails.
+  markReminderHandled(user, REMINDER_MARKER[kind], local.date);
+  if (!allowed) return false;
   const ttl = state?.reminderPolicy?.quiet?.on === true
     ? reminderQuietStartsWithin(state, local.at, 3600, timeZone) ?? 3600
     : undefined;
-  const preferred = preferredReminderBrowser(state);
-  if (preferred && !db.subs.some(s => s.userId === userId && s.deviceId === preferred)) return false;
-  sendPush(userId, payload, preferred, ttl, !!preferred, result => {
-    try { syncMetrics.recordReminder(userId, result); }
+  sendPush(user.id, payload, preferred, ttl, !!preferred, result => {
+    try { syncMetrics.recordReminder(user.id, result); }
     catch (error) { console.error('Reminder metrics observation failed', error.message); }
   });
   return true;
@@ -837,9 +843,8 @@ function nudgeTick(user, S, now) {
   const rid = nudgeFor(S, now.date);
   if (!rid) return;
   const routine = (S.routines || []).find(r => r?.id === rid);
-  markReminderHandled(user, 'lastNudge', now.date);
   const late = hhmmToMin(now.hhmm) - nudgeMinute(S.reminder.time);
-  if (sendScheduledPush(user.id, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
+  if (sendScheduledPush(user, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
     console.log('nudge firing', user.id, rid);
   }
 }
@@ -884,8 +889,7 @@ function checkinTick(user, sum) {
   const S = readStateCached(user.id);
   const kind = checkinDueKind(checkinDueKeys(S, now.date));
   if (!kind) { sum.chkSettled = now.date; return; }
-  markReminderHandled(user, 'lastCheckin', now.date);
-  if (sendScheduledPush(user.id, S, 'checkin', now, late, timeZone, checkinPush(S?.lang, kind))) {
+  if (sendScheduledPush(user, S, 'checkin', now, late, timeZone, checkinPush(S?.lang, kind))) {
     console.log('checkin reminder firing', user.id, kind);
   }
 }
@@ -932,8 +936,7 @@ setInterval(() => {
       const rid = effectiveRoutineId(S, now.date);
       if (!rid) { sum.settled = now.date; continue; } // rest day — nothing planned
       const routine = (S.routines || []).find(r => r?.id === rid);
-      markReminderHandled(user, 'lastReminder', now.date);
-      if (sendScheduledPush(user.id, S, 'workout', now, late, timeZone, dayReminderPush(S.lang, routine))) {
+      if (sendScheduledPush(user, S, 'workout', now, late, timeZone, dayReminderPush(S.lang, routine))) {
         console.log('reminder firing', user.id, rid);
       }
     } catch (e) {

@@ -26,14 +26,13 @@ function domainName(value) {
   return name.length <= 253 && labels.length > 1 && labels.every(label => DNS_LABEL.test(label)) ? name : null;
 }
 
-function dnsOwner(value, domain) {
-  if (value === '@') return domain;
+const inDomain = (name, domain) => name === domain || name.endsWith(`.${domain}`);
+
+function dnsOwner(value, domain, zone) {
   if (typeof value !== 'string' || !value.length) return null;
-  const name = value.toLowerCase().replace(/\.$/, '');
-  const qualified = name === domain || name.endsWith(`.${domain}`);
-  if (value.endsWith('.') && !qualified) return null;
-  const owner = qualified ? name : `${name}.${domain}`;
-  return owner.length <= 253 && owner.split('.').every(label => RECORD_LABEL.test(label)) ? owner : null;
+  const name = value === '@' ? zone : value.toLowerCase().replace(/\.$/, '');
+  const owner = value === '@' || value.endsWith('.') || inDomain(name, domain) ? name : `${name}.${zone}`;
+  return inDomain(owner, domain) && owner.length <= 253 && owner.split('.').every(label => RECORD_LABEL.test(label)) ? owner : null;
 }
 
 function localStatus(env) {
@@ -109,13 +108,13 @@ async function providerDomain(id, domain, apiKey, fetchImpl) {
   } catch { return { status: 'consulta-indisponivel' }; }
 }
 
-function exactRecords(rows, domain) {
+function exactRecords(rows, domain, zone) {
   if (!Array.isArray(rows) || !rows.length || rows.length > MAX_RECORDS) return null;
   const checks = [];
   for (const row of rows) {
     if (!row || !['DKIM', 'SPF'].includes(row.record)) continue;
     const { record, type, priority } = row;
-    const owner = dnsOwner(row.name, domain);
+    const owner = dnsOwner(row.name, domain, zone);
     const rawValue = row.value;
     if (!Object.hasOwn(LOOKUP, type) || !owner || typeof rawValue !== 'string' || !rawValue.length || rawValue.length > 2048) return null;
     const value = type === 'TXT' ? rawValue.replace(/^"([^\r\n]*)"$/, '$1') : domainName(rawValue);
@@ -156,9 +155,10 @@ async function dnsCheck(checks, resolver) {
 }
 
 /** Compare public DNS and, only when requested, read the exact Resend domain. */
-export async function runProgressEmailPreflight({ env = process.env, domain, domainId, expectedDns,
+export async function runProgressEmailPreflight({ env = process.env, domain, domainId, dnsZone, expectedDns,
   fetchImpl = globalThis.fetch, resolver = new Resolver({ timeout: 2500, tries: 1 }) } = {}) {
   if ((domain !== undefined && !domainName(domain)) ||
+      (dnsZone !== undefined && !domainName(dnsZone)) ||
       (domainId !== undefined && (typeof domainId !== 'string' || !DOMAIN_ID.test(domainId))) ||
       (domainId !== undefined && expectedDns !== undefined)) throw new TypeError('Opções inválidas.');
   const sender = env.BUDDY_PROGRESS_EMAIL_FROM;
@@ -166,6 +166,11 @@ export async function runProgressEmailPreflight({ env = process.env, domain, dom
   const candidate = domainName(domain);
   const report = { local: localStatus(env), senderDomain, domain: candidate || senderDomain,
     dns: { source: UNKNOWN, records: [] }, resend: { status: UNKNOWN, verifiedForSending: false } };
+  const zone = domainName(dnsZone) || report.domain;
+  if (dnsZone !== undefined) {
+    if (!report.domain || !inDomain(report.domain, zone)) throw new TypeError('Zona DNS incompatível com o remetente.');
+    report.dns.zone = zone;
+  }
   if ((sender && !senderDomain) || (candidate && senderDomain && candidate !== senderDomain)) {
     report.dns.source = senderDomain ? 'dominio-do-remetente-divergente' : 'remetente-invalido';
     return report;
@@ -179,7 +184,7 @@ export async function runProgressEmailPreflight({ env = process.env, domain, dom
   let checks;
   if (expectedDns !== undefined) {
     report.dns.source = 'registros-informados';
-    if (domainName(expectedDns?.name) !== report.domain || !(checks = exactRecords(expectedDns?.records, report.domain))) {
+    if (domainName(expectedDns?.name) !== report.domain || !(checks = exactRecords(expectedDns?.records, report.domain, zone))) {
       report.dns.source = 'registros-informados-invalidos';
       return report;
     }
@@ -187,7 +192,7 @@ export async function runProgressEmailPreflight({ env = process.env, domain, dom
   if (domainId !== undefined) {
     const { records, ...result } = await providerDomain(domainId, report.domain, env.RESEND_API_KEY, fetchImpl);
     report.resend = { ...report.resend, ...result };
-    if (result.status === 'consultado' && (checks = exactRecords(records, report.domain))) report.dns.source = 'registros-do-resend';
+    if (result.status === 'consultado' && (checks = exactRecords(records, report.domain, zone))) report.dns.source = 'registros-do-resend';
   }
   if (!checks) {
     report.dns.source = 'sondagem-padrao';
@@ -211,12 +216,13 @@ function readExpectedDns(file) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { values } = parseArgs({ options: { domain: { type: 'string' }, 'domain-id': { type: 'string' }, 'dns-records': { type: 'string' } } });
-    const report = await runProgressEmailPreflight({ domain: values.domain, domainId: values['domain-id'],
+    const { values } = parseArgs({ options: { domain: { type: 'string' }, 'domain-id': { type: 'string' },
+      'dns-zone': { type: 'string' }, 'dns-records': { type: 'string' } } });
+    const report = await runProgressEmailPreflight({ domain: values.domain, domainId: values['domain-id'], dnsZone: values['dns-zone'],
       expectedDns: values['dns-records'] === undefined ? undefined : readExpectedDns(values['dns-records']) });
     console.log(JSON.stringify(report, null, 2));
   } catch {
-    console.error('Uso: node api/coach/buddy/progress-email-preflight.js [--domain <domínio>] [--domain-id <ID Resend> | --dns-records <arquivo JSON>]');
+    console.error('Uso: node api/coach/buddy/progress-email-preflight.js [--domain <domínio>] [--dns-zone <zona>] [--domain-id <ID Resend> | --dns-records <arquivo JSON>]');
     process.exitCode = 2;
   }
 }

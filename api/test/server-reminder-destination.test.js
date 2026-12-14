@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -27,14 +28,44 @@ const other = sub('other-browser', 'other-browser');
 const chosen = sub('chosen', preferredBrowserId);
 const rotated = sub('previous-endpoint', preferredBrowserId);
 const otherAccount = sub('other-account', preferredBrowserId, 'another-account');
+const pwa = name => ({ ...chosen, endpoint: `https://push.example/${name}` });
 
-async function server(t, subs) {
+// Drive the real reminder tick and capture its attempts without a Web Push provider or a device.
+const controlledPush = `
+  import { createRequire } from 'node:module';
+  const webpush = createRequire(process.cwd() + '/package.json')('web-push');
+  webpush.sendNotification = async ({ endpoint }) => {
+    console.log('push-attempt ' + endpoint);
+    const statusCode = Number(endpoint.split('/').at(-1));
+    if (statusCode === 404 || statusCode === 410) throw Object.assign(new Error('Gone test subscription'), { statusCode });
+  };
+  const setTimer = globalThis.setInterval;
+  let reminderTick;
+  globalThis.setInterval = (handler, ms, ...args) => {
+    const timer = setTimer(handler, ms, ...args);
+    if (ms === Number(process.env.REMINDER_TICK_MS)) {
+      if (reminderTick) throw new Error('More than one reminder fixture interval');
+      clearInterval(timer);
+      reminderTick = handler;
+    }
+    return timer;
+  };
+  process.on('message', command => {
+    if (command.tick === true && reminderTick) {
+      reminderTick();
+      setImmediate(() => process.send({ tick: true }));
+    }
+  });
+`;
+
+async function server(t, subs, { manual = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-reminder-destination-'));
   const dbPath = path.join(dataDir, 'db.json');
   const users = [userId, 'another-account'].map(id => ({ id, name: id }));
   fs.writeFileSync(path.join(dataDir, 'secret'), SECRET, { mode: 0o600 });
   fs.writeFileSync(dbPath, JSON.stringify({ users, creds: [], invites: [], subs }));
-  const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', 'server.js'], {
+  const inject = manual ? ['--import', 'data:text/javascript,' + encodeURIComponent(controlledPush)] : [];
+  const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', ...inject, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', REMINDER_TICK_MS: '60' },
   });
@@ -44,9 +75,22 @@ async function server(t, subs) {
   t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
   const port = await boundPort(child, () => log);
   const db = () => JSON.parse(fs.readFileSync(dbPath, 'utf8'));
+  const api = `http://127.0.0.1:${port}`;
+  const session = (kind) => {
+    const content = `${userId}:${Date.now() + 86_400_000}:0:${kind}`;
+    const signature = crypto.createHmac('sha256', SECRET).update(content).digest('base64url');
+    return content + '.' + signature;
+  };
+  const post = async (route, body) => {
+    const result = await fetch(api + route, { method: 'POST', headers: {
+      Origin: ORIGIN, Cookie: `gymsid=${session('c')}`, 'Content-Type': 'application/json',
+    }, body: JSON.stringify(body) });
+    assert.equal(result.status, 200);
+  };
   return {
     read: () => db().subs.map(row => row.endpoint),
     recorded: key => db().users.find(user => user.id === userId)[key],
+    attempts: () => log.split('\n').filter(line => line.startsWith('push-attempt ')).map(line => line.slice(13)),
     write: state => writeState(dataDir, userId, state),
     log: () => log,
     async at(iso) {
@@ -61,14 +105,18 @@ async function server(t, subs) {
         child.send({ now });
       });
     },
-    async unsubscribe(row) {
-      const content = `${userId}:${Date.now() + 86_400_000}:0`;
-      const signature = crypto.createHmac('sha256', SECRET).update(content).digest('base64url');
-      const answer = await fetch(`http://127.0.0.1:${port}/api/push/unsubscribe`, {
-        method: 'POST', headers: { Origin: ORIGIN, Cookie: `gymsid=${content}.${signature}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ endpoint: row.endpoint }),
-      });
-      assert.equal(answer.status, 200);
+    subscribe: ({ endpoint, keys, deviceId }) => post('/api/push/subscribe', { subscription: { endpoint, keys }, deviceId }),
+    unsubscribe: ({ endpoint }) => post('/api/push/unsubscribe', { endpoint }),
+    async tick() {
+      const reply = once(child, 'message');
+      child.send({ tick: true });
+      assert.deepEqual((await reply)[0], { tick: true });
+    },
+    async nativeCancellation(date, time) {
+      const params = new URLSearchParams({ date, timeZone: 'UTC', workoutAt: time, nudgeAt: time, checkinAt: time });
+      const reply = await fetch(`${api}/api/nudge-check?${params}`, { headers: { Authorization: `Bearer ${session('b')}` } });
+      assert.equal(reply.status, 200);
+      return (await reply.json()).cancel;
     },
   };
 }
@@ -135,20 +183,99 @@ test('each kind uses its own chosen weekdays in the reminder time zone and keeps
 });
 
 test('the preferred browser respects quiet hours; unsubscribing it does not redirect delivery until the choice is cleared', async t => {
-  const h = await server(t, [unsubscribed, other, chosen, otherAccount]);
+  const h = await server(t, [unsubscribed, other, chosen, otherAccount], { manual: true });
   await h.at(`${DAY}T20:05:00Z`);
   h.write(due('workout', { preferredBrowserId, quiet: { on: true, from: '19:30', to: '21:00', timeZone: 'UTC' } }));
-  await until(h, () => h.recorded('lastReminder') === DAY);
+  await h.tick();
+  assert.equal(h.recorded('lastReminder'), DAY);
   assert.deepEqual(h.read(), [unsubscribed.endpoint, other.endpoint, chosen.endpoint, otherAccount.endpoint]);
 
   await h.unsubscribe(chosen);
   h.write(due('workout', { preferredBrowserId }));
   await h.at('2026-06-09T20:05:00Z');
-  await until(h, () => h.recorded('lastReminder') === '2026-06-09');
+  await h.tick();
+  assert.equal(h.recorded('lastReminder'), DAY);
   assert.deepEqual(h.read(), [unsubscribed.endpoint, other.endpoint, otherAccount.endpoint]);
 
   h.write(due('workout', { preferredBrowserId: null }));
   await h.at('2026-06-10T20:05:00Z');
-  await until(h, () => h.read().length === 1);
+  await h.tick();
   assert.deepEqual(h.read(), [otherAccount.endpoint]);
+});
+
+for (const [kind, marker] of [['workout', 'lastReminder'], ['nudge', 'lastNudge'], ['checkin', 'lastCheckin']]) {
+  test(`a renewed PWA subscription receives the pending ${kind} only once and within its window`, async t => {
+    const h = await server(t, [other, otherAccount], { manual: true });
+    h.write(due(kind, { preferredBrowserId }));
+    await h.at(`${DAY}T20:02:00Z`);
+    await h.tick();
+    assert.equal(h.recorded(marker), undefined);
+    assert.deepEqual(h.read(), [other.endpoint, otherAccount.endpoint]);
+    assert.deepEqual(await h.nativeCancellation(DAY, Date.parse(`${DAY}T20:03:00Z`)), ['workout', 'nudge', 'checkin']);
+
+    const renewed = pwa('renewed');
+    await h.subscribe(renewed);
+    await h.at(`${DAY}T20:06:00Z`);
+    await h.tick();
+    await h.tick();
+    assert.equal(h.recorded(marker), DAY);
+    assert.deepEqual(h.attempts(), [renewed.endpoint]);
+
+    await h.unsubscribe(renewed);
+    await h.at('2026-06-09T20:05:00Z');
+    await h.tick();
+    assert.equal(h.recorded(marker), DAY);
+    await h.at(kind === 'nudge' ? '2026-06-09T21:31:00Z' : '2026-06-09T20:17:00Z');
+    await h.subscribe(renewed);
+    await h.tick();
+    assert.deepEqual(h.attempts(), [renewed.endpoint]);
+    assert.deepEqual(h.read(), [other.endpoint, otherAccount.endpoint, renewed.endpoint]);
+  });
+}
+
+test('an already attempted push stays settled after a 404 or 410 and a replacement subscription', async t => {
+  const h = await server(t, [other], { manual: true });
+  h.write(due('workout', { preferredBrowserId }));
+  const replacement = pwa('replacement');
+  const attempts = [];
+  for (const [date, code] of [[DAY, 404], ['2026-06-09', 410]]) {
+    const old = pwa(String(code));
+    await h.at(`${date}T20:02:00Z`);
+    await h.subscribe(old);
+    await h.tick();
+    attempts.push(old.endpoint);
+    assert.equal(h.recorded('lastReminder'), date);
+    assert.deepEqual(h.read(), [other.endpoint]);
+    await h.subscribe(replacement);
+    await h.at(`${date}T20:06:00Z`);
+    await h.tick();
+    assert.deepEqual(h.attempts(), attempts);
+    await h.unsubscribe(replacement);
+  }
+});
+
+test('a changed browser choice wins, and a policy skip stays settled even when the destination comes back', async t => {
+  const h = await server(t, [other], { manual: true });
+  const original = pwa('original');
+  const current = { ...pwa('current'), deviceId: 'current-browser' };
+  h.write(due('workout', { preferredBrowserId }));
+  await h.at(`${DAY}T20:02:00Z`);
+  await h.tick();
+  assert.equal(h.recorded('lastReminder'), undefined);
+  h.write(due('workout', { preferredBrowserId: current.deviceId }));
+  await h.subscribe(original);
+  await h.subscribe(current);
+  await h.tick();
+  assert.deepEqual(h.attempts(), [current.endpoint]);
+
+  await h.unsubscribe(current);
+  await h.at('2026-06-09T20:02:00Z');
+  h.write(due('workout', { preferredBrowserId: current.deviceId, pauseUntil: Date.parse('2026-06-09T20:03:00Z') }));
+  await h.tick();
+  assert.equal(h.recorded('lastReminder'), '2026-06-09');
+  h.write(due('workout', { preferredBrowserId: current.deviceId }));
+  await h.subscribe(current);
+  await h.at('2026-06-09T20:06:00Z');
+  await h.tick();
+  assert.deepEqual(h.attempts(), [current.endpoint]);
 });

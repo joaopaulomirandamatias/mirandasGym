@@ -3,7 +3,7 @@ import { createBudgets } from '../budgets.js';
 import { asaasSandboxCheckoutUrl, createAsaasSandbox } from './asaas.js';
 import { appAccessForCycle } from './app-access.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
-import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, FINAL_REFUNDS, observePayment, RESTORES,
+import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, FINAL_REFUNDS, observePayment, paymentHadPaidCycle, paymentStatus, RESTORES,
   SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
 import { billingDay, billingPaymentCycle, createBillingStore } from './store.js';
 
@@ -21,7 +21,7 @@ const subscriptionOpen = order => !!order.subscriptionId && !order.cancelledAt;
 const paidUntil = order => Math.max(0, ...order.payments.filter(payment => payment.status !== 'pending').map(payment => payment.expiresAt));
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.status === 'paid' && payment.expiresAt > at);
 const reserved = (order, at) => open(order) || subscriptionOpen(order) || hasPaidPeriod(order, at);
-const requiresReactivation = (order, payment) => order.providerInactive && (!payment || payment.status === 'pending');
+const requiresReactivation = (order, payment) => order.providerInactive && payment?.status !== 'refunded' && !paymentHadPaidCycle(payment);
 const checkoutMatches = (order, id, resource) => !!id && !resource.invalidReference &&
   (!order.checkoutId || order.checkoutId === id) && (resource.reference ? resource.reference === order.id : order.checkoutId === id);
 const candidateMatches = (order, payment) => !payment.invalidReference && !payment.invalidLink && !payment.installmentLinked &&
@@ -295,11 +295,12 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       candidate = selection.candidate;
     }
     let observedSubscription;
+    const waitingForReactivation = requiresReactivation(order, known) && !ADVERSE_PAYMENT.has(event.type) && paymentStatus(payment) === 'paid';
     if (!order.subscriptionId || ((cycle.changedAnchor || cycle.ambiguousAnchor) && !order.cancelledAt) ||
-        (requiresReactivation(order, known) && !ADVERSE_PAYMENT.has(event.type))) {
+        waitingForReactivation) {
       const subscription = candidate?.subscription ?? await asaas.lookupSubscription(payment.subscriptionId);
       if (!subscription) throw retry();
-      if (!order.subscriptionId && subscription.id === payment.subscriptionId && !subscription.invalidReference &&
+      if ((!order.subscriptionId || waitingForReactivation) && subscription.id === payment.subscriptionId && !subscription.invalidReference &&
           (subscription.reference == null || subscription.reference === order.id) && subscriptionTermsMissing(subscription)) throw retry();
       if (!subscriptionMatches(order, subscription, payment.subscriptionId)) { markReview(); return; }
       observedSubscription = subscription;

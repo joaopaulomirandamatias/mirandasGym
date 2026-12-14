@@ -129,6 +129,14 @@ function setup(t, overrides = {}) {
     canonical, checkoutHook, paymentHook, subscriptionHook, openInbox, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
     cycle: (...args) => subs.cycle(...args), appAccess: uid => subs.appAccess(uid),
     advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
+    seedPaidPaymentWithoutAnchor(id) {
+      const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const payment = state.orders.flatMap(order => order.payments).find(payment => payment.id === id);
+      assert.equal(payment.status, 'paid');
+      delete payment.anchorDay;
+      fs.writeFileSync(file, JSON.stringify(state));
+      initialize();
+    },
     seedLegacyCheckoutReview(paymentId) {
       const state = JSON.parse(fs.readFileSync(file, 'utf8'));
       const [order] = state.orders;
@@ -1010,6 +1018,99 @@ test('a known pending renewal needs canonical reactivation before it can grant a
   await s.subscriptionHook(inactive);
   assert.equal(await s.paymentHook('PAYMENT_RECEIVED', renewed, '2026-02-28T14:00:00'), true);
   assert.deepEqual(s.cycle('ana', 'individual'), paidCycle);
+});
+
+test('a chargeback recovery can reopen an existing paid cycle but not start a new cycle while the subscription is inactive', async t => {
+  for (const kind of ['individual', 'group']) await t.test(kind, async t => {
+    const s = setup(t);
+    const plan = catalog.find(item => item.kind === kind);
+    if (kind === 'group') assert.equal((await s.setGroup()).status, 200);
+    const groupId = kind === 'group' ? s.buddy.groupSubscriptionTarget('ana') : undefined;
+    const consumer = kind === 'group' ? 'caio' : 'ana';
+    const spend = async () => s.chat(consumer, { funding: kind, fundingKey: (await s.account(consumer)).fundingKey });
+    const activeCycle = () => s.cycle('ana', kind, groupId);
+    const notice = (type, id, at, payment) => ({ type, id, at, payment });
+    await s.consent(consumer);
+    assert.equal((await s.start(plan.id)).status, 201);
+    const first = s.canonical();
+    await s.checkoutHook();
+    const originalCycle = activeCycle();
+    assert.equal((await spend()).body.credits, plan.credits - 1);
+
+    // Existing journals can have a paid cycle from before the billing anchor was recorded.
+    if (groupId) s.seedPaidPaymentWithoutAnchor(first.id);
+    const subscribed = s.variants.get(first.subscriptionId);
+    const inactive = { ...subscribed, status: 'INACTIVE' };
+    s.variants.set(inactive.id, inactive);
+    await s.subscriptionHook(inactive);
+    assert.equal((await s.account(consumer)).credits, plan.credits - 1);
+
+    const heldFirst = { ...first, status: 'AWAITING_CHARGEBACK_REVERSAL' };
+    s.payments.set(first.id, heldFirst);
+    await s.paymentHook('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', heldFirst, '2026-01-31T12:01:00');
+    s.initialize();
+    assert.equal(activeCycle(), null);
+    const restoredFirst = { ...first, status: 'RECEIVED' };
+    s.payments.set(first.id, restoredFirst);
+    await s.paymentHook('PAYMENT_RECEIVED', restoredFirst, '2026-01-31T12:02:00');
+    assert.deepEqual(activeCycle(), originalCycle);
+    assert.equal((await s.account(consumer)).credits, plan.credits - 1);
+    if (groupId) {
+      s.initialize();
+      assert.deepEqual(activeCycle(), originalCycle);
+      s.payments.set(first.id, heldFirst);
+      await s.paymentHook('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', heldFirst, '2026-01-31T12:03:00');
+      s.initialize();
+      assert.equal(activeCycle(), null);
+      s.payments.set(first.id, restoredFirst);
+      await s.paymentHook('PAYMENT_RECEIVED', restoredFirst, '2026-01-31T12:04:00');
+      assert.deepEqual(activeCycle(), originalCycle);
+      assert.equal((await s.account(consumer)).credits, plan.credits - 1);
+    }
+
+    const day = '2026-02-28';
+    s.advanceTo(day);
+    assert.equal((await s.account(consumer)).access, false);
+    const heldRenewal = s.canonical({ first: false, date: day, status: 'AWAITING_CHARGEBACK_REVERSAL' });
+    const inbox = s.openInbox();
+    inbox.accept(notice('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'hold-before-first-grant', day + 'T09:00:00', heldRenewal));
+    assert.equal(await inbox.run(), 1);
+
+    const restored = { ...heldRenewal, status: 'RECEIVED' };
+    s.payments.set(restored.id, restored);
+    const receipt = notice('PAYMENT_RECEIVED', 'new-cycle-recovery', day + 'T10:00:00', restored);
+    assert.equal(inbox.accept(receipt), true);
+    assert.equal(await inbox.run(), 1);
+    assert.equal(activeCycle(), null);
+    assert.equal((await s.account(consumer)).access, false);
+
+    // Pausing new checkout access still allows the original receipt to be verified after restart.
+    s.initialize(new Set(['caio']));
+    const recovered = s.openInbox();
+    s.variants.set(subscribed.id, { ...subscribed, cycle: null });
+    s.advance(5_000);
+    assert.equal(await recovered.run(), 1);
+    assert.equal(activeCycle(), null);
+    s.variants.set(subscribed.id, subscribed);
+    s.advance(10_000);
+    assert.equal(await recovered.run(), 1);
+    assert.deepEqual((await s.get()).plans, []);
+    assert.equal(activeCycle()?.startsAt, Date.parse(day + 'T03:00:00Z'));
+    assert.equal((await s.account(consumer)).credits, plan.credits);
+    assert.equal((await spend()).body.credits, plan.credits - 1);
+    assert.equal(recovered.accept(receipt), false);
+    assert.equal(await recovered.run(), 0);
+    assert.equal((await s.account(consumer)).credits, plan.credits - 1);
+
+    const refunded = { ...restored, status: 'REFUNDED', refundedAmountCents: restored.amountCents };
+    s.payments.set(refunded.id, refunded);
+    await s.paymentHook('PAYMENT_REFUNDED', refunded, day + 'T11:00:00');
+    s.payments.set(restored.id, restored);
+    await s.paymentHook('PAYMENT_RECEIVED', restored, day + 'T12:00:00');
+    assert.equal(activeCycle(), null);
+    assert.equal((await s.account(consumer)).access, false);
+    assert.equal(s.created.length, 1);
+  });
 });
 
 test('a verified Essencial reactivation renews on the changed date across restarts', async t => {

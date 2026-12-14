@@ -12,12 +12,16 @@ export const CONFIRM_PAYMENT = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']
 export const SUBSCRIPTION_PAYMENT_EVENTS = new Set([...RESTORES, ...ADVERSE_PAYMENT, 'PAYMENT_CREATED',
   'PAYMENT_OVERDUE', 'PAYMENT_CREDIT_CARD_CAPTURE_REFUSED']);
 
-function paymentStatus(payment) {
+export function paymentStatus(payment) {
   if (payment.refundedAmountCents > 0 || ['REFUNDED', 'PARTIALLY_REFUNDED'].includes(payment.status)) return 'refunded';
   if (payment.deleted || payment.refundPending || SUSPENDED.has(payment.status)) return 'suspended';
   if (PAID.has(payment.status) && payment.refundedAmountCents === 0 && payment.refundsValid !== false) return 'paid';
   return 'pending';
 }
+
+// Earlier journals record an anchor only after the payment opened a paid cycle.
+export const paymentHadPaidCycle = payment => payment?.status === 'paid' || payment?.paidBeforeHold === true ||
+  Number.isInteger(payment?.anchorDay);
 
 export function currentPaidCycle(orders, at) {
   let latest = null;
@@ -70,8 +74,10 @@ export function observePayment(order, known, payment, event, period) {
     ? event.at : known?.observedAt;
   const { anchorDay, ...dates } = period;
   const paidAnchor = status === 'paid' ? anchorDay : known?.anchorDay;
+  const paidBeforeHold = status === 'suspended' && paymentHadPaidCycle(known);
   return { retry: awaitingReversal, payment: { id: payment.id, ...dates, status,
     ...(paidAnchor ? { anchorDay: paidAnchor } : {}),
+    ...(paidBeforeHold ? { paidBeforeHold: true } : {}),
     ...(observedAt ? { observedAt } : {}), ...(awaitingReversal ? { awaitingReversal: true } : {}),
     ...(finalRefundPending ? { finalRefundPending: true } : {}) } };
 }
