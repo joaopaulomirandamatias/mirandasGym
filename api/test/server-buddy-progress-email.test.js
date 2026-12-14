@@ -19,11 +19,33 @@ const PASSWORD = 'Fixture-Training-6849';
 const PILOT = { id: 'email-pilot', name: 'Pilot', email: 'pilot@example.test' };
 const OUTSIDE = { id: 'email-outside', name: 'Outside', email: 'outside@example.test' };
 const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
+const RECEIPT_GENERATION = 'e'.repeat(64);
 const intercept = `globalThis.fetch = async function(url, options) {
   if (String(url) !== 'https://api.resend.com/emails') throw new Error('Unexpected request from email fixture');
   process.send(JSON.parse(options.body));
   return Response.json({ id: 'edd6d09c-e289-4059-b353-db02f9120129' });
 };`;
+
+const progressDigestKey = secret => createHmac('sha256', secret).update('budboost-progress-email-v1').digest();
+const addressDigest = (key, scope) => createHmac('sha256', key).update(JSON.stringify([scope, 'address', PILOT.email])).digest('hex');
+
+function seedVerifiedEmail(dir, digestKey, { since, timeZone, receiptGeneration }) {
+  const file = path.join(dir, 'buddy-progress-email-contacts.json');
+  const verifiedAt = since - 1;
+  const contact = {
+    address: addressDigest(digestKey, 'buddy-progress-email'), verifiedAt, pending: null,
+    preference: { cadence: 'weekly', timeZone, since: { week: since, month: null } },
+    ...(receiptGeneration ? { receiptGeneration } : {}),
+  };
+  fs.writeFileSync(file, JSON.stringify({ version: 1, contacts: [[PILOT.id, contact]], rates: [] }), { mode: 0o600 });
+  return { file, verifiedAt };
+}
+
+function signedReceipt(key, body, id = 'msg_email_fixture') {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64');
+  return { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
+}
 
 async function startServer(t, { configured = true, pilotAccounts, outgoing = true, receiptSecret, seedDelivery } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-email-'));
@@ -230,21 +252,24 @@ test('reconciles a signed HTTP receipt when outgoing email is paused, without ex
   const attemptedThrough = { week: '2026-11-29', month: null };
   const summaryUrl = `${ORIGIN}/#/central?period=week&start=2026-11-23`;
   const pending = {
-    address: '45'.repeat(32), trackReceipt: true,
+    trackReceipt: true,
     subject: 'Seu resumo do Buddy está disponível', timeZone: 'America/Sao_Paulo',
     text: `Seu resumo do Buddy já está disponível no BudBoost.\n\nAbra Minha semana com Buddy\n${summaryUrl}\n\nVocê pode desligar estes e-mails nas preferências do resumo.`,
     startedAt: now - 1000, nextAt: now + 59_000, attempts: 1,
     periods: [{ period: 'week', start: '2026-11-23', through: attemptedThrough.week, since: now - 86_400_000 }],
   };
-  function seedDelivery(secret) {
-    const digestKey = createHmac('sha256', secret).update('budboost-progress-email-v1').digest();
-    const { address, startedAt, timeZone, periods, subject, text } = pending;
+  let contactsFile;
+  function seedDelivery(secret, dir) {
+    const digestKey = progressDigestKey(secret);
+    const { startedAt, timeZone, periods, subject, text } = pending;
+    const address = addressDigest(digestKey, 'buddy-progress-email-delivery');
+    contactsFile = seedVerifiedEmail(dir, digestKey, { since: periods[0].since, timeZone }).file;
     const idempotencyKey = createHmac('sha256', digestKey).update(JSON.stringify([
       'buddy-progress-email-delivery', 'idempotency', PILOT.id, address, startedAt, timeZone, periods, subject, text, 'track-receipt',
     ])).digest('hex');
-    return { version: 1, accounts: [[PILOT.id, { attemptedThrough, pending: { ...pending, idempotencyKey } }]] };
+    return { version: 1, accounts: [[PILOT.id, { attemptedThrough, pending: { ...pending, address, idempotencyKey } }]] };
   }
-  const { callback, deliveryFile, messages } = await startServer(t, {
+  const { callback, deliveryFile, messages, restart } = await startServer(t, {
     outgoing: false, pilotAccounts: PILOT.id, receiptSecret: `whsec_${key.toString('base64')}`, seedDelivery,
   });
   const deliveryState = JSON.parse(fs.readFileSync(deliveryFile, 'utf8'));
@@ -253,12 +278,16 @@ test('reconciles a signed HTTP receipt when outgoing email is paused, without ex
     type: 'email.delivered', created_at: new Date(now).toISOString(),
     data: { email_id: messageId, tags: { buddy_progress_job: jobKey }, to: ['private@example.test'], subject: 'Private subject' },
   }, null, 2);
-  const id = 'msg_signed_fixture';
-  const timestamp = String(Math.floor(now / 1000));
-  const signature = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64');
-  const headers = { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
+  const headers = signedReceipt(key, body);
   assert.equal((await callback(body + '\n', headers)).status, 400);
   assert.deepEqual(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')), deliveryState);
+
+  const contacts = fs.readFileSync(contactsFile);
+  fs.writeFileSync(contactsFile, '{');
+  await restart();
+  assert.equal((await callback(body, headers)).status, 503);
+  assert.deepEqual(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')), deliveryState);
+  fs.writeFileSync(contactsFile, contacts);
 
   const valid = await callback(body, headers);
   assert.equal(valid.status, 200);
@@ -268,69 +297,102 @@ test('reconciles a signed HTTP receipt when outgoing email is paused, without ex
   assert.equal(account.pending, null);
   assert.deepEqual(account.attemptedThrough, attemptedThrough);
   assert.equal(account.receipts[0].status, 'delivered');
-  for (const value of [messageId, 'private@example.test', 'Private subject', signature]) assert.ok(!saved.includes(value));
+  for (const value of [messageId, 'private@example.test', 'Private subject', headers['svix-signature']]) assert.ok(!saved.includes(value));
   assert.equal((await callback(body, headers)).status, 200);
   assert.equal(fs.readFileSync(deliveryFile, 'utf8'), saved);
   assert.deepEqual(messages, []);
 });
 
-test('records an authenticated late receipt after all ambiguous attempts and a paused restart', async t => {
+const AMBIGUOUS_START = Date.parse('2026-06-01T18:00:00Z');
+const FIXTURE_MESSAGE_ID = 'edd6d09c-e289-4059-b353-db02f9120129';
+
+async function startAmbiguousDelivery(t, delays) {
   const key = randomBytes(32);
-  const messageId = 'edd6d09c-e289-4059-b353-db02f9120129';
-  const startedAt = Date.parse('2026-06-01T18:00:00Z');
   const attempts = [];
-  const { callback, deliveryFile, messages } = await startServer(t, {
+  const server = await startServer(t, {
     outgoing: false, pilotAccounts: PILOT.id, receiptSecret: `whsec_${key.toString('base64')}`,
     async seedDelivery(secret, dataDir) {
-      const digestKey = createHmac('sha256', secret).update('budboost-progress-email-v1').digest();
-      let at = startedAt;
+      const digestKey = progressDigestKey(secret);
+      const since = AMBIGUOUS_START - 86_400_000;
+      const { verifiedAt } = seedVerifiedEmail(dataDir, digestKey, { since, timeZone: 'UTC', receiptGeneration: RECEIPT_GENERATION });
+      let at = AMBIGUOUS_START;
       const options = {
         dataDir, origin: ORIGIN, digestKey, now: () => at, receiptsEnabled: () => true,
         userIds: () => [PILOT.id], readState: () => ({ weekStart: 1, workouts: [{ d: '2026-05-31' }] }),
         destinationFor: () => ({
-          email: PILOT.email, cadence: 'weekly', timeZone: 'UTC', since: { week: startedAt - 86_400_000 },
+          email: PILOT.email, cadence: 'weekly', timeZone: 'UTC', since: { week: since }, verifiedAt,
+          receiptGeneration: RECEIPT_GENERATION,
         }),
         deliver: async message => {
           attempts.push(message);
           return { outcome: 'transient', code: 'timeout' };
         },
       };
-      for (const minutes of [0, 1, 6, 36]) {
-        at = startedAt + minutes * 60_000;
+      for (const minutes of delays) {
+        at = AMBIGUOUS_START + minutes * 60_000;
         await createBuddyProgressEmailDelivery(options).tick();
       }
     },
   });
-  assert.deepEqual(attempts, Array(4).fill(attempts[0]));
   const [{ idempotencyKey: jobKey }] = attempts;
+  const body = JSON.stringify({
+    type: 'email.delivered', created_at: new Date(AMBIGUOUS_START).toISOString(),
+    data: { email_id: FIXTURE_MESSAGE_ID, tags: { buddy_progress_job: jobKey } },
+  });
+  return { ...server, attempts, jobKey, receipt: () => server.callback(body, signedReceipt(key, body)) };
+}
+
+test('records an authenticated late receipt after all ambiguous attempts and a paused restart', async t => {
+  const { attempts, jobKey, deliveryFile, messages, receipt } = await startAmbiguousDelivery(t, [0, 1, 6, 36]);
+  assert.deepEqual(attempts, Array(4).fill(attempts[0]));
   const before = fs.readFileSync(deliveryFile, 'utf8');
   const [, retired] = JSON.parse(before).accounts[0];
   assert.equal(retired.pending, null);
   assert.deepEqual(retired.receipts, []);
   assert.deepEqual(retired.awaitingReceipts, [{ jobKey, position: 0 }]);
+  assert.equal(retired.awaitingBindings[0][0], jobKey);
+  assert.match(retired.awaitingBindings[0][1], /^[a-f0-9]{64}$/);
+  assert.ok(!before.includes(RECEIPT_GENERATION));
   assert.doesNotMatch(before, /@example\.test|subject|text|address/);
 
-  const body = JSON.stringify({
-    type: 'email.delivered', created_at: new Date(startedAt).toISOString(),
-    data: { email_id: messageId, tags: { buddy_progress_job: jobKey } },
-  });
-  const id = 'msg_late_signed_fixture';
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const signature = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64');
-  const headers = { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
-  const response = await callback(body, headers);
+  const response = await receipt();
   assert.equal(response.status, 200);
   const saved = fs.readFileSync(deliveryFile, 'utf8');
   const [, delivered] = JSON.parse(saved).accounts[0];
   assert.equal(delivered.receipts[0].status, 'delivered');
-  assert.equal(delivered.receipts[0].occurredAt, startedAt);
+  assert.equal(delivered.receipts[0].occurredAt, AMBIGUOUS_START);
   assert.equal(delivered.pending, null);
   assert.equal(Object.hasOwn(delivered, 'awaitingReceipts'), false);
   assert.equal(delivered.attemptedThrough.week, '2026-05-31');
-  assert.equal(saved.includes(messageId), false);
-  assert.equal((await callback(body, headers)).status, 200);
+  assert.equal(saved.includes(FIXTURE_MESSAGE_ID), false);
+  assert.equal((await receipt()).status, 200);
   assert.equal(fs.readFileSync(deliveryFile, 'utf8'), saved);
   assert.deepEqual(messages, []);
+});
+
+test('revoking email keeps signed unknown receipts unbound even if cleaning the delivery journal fails', async t => {
+  for (const [label, delays] of [['pending attempt', [0]], ['late receipt', [0, 24 * 60]]]) {
+    await t.test(label, async sub => {
+      const { request, deliveryFile, messages, receipt, restart } = await startAmbiguousDelivery(sub, delays);
+      const previous = fs.readFileSync(deliveryFile, 'utf8');
+      const config = () => request('/api/config').then(response => response.json());
+      assert.equal((await config()).buddyProgressEmailCanRevoke, true);
+      fs.mkdirSync(deliveryFile + '.tmp');
+      const cancelled = await request(SUBSCRIPTION_ENDPOINT, { method: 'DELETE' });
+      assert.equal(cancelled.status, 200);
+      assert.deepEqual(await cancelled.json(), { ok: true });
+      assert.equal((await config()).buddyProgressEmailCanRevoke, undefined);
+      assert.equal(fs.readFileSync(deliveryFile, 'utf8'), previous);
+      fs.rmdirSync(deliveryFile + '.tmp');
+
+      await restart();
+      const response = await receipt();
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { ok: true });
+      assert.equal(fs.readFileSync(deliveryFile, 'utf8'), previous);
+      assert.deepEqual(messages, []);
+    });
+  }
 });
 
 test('only accounts explicitly in the email pilot can see, verify, or change the channel', async t => {

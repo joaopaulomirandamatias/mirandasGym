@@ -3018,7 +3018,7 @@ const buddyProgressEmailDelivery = createBuddyProgressEmailDelivery({
   dataDir: DATA, origin: buddyEmailOriginValid ? buddyEmailOrigin.href : 'https://localhost/',
   ...progressDeliveryObserver('email'),
   digestKey: buddyEmailDigestKey, userIds: () => db.users.map(user => user.id).filter(buddyEmailAccountAllowed),
-  destinationFor: buddyProgressEmailContacts.destinationFor,
+  destinationFor: buddyProgressEmailContacts.destinationFor, accountExists: uid => !!userById(uid),
   readState: readStateCached, readSummary: stateSummary,
   enabled: buddyEmailEnabled, allowMonth: buddyFullProgressAllowed, deliver: (message, options) => buddyEmailTransport(message, options),
   receiptsEnabled: () => !!buddyEmailWebhook,

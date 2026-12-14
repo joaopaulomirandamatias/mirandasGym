@@ -23,6 +23,10 @@ const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED',
 const CONFIRMATIONS = new Set(['CHECKOUT_PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
 const CHARGEBACK_STATES = new Set(['CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const SPLIT_AWAITING_SETTLEMENT = new Set(['PENDING', 'PROCESSING', 'AWAITING_CREDIT']);
+const SETTLED_SPLIT = new Set(['DONE', 'REFUNDED']);
+const INCOMPLETE_SPLIT_REFUND = new Set([
+  'missing-split-refund-details', 'pending-split-refund', 'incomplete-split-refund', 'unmatched-refund-split',
+]);
 const splitDoneNotice = event => event.type === 'PAYMENT_SPLIT_DONE' && personalSplitId(event.splitId);
 const publicAmounts = charge => ({
   grossCents: charge.grossCents, feesCents: charge.feesCents, netCents: charge.netCents,
@@ -62,10 +66,14 @@ function finalRefundRequirement(event, prior, pending) {
   return { minimumCents: Math.max(saved?.minimumCents ?? 0, minimumCents) };
 }
 
-function finalRefundConfirmed(expected, charge) {
-  return !!charge && charge.customerRefundedCents <= charge.grossCents && (expected.full
+function finalRefundConfirmed(expected, charge, prior) {
+  const customerRefundConfirmed = !!charge && charge.customerRefundedCents <= charge.grossCents && (expected.full
     ? charge.status === 'REFUNDED' && charge.customerRefundedCents === charge.grossCents
     : charge.customerRefundedCents >= expected.minimumCents);
+  if (!customerRefundConfirmed) return false;
+  if (prior?.splitId && SETTLED_SPLIT.has(prior.splitStatus) &&
+      (charge.splitId !== prior.splitId || !SETTLED_SPLIT.has(charge.splitStatus))) return false;
+  return !charge.issues.some(issue => INCOMPLETE_SPLIT_REFUND.has(issue));
 }
 
 export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, ledgerFile, readSession, readBody, json, linkFor, userById,
@@ -371,7 +379,8 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     // A receipt or a transient reversal cannot replace a notice of a completed refund.
     // Resolve the original event against the accumulated refund amount in a verified payment.
     if (finalRefund && !FINAL_REFUNDS.has(event.type)) return;
-    if (finalRefund && !finalRefundConfirmed(finalRefund, projected)) {
+    if (finalRefund && !finalRefundConfirmed(finalRefund, projected, prior)) {
+      if (older && finalRefundConfirmed(finalRefund, prior)) return;
       holdPayment(order, paymentId, event, seen, finalRefund);
       throw retry();
     }

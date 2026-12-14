@@ -35,7 +35,7 @@ function fixture(t, { send, accountAllowed, onPreferenceChange, onOptOut } = {})
     invalidate: uid => service.invalidate(uid),
     remove: uid => service.removeUser(uid),
     canRevoke: (uid = 'ana') => service.canRevoke(uid),
-    destination: (uid = 'ana') => service.destinationFor(uid),
+    destination: (uid = 'ana', options) => service.destinationFor(uid, options),
     async call(route = 'GET ' + PATH, { uid = 'ana', body = {}, duringRead } = {}) {
       const req = { uid, body };
       const headers = {};
@@ -74,6 +74,32 @@ const put = (f, body = WEEKLY, options) => f.call('PUT ' + PATH, { ...options, b
 const off = (f, options) => f.call('DELETE ' + PATH, options);
 const revoke = (f, options) => f.call('DELETE ' + PATH + '/subscription', options);
 const lastCode = f => f.deliveries.at(-1).code;
+
+test('a newly verified link to the same email gets a distinct durable receipt generation at the same instant', async t => {
+  const f = fixture(t);
+  assert.equal((await start(f)).status, 202);
+  f.advance(60_000);
+  assert.equal((await confirm(f, lastCode(f))).status, 200);
+  assert.equal((await put(f)).status, 200);
+  const first = f.destination();
+  f.flag(false);
+  assert.equal(f.destination(), null);
+  assert.deepEqual(f.destination('ana', { forReceipt: true }), first);
+  assert.deepEqual((await revoke(f)).body, { ok: true });
+  assert.equal(f.destination('ana', { forReceipt: true }), null);
+
+  f.flag(true);
+  assert.equal((await start(f)).status, 202);
+  assert.equal((await confirm(f, lastCode(f))).status, 200);
+  assert.equal((await put(f)).status, 200);
+  const second = f.destination();
+  assert.equal(second.email, first.email);
+  assert.equal(second.verifiedAt, first.verifiedAt);
+  assert.deepEqual(second.since, first.since);
+  assert.notEqual(second.receiptGeneration, first.receiptGeneration);
+  f.restart();
+  assert.deepEqual(f.destination(), second);
+});
 
 test('preference updates notify the queue after persisting consent and opt-out', async t => {
   const observed = [];
@@ -315,11 +341,15 @@ test('proof is one-time across restarts and cadence requires a separate explicit
   assert.equal((await put(f, { ...WEEKLY, email: OTHER })).status, 400);
 
   assert.equal((await put(f)).status, 200);
-  assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, since: { week: START, month: null } });
+  const { receiptGeneration } = f.destination();
+  assert.match(receiptGeneration, /^[a-f0-9]{64}$/);
+  assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, since: { week: START, month: null },
+    verifiedAt: START, receiptGeneration });
   f.advance(6_000);
   assert.equal((await put(f, { ...WEEKLY, cadence: 'both' })).status, 200);
   f.restart();
-  assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, cadence: 'both', since: { week: START, month: START + 6_000 } });
+  assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, cadence: 'both', since: { week: START, month: START + 6_000 },
+    verifiedAt: START, receiptGeneration });
 });
 
 test('counts require explicit consent on a verified active channel and keep v1 preferences private', async t => {

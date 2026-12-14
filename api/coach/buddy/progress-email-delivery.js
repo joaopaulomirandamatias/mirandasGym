@@ -79,6 +79,7 @@ function validJob(job) {
       validProgressDay(row.start) && validProgressDay(row.through) && row.start <= row.through) &&
     new Set(job.periods.map(row => row.period)).size === job.periods.length &&
     (!Object.hasOwn(job, 'trackReceipt') || job.trackReceipt === true) &&
+    (!Object.hasOwn(job, 'receiptGeneration') || (job.trackReceipt === true && validDigest(job.receiptGeneration))) &&
     (!Object.hasOwn(job, 'totals') || validTotals(job.totals, job.periods[0]));
 }
 
@@ -113,12 +114,21 @@ function validAwaitingReceipts(row) {
   });
 }
 
+function validAwaitingBindings(bindings) {
+  return bindings === undefined || (Array.isArray(bindings) && bindings.length <= MAX_RECEIPTS &&
+    bindings.every(item => Array.isArray(item) && item.length === 2 && item.every(validDigest)) &&
+    new Map(bindings).size === bindings.length);
+}
+
 function receiptHistory(row) {
   const history = [...(row.receipts ?? [])];
   const awaiting = row.awaitingReceipts ?? [];
   // A rolled-back writer can add confirmed receipts while leaving this optional field untouched.
   if (history.length + awaiting.length > MAX_RECEIPTS) return history;
-  for (const { position, jobKey } of awaiting) history.splice(position, 0, { jobKey, status: 'awaiting' });
+  const bindings = new Map(row.awaitingBindings);
+  for (const { position, jobKey } of awaiting) {
+    history.splice(position, 0, { jobKey, status: 'awaiting', binding: bindings.get(jobKey) });
+  }
   return history;
 }
 
@@ -130,7 +140,8 @@ function load(file) {
   if (store?.version !== 1 || !Array.isArray(store.accounts)) throw new Error('Invalid Buddy progress email delivery store');
   const accounts = new Map(store.accounts);
   if (accounts.size !== store.accounts.length || [...accounts].some(([uid, row]) =>
-    typeof uid !== 'string' || !uid || !row || !validReceipts(row) || !validAwaitingReceipts(row) || !PROGRESS_PERIODS.every(period =>
+    typeof uid !== 'string' || !uid || !row || !validReceipts(row) || !validAwaitingReceipts(row) ||
+    !validAwaitingBindings(row.awaitingBindings) || !PROGRESS_PERIODS.every(period =>
       row.attemptedThrough?.[period] === null || validProgressDay(row.attemptedThrough?.[period])) ||
     (row.pending !== null && (!validJob(row.pending) || row.pending.periods.some(period =>
       row.attemptedThrough[period.period] !== period.through))))) {
@@ -149,7 +160,7 @@ function retryDelay(result, attempts) {
 // The queue stores attempted periods, a keyed destination fingerprint, and immutable copy.
 // Optional counts are bound to the consent that existed when the first attempt was recorded.
 export function createBuddyProgressEmailDelivery({
-  dataDir, origin, digestKey, userIds, destinationFor, readState, readSummary, deliver,
+  dataDir, origin, digestKey, userIds, destinationFor, accountExists = () => true, readState, readSummary, deliver,
   now = Date.now, enabled = () => true, allowMonth = () => true, receiptsEnabled = () => false,
   onDelivery = () => {}, onError = () => {},
 }) {
@@ -178,10 +189,10 @@ export function createBuddyProgressEmailDelivery({
     const row = accounts().get(uid);
     if (!row) return;
     const pending = keepPending ? row.pending : null;
-    // An unconfirmed association has no destination to revalidate after a preference change.
-    if (pending !== row.pending || row.awaitingReceipts?.length) {
+    if (pending !== row.pending || row.awaitingReceipts?.length || row.awaitingBindings?.length) {
       const next = { ...row, pending };
       delete next.awaitingReceipts;
+      delete next.awaitingBindings;
       commit(uid, next);
     }
   }
@@ -205,14 +216,20 @@ export function createBuddyProgressEmailDelivery({
   }
 
   function saveReceiptHistory(uid, row, history) {
-    const receipts = [], awaitingReceipts = [];
+    const receipts = [], awaitingReceipts = [], awaitingBindings = [];
     for (const [position, receipt] of history.slice(-MAX_RECEIPTS).entries()) {
-      if (receipt.status === 'awaiting') awaitingReceipts.push({ jobKey: receipt.jobKey, position });
+      if (receipt.status === 'awaiting') {
+        awaitingReceipts.push({ jobKey: receipt.jobKey, position });
+        if (receipt.binding) awaitingBindings.push([receipt.jobKey, receipt.binding]);
+      }
       else receipts.push(receipt);
     }
     const next = { ...row, receipts };
     if (awaitingReceipts.length) next.awaitingReceipts = awaitingReceipts;
     else delete next.awaitingReceipts;
+    // Keep proofs in a separate optional field so earlier versions can still read the journal.
+    if (awaitingBindings.length) next.awaitingBindings = awaitingBindings;
+    else delete next.awaitingBindings;
     commit(uid, next);
   }
 
@@ -220,11 +237,13 @@ export function createBuddyProgressEmailDelivery({
     saveReceiptHistory(uid, { ...row, pending: null }, [...receiptHistory(row), receipt]);
   }
 
-  function finishWithoutResponse(uid, row) {
+  function finishWithoutResponse(uid, row, destination) {
     const job = row.pending;
-    if (job.trackReceipt) {
-      // Delivery receipts can arrive after sending retries stop. Keep only the opaque lookup key.
-      finishWithReceipt(uid, row, { jobKey: job.idempotencyKey, status: 'awaiting' });
+    const binding = job.trackReceipt && matchingJobDestination(uid, destination, job, { forReceipt: true })
+      && awaitingBinding(uid, job.idempotencyKey, destination);
+    if (binding) {
+      // A late receipt needs the current consent, even after the stored message is discarded.
+      finishWithReceipt(uid, row, { jobKey: job.idempotencyKey, status: 'awaiting', binding });
     } else commit(uid, { ...row, pending: null });
   }
 
@@ -238,8 +257,11 @@ export function createBuddyProgressEmailDelivery({
       const history = receiptHistory(row);
       const receipt = history.find(entry => entry.jobKey === jobKey);
       if (receipt) {
+        if (!accountExists(uid)) return false;
         const hash = messageHash(uid, jobKey, messageId);
-        if (receipt.status !== 'awaiting' && receipt.messageHash !== hash) return false;
+        if (receipt.status === 'awaiting') {
+          if (!receipt.binding || receipt.binding !== awaitingBinding(uid, jobKey, currentDestination(uid, { forReceipt: true }))) return false;
+        } else if (receipt.messageHash !== hash) return false;
         // The provider timestamp takes precedence. Prefer adverse outcomes for a tie so
         // delivery is never inferred from the order in which webhooks happen to arrive.
         if (receipt.occurredAt != null && (occurredAt < receipt.occurredAt ||
@@ -250,6 +272,7 @@ export function createBuddyProgressEmailDelivery({
         return true;
       }
       if (row.pending?.trackReceipt === true && row.pending.idempotencyKey === jobKey && canonicalJob(uid, row.pending)) {
+        if (!matchingJobDestination(uid, currentDestination(uid, { forReceipt: true }), row.pending, { forReceipt: true })) return false;
         const hash = messageHash(uid, jobKey, messageId);
         finishWithReceipt(uid, row, { jobKey, messageHash: hash, status, occurredAt });
         trackDelivery(uid, jobKey, deliveryStatus, { messageId });
@@ -259,9 +282,9 @@ export function createBuddyProgressEmailDelivery({
     return false;
   }
 
-  function currentDestination(uid) {
-    if (!enabled()) return null;
-    const destination = destinationFor(uid);
+  function currentDestination(uid, { forReceipt = false } = {}) {
+    if (!forReceipt && !enabled()) return null;
+    const destination = destinationFor(uid, { forReceipt });
     const rawEmail = destination?.email;
     const email = typeof rawEmail === 'string' && !CONTROL.test(rawEmail) ? normalizeEmail(rawEmail) : null;
     if (!email || !validProgressZone(destination.timeZone)) return null;
@@ -276,10 +299,27 @@ export function createBuddyProgressEmailDelivery({
       job.periods.every(({ period, since }) => cadenceCoversPeriod(destination.cadence, period) && destination.since?.[period] === since);
   }
 
+  function generationBinding(uid, jobKey, generation) {
+    return validDigest(generation) ? digest('receipt-generation', uid, jobKey, generation) : null;
+  }
+
+  function matchingJobDestination(uid, destination, job, { forReceipt = false } = {}) {
+    if (!matchingDestination(destination, job)) return false;
+    if (job.receiptGeneration) return job.receiptGeneration === generationBinding(uid, job.idempotencyKey, destination.receiptGeneration);
+    return !forReceipt || (validProgressEpoch(destination.verifiedAt) && destination.verifiedAt < job.startedAt);
+  }
+
+  function awaitingBinding(uid, jobKey, destination) {
+    if (!validDigest(destination?.receiptGeneration)) return null;
+    const { receiptGeneration, address, cadence, timeZone, since, totalsConsent } = destination;
+    return digest('receipt-awaiting-binding', uid, jobKey, receiptGeneration, address, cadence, timeZone,
+      since?.week ?? null, since?.month ?? null, totalsConsent);
+  }
+
   function recheckDestination(uid) {
     const destination = currentDestination(uid);
     const pending = accounts().get(uid)?.pending;
-    invalidate(uid, { keepPending: !!destination && (!pending || matchingDestination(destination, pending)) });
+    invalidate(uid, { keepPending: !!destination && (!pending || matchingJobDestination(uid, destination, pending)) });
   }
 
   function deliveryKey(uid, job) {
@@ -314,18 +354,20 @@ export function createBuddyProgressEmailDelivery({
       attempts: 0,
       nextAt: at,
     };
-    return { ...job, idempotencyKey: deliveryKey(uid, job) };
+    const idempotencyKey = deliveryKey(uid, job);
+    const receiptGeneration = job.trackReceipt && generationBinding(uid, idempotencyKey, destination.receiptGeneration);
+    return { ...job, idempotencyKey, ...(receiptGeneration ? { receiptGeneration } : {}) };
   }
 
   async function send(uid, job, attemptedThrough, profile, at) {
     const current = currentDestination(uid);
     const dispatchAt = now();
-    if (!matchingDestination(current, job)) {
+    if (!matchingJobDestination(uid, current, job)) {
       if (job.attempts) invalidate(uid);
       return false;
     }
     if (dispatchAt >= job.startedAt + IDEMPOTENCY_WINDOW) {
-      if (job.attempts) finishWithoutResponse(uid, accounts().get(uid));
+      if (job.attempts) finishWithoutResponse(uid, accounts().get(uid), current);
       return false;
     }
     if (!reminderAllowedAt(profile, dispatchAt, job.timeZone)) return false;
@@ -334,7 +376,7 @@ export function createBuddyProgressEmailDelivery({
     if (eligible.length !== job.periods.length) {
       // A previously submitted monthly or combined message must never change its content
       // or release its claimed periods. A new combined message can still send just the week.
-      if (job.attempts) { finishWithoutResponse(uid, accounts().get(uid)); return false; }
+      if (job.attempts) { finishWithoutResponse(uid, accounts().get(uid), current); return false; }
       if (!eligible.length) return false;
       job = newJob(uid, current, profile, eligible, at);
     }
@@ -386,11 +428,12 @@ export function createBuddyProgressEmailDelivery({
       }
       const delay = retryDelay(response, claimed.attempts);
       const nextAt = delay === null ? Infinity : now() + delay;
-      if (!matchingDestination(currentDestination(uid), claimed)) invalidate(uid);
+      const destination = currentDestination(uid);
+      if (!matchingJobDestination(uid, destination, claimed)) invalidate(uid);
       else if (nextAt < claimed.startedAt + IDEMPOTENCY_WINDOW && jobAllowed(uid, claimed)) {
         commit(uid, { ...row, pending: { ...claimed, nextAt } });
       } else {
-        if (claimed.attempts > 1 || RETRYABLE.has(response?.outcome)) finishWithoutResponse(uid, row);
+        if (claimed.attempts > 1 || RETRYABLE.has(response?.outcome)) finishWithoutResponse(uid, row, destination);
         else commit(uid, { ...row, pending: null });
         if (response?.outcome === 'sent') {
           trackDelivery(uid, jobKey, 'accepted', { messageId: response.messageId });
@@ -407,16 +450,16 @@ export function createBuddyProgressEmailDelivery({
     const record = accounts().get(uid);
     let queued = record?.pending;
     const destination = currentDestination(uid);
-    if (!destination || (queued && (!matchingDestination(destination, queued) || !canonicalJob(uid, queued)))) {
+    if (!destination || (queued && (!matchingJobDestination(uid, destination, queued) || !canonicalJob(uid, queued)))) {
       if (queued) invalidate(uid);
       return false;
     }
     if (queued && !withinRetryWindow(queued, at)) {
-      finishWithoutResponse(uid, record);
+      finishWithoutResponse(uid, record, destination);
       return false;
     }
     if (queued && !jobAllowed(uid, queued)) {
-      finishWithoutResponse(uid, record);
+      finishWithoutResponse(uid, record, destination);
       queued = null;
     }
     // Leave the earlier attempt marks in place even when an address was changed or a queued
@@ -428,7 +471,7 @@ export function createBuddyProgressEmailDelivery({
     const periods = queued ? due : allowedProgressDeliveryPeriods(due, uid, allowMonth);
     if (queued && !queued.periods.every(row => periods.some(period => period.period === row.period &&
         period.start === row.start && period.through === row.through))) {
-      finishWithoutResponse(uid, record);
+      finishWithoutResponse(uid, record, destination);
       return false;
     }
     if (!periods.length || (queued && queued.nextAt > at)) return false;
@@ -436,7 +479,7 @@ export function createBuddyProgressEmailDelivery({
     if (!profile || !reminderAllowedAt(profile, at, destination.timeZone)) return false;
 
     if (queued) {
-      if (!queued.periods.every(period => hasProgressWorkout(profile, period))) { finishWithoutResponse(uid, record); return false; }
+      if (!queued.periods.every(period => hasProgressWorkout(profile, period))) { finishWithoutResponse(uid, record, destination); return false; }
       return send(uid, queued, attemptedThrough, profile, at);
     }
     const activePeriods = periods.filter(period => hasProgressWorkout(profile, period));

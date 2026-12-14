@@ -15,6 +15,7 @@ const OPEN = '2026-06-01T18:00:00Z';
 const BEFORE = Date.parse('2026-05-30T12:00:00Z');
 const CONSENT = Buffer.alloc(16, 19).toString('base64url');
 const NEW_CONSENT = Buffer.alloc(16, 11).toString('base64url');
+const GENERATION = 'a'.repeat(64);
 const messageId = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const deliveryEvent = (delivery, options = {}) => ({
   jobKey: delivery.idempotencyKey, messageId: messageId(1), status: 'delivered', occurredAt: Date.parse(OPEN), ...options,
@@ -22,7 +23,8 @@ const deliveryEvent = (delivery, options = {}) => ({
 const sent = () => ({ outcome: 'sent', messageId: 'id' });
 const transient = () => ({ outcome: 'transient', code: 'timeout' });
 const noticeDestination = (overrides = {}) => ({
-  email: EMAIL, cadence: 'both', timeZone: 'UTC', since: { week: BEFORE, month: BEFORE }, ...overrides,
+  email: EMAIL, cadence: 'both', timeZone: 'UTC', since: { week: BEFORE, month: BEFORE },
+  verifiedAt: BEFORE - MINUTE, receiptGeneration: GENERATION, ...overrides,
 });
 const workout = d => ({ d, name: 'private training record', weight: 85, entries: [{ notes: 'private medical note' }] });
 
@@ -58,7 +60,7 @@ function fixture(t, { send = sent, summary, allowMonth, receiptsEnabled, onDeliv
   const dependencies = {
     dataDir, digestKey, now: () => at, enabled: () => active,
     allowMonth, receiptsEnabled,
-    userIds: () => [...users],
+    userIds: () => [...users], accountExists: uid => users.has(uid),
     destinationFor: uid => users.has(uid) ? destinations.get(uid) : null,
     readState: uid => { reads++; return profiles.get(uid); },
     readSummary: summary ? uid => summary(profiles.get(uid)) : undefined,
@@ -826,6 +828,53 @@ test('revocation, changing the inbox and deleting the account clear unknown rece
   }
 });
 
+test('unbound receipts require the same consent after a restart, independent of cleanup or the clock', async t => {
+  for (const storage of ['pending', 'awaiting']) {
+    await t.test(storage, async sub => {
+      const f = fixture(sub, { receiptsEnabled: () => true, send: transient });
+      const initial = noticeDestination({ cadence: 'weekly' });
+      f.destinations.set('ana', initial);
+      await f.tick();
+      if (storage === 'awaiting') {
+        f.advance(DAY);
+        await f.tick();
+      }
+      const event = deliveryEvent(f.deliveries[0]);
+      const previous = f.raw();
+      f.flag(false);
+      f.restart();
+      for (const changed of [
+        null, { ...initial, email: OTHER }, { ...initial, receiptGeneration: 'b'.repeat(64) },
+      ]) {
+        f.destinations.set('ana', changed);
+        assert.equal(f.onStatus(event), false);
+        assert.equal(f.raw(), previous);
+      }
+      f.destinations.set('ana', initial);
+      assert.equal(f.onStatus(event), true);
+      assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+      assert.equal(f.deliveries.length, 1);
+    });
+  }
+});
+
+test('keeps periods closed for legacy awaiting attempts without proof of the consent', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: transient });
+  f.destinations.set('ana', noticeDestination({ cadence: 'weekly' }));
+  await f.tick();
+  f.advance(DAY);
+  await f.tick();
+  const oldJournal = JSON.parse(f.raw());
+  const [, row] = oldJournal.accounts[0];
+  delete row.awaitingBindings;
+  fs.writeFileSync(f.file, JSON.stringify(oldJournal));
+  f.restart();
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), false);
+  assert.equal(f.snapshot()[0][1].attemptedThrough.week, '2026-05-31');
+  await f.tick();
+  assert.equal(f.deliveries.length, 1);
+});
+
 test('compares correlated receipt order and reports duplicates without a durable rewrite', async t => {
   const f = fixture(t, { receiptsEnabled: () => true, send: () => ({ outcome: 'sent', messageId: messageId(1) }) });
   f.destinations.set('ana', noticeDestination());
@@ -887,6 +936,10 @@ test('invalidation keeps earlier receipts but cannot revive a cancelled pending 
   assert.equal(row.pending, null);
   assert.equal(row.attemptedThrough.week, '2026-06-07');
   assert.deepEqual(row.receipts.map(receipt => receipt.jobKey), [first.idempotencyKey]);
+  assert.equal(f.onStatus(deliveryEvent(first)), true, 'an already linked receipt survives withdrawal');
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+  f.users.delete('ana');
+  assert.equal(f.onStatus(deliveryEvent(first, { status: 'bounced' })), false, 'a deleted account cannot regain a receipt even before cleanup');
   f.remove('ana');
   f.restart();
   assert.equal(f.onStatus(deliveryEvent(first)), false);
@@ -894,6 +947,7 @@ test('invalidation keeps earlier receipts but cannot revive a cancelled pending 
   assert.deepEqual(f.snapshot(), []);
   assert.deepEqual(events.map(({ attemptKey, status }) => [attemptKey, status]), [
     [first.idempotencyKey, 'attempted'], [first.idempotencyKey, 'accepted'], [second.idempotencyKey, 'attempted'],
+    [first.idempotencyKey, 'delivered'],
   ]);
 });
 

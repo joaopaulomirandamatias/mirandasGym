@@ -46,8 +46,9 @@ const recent = (times, at) => (times || []).filter(time => time > at - SEND_WIND
 
 function validContact(contact) {
   if (!isObject(contact) || !validDigest(contact.address)) return false;
-  const { verifiedAt, pending, preference } = contact;
+  const { verifiedAt, pending, preference, receiptGeneration } = contact;
   if (verifiedAt !== null && !validEpoch(verifiedAt)) return false;
+  if (Object.hasOwn(contact, 'receiptGeneration') && (verifiedAt === null || !validDigest(receiptGeneration))) return false;
   if (pending !== null && (!validDigest(pending?.digest) || !validEpoch(pending?.expiresAt) ||
       !Number.isInteger(pending?.attempts) || pending.attempts < 0 || pending.attempts >= MAX_ATTEMPTS)) return false;
   if (verifiedAt === null) return preference === null && pending !== null;
@@ -204,16 +205,23 @@ export function createBuddyProgressEmailContacts({
     if (removedContact || removedAccountRate) commit({ contacts, rates }, now());
   }
 
-  function destinationFor(uid) {
-    if (!enabled() || !accountAllowed(uid)) return null;
+  function destinationFor(uid, { forReceipt = false } = {}) {
+    if (!forReceipt && (!enabled() || !accountAllowed(uid))) return null;
     const context = contextFor(uid);
     if (!context?.email) return null;
     try {
       const contact = currentContact(context, store());
       if (!validEpoch(contact?.verifiedAt) || !contact.preference) return null;
       const { cadence, timeZone, since, totalsConsent } = contact.preference;
-      return { email: context.email, cadence, timeZone, since: { ...since }, ...(totalsConsent ? { totalsConsent } : {}) };
-    } catch { onError('store'); return null; }
+      const { verifiedAt } = contact;
+      const receiptGeneration = contact.receiptGeneration ?? digest('legacy-receipt-generation', uid, contact.address, verifiedAt);
+      return { email: context.email, cadence, timeZone, since: { ...since }, verifiedAt, receiptGeneration,
+        ...(totalsConsent ? { totalsConsent } : {}) };
+    } catch (error) {
+      if (forReceipt) throw error;
+      onError('store');
+      return null;
+    }
   }
 
   const routes = {
@@ -328,7 +336,8 @@ export function createBuddyProgressEmailContacts({
           updateContact(uid, attempts < MAX_ATTEMPTS ? { ...contact, pending: { ...pending, attempts } } : null, at);
           return invalid();
         }
-        const verified = { ...contact, verifiedAt: at, pending: null };
+        const verified = { ...contact, verifiedAt: at, pending: null,
+          receiptGeneration: digest('receipt-generation', uid, address, pending.digest) };
         updateContact(uid, verified, at);
         return json(res, 200, contactStatus(context, verified));
       } catch { return unavailable(res); }

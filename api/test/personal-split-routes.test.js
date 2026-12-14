@@ -594,6 +594,93 @@ test('the refund hold requires the reported cumulative partial refund amount', a
   assert.deepEqual([verified.trainerNetCents, verified.customerRefundedCents, verified.issues], [3800, 2000, []]);
 });
 
+for (const full of [false, true]) {
+  test(`the inbox waits for the split leg of a ${full ? 'full' : 'partial'} refund of a settled renewal`, async t => {
+    const f = fixture(t);
+    await f.create();
+    f.pay();
+    await f.confirmCheckout();
+    f.setTime('2027-02-20T12:00:00Z');
+    const renewalId = 'pay_renewal';
+    const renewalSplitId = '00000000-0000-4000-8000-000000000004';
+    const settled = f.pay(renewalId, { dueDate: '2027-02-20',
+      split: [{ id: renewalSplitId, walletId: recipient, percentualValue: 50, totalValue: 48, status: 'DONE' }] });
+    await f.send('PAYMENT_RECEIVED', { payment: settled }, '2027-02-20 09:00:00');
+    const entries = async () => (await f.call(trainer, 'GET', '/statement')).body.entries;
+    assert.deepEqual((await entries()).map(row => row.trainerNetCents), [4800, 4800]);
+
+    const customerValue = full ? 100 : 20;
+    const refund = (done, details = true) => ({ ...settled, status: full ? 'REFUNDED' : 'PARTIALLY_REFUNDED',
+      split: [{ ...settled.split[0], status: full && done ? 'REFUNDED' : 'DONE' }],
+      refunds: [{ status: 'DONE', value: customerValue,
+        ...(details && { refundedSplits: [{ id: renewalSplitId, value: full ? 48 : 10, done }] }) }] });
+    const notice = (id, dateCreated = '2027-02-20 10:00:00') => normalizeAsaasWebhook({ id, dateCreated,
+      event: full ? 'PAYMENT_REFUNDED' : 'PAYMENT_PARTIALLY_REFUNDED', payment: refund(true) });
+    const original = notice('evt_renewal_refund');
+    let inbox = f.openInbox();
+    f.pay(renewalId, refund(false, false));
+    assert.equal(inbox.accept(original), true);
+    assert.equal(await inbox.run(), 1);
+    const [pending, previous] = await entries();
+    assert.equal(pending.trainerNetCents, null);
+    assert.equal(pending.issuerNetCents, null);
+    assert.ok(pending.issues.includes('verification-pending'));
+    assert.equal(previous.trainerNetCents, 4800);
+
+    // The customer refund is complete in both lookups. The split reversal is still in progress.
+    f.pay(renewalId, refund(false));
+    f.setTime('2027-02-20T12:00:05Z');
+    assert.equal(await inbox.run(), 1);
+    assert.deepEqual((await entries())[0], pending);
+    f.restart([]);
+    inbox = f.openInbox();
+    f.setTime('2027-02-20T12:00:15Z');
+    f.pay(renewalId, refund(true));
+    assert.equal(await inbox.run(), 1);
+    const [reconciled, originalCycle] = await entries();
+    assert.deepEqual([reconciled.trainerNetCents, reconciled.issuerNetCents, reconciled.issues],
+      full ? [0, -400, []] : [3800, 3800, []]);
+    assert.deepEqual(originalCycle, previous);
+    assert.equal(inbox.accept(original), false);
+    assert.equal(await inbox.run(), 0);
+
+    // A delayed notification must not replace the verified figures with an earlier response.
+    f.pay(renewalId, refund(false));
+    assert.equal(inbox.accept(notice('evt_earlier_refund', '2027-02-20 09:30:00')), true);
+    assert.equal(await inbox.run(), 1);
+    assert.deepEqual((await entries())[0], reconciled);
+  });
+}
+
+test('a full refund before the split settles does not require a returned trainer transfer', async t => {
+  const f = fixture(t);
+  await f.create();
+  const awaiting = f.pay('pay_first', { status: 'CONFIRMED',
+    split: [{ id: splitId, walletId: recipient, percentualValue: 50, status: 'AWAITING_CREDIT' }] });
+  await f.confirmCheckout();
+  const refund = f.pay('pay_first', { ...awaiting, status: 'REFUNDED', split: [{ ...awaiting.split[0], status: 'CANCELLED' }],
+    refunds: [{ status: 'DONE', value: 100 }] });
+  const notice = () => f.send('PAYMENT_REFUNDED', { payment: refund }, '2027-01-20 11:00:00', 'evt_before_split');
+  await notice();
+  f.restart();
+  await notice();
+  const row = (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  assert.deepEqual([row.status, row.trainerNetCents, row.issuerNetCents, row.issues], ['REFUNDED', 0, -400, []]);
+});
+
+test('a partial refund paid only by the issuer preserves the verified trainer transfer', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const refund = f.pay('pay_first', { ...paid, status: 'PARTIALLY_REFUNDED',
+    refunds: [{ status: 'DONE', value: 20, refundedSplits: [] }] });
+  await f.send('PAYMENT_PARTIALLY_REFUNDED', { payment: refund }, '2027-01-20 11:00:00');
+  const row = (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  assert.deepEqual([row.customerRefundedCents, row.trainerRefundedCents, row.trainerNetCents, row.issuerNetCents, row.issues],
+    [2000, 0, 4800, 2800, []]);
+});
+
 test('settlement notice waits until the payment lookup exposes the split', async t => {
   const f = fixture(t);
   await f.create();

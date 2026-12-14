@@ -44,6 +44,7 @@ for (const deleted of [null, 'student', 'trainer']) test(deleted
   const providerLog = path.join(dir, 'provider-calls');
   const lookupUnavailable = path.join(dir, 'provider-lookup-unavailable');
   const refundConfirmed = path.join(dir, 'provider-refund-confirmed');
+  const renewalRefundFile = 'provider-renewal-refund.json';
   fs.writeFileSync(shim, `
     import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     const [checkoutFile, linkReady, cancellations, splitId] = ${JSON.stringify([checkoutFile, linkReady, cancellations, splitId])};
@@ -81,8 +82,16 @@ for (const deleted of [null, 'student', 'trainer']) test(deleted
           refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] });
         return Response.json(payment);
       }
-      if (parsed.pathname === '/v3/payments/pay_renewal') return Response.json({ ...payment, id: 'pay_renewal',
-        checkoutSession: null, dueDate: '2027-02-20' });
+      if (parsed.pathname === '/v3/payments/pay_renewal') {
+        const renewalSplitId = 'split_renewal';
+        const renewal = { ...payment, id: 'pay_renewal', checkoutSession: null, dueDate: '2027-02-20',
+          split: [{ ...payment.split[0], id: renewalSplitId }] };
+        const refundFile = ${JSON.stringify(path.join(dir, renewalRefundFile))};
+        if (!existsSync(refundFile)) return Response.json(renewal);
+        const { done } = JSON.parse(readFileSync(refundFile, 'utf8'));
+        return Response.json({ ...renewal, status: 'PARTIALLY_REFUNDED',
+          refunds: [{ status: 'DONE', value: 20, refundedSplits: [{ id: renewalSplitId, value: 10, done }] }] });
+      }
       if (parsed.pathname === '/v3/subscriptions/sub_test' && opts.method === 'GET') {
         return Response.json({ id: 'sub_test', value: 100, status: 'ACTIVE', billingType: 'CREDIT_CARD',
           customer, cycle: 'MONTHLY', externalReference: checkout.externalReference, split: [rule] });
@@ -339,11 +348,33 @@ for (const deleted of [null, 'student', 'trainer']) test(deleted
     payment: { id: 'pay_renewal', subscription: 'sub_test' } };
   assert.equal((await signedWebhook(renewal)).status, 200);
   assert.equal((await signedWebhook(renewal)).status, 200);
-  const charges = await eventually(async () => {
+  const settled = await eventually(async () => {
     const entries = (await statementOf('trainer')).body.entries;
     return entries.length === 2 && entries;
   });
-  assert.deepEqual(charges.map(item => [item.paymentId, item.trainerNetCents]), [['pay_renewal', 4800], ['pay_test', 4800]]);
+  assert.deepEqual(settled.map(item => [item.paymentId, item.trainerNetCents]), [['pay_renewal', 4800], ['pay_test', 4800]]);
+
+  put(renewalRefundFile, { done: false });
+  const recurringRefund = { id: 'evt_recurring_split_refund', event: 'PAYMENT_PARTIALLY_REFUNDED', dateCreated: '2027-02-20 13:00:00',
+    payment: { id: 'pay_renewal', subscription: 'sub_test', refunds: [{ status: 'DONE', value: 20 }] } };
+  assert.deepEqual(await signedWebhook(recurringRefund), { status: 200, body: { ok: true } });
+  await eventually(() => pendingAsaasEvents(dir, secret).some(row => row.event.id === recurringRefund.id && row.attempts > 0));
+  const held = (await statementOf('trainer')).body.entries;
+  assert.equal(held[0].trainerNetCents, null);
+  assert.ok(held[0].issues.includes('verification-pending'));
+  assert.deepEqual(held[1], settled[1]);
+
+  put(renewalRefundFile, { done: true });
+  await start('2027-02-21', [nextOffer], '0');
+  const charges = await eventually(async () => {
+    const entries = (await statementOf('trainer')).body.entries;
+    return entries[0]?.trainerNetCents === 3800 && entries;
+  });
+  assert.equal(charges[0].issuerNetCents, 3800);
+  assert.deepEqual(charges[0].issues, []);
+  assert.deepEqual(charges[1], settled[1]);
+  assert.deepEqual(await signedWebhook(recurringRefund), { status: 200, body: { ok: true } });
+  assert.deepEqual((await statementOf('trainer')).body.entries, charges);
 
   assert.equal((await cancel('trainer')).status, 404);
   assert.equal((await cancel('other-student')).status, 404);
@@ -357,7 +388,7 @@ for (const deleted of [null, 'student', 'trainer']) test(deleted
   const terminalJournal = journal();
   const terminalLedger = ledger();
   const terminalCalls = providerCalls();
-  await start('2027-02-20', [nextOffer], '0', { key: false, webhookToken: false });
+  await start('2027-02-21', [nextOffer], '0', { key: false, webhookToken: false });
   await assertNoProvider(terminalOrder, charges, false);
   assert.deepEqual(journal(), terminalJournal);
   assert.deepEqual(ledger(), terminalLedger);
