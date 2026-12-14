@@ -223,16 +223,19 @@ test('the owner can reload and cancel a pending email verification after restart
   assert.equal(issued.status, 202);
   const expected = await issued.json();
   assert.ok(Number.isSafeInteger(expected.expiresAt));
+  assert.match(expected.verificationId, /^[a-f0-9]{64}$/);
   const code = /Código de confirmação do BudBoost: ([A-Za-z0-9_-]{22})/.exec((await mail).text)?.[1];
   assert.ok(code);
 
   await restart();
   assert.equal((await request(ENDPOINT, { session: false })).status, 401);
-  assert.equal(Object.hasOwn(await (await request(ENDPOINT, { uid: OUTSIDE.id })).json(), 'expiresAt'), false);
+  const other = await (await request(ENDPOINT, { uid: OUTSIDE.id })).json();
+  assert.equal(Object.hasOwn(other, 'expiresAt'), false);
+  assert.equal(Object.hasOwn(other, 'verificationId'), false);
   assert.deepEqual(await (await request(ENDPOINT)).json(), expected);
   const cancelled = await request(ENDPOINT, { method: 'DELETE' });
   assert.equal(cancelled.status, 200);
-  const { expiresAt, ...cleared } = expected;
+  const { expiresAt, verificationId, ...cleared } = expected;
   assert.deepEqual(await cancelled.json(), cleared);
   assert.equal((await request(ENDPOINT + '/verify/confirm', { body: { code } })).status, 400);
   assert.equal(messages.length, 1);
@@ -446,11 +449,12 @@ test('the server retires a pending email after the configured sender changes and
   assert.equal(messages.length, 1);
 });
 
-async function startAmbiguousDelivery(t, delays) {
+async function startAmbiguousDelivery(t, delays, outgoing = false) {
   const key = randomBytes(32);
   const attempts = [];
   const server = await startServer(t, {
-    outgoing: false, pilotAccounts: PILOT.id, receiptSecret: `whsec_${key.toString('base64')}`,
+    outgoing, pilotAccounts: PILOT.id, receiptSecret: `whsec_${key.toString('base64')}`,
+    ...(outgoing && { clock: AMBIGUOUS_START }),
     async seedDelivery(secret, dataDir) {
       const digestKey = progressDigestKey(secret);
       const since = AMBIGUOUS_START - 86_400_000;
@@ -479,7 +483,8 @@ async function startAmbiguousDelivery(t, delays) {
     type: 'email.delivered', created_at: new Date(AMBIGUOUS_START).toISOString(),
     data: { email_id: FIXTURE_MESSAGE_ID, tags: { buddy_progress_job: jobKey } },
   });
-  return { ...server, attempts, jobKey, receipt: () => server.callback(body, signedReceipt(key, body)) };
+  return { ...server, attempts, jobKey, receipt: () => server.callback(body, signedReceipt(key, body, undefined,
+    outgoing ? AMBIGUOUS_START : Date.now())) };
 }
 
 test('records an authenticated late receipt after all ambiguous attempts and a paused restart', async t => {
@@ -511,16 +516,20 @@ test('records an authenticated late receipt after all ambiguous attempts and a p
 });
 
 test('revoking email keeps signed unknown receipts unbound even if cleaning the delivery journal fails', async t => {
-  for (const [label, delays] of [['pending attempt', [0]], ['late receipt', [0, 24 * 60]]]) {
+  for (const [label, delays, outgoing] of [['pending attempt', [0]], ['late receipt', [0, 24 * 60]], ['active channel', [0], true]]) {
     await t.test(label, async sub => {
-      const { request, deliveryFile, messages, receipt, restart } = await startAmbiguousDelivery(sub, delays);
+      const { request, deliveryFile, messages, receipt, restart } = await startAmbiguousDelivery(sub, delays, outgoing);
       const previous = fs.readFileSync(deliveryFile, 'utf8');
       const config = () => request('/api/config').then(response => response.json());
       assert.equal((await config()).buddyProgressEmailCanRevoke, true);
       fs.mkdirSync(deliveryFile + '.tmp');
-      const cancelled = await request(SUBSCRIPTION_ENDPOINT, { method: 'DELETE' });
+      const cancel = () => request(outgoing ? ENDPOINT : SUBSCRIPTION_ENDPOINT, { method: 'DELETE' });
+      const cancelled = await cancel();
       assert.equal(cancelled.status, 200);
-      assert.deepEqual(await cancelled.json(), { ok: true });
+      const body = await cancelled.json();
+      assert.deepEqual(body, outgoing
+        ? { emailMasked: 'p…@e…', verified: false, cadence: 'off', timeZone: null, includeTotals: false }
+        : { ok: true });
       assert.equal((await config()).buddyProgressEmailCanRevoke, undefined);
       assert.equal(fs.readFileSync(deliveryFile, 'utf8'), previous);
       fs.rmdirSync(deliveryFile + '.tmp');
@@ -530,6 +539,10 @@ test('revoking email keeps signed unknown receipts unbound even if cleaning the 
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { ok: true });
       assert.equal(fs.readFileSync(deliveryFile, 'utf8'), previous);
+      if (outgoing) {
+        assert.deepEqual(await (await request(ENDPOINT)).json(), body);
+        assert.equal((await cancel()).status, 200);
+      }
       assert.deepEqual(messages, []);
     });
   }

@@ -38,7 +38,7 @@ if (tool === 'xcrun') {
     supportedArchitectures: ['x86_64'], isAvailable: true
   }] }))
   if (operation === 'create') console.log('qa-device')
-  if (operation === 'spawn') console.log('probe-installed\nroot-rendered')
+  if (operation === 'spawn') console.log('probe-installed\ndebug content outside the probe\nroot-rendered\nroot-rendered')
   if (operation === 'io') {
     const outcome = next('capture')
     record('capture', outcome)
@@ -96,6 +96,7 @@ it('retries Vision on the same screenshot immediately after a real process timeo
   expect(result.calls).toEqual(['capture:ok', 'ocr:timeout', 'ocr:ok'])
   expect(result.stdout).toContain('Retrying OCR on the same complete screenshot.')
   expect(result.stdout).toContain('Sign-in verified')
+  expect(result.stderr).not.toContain('Startup stage:')
   expect(result.screenshot).toBe(png)
 }, 30_000)
 
@@ -114,6 +115,8 @@ it('keeps the complete screenshot and fails after twelve tries when the sign-in 
   expect(result.calls.filter(call => call.startsWith('ocr:'))).toEqual(['ocr:no-match'])
   expect(result.stderr).toContain('11 capture failures, 0 OCR timeouts, 0 OCR errors, 1 screenshots without all expected text')
   expect(result.stderr).toContain('Last complete screenshot:')
+  expect(result.stderr.match(/^Startup stage: .*$/gm)).toEqual(['Startup stage: probe-installed', 'Startup stage: root-rendered'])
+  expect(result.stderr).not.toContain('debug content outside the probe')
   expect(result.startup).toContain('root-rendered')
   expect(result.screenshot).toBe(png)
 }, 30_000)

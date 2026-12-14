@@ -13,6 +13,9 @@ vi.mock('../lib/format.js', async importOriginal => ({ ...await importOriginal()
 const ENDPOINT = '/api/buddy/progress/email'
 const MASK = 'a…@e…'
 const CODE = 'mock_Test_Code-Ab123xy'
+const VERIFICATION_ID = 'a'.repeat(64)
+const OTHER_VERIFICATION_ID = 'b'.repeat(64)
+const INVALID_CODE = { status: 400, data: { code: 'buddy-progress-email-code-invalid' } }
 const OFF = { emailMasked: MASK, verified: false, cadence: 'off', timeZone: null }
 const VERIFIED = { ...OFF, verified: true }
 const ACTIVE = { ...VERIFIED, cadence: 'weekly', timeZone: 'America/Belem' }
@@ -188,13 +191,93 @@ describe('Buddy progress email preferences', () => {
   })
 
   it('keeps the summary off and explains an invalid or expired code', async () => {
+    const pending = { ...OFF, verificationId: VERIFICATION_ID, expiresAt: Date.now() + 60000 }
+    api.mockResolvedValueOnce(pending)
     await mount()
     typeCode()
-    api.mockRejectedValueOnce({ status: 400, data: { code: 'buddy-progress-email-code-invalid' } })
+    api.mockRejectedValueOnce(INVALID_CODE).mockResolvedValueOnce(pending)
     await click('Confirmar código')
+    expect(api.mock.calls.at(-1)).toEqual([ENDPOINT])
     expect(container.querySelector('[role="alert"]').textContent).toContain('Código inválido ou expirado')
     expect(container.textContent).not.toContain(CODE)
+    expect(container.querySelector('input').value).toBe(CODE)
     expect(find('Ativar resumos por e-mail')).toBeUndefined()
+  })
+
+  it.each([new Error('connection interrupted'), { status: 503 }, INVALID_CODE])(
+    'reads a completed confirmation for the same verification without enabling summaries (%o)', async failure => {
+      api.mockResolvedValueOnce({ ...OFF, verificationId: VERIFICATION_ID, expiresAt: Date.now() + 60000 })
+      await mount()
+      typeCode()
+      api.mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce({ ...VERIFIED_WITH_TOTALS, verificationId: VERIFICATION_ID })
+      await click('Confirmar código')
+      expect(api.mock.calls.at(-1)).toEqual([ENDPOINT])
+      expect(writes()).toEqual([sent(ENDPOINT + '/verify/confirm', 'POST', { code: CODE })])
+      expect(container.querySelector('[role="alert"]')).toBeNull()
+      expect(container.querySelector('input[autocomplete="one-time-code"]')).toBeNull()
+      expect(totals().checked).toBe(false)
+      expect(find('Ativar resumos por e-mail')).toBeDefined()
+      expect(container.textContent).toContain('Envio desativado')
+      expect(container.innerHTML).not.toContain(VERIFICATION_ID)
+    },
+  )
+
+  it.each([
+    { ...VERIFIED, verificationId: OTHER_VERIFICATION_ID },
+    { ...VERIFIED, emailMasked: 'b…@n…', verificationId: VERIFICATION_ID },
+    VERIFIED,
+  ])('requires an explicit refresh before applying verified status without matching evidence (%o)', async verified => {
+    api.mockResolvedValueOnce({ ...OFF, verificationId: VERIFICATION_ID, expiresAt: Date.now() + 60000 })
+    await mount()
+    typeCode()
+    api.mockRejectedValueOnce(INVALID_CODE).mockResolvedValueOnce(verified)
+    await click('Confirmar código')
+    expect(find('Ativar resumos por e-mail')).toBeUndefined()
+    expect(container.querySelector('input')).toBeNull()
+    expect(find('Atualizar preferência')).toBeDefined()
+    expect(writes()).toHaveLength(1)
+
+    api.mockResolvedValueOnce(verified)
+    await click('Atualizar preferência')
+    expect(find('Ativar resumos por e-mail')).toBeDefined()
+    expect(container.textContent).toContain(verified.emailMasked)
+    expect(writes()).toHaveLength(1)
+  })
+
+  it('discards typed code when the refreshed state belongs to a replacement verification', async () => {
+    const pending = { ...OFF, verificationId: VERIFICATION_ID, expiresAt: Date.now() + 60000 }
+    api.mockResolvedValueOnce(pending)
+    await mount()
+    typeCode()
+    api.mockRejectedValueOnce(INVALID_CODE)
+      .mockResolvedValueOnce({ ...pending, verificationId: OTHER_VERIFICATION_ID })
+    await click('Confirmar código')
+    expect(container.querySelector('input').value).toBe('')
+    expect(container.textContent).toContain('Confira o e-mail e confirme o endereço')
+    expect(find('Ativar resumos por e-mail')).toBeUndefined()
+  })
+
+  it('ignores the confirmation recovery read after changing accounts', async () => {
+    api.mockResolvedValueOnce({ ...OFF, verificationId: VERIFICATION_ID, expiresAt: Date.now() + 60000 })
+    await mount()
+    typeCode()
+    let finishRead
+    api.mockRejectedValueOnce({ status: 503 })
+      .mockImplementationOnce(() => new Promise(resolve => { finishRead = resolve }))
+    await click('Confirmar código')
+    expect(api.mock.calls.at(-1)).toEqual([ENDPOINT])
+
+    api.mockResolvedValueOnce({ ...OFF, emailMasked: 'c…@n…' })
+    await act(async () => {
+      useStore.setState({ user: { id: 'user-b' } })
+      show('user-b')
+    })
+    await act(async () => finishRead({ ...VERIFIED, verificationId: VERIFICATION_ID }))
+    expect(container.textContent).toContain('c…@n…')
+    expect(container.textContent).not.toContain(MASK)
+    expect(find('Ativar resumos por e-mail')).toBeUndefined()
+    expect(writes()).toHaveLength(1)
   })
 
   it('refreshes a changed login address and asks the new inbox to verify', async () => {

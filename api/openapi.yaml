@@ -10556,6 +10556,10 @@ components:
         emailMasked: { type: [string, 'null'] }
         verified: { type: boolean }
         expiresAt: { type: integer, description: UTC milliseconds for the active verification of this account's current address, when one exists. }
+        verificationId:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+          description: Optional opaque identifier for the current account's exact email challenge. It remains the same when that challenge is confirmed and cannot verify an address.
         cadence: { type: string, enum: ['off', weekly, monthly, both] }
         timeZone: { type: [string, 'null'] }
         includeTotals:

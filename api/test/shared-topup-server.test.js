@@ -45,11 +45,13 @@ for (const { source, pix } of checkouts) test(`HTTP confirms and refunds the ori
   const linkReady = path.join(dir, 'provider-link-ready');
   const pixReceived = path.join(dir, 'provider-pix-received');
   const wrongValue = path.join(dir, 'provider-wrong-value');
+  const missingValue = path.join(dir, 'provider-missing-value');
   const providerLog = path.join(dir, 'provider-calls');
   const journalFile = path.join(dir, 'billing', 'buddy-topups-sandbox.json');
   fs.writeFileSync(shim, `
     import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-    const [checkoutFile, linkReady, refunded, held, pixReceived, wrongValue] = ${JSON.stringify([checkoutFile, linkReady, refunded, held, pixReceived, wrongValue])};
+    const [checkoutFile, linkReady, refunded, held, pixReceived, wrongValue, missingValue] =
+      ${JSON.stringify([checkoutFile, linkReady, refunded, held, pixReceived, wrongValue, missingValue])};
     const realNow = Date.now;
     Date.now = () => realNow() + Number(process.env.FIXTURE_CLOCK_ADVANCE);
     globalThis.fetch = async (url, opts) => {
@@ -76,7 +78,8 @@ for (const { source, pix } of checkouts) test(`HTTP confirms and refunds the ori
         status: reversed ? 'REFUNDED' : existsSync(held) ? 'AWAITING_CHARGEBACK_REVERSAL' :
           usesPix && existsSync(pixReceived) ? 'RECEIVED' : 'CONFIRMED',
         checkoutSession: existsSync(linkReady) ? 'checkout_shared_test' : null, externalReference: checkout.externalReference,
-        value: ${pack.amountCents / 100} + (existsSync(wrongValue) ? 1 : 0), billingType: usesPix ? 'PIX' : 'CREDIT_CARD',
+        value: existsSync(missingValue) ? null : ${pack.amountCents / 100} + (existsSync(wrongValue) ? 1 : 0),
+        billingType: usesPix ? 'PIX' : 'CREDIT_CARD',
         refunds: reversed ? [{ status: 'DONE', value: ${pack.amountCents / 100} }] : null };
       if (parsed.pathname === '/v3/payments' && opts.method === 'GET' &&
           parsed.searchParams.get('checkoutSession') === 'checkout_shared_test') {
@@ -246,6 +249,11 @@ for (const { source, pix } of checkouts) test(`HTTP confirms and refunds the ori
     fs.unlinkSync(pixReceived);
     fs.unlinkSync(linkReady);
   }
+  const amountDelayed = group && !pix;
+  if (amountDelayed) {
+    fs.writeFileSync(linkReady, '');
+    fs.writeFileSync(missingValue, '');
+  }
   assert.deepEqual(await signedEvent(paid), { status: 200, body: { ok: true } });
   await eventually(() => retried(paid.id));
   assert.deepEqual(await signedEvent(paidCheckout), { status: 200, body: { ok: true } });
@@ -253,6 +261,7 @@ for (const { source, pix } of checkouts) test(`HTTP confirms and refunds the ori
   assert.equal((await call(base, owner)).body.checkout.status, pix ? 'review' : 'pending');
   assert.equal((await funding()).credits, 1);
 
+  if (amountDelayed) fs.unlinkSync(missingValue);
   fs.writeFileSync(linkReady, '');
   if (pix) {
     // The paid notices have arrived. A canonical CONFIRMED Pix still cannot grant credits.

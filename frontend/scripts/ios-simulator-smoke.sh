@@ -29,6 +29,8 @@ run_bounded() {
 }
 
 cleanup() {
+  local result=$?
+  local stages
   rm -f -- "$candidate"
   if [ -n "$device" ]; then
     if [ -n "$diagnostics" ]; then
@@ -36,6 +38,16 @@ cleanup() {
       if ! grep -q 'probe-installed' "$evidence/entry-startup.log"; then
         run_bounded 12 xcrun simctl spawn "$device" log show --last 20m --style compact \
           --predicate "$predicate" >> "$evidence/entry-startup.log" 2>&1 || true
+      fi
+      if [ "$result" -ne 0 ]; then
+        # Keep evidence in the job log even when the artifact upload fails. Only report probe stages.
+        stages=$(sed -nE 's/^(.*\] )?(probe-installed|document-start|document-ready|bridge-available|root-rendered|root-still-empty|boot-visible-after-timeout|script-error|asset-error|promise-rejected)$/\2/p' \
+          "$evidence/entry-startup.log" | awk '!seen[$0]++' || true)
+        if [ -n "$stages" ]; then
+          printf '%s\n' "$stages" | sed 's/^/Startup stage: /' >&2
+        else
+          echo 'No startup stages recorded.' >&2
+        fi
       fi
     fi
     run_bounded 30 xcrun simctl shutdown "$device" || true

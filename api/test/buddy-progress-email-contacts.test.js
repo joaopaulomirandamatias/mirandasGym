@@ -263,20 +263,46 @@ test('revocation removes an outstanding proof even when it races the sender or a
   assert.deepEqual(JSON.parse(f.read()).contacts, []);
 });
 
-test('the new route distinguishes a failed durable revocation from failed queue cleanup', async t => {
-  const f = fixture(t, { onPreferenceChange(_h, _uid) { return Promise.reject(new Error('queue unavailable')); } });
-  assert.equal((await start(f)).status, 202);
-  const staging = f.file + '.tmp';
-  fs.mkdirSync(staging);
-  assert.equal((await revoke(f)).status, 503);
-  assert.equal(f.canRevoke(), true);
-  assert.deepEqual(f.errors, [['store']]);
-  fs.rmdirSync(staging);
-  assert.equal((await revoke(f)).status, 200);
-  assert.equal(f.canRevoke(), false);
-  assert.deepEqual(f.errors, [['store'], ['invalidate']]);
-  f.restart();
-  assert.equal((await confirm(f, lastCode(f))).status, 400);
+test('all revocation routes separate durable consent failure from a failed queue cleanup', async t => {
+  const routes = [
+    ['DELETE', off, OFF_STATUS],
+    ['PUT off', f => put(f, { cadence: 'off' }), OFF_STATUS],
+    ['DELETE subscription', revoke, { ok: true }],
+  ];
+  for (const [name, cancel, expected] of routes) {
+    await t.test(name, async sub => {
+      let optOuts = 0;
+      let cleanups = 0;
+      const f = fixture(sub, { onOptOut() { optOuts++; }, onPreferenceChange(h) {
+        if (h.canRevoke()) return;
+        assert.equal(h.destination('ana', { forReceipt: true }), null);
+        if (++cleanups === 1) throw new Error('queue unavailable');
+        return Promise.reject(new Error('queue still unavailable'));
+      } });
+      assert.equal((await start(f)).status, 202);
+      assert.equal((await confirm(f, lastCode(f))).status, 200);
+      assert.equal((await put(f)).status, 200);
+      const staging = f.file + '.tmp';
+      fs.mkdirSync(staging);
+      assert.equal((await cancel(f)).status, 503);
+      assert.equal(f.destination()?.cadence, 'weekly');
+      assert.equal(optOuts, 0);
+      assert.deepEqual(f.errors, [['store']]);
+
+      fs.rmdirSync(staging);
+      const cancelled = await cancel(f);
+      assert.equal(cancelled.status, 200);
+      assert.deepEqual(cancelled.body, expected);
+      assert.equal(f.canRevoke(), false);
+      f.restart();
+      assert.deepEqual((await f.call()).body, OFF_STATUS);
+      assert.equal((await cancel(f)).status, 200);
+      assert.deepEqual(f.errors, [['store'], ['invalidate'], ['invalidate']]);
+      assert.equal(cleanups, 2);
+      assert.equal(optOuts, 1);
+      assert.equal((await confirm(f, lastCode(f))).status, 400);
+    });
+  }
 });
 
 test('requests can only use the normalized current login mailbox', async t => {
@@ -311,7 +337,10 @@ test('persists code digest and limits before calling sender and omits plaintext 
   });
   const result = await start(f);
   assert.equal(result.status, 202);
-  assert.deepEqual(result.body, { ...OFF_STATUS, expiresAt: START + 15 * 60_000 });
+  const { verificationId } = result.body;
+  assert.match(verificationId, /^[a-f0-9]{64}$/);
+  assert.ok(!f.read().includes(verificationId));
+  assert.deepEqual(result.body, { ...OFF_STATUS, expiresAt: START + 15 * 60_000, verificationId });
   f.restart();
   assert.deepEqual((await f.call()).body, result.body);
   f.emails.set('bia', EMAIL);
@@ -326,15 +355,17 @@ test('persists code digest and limits before calling sender and omits plaintext 
 test('proof is one-time across restarts and cadence requires a separate explicit opt-in', async t => {
   const f = fixture(t);
   assert.equal((await put(f)).status, 409);
-  await start(f);
+  const { body: { verificationId } } = await start(f);
   const code = lastCode(f);
   f.restart();
   assert.equal((await confirm(f, code, { uid: 'bia' })).status, 400);
   assert.equal((await confirm(f, '12345678')).status, 400);
   const proof = await confirm(f, code);
-  assert.deepEqual(proof.body, { ...OFF_STATUS, verified: true });
+  assert.deepEqual(proof.body, { ...OFF_STATUS, verified: true, verificationId });
   assert.equal(f.destination(), null);
+  f.restart();
   assert.equal((await confirm(f, code)).status, 400);
+  assert.deepEqual((await f.call()).body, proof.body);
   assert.equal((await start(f)).status, 200);
   assert.equal(f.deliveries.length, 1);
   assert.equal((await put(f, { ...WEEKLY, timeZone: 'Fake/Invalid' })).status, 400);
@@ -343,6 +374,7 @@ test('proof is one-time across restarts and cadence requires a separate explicit
   assert.equal((await put(f)).status, 200);
   const { receiptGeneration } = f.destination();
   assert.match(receiptGeneration, /^[a-f0-9]{64}$/);
+  assert.notEqual(receiptGeneration, verificationId);
   assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, since: { week: START, month: null },
     verifiedAt: START, receiptGeneration });
   f.advance(6_000);
@@ -350,6 +382,25 @@ test('proof is one-time across restarts and cadence requires a separate explicit
   f.restart();
   assert.deepEqual(f.destination(), { email: EMAIL, ...WEEKLY, cadence: 'both', since: { week: START, month: START + 6_000 },
     verifiedAt: START, receiptGeneration });
+});
+
+test('the verification marker changes on resend and on a new address with the same mask', async t => {
+  const f = fixture(t);
+  const { body: first } = await start(f);
+  const oldCode = lastCode(f);
+  f.advance(60_000);
+  const { body: second } = await start(f);
+  assert.notEqual(second.verificationId, first.verificationId);
+  assert.equal((await confirm(f, oldCode)).status, 400);
+  assert.equal((await confirm(f, lastCode(f))).body.verificationId, second.verificationId);
+
+  f.emails.set('ana', 'amanda@example.test');
+  assert.deepEqual((await f.call()).body, OFF_STATUS);
+  f.advance(60_000);
+  const { body: third } = await start(f);
+  assert.equal(third.emailMasked, first.emailMasked);
+  assert.notEqual(third.verificationId, second.verificationId);
+  assert.equal((await confirm(f, lastCode(f))).body.verificationId, third.verificationId);
 });
 
 test('counts require explicit consent on a verified active channel and keep v1 preferences private', async t => {
@@ -364,7 +415,8 @@ test('counts require explicit consent on a verified active channel and keep v1 p
   assert.equal((await put(f, { ...WEEKLY, includeTotals: true })).status, 409);
   await start(f);
   const verified = await confirm(f, lastCode(f));
-  assert.deepEqual(verified.body, { ...OFF_STATUS, verified: true });
+  assert.equal(verified.body.verified, true);
+  assert.equal(verified.body.includeTotals, false);
 
   // The original v1 configuration allowed periodic mail without any totals permission.
   assert.equal((await put(f)).body.includeTotals, false);
@@ -547,7 +599,9 @@ test('failed send preserves the pending proof and cooldown after restart without
   f.restart();
   assert.equal((await start(f)).status, 429);
   assert.equal(f.deliveries.length, 1);
-  assert.deepEqual((await f.call()).body, { ...OFF_STATUS, expiresAt: START + 15 * 60_000 });
+  const { verificationId, ...pending } = (await f.call()).body;
+  assert.match(verificationId, /^[a-f0-9]{64}$/);
+  assert.deepEqual(pending, { ...OFF_STATUS, expiresAt: START + 15 * 60_000 });
   assert.equal((await off(f)).status, 200);
   f.restart();
   assert.deepEqual((await f.call()).body, OFF_STATUS);

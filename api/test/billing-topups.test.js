@@ -724,6 +724,42 @@ test('a direct receipt survives listing unavailability and still participates in
   assert.equal(s.grants.size, 0);
 });
 
+test('the first direct receipt with incomplete terms resumes after restart and funds only the original destination', async t => {
+  for (const [target, field] of [[null, 'value'], [groupTarget, 'value'], [trainerTarget, 'billingType']]) {
+    await t.test(target?.source ?? 'individual', async t => {
+      const s = setup(t, [fixture, sharedPack]);
+      if (target) s.targets.set('ana', [target]);
+      assert.equal((await s.begin(target ? purchase(target) : undefined)).status, 201);
+      const paid = s.payment({ status: 'RECEIVED', externalReference: s.reference() });
+      const receipt = normalizeAsaasWebhook({ event: 'PAYMENT_RECEIVED', id: 'receipt_incomplete_terms', dateCreated: at(1), payment: paid });
+      const incomplete = { ...paid, [field]: null };
+      s.lookup.set(id, incomplete);
+      const inbox = s.openInbox();
+      assert.equal(inbox.accept(receipt), true);
+      assert.equal(await inbox.run(), 1);
+      assert.equal(await s.status(), 'pending');
+      assert.equal(s.orders()[0].paymentId, undefined);
+      assert.equal(s.orders()[0].observedAt, undefined);
+      assert.equal(s.grants.size + s.sharedGrants.size, 0);
+
+      s.reopen({ cfg: null });
+      s.lookup.set(id, paid);
+      s.now += 5_000;
+      const recovered = s.openInbox();
+      assert.equal(await recovered.run(), 1);
+      assert.equal(await s.status(), 'paid');
+      const shared = target ? { target: { source: target.source, scopeId: target.scopeId } } : {};
+      assert.deepEqual([...s.grants.values(), ...s.sharedGrants.values()], [
+        { userId: 'ana', orderId: s.reference(), credits: fixture.credits, active: true, ...shared },
+      ]);
+      assert.equal(recovered.accept(receipt), false);
+      assert.equal(await recovered.run(), 0);
+      assert.equal(s.changes + s.sharedChanges, 1);
+      assert.equal(s.calls.filter(call => call.method === 'POST').length, 1);
+    });
+  }
+});
+
 test('changing lists cannot keep adding unverified candidates to the same order', async t => {
   const s = setup(t);
   assert.equal((await s.begin()).status, 201);
@@ -1102,6 +1138,81 @@ test('only a newer compatible receipt waits for restoration and a final refund s
   assert.equal([...s.grants.values()][0].active, false);
   assert.equal(inbox.accept(restore), false);
   assert.equal(await inbox.run(), 0);
+});
+
+test('the shared inbox retries restoration of the original lot while the verified payment is missing its amount', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [groupTarget]);
+  assert.equal((await s.begin(purchase())).status, 201);
+  const paid = s.payment({ status: 'RECEIVED', externalReference: s.reference() });
+  const held = { ...paid, status: 'AWAITING_CHARGEBACK_REVERSAL' };
+  const notice = (event, eventId, minute, payment) => normalizeAsaasWebhook({ event, id: eventId, dateCreated: at(minute), payment });
+  const inbox = s.openInbox();
+  s.lookup.set(id, paid);
+  inbox.accept(notice('PAYMENT_RECEIVED', 'original_credit', 1, paid));
+  assert.equal(await inbox.run(), 1);
+  const first = [...s.sharedGrants.values()][0];
+  assert.equal(first.active, true);
+  s.lookup.set(id, held);
+  inbox.accept(notice('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'shared_hold', 2, held));
+  assert.equal(await inbox.run(), 1);
+  assert.equal(await s.status(), 'suspended');
+
+  s.lookup.set(id, { ...paid, value: null });
+  const restore = notice('PAYMENT_RECEIVED', 'restoration_incomplete_terms', 4, paid);
+  inbox.accept(notice('PAYMENT_RECEIVED', 'receipt_other_reference', 3, { ...paid, externalReference: 'wrong-order' }));
+  inbox.accept(restore);
+  assert.equal(await inbox.run(), 2);
+  assert.deepEqual([...s.sharedGrants.values()], [{ ...first, active: false }]);
+
+  s.reopen({ cfg: null });
+  s.lookup.set(id, paid);
+  s.now += 5_000;
+  const recovered = s.openInbox();
+  assert.equal(await recovered.run(), 1);
+  assert.equal(await s.status(), 'paid');
+  assert.deepEqual([...s.sharedGrants.values()], [first]);
+  assert.equal(s.sharedChanges, 3);
+  assert.equal(recovered.accept(restore), false);
+  assert.equal(await recovered.run(), 0);
+});
+
+test('a conflicting refund notice cannot withhold a known lot with either an available or unavailable lookup', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  const paid = s.payment({ status: 'RECEIVED', externalReference: s.reference() });
+  const notice = (event, eventId, minute, payment) => normalizeAsaasWebhook({ event, id: eventId, dateCreated: at(minute), payment });
+  const inbox = s.openInbox();
+  s.lookup.set(id, paid);
+  inbox.accept(notice('PAYMENT_RECEIVED', 'first_credit', 1, paid));
+  assert.equal(await inbox.run(), 1);
+  const original = [...s.grants.values()][0];
+
+  inbox.accept(notice('PAYMENT_REFUNDED', 'refund_other_checkout', 2, { ...paid, checkoutSession: 'another-checkout' }));
+  assert.equal(await inbox.run(), 1);
+  assert.equal(await s.status(), 'paid');
+  s.lookupUnavailable = true;
+  inbox.accept(notice('PAYMENT_REFUNDED', 'refund_other_reference', 3, { ...paid, externalReference: 'another-order' }));
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual([...s.grants.values()], [original]);
+
+  s.reopen({ cfg: null });
+  s.lookupUnavailable = false;
+  s.now += 5_000;
+  const recovered = s.openInbox();
+  assert.equal(await recovered.run(), 1);
+  assert.deepEqual([...s.grants.values()], [original]);
+
+  const refunded = { ...paid, status: 'REFUNDED', refunds: [{ value: fixture.amountCents / 100, status: 'DONE' }] };
+  recovered.accept(notice('PAYMENT_REFUNDED', 'refund_original_order', 4, refunded));
+  assert.equal(await recovered.run(), 1);
+  assert.equal(await s.status(), 'suspended');
+  s.lookup.set(id, refunded);
+  s.now += 5_000;
+  assert.equal(await recovered.run(), 1);
+  assert.equal(await s.status(), 'refunded');
+  assert.deepEqual([...s.grants.values()], [{ ...original, active: false }]);
+  assert.equal(s.changes, 2);
 });
 
 test('a final top-up refund holds through a failed lookup, restart and lagging receipts', async t => {

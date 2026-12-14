@@ -128,13 +128,21 @@ export function createBuddyProgressEmailContacts({
     return { uid, email, address: email ? digest('address', email) : null };
   }
 
-  function contactStatus({ email }, record) {
+  const receiptGenerationFor = ({ uid, address }, codeDigest) => digest('receipt-generation', uid, address, codeDigest);
+
+  function contactStatus(context, record) {
+    const { email } = context;
     const verified = validEpoch(record?.verifiedAt);
     const preference = verified ? record.preference : null;
     const { cadence, timeZone } = preference || OFF;
-    const expiresAt = record?.pending?.expiresAt;
+    const pending = record?.pending;
+    const pendingActive = pending?.expiresAt > now();
+    const generation = pendingActive ? receiptGenerationFor(context, pending.digest) : record?.receiptGeneration;
+    // This marker correlates authenticated status to one inbox challenge without exposing its code or receipt binding.
+    const verificationId = generation && digest('verification-status', context.uid, context.address, generation);
     return { emailMasked: email ? maskEmail(email) : null, verified, cadence, timeZone,
-      includeTotals: !!preference?.totalsConsent, ...(expiresAt > now() ? { expiresAt } : {}) };
+      includeTotals: !!preference?.totalsConsent, ...(pendingActive ? { expiresAt: pending.expiresAt } : {}),
+      ...(verificationId ? { verificationId } : {}) };
   }
 
   function owner(req, res) {
@@ -182,9 +190,15 @@ export function createBuddyProgressEmailContacts({
     }
   }
 
+  function notifyPreferenceChange(uid) {
+    // Delivery rechecks the durable consent before sending or binding a receipt. A queue failure cannot undo it.
+    try { void Promise.resolve(onPreferenceChange(uid)).catch(() => reportError('invalidate')); }
+    catch { reportError('invalidate'); }
+  }
+
   function invalidate(uid, { recordOptOut = false } = {}) {
     unlinkContact(uid, recordOptOut);
-    onPreferenceChange(uid);
+    notifyPreferenceChange(uid);
   }
 
   function canRevoke(uid) {
@@ -256,7 +270,7 @@ export function createBuddyProgressEmailContacts({
         const preference = { cadence, timeZone, since, ...(totalsConsent ? { totalsConsent } : {}) };
         if (JSON.stringify(preference) !== JSON.stringify(contact.preference)) {
           updateContact(context.uid, { ...contact, preference }, at);
-          onPreferenceChange(context.uid);
+          notifyPreferenceChange(context.uid);
         }
         return json(res, 200, contactStatus(context, { ...contact, preference }));
       } catch { return unavailable(res); }
@@ -272,11 +286,8 @@ export function createBuddyProgressEmailContacts({
     'DELETE /api/buddy/progress/email/subscription': async (req, res) => {
       const uid = readSession(req)?.id;
       if (!activeUser(uid)) return json(res, 401, { error: 'not signed in' });
-      try { unlinkContact(uid, true); }
+      try { invalidate(uid, { recordOptOut: true }); }
       catch { return unavailable(res); }
-      // The destination is already gone. Retry queue cleanup on repeat requests if needed.
-      try { void Promise.resolve(onPreferenceChange(uid)).catch(() => reportError('invalidate')); }
-      catch { reportError('invalidate'); }
       return json(res, 200, { ok: true });
     },
     'POST /api/buddy/progress/email/verify/request': async (req, res) => {
@@ -336,8 +347,7 @@ export function createBuddyProgressEmailContacts({
           updateContact(uid, attempts < MAX_ATTEMPTS ? { ...contact, pending: { ...pending, attempts } } : null, at);
           return invalid();
         }
-        const verified = { ...contact, verifiedAt: at, pending: null,
-          receiptGeneration: digest('receipt-generation', uid, address, pending.digest) };
+        const verified = { ...contact, verifiedAt: at, pending: null, receiptGeneration: receiptGenerationFor(context, pending.digest) };
         updateContact(uid, verified, at);
         return json(res, 200, contactStatus(context, verified));
       } catch { return unavailable(res); }

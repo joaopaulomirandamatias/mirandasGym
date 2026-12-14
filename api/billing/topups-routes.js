@@ -79,6 +79,24 @@ function incompatibleFirstPayment(order, payment) {
     (payment.amountCents != null && payment.amountCents !== amountOf(order));
 }
 
+function conflictingPaymentNotice(order, payment, checkoutId = order.checkoutId) {
+  return payment.invalidReference || payment.invalidLink || payment.detached === false ||
+    (payment.reference && payment.reference !== order.id) ||
+    (checkoutId && payment.checkoutId && payment.checkoutId !== checkoutId);
+}
+
+function incompleteReceiptTerms(order, payment, notice) {
+  if (payment.amountCents != null && payment.billingType != null) return false;
+  const checkoutId = payment.checkoutId || order.checkoutId || notice.checkoutId;
+  const knownPayment = order.paymentId === payment.id;
+  const scope = { ...order, checkoutId };
+  return sameCheckout(order, checkoutId, payment.reference) &&
+    (knownPayment || payment.checkoutId === checkoutId || payment.reference === order.id) &&
+    (knownPayment || notice.checkoutId === checkoutId || notice.reference === order.id) &&
+    !payment.invalidReference && !payment.invalidLink && !notice.invalidReference && !notice.invalidLink &&
+    !incompatibleFirstPayment(scope, payment) && !incompatibleFirstPayment(scope, notice);
+}
+
 const retry = () => new Error('Buddy top-up confirmation pending');
 
 /** The shared Asaas handler authenticates and normalizes events before dispatching here. */
@@ -542,6 +560,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     catch (error) { lookupError = error; }
     if (!current) {
       if (orderBy(order.id)?.removed) throw lookupError || retry();
+      if (ADVERSE.has(event.type) && conflictingPaymentNotice(order, target)) throw lookupError || retry();
       if (FINAL_REFUNDS.has(event.type) && order.paymentId === target.id && order.checkoutId) {
         observe(order.id, event, { id: target.id, reference: order.id }, order.checkoutId);
         return;
@@ -561,9 +580,14 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     }
     if (current.id !== target.id) return;
     const checkoutId = current.checkoutId || (order.paymentId === current.id ? order.checkoutId : null);
-    if (checkoutId && !order.removed && !order.finalRefundPending && order.status !== 'refunded' &&
-        RECEIPTS.has(event.type) && !blocksRestore(order, event) && needsFirstCreditProof(order) && paymentState(current) === 'paid' &&
-        matchesPack(order, current) && !current.invalidReference && !current.invalidLink) {
+    if (ADVERSE.has(event.type) && conflictingPaymentNotice(order, target, current.checkoutId || order.checkoutId)) return;
+    const canApplyReceipt = !order.removed && !order.finalRefundPending && order.status !== 'refunded' &&
+      RECEIPTS.has(event.type) && !blocksRestore(order, event);
+    const status = paymentState(current);
+    const termsPending = canApplyReceipt && (status === 'paid' || status == null ||
+      (status === 'suspended' && order.status === 'suspended')) && incompleteReceiptTerms(order, current, target);
+    const paid = status === 'paid' && matchesPack(order, current) && !current.invalidReference && !current.invalidLink;
+    if (checkoutId && canApplyReceipt && needsFirstCreditProof(order) && (paid || termsPending)) {
       if (target.invalidReference || target.invalidLink || target.detached === false ||
           !sameCheckout(order, checkoutId, current.reference) ||
           !sameCheckout({ ...order, checkoutId }, target.checkoutId || checkoutId, target.reference)) return;
@@ -572,13 +596,14 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         draft.checkoutId ||= checkoutId;
         if (!draft.paymentId && !draft.firstPaymentCandidatesBlocked) {
           draft.status = 'pending';
-          recordTime(draft, event);
+          if (paid) recordTime(draft, event);
         }
         return draft;
       });
       if (pending) await verifyFirstCredit(pending, event, current);
       else if (orderBy(order.id)?.removed) observe(order.id, event, current, checkoutId);
-    } else if (checkoutId) observe(order.id, event, current, checkoutId);
+    } else if (termsPending) throw retry();
+    else if (checkoutId) observe(order.id, event, current, checkoutId);
     else if (awaitingCheckoutLink(order, current, target.checkoutId)) throw retry();
   }
 

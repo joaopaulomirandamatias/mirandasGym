@@ -16,6 +16,7 @@ const CADENCES = {
 }
 const CODE = /^[A-Za-z0-9_-]{22}$/
 const MASKED = /^.…@.…$/u
+const VERIFICATION_ID = /^[a-f0-9]{64}$/
 const EMPTY = { settings: null, cadence: 'weekly', includeTotals: false, code: '', busy: false, problem: '' }
 const REBIND_ERRORS = new Set([
   'buddy-progress-email-required', 'buddy-progress-email-changed', 'buddy-progress-email-verification-required',
@@ -29,11 +30,12 @@ function readSettings(value) {
       (value.cadence === 'off' ? value.timeZone !== null : !value.verified || typeof value.timeZone !== 'string' || !value.timeZone)) {
     throw new Error('Invalid progress email settings')
   }
-  const { emailMasked, verified, cadence, timeZone, includeTotals } = value
+  const { emailMasked, verified, cadence, timeZone, includeTotals, verificationId } = value
   const expiresAt = value.expiresAt
   return {
     emailMasked, verified, cadence, timeZone,
     ...(!verified && emailMasked && Number.isSafeInteger(expiresAt) && expiresAt > 0 && expiresAt <= 8.64e15 && { expiresAt }),
+    ...(typeof verificationId === 'string' && VERIFICATION_ID.test(verificationId) && { verificationId }),
     ...(typeof includeTotals === 'boolean' && { includeTotals: verified && cadence !== 'off' && includeTotals }),
   }
 }
@@ -121,6 +123,8 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
       if (!isCurrent()) return
       if (emailUnavailable(error)) onUnavailable?.()
       const reason = error?.data?.code
+      const invalidCode = reason === 'buddy-progress-email-code-invalid'
+      const uncertain = !error?.status || error.status >= 500
       if (REBIND_ERRORS.has(reason)) {
         change({ settings: null, includeTotals: false, code: '' })
         try {
@@ -139,7 +143,7 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
         }
       } else if (error?.status === 401) {
         change({ settings: null, includeTotals: false, code: '', problem: 'sign-in' })
-      } else if (action === 'request' && (!error?.status || error.status >= 500)) {
+      } else if (action === 'request' && uncertain) {
         change({ problem: 'request' })
         try {
           const result = readSettings(await api(ENDPOINT))
@@ -147,9 +151,30 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
         } catch (readError) {
           if (isCurrent() && emailUnavailable(readError)) onUnavailable?.()
         }
+      } else if (action === 'confirm' && (invalidCode || uncertain)) {
+        const problem = invalidCode ? 'code' : 'confirm'
+        change({ problem })
+        try {
+          const result = readSettings(await api(ENDPOINT))
+          if (!isCurrent()) return
+          const sameAddressMask = result.emailMasked === settings.emailMasked
+          const sameAttempt = sameAddressMask && settings.verificationId && result.verificationId === settings.verificationId
+          if (result.verified && !sameAttempt) {
+            change({ settings: null, cadence: 'weekly', includeTotals: false, code: '', problem: 'confirm-refresh' })
+          } else if (result.verified) {
+            change({ settings: result, cadence: result.cadence === 'off' ? 'weekly' : result.cadence,
+              includeTotals: result.includeTotals === true, code: '', problem: '' })
+          } else if (!sameAddressMask || (result.verificationId && settings.verificationId && !sameAttempt)) {
+            change({ settings: result, cadence: 'weekly', includeTotals: false, code: '', problem: result.emailMasked ? 'rebind' : '' })
+          } else {
+            change({ settings: result })
+          }
+        } catch (readError) {
+          if (isCurrent() && emailUnavailable(readError)) onUnavailable?.()
+        }
       } else {
         change({ problem: error?.status === 429 ? 'throttle'
-          : reason === 'buddy-progress-email-code-invalid' ? 'code'
+          : invalidCode ? 'code'
           : action })
       }
     } finally {
@@ -164,6 +189,7 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
       ? (pt ? 'Não foi possível confirmar o envio. Se você recebeu o código, ainda pode usá-lo.' : 'We could not confirm that the email was sent. If you received the code, you can still use it.')
       : (pt ? 'Não foi possível enviar o código. Tente novamente.' : 'Could not send the code. Try again.'),
     confirm: pt ? 'Não foi possível confirmar o e-mail. Tente novamente.' : 'Could not confirm the email. Try again.',
+    'confirm-refresh': pt ? 'Atualize a preferência de e-mail para conferir qual endereço está confirmado.' : 'Refresh your email preference to check which address is verified.',
     code: pt ? 'Código inválido ou expirado. Confira o último código que recebeu ou solicite outro.' : 'Invalid or expired code. Check the last code you received or request another.',
     throttle: pt ? 'Aguarde um pouco antes de pedir outro código.' : 'Wait before requesting another code.',
     rebind: pt ? 'A preferência foi atualizada. Confira o e-mail e confirme o endereço para ativar os resumos.' : 'Your preference was refreshed. Check your email address and confirm it to turn on summaries.',
@@ -249,6 +275,9 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
     {problem && <p className="small" role="alert">{errors[problem]}</p>}
     {problem === 'load' && <Button type="button" size="sm" variant="tinted" onClick={() => reload(value => value + 1)}>
       {pt ? 'Tentar novamente' : 'Retry'}
+    </Button>}
+    {problem === 'confirm-refresh' && <Button type="button" size="sm" variant="tinted" onClick={() => reload(value => value + 1)}>
+      {pt ? 'Atualizar preferência' : 'Refresh preference'}
     </Button>}
   </section>
 }
