@@ -54,8 +54,18 @@ const show = () => act(() => root.render(<MemoryRouter><WrappedLayer ready /></M
 const language = lang => act(async () => { await setLang(lang) })
 const selectProfile = (id, S = {}, origin = server) => useStore.setState({
   user: { id }, sync: { server: origin },
+  config: null, storedAppAccess: null,
   S: { workouts: [{ id: 'w1', d: '2026-04-04' }], wrapped: { opened: [2025], phone: null }, ...S },
 })
+const publishAccess = (tier, expiresAt = null, cached = false) => {
+  const appAccess = {
+    userId: useStore.getState().user.id, tier, expiresAt,
+    historyDays: tier === 'free' ? 30 : null,
+    exerciseCatalog: tier === 'free' ? 'basic' : 'full',
+    dailyExerciseLimit: tier === 'free' ? 2 : null,
+  }
+  useStore.setState({ config: cached ? null : { signed_in: true, appAccess }, storedAppAccess: cached ? appAccess : null })
+}
 
 function deferSchedule() {
   let settle
@@ -191,6 +201,71 @@ it('never asks for permission or schedules after the original cutoff', async () 
   await vi.waitFor(() => expect(native.checkPermissions).toHaveBeenCalledTimes(2))
   expect(native.schedule).not.toHaveBeenCalled()
   expect(native.requestPermissions).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['Grátis', 'free', null, false],
+  ['Essencial até às 17h', 'essential', due.getTime() - 3_600_000, false],
+  ['Essencial até o início do aviso', 'essential', due.getTime(), false],
+  ['Essencial até o início do aviso, pelo cache da conta', 'essential', due.getTime(), true],
+])('does not schedule Wrapped for %s', async (_label, tier, expiresAt, cached) => {
+  publishAccess(tier, expiresAt, cached)
+  await show()
+  await vi.waitFor(() => expect(native.getPending).toHaveBeenCalledOnce())
+  expect(native.schedule).not.toHaveBeenCalled()
+  expect(native.cancel).not.toHaveBeenCalled()
+  expect(phone()).toBeNull()
+})
+
+it('cancels the owner’s notice after losing access and schedules again when the renewed cycle covers the original time', async () => {
+  publishAccess('essential', due.getTime() + 60_000)
+  await show()
+  await vi.waitFor(() => expect(phone()).toBe(2026))
+  const ownNotice = pending
+  act(() => publishAccess('free'))
+  await vi.waitFor(() => expect(phone()).toBeNull())
+  expect(native.cancel).toHaveBeenCalledExactlyOnceWith({ notifications: [{ id: NOTIFY_ID }] })
+  expect(pending).toBeNull()
+
+  act(() => publishAccess('essential', due.getTime() + 1))
+  await vi.waitFor(() => expect(phone()).toBe(2026))
+  expect(native.schedule).toHaveBeenCalledTimes(2)
+  expect(pending).toMatchObject({ id: ownNotice.id, schedule: { at: due }, extra: ownNotice.extra })
+})
+
+it('does not leave an in-flight notice armed when the new end of the paid cycle is exactly the firing time', async () => {
+  const finish = deferSchedule()
+  try {
+    publishAccess('essential', due.getTime() + 60_000)
+    await show()
+    await vi.waitFor(() => expect(native.schedule).toHaveBeenCalledOnce())
+    act(() => publishAccess('essential', due.getTime()))
+    expect(native.cancel).not.toHaveBeenCalled()
+    await act(async () => finish())
+    await vi.waitFor(() => expect(native.cancel).toHaveBeenCalledExactlyOnceWith({ notifications: [{ id: NOTIFY_ID }] }))
+    expect(pending).toBeNull()
+    expect(phone()).toBeNull()
+  } finally { finish() }
+})
+
+it('preserves a notice linked to another account while enforcing the current plan', async () => {
+  pending = { id: NOTIFY_ID, schedule: { at: due }, extra: { wrapped: 2026, wrappedOwner: wrappedNotificationOwner('other', server) } }
+  const foreign = pending
+  publishAccess('free')
+  await show()
+  await vi.waitFor(() => expect(native.getPending).toHaveBeenCalledOnce())
+  expect(native.schedule).not.toHaveBeenCalled()
+  expect(native.cancel).not.toHaveBeenCalled()
+  expect(pending).toBe(foreign)
+})
+
+it('does not open an old notice for an owner whose current plan limits history', async () => {
+  publishAccess('free')
+  await show()
+  await vi.waitFor(() => expect(tap).toBeTypeOf('function'))
+  const extra = { wrapped: 2026, wrappedOwner: wrappedNotificationOwner('first', server) }
+  await act(async () => tap({ notification: { id: NOTIFY_ID, extra }, actionId: 'tap' }))
+  expect(useWrappedUI.getState().year).toBeNull()
 })
 
 it.each(['held', 'auth'])('holds a web push link and hides an existing story while profile access is %s', async blocked => {

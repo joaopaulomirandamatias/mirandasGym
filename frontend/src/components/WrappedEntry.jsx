@@ -42,7 +42,8 @@ export function WrappedLayer({ ready }) {
   const year = useWrappedUI(s => s.year)
   const month = useWrappedUI(s => s.month)
   const S = useStore(s => s.S)
-  const limit = planHistoryWindow(useStore(currentAppAccess))
+  const access = useStore(currentAppAccess)
+  const limit = planHistoryWindow(access)
   const update = useStore(s => s.update)
   const user = useStore(s => s.user ?? null)
   const server = useStore(s => s.sync?.server ?? null)
@@ -60,16 +61,17 @@ export function WrappedLayer({ ready }) {
     const readProfile = () => readNotificationProfile(user, server)
     const current = () => {
       const profile = readProfile()
-      return active && !!profile && getVersion() === languageVersion && notifyOn(profile) === wants
+      return active && !!profile && getVersion() === languageVersion && notifyOn(profile) === wants &&
+        currentAppAccess(useStore.getState()) === access
     }
-    void syncWrappedNotification(owner, readProfile, update, current)
+    void syncWrappedNotification({ owner, access, readProfile, update, isCurrent: current })
     return () => { active = false }
-  }, [ready, blocked, user, server, owner, wants, languageVersion, update])
+  }, [ready, blocked, user, server, owner, wants, languageVersion, update, access])
   useEffect(() => {
     if (!ready || blocked || !enabled) return
     return onWrappedNotificationOpen(owner, year => {
       const profile = readNotificationProfile(user, server)
-      if (profile && isOn(profile, 'motivation')) openWrapped(year)
+      if (profile && isOn(profile, 'motivation') && !planHistoryWindow(currentAppAccess(useStore.getState()))) openWrapped(year)
     })
   }, [ready, blocked, enabled, owner, user, server])
   useEffect(() => {

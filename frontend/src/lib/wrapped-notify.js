@@ -6,7 +6,8 @@
 // server not to send its web push on top (api/wrapped.js), and taken back when the switch in
 // Settings → Notifications goes off.
 import { MOBILE } from './mobile.js'
-import { notificationPlan, wrappedOf, wrappedNow, NOTIFY_ID } from './wrapped.js'
+import { notificationPlan, wrappedOf, wrappedNow, NOTIFY_ID, NOTIFY_HOUR } from './wrapped.js'
+import { planHistoryWindow } from './plan-history-access.js'
 import { t } from './i18n-core.js'
 import { WRAPPED_PUSH } from './wrapped-copy.js'
 import { withoutAlarmPrompt } from './exact-alarm.js'
@@ -33,7 +34,12 @@ const removeWrappedNotification = L => L.cancel({ notifications: [{ id: NOTIFY_I
 let queue = Promise.resolve()
 let newest = 0
 
-async function applyNotification(owner, readProfile, update, current) {
+function canNotifyAt(access, at) {
+  if (planHistoryWindow(access)) return false
+  return access?.tier !== 'essential' || (Number.isFinite(access.expiresAt) && access.expiresAt > at.getTime())
+}
+
+async function applyNotification({ owner, access, readProfile, update, current }) {
   try {
     if (!current()) return 'none'
     const { LocalNotifications } = await import('@capacitor/local-notifications')
@@ -41,12 +47,17 @@ async function applyNotification(owner, readProfile, update, current) {
     const granted = (await LocalNotifications.checkPermissions()).display === 'granted'
     const S = readProfile()
     if (!current() || !S) return 'none'
-    const plan = notificationPlan(S, wrappedNow(), { granted })
-    if (plan.action === 'none') return 'none'
+    const now = wrappedNow()
+    const plan = notificationPlan(S, now, { granted })
+    // Check entitlement for the original time even if the app no longer has permission
+    // to schedule: this device may already hold a notice for the profile.
+    const at = plan.at ?? new Date(now.getFullYear(), 11, 1, NOTIFY_HOUR)
+    const cancel = plan.action === 'cancel' || !canNotifyAt(access, at)
+    if (!cancel && plan.action === 'none') return 'none'
     const pending = await pendingWrapped(LocalNotifications)
     if (!current()) return 'none'
     const previousOwner = pending?.extra?.wrappedOwner
-    if (plan.action === 'cancel') {
+    if (cancel) {
       if (previousOwner !== owner) return 'none'
       await removeWrappedNotification(LocalNotifications)
       if (current() && wrappedOf(readProfile()).phone != null) update(s => { s.wrapped = { ...wrappedOf(s), phone: null } })
@@ -72,11 +83,11 @@ async function applyNotification(owner, readProfile, update, current) {
  * Only the latest request may start a bridge operation. If one has already started, the queue
  * keeps replacements and opt-outs in order. `readProfile` returns null after a session change.
  */
-export function syncWrappedNotification(owner, readProfile, update, isCurrent) {
+export function syncWrappedNotification({ owner, access, readProfile, update, isCurrent }) {
   if (!MOBILE) return Promise.resolve('none')
   const version = ++newest
   const current = () => version === newest && isCurrent()
-  const result = queue.then(() => applyNotification(owner, readProfile, update, current))
+  const result = queue.then(() => applyNotification({ owner, access, readProfile, update, current }))
   queue = result
   return result
 }

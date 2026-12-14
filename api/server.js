@@ -934,9 +934,9 @@ function checkinTick(user, sum) {
 }
 // "Your year in openGym" (wrapped.js): once per user and year, on Dec 1 from 18:00 server time.
 // The year it went out for is written to db.json before the send, so a crash after it, a restart
-// or the next tick cannot send it twice. Read from the summary only: no state is parsed for it.
+// or the next tick cannot send it twice. Read the profile summary and current billing access.
 function wrappedTick(user, sum, year) {
-  if (!wrappedPushOwed(user, sum.wrapped, year)) return;
+  if (!wrappedPushOwed(user, sum.wrapped, year) || !buddyFullProgressAllowed(user.id)) return;
   console.log('wrapped push firing', user.id, year);
   user.wrappedPush = year;
   saveDb();

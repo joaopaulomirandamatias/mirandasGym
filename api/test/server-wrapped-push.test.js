@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually } from './helpers.mjs';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -43,7 +43,7 @@ function seed() {
   for (const [id, p] of Object.entries(PEOPLE)) fs.writeFileSync(path.join(dataDir, `state-${id}.json`), JSON.stringify(p.state));
   return dataDir;
 }
-async function start(t, dataDir, { brand = '', defaultLang = '', capturePush = false } = {}) {
+async function start(t, dataDir, { brand = '', defaultLang = '', capturePush = false, accessPilotAccounts = '' } = {}) {
   const capture = capturePush ? ['--import', 'data:text/javascript,' + encodeURIComponent(`
     import { createRequire } from 'node:module';
     const webpush = createRequire(process.cwd() + '/package.json')('web-push');
@@ -51,13 +51,15 @@ async function start(t, dataDir, { brand = '', defaultLang = '', capturePush = f
   `)] : [];
   const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', ...capture, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, TZ: 'UTC', PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', RP_NAME: brand, DEFAULT_LANG: defaultLang, REMINDER_TICK_MS: '100' },
+    env: { ...process.env, TZ: 'UTC', PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', RP_NAME: brand, DEFAULT_LANG: defaultLang, REMINDER_TICK_MS: '100',
+      ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '0', BUDBOOST_APP_ACCESS_PILOT: accessPilotAccounts ? '1' : '0', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: accessPilotAccounts },
   });
-  const h = { child, log: '' };
+  const h = { child, log: '', dispatches: [] };
   child.stdout.on('data', d => h.log += d);
   child.stderr.on('data', d => h.log += d);
+  child.on('message', message => { if (message?.wrappedPayload) h.dispatches.push(message); });
   t.after(() => child.kill('SIGKILL'));
-  await boundPort(child, () => h.log);
+  h.port = await boundPort(child, () => h.log);
   h.at = now => new Promise(resolve => {
     const done = m => { if (m && m.now === now) { child.off('message', done); resolve(); } };
     child.on('message', done);
@@ -65,6 +67,39 @@ async function start(t, dataDir, { brand = '', defaultLang = '', capturePush = f
   });
   h.stop = () => new Promise(resolve => { child.once('exit', resolve); child.kill('SIGKILL'); });
   return h;
+}
+
+const pilot = ['u_owed', 'u_off'];
+const outsidePilot = 'u_lastyear';
+const subscriptionStartsAt = at('2026-12-01T19:00:00Z');
+const wrappedEndpoint = uid => `https://push.example/${uid}`;
+
+async function startAccessComparison(t, { unavailable = false } = {}) {
+  const dataDir = seed();
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, 'db.json');
+  const db = JSON.parse(fs.readFileSync(file, 'utf8'));
+  for (const uid of [...pilot, outsidePilot]) {
+    db.subs.find(row => row.userId === uid).endpoint = wrappedEndpoint(uid);
+    fs.writeFileSync(path.join(dataDir, `state-${uid}.json`), JSON.stringify({ workouts: workouts('2026-03-04') }));
+  }
+  fs.writeFileSync(file, JSON.stringify(db));
+  const billing = path.join(dataDir, 'billing');
+  fs.mkdirSync(billing);
+  fs.writeFileSync(path.join(billing, 'buddy-subscriptions-sandbox.json'), unavailable ? '{' : JSON.stringify({ v: 1, events: [], orders: [{
+    id: 'subscription-fixture', userId: 'u_off', groupId: null,
+    plan: { id: 'essencial', label: 'Essencial', kind: 'individual', credits: 0, amountCents: 1990 },
+    payments: [{ id: 'payment-fixture', status: 'paid', startsAt: subscriptionStartsAt, expiresAt: at('2027-01-01T19:00:00Z') }],
+  }] }));
+  const h = await start(t, dataDir, { capturePush: true, accessPilotAccounts: pilot.join(',') });
+  const config = uid => {
+    const session = `${uid}:${at('2026-12-02T00:00:00Z')}:0`;
+    const sig = crypto.createHmac('sha256', SECRET).update(session).digest('base64url');
+    return fetch(`http://127.0.0.1:${h.port}/api/config`, { headers: { Authorization: `Bearer ${session}.${sig}` } });
+  };
+  const marker = uid => JSON.parse(fs.readFileSync(file, 'utf8')).users.find(user => user.id === uid).wrappedPush;
+  const notices = uid => h.dispatches.filter(({ endpoint }) => endpoint === wrappedEndpoint(uid));
+  return { ...h, config, marker, notices };
 }
 
 test('the wrapped reminder dispatch uses the instance brand and resolves automatic, manual and legacy profile languages', { timeout: 5000 }, async t => {
@@ -105,6 +140,44 @@ test('the wrapped reminder dispatch uses the instance brand and resolves automat
   ]);
   assert.ok(payloads.every(payload => payload.tag === 'wrapped'));
   assert.deepEqual(payloads.map(payload => payload.wrappedYear), [2026, 2026, 2026]);
+});
+
+test('the wrapped reminder skips Free and can still dispatch when a confirmed cycle begins that evening', async t => {
+  const h = await startAccessComparison(t);
+  await h.at(at('2026-12-01T18:05:00Z'));
+  await eventually(() => h.notices(outsidePilot).length === 1);
+  for (const uid of pilot) {
+    const config = await h.config(uid);
+    assert.equal(config.status, 200);
+    assert.equal((await config.json()).appAccess.tier, 'free');
+    assert.equal(h.marker(uid), undefined);
+    assert.equal(h.notices(uid).length, 0);
+  }
+  assert.equal(h.marker(outsidePilot), 2026);
+
+  await h.at(subscriptionStartsAt);
+  const config = await h.config('u_off');
+  assert.equal(config.status, 200);
+  assert.equal((await config.json()).appAccess.tier, 'essential');
+  await eventually(() => h.notices('u_off').length === 1);
+  assert.equal(h.marker('u_off'), 2026);
+  assert.equal(h.marker('u_owed'), undefined);
+  assert.equal(h.notices('u_owed').length, 0);
+  assert.equal(h.notices(outsidePilot).length, 1);
+});
+
+test('an unreadable billing diary withholds wrapped notices without claiming the year or stopping non-pilot dispatch', async t => {
+  const h = await startAccessComparison(t, { unavailable: true });
+  await h.at(at('2026-12-01T18:05:00Z'));
+  await eventually(() => h.notices(outsidePilot).length === 1);
+  const config = await h.config('u_owed');
+  assert.equal(config.status, 503);
+  assert.equal((await config.json()).code, 'app-access-unavailable');
+  for (const uid of pilot) {
+    assert.equal(h.marker(uid), undefined);
+    assert.equal(h.notices(uid).length, 0);
+  }
+  assert.equal(h.marker(outsidePilot), 2026);
 });
 
 test('Dec 1 from 18:00: one push per user and year, only to whoever is owed one, and never again', async t => {
