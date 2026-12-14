@@ -843,6 +843,10 @@ test('moving a routine protects both days against newer student edits and keeps 
   assert.equal(moved.status, 200);
   assert.equal(moved.body.applied, 2);
   assert.deepEqual(state('u_lea').week, { 3: ['r3', 'r2', 'r1'], 5: ['r3'], 6: ['0'] });
+  const undo = (await inbox()).undo.find(row => row.id === moved.body.undoId);
+  assert.deepEqual(undo.summary.map(row => row.week), [
+    { before: ['r1'], after: [] }, { before: ['r3', 'r2'], after: ['r3', 'r2', 'r1'] },
+  ]);
   assert.equal((await call('u_lea', 'POST', '/api/sharing/undo', { id: moved.body.undoId })).status, 200);
   assert.deepEqual(state('u_lea').week, before.week);
 
@@ -882,14 +886,92 @@ test('a stale schedule suggestion fails before other operations apply and is che
   const staleAcceptance = await accept(proposal.body.suggestionId);
   assert.equal(staleAcceptance.status, 409);
   assert.equal(staleAcceptance.body.code, 'week-changed');
+  assert.equal(staleAcceptance.body.status, 'expired');
   assert.deepEqual(state('u_lea'), studentEdit);
   const history = await inbox();
   assert.deepEqual(history.undo, beforeHistory.undo);
-  assert.equal(history.items.find(row => row.id === proposal.body.suggestionId).status, 'open');
+  const expired = history.items.find(row => row.id === proposal.body.suggestionId);
+  assert.equal(expired.status, 'expired');
+  assert.equal(expired.seen, true);
+  const repeated = await accept(proposal.body.suggestionId);
+  assert.equal(repeated.status, 410);
+  assert.equal(repeated.body.status, 'expired');
+  const detail = (await call('u_marco', 'GET', '/api/trainer/member?id=u_lea')).body;
+  assert.equal(detail.pending, 0);
+  assert.equal(detail.suggestions.find(row => row.id === proposal.body.suggestionId).status, 'expired');
 
   const updated = await send(move(studentEdit.week['3']));
   assert.equal((await accept(updated.body.suggestionId)).status, 200);
   assert.deepEqual(state('u_lea').week, { 3: ['r3', 'r2', 'r1'], 5: ['r3'] });
+});
+
+test('only modern week suggestions preview the routine names before and after for the member and their trainer', async t => {
+  const routines = [{ id: 'private-r1', name: 'Push A', ex: [] }, { id: 'private-r2', name: 'Pull B', ex: [] },
+    { id: 'private-unlabeled', name: '', ex: [] }];
+  const h = await start(t, {}, { routines, week: { 1: 'private-r1', 2: ['missing-routine', 'private-r2'] } });
+  const { call, state } = h;
+  await connected(h, { plans: 'suggest' });
+  const send = op => call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops: [{ op: 'week.set', ...op }] });
+  const newer = (await send({ day: 2, expectedIds: ['missing-routine', 'private-r2'], ids: ['private-r1', 'private-unlabeled'] })).body.suggestionId;
+  const legacy = (await send({ day: 1, ids: ['private-r2'] })).body.suggestionId;
+  const dayOff = (await send({ day: 1, expectedIds: ['private-r1'], ids: [] })).body.suggestionId;
+  const inbox = async uid => (await call(uid, 'GET', '/api/sharing/inbox')).body;
+  const item = (history, id) => history.items.find(row => row.id === id);
+  const history = await inbox('u_lea');
+  const summary = { kind: 'week.set', day: 2, name: 'Push A', week: { before: ['', 'Pull B'], after: ['Push A', ''] } };
+  assert.deepEqual(item(history, newer).summary, [summary]);
+  assert.equal(item(history, newer).ops, undefined);
+  assert.deepEqual(item(history, legacy).summary, [{ kind: 'week.set', day: 1, name: 'Pull B' }]);
+  assert.deepEqual(item(history, dayOff).summary, [{ kind: 'week.set', day: 1, name: '', week: { before: ['Push A'], after: [] } }]);
+  assert.deepEqual((await inbox('u_tim')).items, []);
+  assert.equal((await call('u_tim', 'GET', '/api/trainer/member?id=u_lea')).status, 404);
+  const lead = await call('u_lena', 'GET', '/api/trainer/member?id=u_lea');
+  assert.equal(lead.status, 200);
+  assert.equal(lead.body.levels.plans, 'view');
+  assert.deepEqual(lead.body.suggestions, []);
+  const detail = (await call('u_marco', 'GET', '/api/trainer/member?id=u_lea')).body;
+  assert.deepEqual(detail.suggestions.find(row => row.id === newer).summary, [summary]);
+
+  const before = state('u_lea');
+  const answer = (id, accept) => call('u_lea', 'POST', '/api/sharing/inbox/answer', { id, accept });
+  assert.equal((await answer(dayOff, false)).body.status, 'declined');
+  assert.deepEqual(state('u_lea'), before);
+  assert.equal((await answer(newer, true)).body.status, 'accepted');
+  assert.deepEqual(state('u_lea').week['2'], ['private-r1', 'private-unlabeled']);
+  const after = await inbox('u_lea');
+  assert.deepEqual(item(after, newer).summary, [summary]);
+  assert.deepEqual(after.undo[0].summary, [summary]);
+  assert.equal((await answer(legacy, true)).body.status, 'accepted');
+  assert.deepEqual((await inbox('u_lea')).undo[0].summary, [{ kind: 'week.set', day: 1, name: 'Pull B' }]);
+});
+
+test('only a missing routine from a modern week operation expires a suggestion on no-routine', async t => {
+  const routines = ['r1', 'r2'].map(id => ({ id, name: id, ex: [] }));
+  const h = await start(t, {}, { routines, week: {} });
+  const { call, state } = h;
+  await connected(h, { plans: 'suggest' });
+  const send = async ops => (await call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops })).body.suggestionId;
+  const modern = { op: 'week.set', day: 4, ids: ['r2'], expectedIds: [] };
+  const ids = await Promise.all([
+    send([modern]),
+    send([{ op: 'week.set', day: 5, ids: ['r2'] }]),
+    send([{ op: 'routine.remove', id: 'r2' }, { ...modern, ids: ['r1'] }]),
+  ]);
+  assert.ok(ids.every(Boolean));
+  const student = (await call('u_lea', 'GET', '/api/data')).body;
+  assert.equal((await call('u_lea', 'PUT', '/api/data', { baseRev: student.rev,
+    state: { ...student.state, routines: routines.slice(0, 1) } })).status, 200);
+  const before = state('u_lea');
+  for (const id of ids) {
+    const answer = await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id, accept: true });
+    assert.equal(answer.status, 404);
+    assert.equal(answer.body.code, 'no-routine');
+    assert.equal(answer.body.status, id === ids[0] ? 'expired' : undefined);
+  }
+  const { items, undo } = (await call('u_lea', 'GET', '/api/sharing/inbox')).body;
+  assert.deepEqual(ids.map(id => items.find(row => row.id === id).status), ['expired', 'open', 'open']);
+  assert.deepEqual(undo, []);
+  assert.deepEqual(state('u_lea'), before);
 });
 
 test('the pilot Free limit applies to personal trainer writes and suggestion acceptance', async t => {

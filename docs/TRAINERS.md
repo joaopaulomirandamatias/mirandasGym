@@ -249,6 +249,12 @@ days against the current schedule before changing it and checks again when the m
 suggestion. A conflict returns `409 week-changed` and leaves the schedule intact. Requests that
 omit the field keep the earlier behavior.
 
+The summary of a `week.set` with `expectedIds` includes `week.before` and `week.after` in order.
+The lists contain routine names. An empty item represents an unavailable name, and an empty list
+represents a rest day. If an accept fails because the day changed or a requested routine was
+removed, the suggestion expires. The response retains the original error code and includes
+`status: 'expired'`, so the client can close the suggestion even if its next inbox read fails.
+
 Every entry a trainer writes carries `_by: { kind: 'trainer', id, name, at }`. It syncs as an
 ordinary field (an older app keeps it, `sync-merge.js` merges it like any other), and the app shows
 "from Marco" on the routine. An assigned routine also carries `origin` (`api/origin.js`,

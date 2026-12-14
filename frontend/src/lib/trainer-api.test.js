@@ -2,7 +2,7 @@
 // assignment will land, whether the dashboard shows at all. And the server's trainer write
 // (api/trainers/ops.js) merging on a member's device like any second device's change, `_by` and all.
 import { describe, expect, it } from 'vitest'
-import { sortMembers, flagText, changeText, changeLines, assignOutcome, assignResult, showsDashboard, trainerRoles, trainerError, initials, attentionOf } from './trainer-api.js'
+import { sortMembers, flagText, changeText, changeLines, weekChangeRows, assignOutcome, assignResult, showsDashboard, trainerRoles, trainerError, initials, attentionOf } from './trainer-api.js'
 import { _setLangState, t } from './i18n-core.js'
 import ptBR from '../locales/pt-BR.js'
 import { mergeStates } from './sync-merge.js'
@@ -73,6 +73,54 @@ describe('words', () => {
       expect(trainerError({ status: 409, data: { code: 'changed-since' } })).toContain('Desfazer')
       expect(t('Edit week plan')).toBe('Editar plano semanal')
       expect(t('Remove {0} from {1}', 'Costas', 'Sábado')).toBe('Tirar Costas da agenda de Sábado')
+    } finally {
+      _setLangState('en', {})
+    }
+  })
+})
+
+describe('weekly change summaries', () => {
+  const suggestion = (day, before, after) => ({ kind: 'week.set', day, name: after[0], week: { before, after } })
+
+  it('orders days from the student’s week start and preserves the order of routines', () => {
+    const summary = [
+      suggestion(0, [], ['Full body', 'Core']),
+      suggestion(6, ['Legs', '', 'Core', 'Push', 'Pull'], []),
+      suggestion(2, ['Power'], ['Mobility']),
+    ]
+    expect(weekChangeRows(summary, 6)).toEqual({
+      rows: [
+        { day: 6, label: 'Saturday', before: 'Legs, Unknown routine, Core, Push, Pull', after: 'Rest' },
+        { day: 0, label: 'Sunday', before: 'Rest', after: 'Full body, Core' },
+        { day: 2, label: 'Tuesday', before: 'Power', after: 'Mobility' },
+      ],
+      lines: [],
+    })
+    expect(weekChangeRows(summary, 0).rows.map(row => row.day)).toEqual([0, 2, 6])
+    expect(weekChangeRows(summary).rows.map(row => row.day)).toEqual([2, 6, 0])
+  })
+
+  it('shows the ordinary summary for earlier servers and malformed comparisons', () => {
+    const summary = [
+      suggestion(5, ['Legs'], ['Power', 'Core']),
+      { kind: 'week.set', day: 1, name: 'Old schedule' },
+      suggestion(3, ['Legs', null], ['Mobility']),
+      { kind: 'week.set', day: 4, week: { before: ['Push'] } },
+      { kind: 'bodyweight.put', d: '2026-11-05', w: 140 },
+    ]
+    expect(weekChangeRows(summary, 1, 'lb')).toEqual({
+      rows: [{ day: 5, label: 'Friday', before: 'Legs', after: 'Power, Core' }],
+      lines: ['Monday: Old schedule', 'Wednesday: Mobility', 'Thursday: rest day', 'Weigh-in: 140 lb on 2026-11-05'],
+    })
+    expect(weekChangeRows(null)).toEqual({ rows: [], lines: [] })
+  })
+
+  it('localizes the day, rest and the missing-routine placeholder in pt-BR', () => {
+    _setLangState('pt-BR', ptBR)
+    try {
+      const { rows: [row] } = weekChangeRows([suggestion(5, [''], [])])
+      expect(row).toEqual({ day: 5, label: 'Sexta-feira', before: 'Rotina desconhecida', after: 'Descanso' })
+      expect(t('Schedule when suggested: {0}', row.before)).toBe('Agenda no momento da sugestão · Rotina desconhecida')
     } finally {
       _setLangState('en', {})
     }

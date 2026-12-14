@@ -184,12 +184,12 @@ function setWeek(S, day, value, t) {
 }
 const snapshot = (S, l, key) => { const i = findIn(S, l, key); return i >= 0 ? clone(S[l][i]) : null; };
 const newId = (prefix, rand) => prefix + rand(6).toString('hex');
+const weekIds = day => day == null || day === '' ? [] : [].concat(day);
 
 export function validateWeekExpectations(S, ops) {
   for (const op of ops) {
     if (op.op !== 'week.set' || op.expectedIds === undefined) continue;
-    const day = isMap(S?.week) ? S.week[op.day] : null;
-    const current = day == null || day === '' ? [] : [].concat(day);
+    const current = weekIds(isMap(S?.week) ? S.week[op.day] : null);
     if (current.length !== op.expectedIds.length || current.some((id, i) => !idOk(id) || id !== op.expectedIds[i])) {
       throw new OpError(409, 'week-changed', 'that day changed since you looked');
     }
@@ -249,13 +249,21 @@ export function applyOps(S, ops, { by, t, rand = crypto.randomBytes } = {}) {
         break;
       }
       case 'week.set': {
-        const known = new Set(list(S, 'routines').map(r => r?.id));
-        if (!o.ids.every(x => known.has(x))) throw new OpError(404, 'no-routine', 'no such routine');
+        const guarded = o.expectedIds !== undefined;
+        const routines = list(S, 'routines');
+        const known = new Set(routines.map(r => r?.id));
+        if (!o.ids.every(x => known.has(x))) {
+          const error = new OpError(404, 'no-routine', 'no such routine');
+          if (guarded) error.obsoleteWeekSuggestion = true;
+          throw error;
+        }
         const before = isMap(S.week) && S.week[o.day] != null ? clone(S.week[o.day]) : null;
         rec.inverse.push({ list: 'week', key: String(o.day), value: before });
         setWeek(S, o.day, o.ids.length ? o.ids : null, t);
-        const names = o.ids.map(x => list(S, 'routines').find(r => r?.id === x)?.name).filter(Boolean);
-        rec.summary = { kind: o.op, day: o.day, name: names.join(', ') };
+        const nameOf = id => routines.find(r => r?.id === id)?.name;
+        const names = o.ids.map(nameOf);
+        rec.summary = { kind: o.op, day: o.day, name: names.filter(Boolean).join(', ') };
+        if (guarded) rec.summary.week = { before: weekIds(before).map(id => text(nameOf(id), 80)), after: names.map(name => text(name, 80)) };
         rec.touched.push({ list: 'week', key: String(o.day) });
         break;
       }

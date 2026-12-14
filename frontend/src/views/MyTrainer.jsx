@@ -7,7 +7,7 @@ import { useLocation } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t, baseLang } from '../lib/i18n.js'
-import { fmtDate } from '../lib/format.js'
+import { fmtDate, weekStartOf } from '../lib/format.js'
 import { MOBILE, shareExport } from '../lib/mobile.js'
 import { CATEGORY_IDS, TRAINER_DEFAULTS, leadScopes, sharesNothing } from '../lib/sharing-scopes.js'
 import {
@@ -17,7 +17,7 @@ import {
 import { confirmSheet } from '../sheets.jsx'
 import { Section, Row, SelectRow, Button, TextField } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
-import { getInbox, answerItem, markSeen, undoChange, previewGrant, changeLines, trainerError } from '../lib/trainer-api.js'
+import { getInbox, answerItem, markSeen, undoChange, previewGrant, changeLines, trainerError, weekChangeRows } from '../lib/trainer-api.js'
 import { noticeText } from '../lib/trainer-notice-text.js'
 import TrainerMember from '../components/TrainerMember.jsx'
 
@@ -113,36 +113,60 @@ function JoinGymSheet({ code, preview, lang, close, done }) {
   </>
 }
 
+function SuggestedChanges({ summary, weekStart, unit }) {
+  const { rows, lines } = weekChangeRows(summary, weekStart, unit)
+  return <>
+    {lines.length > 0 && <ul className="tr-inbox-l">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>}
+    {rows.length > 0 && <div className="tr-inbox-week">
+      <h3 className="tr-card-t">{t('Review week changes')}</h3>
+      <ul>{rows.map(({ day, label, before, after }, i) => <li key={`${day}-${i}`} className="tr-line">
+        <div>
+          <strong>{label}</strong>
+          <div className="small muted">{t('Schedule when suggested: {0}', before)}</div>
+          <div className="small">{t('Proposed schedule: {0}', after)}</div>
+        </div>
+      </li>)}</ul>
+    </div>}
+  </>
+}
+
 // What a trainer or gym sent: suggestions to take or leave, comments, notices, the private offer.
-function InboxCard({ item, unit, onAnswer }) {
+function InboxCard({ item, weekStart, unit, onAnswer, responding }) {
   const who = item.from?.name || t('A former trainer')
   const when = fmtDate(new Date(item.at).toISOString().slice(0, 10))
   if (item.kind === 'suggest') return <div className="tr-card tr-inbox">
     <div className="tr-inbox-h"><span className="tr-inbox-i" style={{ '--tint': 'var(--orange)' }}><Icon name="lightbulb" /></span>
       <span><b>{t('{0} suggests', who)}</b><span className="tr-tile-s"> · {when}</span></span></div>
-    <ul className="tr-inbox-l">{changeLines(item.summary, unit).map((l, i) => <li key={i}>{l}</li>)}</ul>
+    <SuggestedChanges summary={item.summary} weekStart={weekStart} unit={unit} />
     {item.message && <p className="tr-quote">{item.message}</p>}
-    <div className="tr-code-a"><Button size="sm" variant="primary" onClick={() => onAnswer(item, true)}>{t('Take it')}</Button>
-      <Button size="sm" variant="tinted" onClick={() => onAnswer(item, false)}>{t('No thanks')}</Button></div>
+    <div className="tr-code-a"><Button size="sm" variant="primary" disabled={responding} onClick={() => onAnswer(item, true)}>{t('Take it')}</Button>
+      <Button size="sm" variant="tinted" disabled={responding} onClick={() => onAnswer(item, false)}>{t('No thanks')}</Button></div>
   </div>
   if (item.kind === 'offer') return <div className="tr-card tr-inbox">
     <div className="tr-inbox-h"><span className="tr-inbox-i" style={{ '--tint': 'var(--blue)' }}><Icon name="personCircle" /></span>
       <span><b>{t('{0} left {1}', item.names?.[0] || who, item.names?.[1] || '')}</b></span></div>
     <p className="tr-inbox-p">{t('Keep training together privately? Your sharing stays as it is, without the gym lead. Until {0}, then it ends by itself.', fmtDate(new Date(item.expires).toISOString().slice(0, 10)))}</p>
-    <div className="tr-code-a"><Button size="sm" variant="primary" onClick={() => onAnswer(item, true)}>{t('Stay connected')}</Button>
-      <Button size="sm" variant="tinted" onClick={() => onAnswer(item, false)}>{t('End it')}</Button></div>
+    <div className="tr-code-a"><Button size="sm" variant="primary" disabled={responding} onClick={() => onAnswer(item, true)}>{t('Stay connected')}</Button>
+      <Button size="sm" variant="tinted" disabled={responding} onClick={() => onAnswer(item, false)}>{t('End it')}</Button></div>
   </div>
   const isComment = item.kind === 'comment'
   const n = isComment ? null : noticeText(item.notice, item.names || [])
   return <div className={'tr-card tr-inbox' + (item.seen ? '' : ' new')}>
     <div className="tr-inbox-h"><span className="tr-inbox-i" style={{ '--tint': isComment ? 'var(--green)' : 'var(--indigo)' }}><Icon name={isComment ? 'chat' : 'bell'} /></span>
       <span><b>{isComment ? (item.workout || item.about ? t('{0} on {1}', who, item.workout ? item.workout.name || t('Workout') : item.about) : who) : n.title}</b><span className="tr-tile-s"> · {when}</span></span>
-      <button className="tr-x" onClick={() => onAnswer(item, false)} aria-label={t('Dismiss')}><Icon name="xmark" /></button></div>
+      <button className="tr-x" disabled={responding} onClick={() => onAnswer(item, false)} aria-label={t('Dismiss')}><Icon name="xmark" /></button></div>
     {isComment ? <p className="tr-quote">{item.text}</p> : n.body && <p className="tr-inbox-p">{n.body}</p>}
   </div>
 }
 
+const accountScope = s => JSON.stringify([s.sync?.server, s.user?.id])
+
 export default function MyTrainerPage() {
+  const scope = useStore(accountScope)
+  return <MyTrainerAccount key={scope} scope={scope} />
+}
+
+function MyTrainerAccount({ scope }) {
   const S = useStore(s => s.S)
   const lang = S.lang || baseLang(navigator.language || 'en')
   const toast = useUI(s => s.toast)
@@ -154,23 +178,62 @@ export default function MyTrainerPage() {
   const [code, setCode] = useState(() => new URLSearchParams(loc.search).get('code') || '')
   const [busy, setBusy] = useState(false)
   const autoChecked = useRef(false)
+  const active = useRef(false)
+  const loadVersion = useRef(0)
+  const answering = useRef(false)
+  const [responding, setResponding] = useState(false)
 
   const [inbox, setInbox] = useState(null)
+  const current = () => active.current && accountScope(useStore.getState()) === scope
   const load = () => {
-    getSharing().then(r => { setD(r); setErr(null) }).catch(e => setErr(sharingError(e)))
-    sharingLog().then(r => setLog(r.log || [])).catch(() => setLog([]))
-    getInbox().then(setInbox).catch(() => setInbox(null))
+    if (!current()) return
+    const version = ++loadVersion.current
+    const latest = () => current() && loadVersion.current === version
+    getSharing().then(r => { if (latest()) { setD(r); setErr(null) } }).catch(e => { if (latest()) setErr(sharingError(e)) })
+    sharingLog().then(r => { if (latest()) setLog(r.log || []) }).catch(() => { if (latest()) setLog([]) })
+    return getInbox().then(r => {
+      if (!latest()) return
+      setInbox(r)
+      return r
+    }).catch(() => undefined)
   }
-  useEffect(load, [])
-  // Opening the page is reading it: the notice on Home goes away.
-  useEffect(() => { if (inbox?.unseen) markSeen().catch(() => {}) }, [inbox?.unseen])
-  const answer = (item, yes) => {
+  useEffect(() => {
+    active.current = true
+    load()
+    return () => { active.current = false }
+  }, [])
+  // Acknowledge only the open cards fetched for this account.
+  useEffect(() => {
+    if (!inbox?.unseen || !current()) return
+    const ids = inbox.items.filter(i => i.status === 'open' && !i.seen).map(i => i.id)
+    if (ids.length) markSeen(ids).catch(() => {})
+  }, [inbox])
+  const answer = async (item, yes) => {
+    if (answering.current || !current()) return
+    answering.current = true
+    setResponding(true)
     const extra = item.kind === 'offer' && yes ? { consent: d?.consent ? { v: d.consent.v, hash: d.consent.hash } : null, lang } : null
-    answerItem(item.id, yes, extra).then(r => {
-      if (item.kind === 'suggest') toast(yes ? t('Done. It syncs to your devices in a moment.') : t('Turned down. No hard feelings.'))
-      if (item.kind === 'offer') toast(yes ? (r.paused ? t('Kept. It starts once they may train privately here.') : t('Kept. Same sharing, no gym in between.')) : t('Ended.'))
-      load()
-    }).catch(e => { toast(trainerError(e)); load() })
+    try {
+      const { result, error } = await answerItem(item.id, yes, extra).then(result => ({ result }), error => ({ error }))
+      const fresh = await load()
+      if (!current()) return
+      const status = error ? error.data?.status || fresh?.items?.find(i => i.id === item.id)?.status : result.status
+      if (status && status !== 'open') {
+        setInbox(inbox => inbox && { ...inbox, items: inbox.items.map(i => i.id === item.id ? { ...i, status, seen: true } : i) })
+      }
+      if (item.kind === 'suggest' && (status === 'accepted' || status === 'declined' || !error)) {
+        const accepted = status === 'accepted' || (!status && yes)
+        toast(accepted ? t('Done. It syncs to your devices in a moment.') : t('Turned down. No hard feelings.'))
+      } else if (item.kind === 'suggest' && (error?.data?.code === 'week-changed' || (status === 'expired' && error?.data?.code === 'no-routine'))) {
+        toast(t('The week plan changed. Ask your trainer for a new suggestion.'))
+      } else if (error) toast(trainerError(error))
+      else if (item.kind === 'offer') toast(yes ? (result.paused ? t('Kept. It starts once they may train privately here.') : t('Kept. Same sharing, no gym in between.')) : t('Ended.'))
+    } finally {
+      if (current()) {
+        answering.current = false
+        setResponding(false)
+      }
+    }
   }
   const undo = (u, force) => undoChange(u.id, force).then(() => { toast(t('Undone. Your devices catch up in a moment.')); load() }).catch(e => {
     if (e?.data?.code === 'changed-since') return confirmSheet({ title: t('Undo anyway?'), message: t('You changed it yourself since. Undo puts it back the way it was before {0}.', u.by?.name || t('your trainer')), confirmText: t('Undo'), onConfirm: () => undo(u, true) })
@@ -229,7 +292,7 @@ export default function MyTrainerPage() {
   const undos = (inbox?.undo || []).filter(u => u.canUndo || u.undoneAt).slice(0, 15)
   return <>
     {open.length > 0 && <Section title={t('For you')}>
-      <div className="tr-inbox-list">{open.map(i => <InboxCard key={i.id} item={i} unit={S.unit === 'lb' ? 'lb' : 'kg'} onAnswer={answer} />)}</div>
+      <div className="tr-inbox-list">{open.map(i => <InboxCard key={i.id} item={i} weekStart={weekStartOf(S)} unit={S.unit === 'lb' ? 'lb' : 'kg'} onAnswer={answer} responding={responding} />)}</div>
     </Section>}
     <Section title={t('Add a trainer')} footer={t('Your trainer gives you a code or a QR. Nothing is shared until you say yes.')}>
       <div className="intg-field" style={{ margin: '10px 12px' }}>

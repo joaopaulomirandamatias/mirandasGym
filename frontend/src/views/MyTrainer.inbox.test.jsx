@@ -8,20 +8,22 @@ import MyTrainerPage from './MyTrainer.jsx'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-const mocks = vi.hoisted(() => ({ answers: {}, posts: [], sheets: [], toasts: [], search: '' }))
+const mocks = vi.hoisted(() => ({ answers: {}, posts: [], sheets: [], toasts: [], search: '', uid: 'lea', server: null, weekStart: 1 }))
 vi.mock('../lib/api.js', () => ({
   api: (path, opts) => {
     const key = path.split('?')[0]
     if (opts?.method === 'POST') {
       mocks.posts.push([key, JSON.parse(opts.body)])
       const a = mocks.answers['POST ' + key]
-      return a instanceof Error ? Promise.reject(a) : Promise.resolve(a || { ok: true })
+      return typeof a === 'function' ? a() : a instanceof Error ? Promise.reject(a) : Promise.resolve(a || { ok: true })
     }
-    return key in mocks.answers ? Promise.resolve(mocks.answers[key]) : Promise.reject(new Error('not found'))
+    if (!(key in mocks.answers)) return Promise.reject(new Error('not found'))
+    const a = mocks.answers[key]
+    return typeof a === 'function' ? a() : Promise.resolve(a)
   }
 }))
 vi.mock('../store/useStore.js', () => {
-  const snap = () => ({ user: { id: 'lea', name: 'Lea' }, S: { lang: 'en' } })
+  const snap = () => ({ user: { id: mocks.uid }, sync: { server: mocks.server }, S: { lang: 'en', weekStart: mocks.weekStart } })
   const useStore = selector => selector ? selector(snap()) : snap()
   useStore.getState = snap
   return { useStore }
@@ -66,11 +68,15 @@ const inbox = () => ({
 beforeEach(() => {
   document.body.innerHTML = ''
   mocks.posts.length = 0; mocks.sheets.length = 0; mocks.toasts.length = 0; mocks.search = ''
+  mocks.uid = 'lea'; mocks.server = null; mocks.weekStart = 1
   mocks.answers = { '/api/sharing': sharing, '/api/sharing/log': { log: [] }, '/api/sharing/inbox': inbox() }
 })
 afterEach(() => { act(() => { mounted.splice(0).forEach(root => root.unmount()) }) })
 const button = (host, text) => [...host.querySelectorAll('button')].find(b => b.textContent.trim() === text)
 const click = el => act(() => { el.dispatchEvent(new MouseEvent('click', { bubbles: true })) })
+const inboxPath = '/api/sharing/inbox'
+const decisionPath = `${inboxPath}/answer`
+const decisions = () => mocks.posts.filter(([path]) => path === decisionPath)
 
 describe('the inbox in Trainer & gym', () => {
   it('shows what is waiting, marks it seen, and takes a suggestion', async () => {
@@ -85,9 +91,92 @@ describe('the inbox in Trainer & gym', () => {
     expect(text).toContain('Marco on Push A')
     expect(text).toContain('Marco is now your trainer')
     expect(text).toContain('See what Marco sees')
-    expect(mocks.posts).toContainEqual(['/api/sharing/inbox/seen', {}])
+    expect(mocks.posts).toContainEqual(['/api/sharing/inbox/seen', { ids: ['i1', 'i2'] }])
     await click(button(page, 'Take it'))
     expect(mocks.posts).toContainEqual(['/api/sharing/inbox/answer', { id: 'i1', accept: true }])
+  })
+  it('reviews both versions in the member’s weekday order while keeping other suggestion lines', async () => {
+    mocks.weekStart = 0
+    mocks.answers[inboxPath].items[0].summary.push(
+      { kind: 'week.set', day: 1, name: '', week: { before: ['Legs'], after: [] } },
+      { kind: 'week.set', day: 0, name: 'Legs', week: { before: [], after: ['Legs'] } },
+      { kind: 'week.set', day: 2, name: 'Legacy schedule' },
+    )
+    const page = render(<MyTrainerPage />)
+    await settle()
+    const rows = [...page.querySelectorAll('.tr-inbox-week li')]
+    expect(rows.map(row => row.querySelector('strong').textContent)).toEqual(['Sunday', 'Monday'])
+    expect(rows[0].textContent).toContain('Schedule when suggested: Rest')
+    expect(rows[0].textContent).toContain('Proposed schedule: Legs')
+    expect(rows[1].textContent).toContain('Schedule when suggested: Legs')
+    expect(rows[1].textContent).toContain('Proposed schedule: Rest')
+    const other = page.querySelector('.tr-inbox-l').textContent
+    expect(other).toContain('New routine: Strong 5x5')
+    expect(other).toContain('Tuesday: Legacy schedule')
+    expect(other).not.toContain('Sunday: Legs')
+  })
+  it('blocks conflicting clicks and recovers a confirmation lost after the suggestion was accepted', async () => {
+    let loseResponse
+    mocks.answers[`POST ${decisionPath}`] = () => new Promise((resolve, reject) => { loseResponse = reject })
+    const page = render(<MyTrainerPage />)
+    await settle()
+    const accept = button(page, 'Take it')
+    const decline = button(page, 'No thanks')
+    act(() => { accept.click(); decline.click() })
+    expect(decisions()).toEqual([[decisionPath, { id: 'i1', accept: true }]])
+    expect(accept.disabled && decline.disabled).toBe(true)
+    mocks.answers[inboxPath].items[0].status = 'accepted'
+    await act(async () => { loseResponse(new Error('Connection lost')) })
+    expect(mocks.toasts).toContain('Done. It syncs to your devices in a moment.')
+    expect(mocks.toasts).not.toContain('Connection lost')
+    expect(button(page, 'Take it')).toBeUndefined()
+  })
+  it('releases the buttons after the server still reports an open suggestion', async () => {
+    mocks.answers[`POST ${decisionPath}`] = new Error('Connection lost')
+    const page = render(<MyTrainerPage />)
+    await settle()
+    click(button(page, 'Take it'))
+    await settle()
+    expect(mocks.toasts).toContain('Connection lost')
+    expect(button(page, 'No thanks').disabled).toBe(false)
+    mocks.answers[`POST ${decisionPath}`] = { status: 'declined' }
+    click(button(page, 'No thanks'))
+    await settle()
+    expect(decisions()).toEqual([[decisionPath, { id: 'i1', accept: true }], [decisionPath, { id: 'i1', accept: false }]])
+    expect(mocks.toasts.at(-1)).toBe('Turned down. No hard feelings.')
+    expect(button(page, 'Take it')).toBeUndefined()
+  })
+  it.each(['week-changed', 'no-routine'])('removes a week proposal after %s even when the refresh fails', async code => {
+    mocks.answers[`POST ${decisionPath}`] = () => {
+      mocks.answers[inboxPath] = () => Promise.reject(new Error('Connection lost'))
+      return Promise.reject(Object.assign(new Error('Schedule changed'), { data: { code, status: 'expired' } }))
+    }
+    const page = render(<MyTrainerPage />)
+    await settle()
+    click(button(page, 'Take it'))
+    await settle()
+    expect(mocks.toasts.at(-1)).toBe('The week plan changed. Ask your trainer for a new suggestion.')
+    expect(button(page, 'Take it')).toBeUndefined()
+  })
+  it.each(['uid', 'server'])('drops old suggestions and ignores a late decision after the %s changes', async field => {
+    let complete
+    mocks.answers[`POST ${decisionPath}`] = () => new Promise(resolve => { complete = resolve })
+    const page = render(<MyTrainerPage />)
+    await settle()
+    click(button(page, 'Take it'))
+
+    mocks[field] = 'another'
+    mocks.answers[inboxPath] = { items: [{ ...inbox().items[0], id: 'another', from: { name: 'New trainer' } }], unseen: 1, undo: [] }
+    await act(async () => { mounted.at(-1).render(<MyTrainerPage />) })
+    expect(page.textContent).toContain('New trainer suggests')
+    expect(page.textContent).not.toContain('Marco suggests')
+    await act(async () => { complete({ status: 'accepted' }) })
+
+    expect(page.textContent).toContain('New trainer suggests')
+    expect(mocks.toasts).toEqual([])
+    expect(mocks.posts.filter(([path]) => path === `${inboxPath}/seen`)).toEqual([
+      [`${inboxPath}/seen`, { ids: ['i1', 'i2'] }], [`${inboxPath}/seen`, { ids: ['another'] }],
+    ])
   })
   it('keeps a trainer privately with the current consent', async () => {
     const page = render(<MyTrainerPage />)

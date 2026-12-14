@@ -3,7 +3,7 @@
 // is held in component state only, never in the store or localStorage: it is someone else's.
 import { api, apiBlob } from './api.js'
 import { t } from './i18n.js'
-import { todayISO, exerciseNameText, DAYN } from './format.js'
+import { todayISO, exerciseNameText, DAYN, weekDayOffset, weekStartOf } from './format.js'
 import { exOr } from './exercises.js'
 import { seatT } from './trainer-seat-i18n.js'
 
@@ -125,6 +125,30 @@ export function changeText(s, unit = 'kg') {
   }
 }
 export const changeLines = (summary, unit) => (summary || []).map(s => changeText(s, unit)).filter(Boolean)
+
+const isWeekNameList = names => Array.isArray(names) && names.every(name => typeof name === 'string')
+const weekScheduleText = names => names.length
+  ? names.map(name => name.trim() ? name : t('Unknown routine')).join(', ')
+  : t('Rest')
+
+/** Split the saved weekly comparison from other changes without breaking older summaries. */
+export function weekChangeRows(summary, weekStart, unit) {
+  const rows = []
+  const lines = []
+  for (const change of Array.isArray(summary) ? summary : []) {
+    const { day, week } = change || {}
+    if (change?.kind === 'week.set' && Number.isInteger(day) && day >= 0 && day < DAYN.length &&
+        isWeekNameList(week?.before) && isWeekNameList(week?.after)) {
+      rows.push({ day, label: weekdayName(day), before: weekScheduleText(week.before), after: weekScheduleText(week.after) })
+    } else {
+      const line = changeText(change, unit)
+      if (line) lines.push(line)
+    }
+  }
+  const firstDay = weekStartOf({ weekStart })
+  rows.sort((a, b) => weekDayOffset(a.day, firstDay) - weekDayOffset(b.day, firstDay))
+  return { rows, lines }
+}
 
 /** What came back from an assignment, as one toast. */
 export function assignResult(r) {

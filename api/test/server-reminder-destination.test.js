@@ -35,7 +35,9 @@ const controlledPush = `
   import { createRequire } from 'node:module';
   const webpush = createRequire(process.cwd() + '/package.json')('web-push');
   const heldPushes = [];
+  const attempts = [];
   webpush.sendNotification = async ({ endpoint, keys }) => {
+    attempts.push(endpoint);
     console.log('push-attempt ' + endpoint);
     if (endpoint.includes('/waiting/') && keys.auth === 'a') {
       await new Promise(resolve => heldPushes.push(resolve));
@@ -56,14 +58,16 @@ const controlledPush = `
     }
     return timer;
   };
+  // Send attempts with the acknowledgement so stdout delivery cannot race the test.
+  const acknowledge = action => setImmediate(() => process.send({ [action]: true, attempts }));
   process.on('message', command => {
     if (command.tick === true && reminderTick) {
       reminderTick();
-      setImmediate(() => process.send({ tick: true }));
+      acknowledge('tick');
     }
     if (command.releasePushes === true) {
       for (const release of heldPushes.splice(0)) release();
-      setImmediate(() => process.send({ releasePushes: true }));
+      acknowledge('releasePushes');
     }
   });
 `;
@@ -97,10 +101,20 @@ async function server(t, subs, { manual = false } = {}) {
     }, body: JSON.stringify(body) });
     assert.equal(result.status, 200);
   };
+  let attempts = [];
+  const command = async action => {
+    const reply = once(child, 'message');
+    child.send({ [action]: true });
+    const [result] = await reply;
+    assert.equal(result[action], true);
+    assert.ok(Array.isArray(result.attempts));
+    attempts = result.attempts;
+  };
   return {
     read: () => db().subs.map(row => row.endpoint),
+    subscriptionKeys: endpoint => db().subs.find(row => row.endpoint === endpoint)?.keys,
     recorded: key => db().users.find(user => user.id === userId)[key],
-    attempts: () => log.split('\n').filter(line => line.startsWith('push-attempt ')).map(line => line.slice(13)),
+    attempts: () => attempts,
     write: state => writeState(dataDir, userId, state),
     log: () => log,
     async at(iso) {
@@ -117,16 +131,8 @@ async function server(t, subs, { manual = false } = {}) {
     },
     subscribe: ({ endpoint, keys, deviceId }) => post('/api/push/subscribe', { subscription: { endpoint, keys }, deviceId }),
     unsubscribe: ({ endpoint }) => post('/api/push/unsubscribe', { endpoint }),
-    async tick() {
-      const reply = once(child, 'message');
-      child.send({ tick: true });
-      assert.deepEqual((await reply)[0], { tick: true });
-    },
-    async releasePushes() {
-      const reply = once(child, 'message');
-      child.send({ releasePushes: true });
-      assert.deepEqual((await reply)[0], { releasePushes: true });
-    },
+    tick: () => command('tick'),
+    releasePushes: () => command('releasePushes'),
     async nativeCancellation(date, time) {
       const params = new URLSearchParams({ date, timeZone: 'UTC', workoutAt: time, nudgeAt: time, checkinAt: time });
       const reply = await fetch(`${api}/api/nudge-check?${params}`, { headers: { Authorization: `Bearer ${session('b')}` } });
@@ -277,10 +283,12 @@ test('a delayed 410 does not remove a renewed subscription at the same endpoint'
   await h.at(`${DAY}T20:02:00Z`);
   await h.tick();
   assert.deepEqual(h.attempts(), [old.endpoint]);
+  assert.equal(h.recorded('lastReminder'), DAY);
 
   await h.subscribe(renewed);
   await h.releasePushes();
   assert.deepEqual(h.read(), [other.endpoint, renewed.endpoint]);
+  assert.deepEqual(h.subscriptionKeys(renewed.endpoint), renewed.keys);
   await h.tick();
   assert.deepEqual(h.attempts(), [old.endpoint]);
 

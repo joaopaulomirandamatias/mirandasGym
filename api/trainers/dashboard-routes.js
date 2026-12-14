@@ -605,7 +605,14 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
           const { undo } = applyFor(user, item.ops, item.from, { accepted: true, grantId: item.grantId });
           done('accepted');
           return json(res, 200, { ok: true, status: 'accepted', undoId: undo.id });
-        } catch (e) { if (opFail(res, e)) return; throw e; }
+        } catch (e) {
+          if (e instanceof OpError && (e.code === 'week-changed' || e.obsoleteWeekSuggestion)) {
+            done('expired');
+            return json(res, e.status, { error: e.message, code: e.code, status: 'expired' });
+          }
+          if (opFail(res, e)) return;
+          throw e;
+        }
       }
       if (item.kind === 'offer') {
         if (item.expires && item.expires <= nowMs()) { done('expired'); return json(res, 410, { error: 'that offer expired', code: 'expired' }); }
