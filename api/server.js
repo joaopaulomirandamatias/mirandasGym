@@ -3042,7 +3042,8 @@ let topupsConfig;
 try { topupsConfig = buddyTopupConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
 const topupsFile = path.join(DATA, 'billing', 'buddy-topups-sandbox.json');
-const topupsRecoveryConfig = topupsConfig || (fs.existsSync(topupsFile) ? buddyTopupRecoveryConfig(process.env) : null);
+const existingTopupsJournal = fs.existsSync(topupsFile) ? topupsFile : null;
+const topupsRecoveryConfig = topupsConfig || (existingTopupsJournal ? buddyTopupRecoveryConfig(process.env) : null);
 const topupConsumers = topupsConfig?.accounts ?? buddyTopupAccounts(process.env);
 let subscriptionConfig;
 try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
@@ -3118,7 +3119,7 @@ const buddyMetrics = createBuddyMetrics({
   pricingConfigured: buddyPricing.configured
 });
 const buddyTopups = createBuddyTopups({
-  cfg: topupsConfig, recoveryCfg: topupsRecoveryConfig, file: topupsFile,
+  cfg: topupsConfig, recoveryCfg: topupsRecoveryConfig, file: topupsConfig ? topupsFile : existingTopupsJournal,
   readSession: readBillingBrowserSession,
   readBody, json, wallet: buddyApi.wallet
 });

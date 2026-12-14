@@ -32,8 +32,9 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   const linked = path.join(dir, 'provider-subscription-linked');
   const detailMayAnswer = path.join(dir, 'provider-detail-may-answer');
   const detailConfirmed = path.join(dir, 'provider-detail-confirmed');
+  const providerLog = path.join(dir, 'provider-calls');
   fs.writeFileSync(shim, `
-    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     import { setTimeout as delay } from 'node:timers/promises';
     const [checkoutFile, linked, detailMayAnswer, detailConfirmed, checkoutId, paymentId, subscriptionId] =
       ${JSON.stringify([checkoutFile, linked, detailMayAnswer, detailConfirmed, checkoutId, paymentId, subscriptionId])};
@@ -41,6 +42,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
     globalThis.fetch = async (url, options) => {
       const parsed = new URL(url);
       if (parsed.origin !== 'https://api-sandbox.asaas.com') throw Error('Network disabled in Personal fixture.');
+      appendFileSync(${JSON.stringify(providerLog)}, options.method + ' ' + parsed.pathname + '\\n');
       if (parsed.pathname === '/v3/checkouts' && options.method === 'POST') {
         const order = JSON.parse(options.body);
         if (order.chargeTypes.join() !== 'RECURRENT' || order.billingTypes.join() !== 'CREDIT_CARD' ||
@@ -77,14 +79,15 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
     child = null;
   }
   t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  async function start(enabled) {
+  async function start(enabled, { key = true, webhookToken = true } = {}) {
     await stop();
     child = spawn(process.execPath, ['--import', shim, 'server.js'], {
       cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
       env: { PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', TRAINERS: 'on',
-        ASAAS_PERSONAL_SANDBOX: enabled, ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'ana',
+        ASAAS_PERSONAL_SANDBOX: enabled, ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'ana,caio',
         ASAAS_PERSONAL_SANDBOX_PLANS: JSON.stringify([plan]),
-        ASAAS_SANDBOX_API_KEY: 'sandbox-fixture', ASAAS_SANDBOX_WEBHOOK_TOKEN: token },
+        ...(key ? { ASAAS_SANDBOX_API_KEY: 'sandbox-fixture' } : {}),
+        ...(webhookToken ? { ASAAS_SANDBOX_WEBHOOK_TOKEN: token } : {}) },
     });
     closed = once(child, 'close');
     let log = '';
@@ -103,12 +106,43 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   }
   const owner = { uid: 'ana' };
   const buy = () => call(route, { ...owner, body: { planId: plan.id } });
-  const journal = () => JSON.parse(fs.readFileSync(path.join(dir, 'billing', 'asaas-sandbox.json'), 'utf8'));
+  const journalBytes = () => fs.readFileSync(path.join(dir, 'billing', 'asaas-sandbox.json'));
+  const journal = () => JSON.parse(journalBytes());
+  const providerCalls = () => fs.readFileSync(providerLog, 'utf8');
+  async function assertOfflineOrder(cancelPath, orderId) {
+    const before = journalBytes();
+    const calls = providerCalls();
+    const denied = await call(route + cancelPath, { ...owner, body: { orderId } });
+    assert.equal(denied.status, 503);
+    assert.equal(denied.body.code, 'billing-provider-unavailable');
+    assert.equal((await call(route + cancelPath, { uid: 'caio', body: { orderId } })).status, 404);
+    assert.equal((await call(route, { uid: 'caio' })).status, 404);
+    assert.equal((await buy()).status, 404);
+    assert.deepEqual(journalBytes(), before);
+    assert.equal(providerCalls(), calls);
+  }
 
   await start('1');
   const order = await buy();
   assert.equal(order.status, 201);
   assert.equal(order.body.checkout.status, 'ready');
+  const checkoutBefore = journalBytes();
+  const callsBefore = providerCalls();
+  await start('1', { key: false });
+  const offlineCheckout = await call(route, owner);
+  assert.equal(offlineCheckout.status, 200);
+  assert.equal(offlineCheckout.body.providerAvailable, false);
+  assert.equal(offlineCheckout.body.canStartCheckout, false);
+  assert.deepEqual(offlineCheckout.body.plans, []);
+  assert.deepEqual(offlineCheckout.body.checkout, {
+    orderId: order.body.checkout.orderId, planId: plan.id, status: 'ready', canCancel: false,
+  });
+  await assertOfflineOrder('/checkout/cancel', order.body.checkout.orderId);
+  await start('1');
+  assert.deepEqual((await call(route, owner)).body.checkout, order.body.checkout);
+  assert.deepEqual(journalBytes(), checkoutBefore);
+  assert.equal(providerCalls(), callsBefore);
+
   const notice = { id: 'evt_personal_paid', event: 'CHECKOUT_PAID',
     checkout: { id: checkoutId, status: 'PAID', chargeTypes: ['RECURRENT'] } };
   const paid = (body = notice) => call(webhook, { body, headers: { 'asaas-access-token': token } });
@@ -156,6 +190,24 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.deepEqual(settled.events, []);
   assert.equal(settled.orders[0].subscriptionId, subscriptionId);
   assert.deepEqual(settled.orders[0].payments.map(({ id, paid }) => [id, paid]), [[paymentId, true]]);
+  const cycleBefore = journalBytes();
+  await start('1', { key: false, webhookToken: false });
+  const offlineRenewal = await call(route, owner);
+  assert.equal(offlineRenewal.status, 200);
+  assert.equal(offlineRenewal.body.providerAvailable, false);
+  assert.equal(offlineRenewal.body.canStartCheckout, false);
+  assert.deepEqual(offlineRenewal.body.plans, []);
+  assert.deepEqual(offlineRenewal.body.plan, recovered.body.plan);
+  assert.deepEqual(offlineRenewal.body.renewal, { ...recovered.body.renewal, canCancel: false });
+  await assertOfflineOrder('/cancel', order.body.checkout.orderId);
+  await start('0');
+  const resumed = await call(route, owner);
+  assert.equal(resumed.body.providerAvailable, true);
+  assert.deepEqual(resumed.body.renewal, recovered.body.renewal);
+  assert.deepEqual(resumed.body.plan, recovered.body.plan);
+  assert.deepEqual(journalBytes(), cycleBefore);
+  assert.doesNotMatch(providerCalls(), /DELETE|\/cancel/);
+
   for (let retries = 0; retries < 2; retries++) assert.equal((await paid()).status, 200);
   assert.deepEqual(journal().orders, settled.orders);
 });

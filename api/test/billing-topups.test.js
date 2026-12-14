@@ -347,7 +347,28 @@ test('shows one bounded summary for multiple verified orders and clears only the
   assert.deepEqual(s.api.sources('ana'), []);
   assert.equal(s.api.hasTargetReview('ana'), true);
 
+  const previousCalls = s.calls.length;
+  const originalOrders = s.orders();
+  s.reopen({ cfg: null, recoveryCfg: null, provider: undefined });
+  const paused = await s.call();
+  assert.equal(paused.status, 200);
+  assert.equal(paused.body.providerAvailable, false);
+  assert.deepEqual(paused.body.targetReview, reviewed.targetReview);
+  assert.equal(paused.body.checkout, null);
+  assert.equal(paused.body.canStartCheckout, false);
+  assert.deepEqual(paused.body.packs, []);
+  assert.equal(paused.body.destinations, undefined);
+  assert.equal(s.api.hasTargetReview('ana'), true);
+  assert.equal(s.api.hasTargetReview('caio'), false);
+  assert.equal((await s.call('GET', 'ana', undefined, false)).status, 404);
+  assert.equal((await s.call('GET', 'caio')).status, 404);
+  assert.equal((await s.begin(purchase(trainerTarget))).status, 404);
+  assert.equal(s.calls.length, previousCalls);
+  assert.deepEqual(s.orders(), originalOrders);
+
+  s.reopen();
   s.targets.set('ana', [trainerTarget]);
+  assert.equal((await s.call()).body.providerAvailable, true);
   await s.paymentEvent('PAYMENT_RECEIVED', 'evt_trainer_resolution', 3, second);
   assert.deepEqual((await s.call()).body.targetReview, { total: 1, group: 1, trainer: 0 });
   assert.equal(await s.status(), 'paid');
@@ -361,7 +382,7 @@ test('only the approved web account starts an avulso checkout and input cannot s
   assert.equal((await s.call('POST', 'unlisted', { packId: fixture.id })).status, 404);
   assert.equal((await s.call('POST', 'ana', { packId: fixture.id }, false)).status, 404);
   assert.equal((await s.begin({ packId: 'fake' })).status, 400);
-  assert.deepEqual((await s.call()).body, { mode: 'sandbox', packs: [fixture], canStartCheckout: true, checkout: null });
+  assert.deepEqual((await s.call()).body, { mode: 'sandbox', providerAvailable: true, packs: [fixture], canStartCheckout: true, checkout: null });
 
   const started = await s.begin({ packId: fixture.id, credits: 100_000, amountCents: 1 });
   assert.equal(started.status, 201);
@@ -824,13 +845,14 @@ test('a disabled pilot erases the link locally without credentials, then resumes
   const s = setup(t);
   assert.equal((await s.begin()).status, 201);
   s.reopen({ cfg: null, recoveryCfg: null, provider: undefined });
-  assert.deepEqual(s.api.routes, {});
+  assert.equal((await s.call()).body.providerAvailable, false);
   s.api.removeUser('ana');
   await s.api.retryRemovedCheckouts();
+  assert.equal((await s.call()).status, 404);
   assert.equal(s.calls.length, 1);
   assert.deepEqual(s.orders(), [{ id: s.reference(), removed: true, amountCents: fixture.amountCents,
     status: 'closing', checkoutId }]);
-  assert.equal(await s.checkoutEvent('CHECKOUT_PAID', 'evt_no_credentials', 1), false);
+  await assert.rejects(s.checkoutEvent('CHECKOUT_PAID', 'evt_no_credentials', 1), /confirmation pending/i);
 
   s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
   assert.equal((await s.call()).status, 404);

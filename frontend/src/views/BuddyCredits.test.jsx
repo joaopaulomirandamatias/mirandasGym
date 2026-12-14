@@ -84,6 +84,30 @@ it('keeps the original checkout status visible when new payments are paused', as
   expect(host.textContent).toContain('Recarga estornada.')
 })
 
+it('keeps a registered checkout and destination reviews visible while the provider is unavailable', async () => {
+  const ordered = { source: 'group', packId: 'group-pack', packLabel: 'Recarga de amigos', status: 'ready', url: sandboxUrl }
+  const targetReview = { total: 1, group: 0, trainer: 1 }
+  api.mockResolvedValueOnce(sandbox({ providerAvailable: false, packs: [], checkout: ordered, targetReview,
+    destinations: [group] }))
+    .mockResolvedValueOnce(sandbox({ providerAvailable: true, canStartCheckout: false, checkout: ordered,
+      destinations: [group], targetReview }))
+  await render('/buddy/credits?saldo=group')
+  expect(host.textContent).toContain('Novas compras estão temporariamente indisponíveis.')
+  expect(host.textContent).toContain('Destino da recarga Grupo de amigos')
+  expect(host.textContent).toContain('Pacote Recarga de amigos')
+  expect(host.textContent).toContain('Checkout anterior em andamento.')
+  expect(host.textContent).toContain('Plano Personal · 1')
+  expect(host.textContent).toContain('A conferência do destino original está pendente.')
+  expect(host.querySelector('select')).toBeNull()
+  expect(button('Criar checkout de teste')).toBeUndefined()
+  expect(checkout()).toBeUndefined()
+
+  await click('Atualizar situação')
+  expect(host.textContent).not.toContain('Novas compras estão temporariamente indisponíveis.')
+  expect(checkout().href).toBe(sandboxUrl)
+  expect(api.mock.calls.every(([, request]) => !request.method)).toBe(true)
+})
+
 it.each([group, trainer])('uses the authorized catalog and only submits the opaque key for $source', async destination => {
   const destinations = [individual, group, trainer]
   const [pack] = destination.packs

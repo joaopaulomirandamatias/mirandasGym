@@ -64,6 +64,7 @@ export function createPersonalBilling({
   canTrain, readSession, readBody, json, now = Date.now, provider, webhookInbox
 }) {
   const asaas = provider || (webhookCfg && createAsaasSandbox(webhookCfg));
+  const providerAvailable = !!asaas;
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: HOURS_2 } }, now });
   const cancellations = new Map();
@@ -81,7 +82,7 @@ export function createPersonalBilling({
   inbox?.start();
 
   const testAccount = uid => pilotAccounts?.has(uid) ?? false;
-  const available = uid => cfg?.accounts.has(uid) === true && canTrain(uid);
+  const available = uid => providerAvailable && cfg?.accounts.has(uid) === true && canTrain(uid);
   const ordersOf = uid => store.read().orders.filter(order => order.userId === uid);
   function seatPlan(uid) {
     if (!canTrain(uid)) return null;
@@ -126,18 +127,18 @@ export function createPersonalBilling({
     if (order?.checkoutCancelRequested) displayStatus = 'cancelling';
     else if (order && openCheckout(order) && (order.checkoutPaid || order.checkoutUntil <= at)) displayStatus = 'reconciling';
     return {
-      mode: 'sandbox', plans: offers,
+      mode: 'sandbox', providerAvailable, plans: offers,
       canStartCheckout: canBuy && !activeSubscription && !orders.some(item => openCheckout(item) || hasPaidPeriod(item, at)),
       plan: { ...seats, ...(testAccount(uid) && buddyCredits ? { buddyCredits } : {}) },
       checkout: order && (canBuy || openCheckout(order) || order.id === managedCheckoutId) ? {
-        orderId: order.id, planId: order.plan.id, status: displayStatus, canCancel: canCancelCheckout(order),
+        orderId: order.id, planId: order.plan.id, status: displayStatus, canCancel: providerAvailable && canCancelCheckout(order),
         ...(activeDraft(order) && offers.some(offer => samePlan(order.plan, offer)) ? { url: order.checkoutUrl } : {})
       } : null,
       renewal: subscription ? {
         orderId: subscription.id,
         status: subscription.cancelRequested ? 'cancelling' : subscription.cancelledAt ? 'cancelled' :
           subscription.subscriptionEnded ? 'inactive' : 'active',
-        canCancel: !subscription.cancelledAt,
+        canCancel: providerAvailable && !subscription.cancelledAt,
       } : null,
     };
   }
@@ -486,7 +487,9 @@ export function createPersonalBilling({
       const order = ordersOf(user.id).find(item => item.id === id);
       if (!order?.checkoutId) return failure(res, 404, 'billing-order-unavailable');
       if (order.subscriptionId || order.checkoutPaid) return failure(res, 409, 'billing-checkout-completed');
-      if (canCancelCheckout(order) && !order.checkoutCancelRequested) updateOrder(id, null, draft => {
+      const cancellable = canCancelCheckout(order);
+      if (cancellable && !providerAvailable) return failure(res, 503, 'billing-provider-unavailable');
+      if (cancellable && !order.checkoutCancelRequested) updateOrder(id, null, draft => {
         draft.checkoutCancelRequested = true;
         delete draft.checkoutUrl;
       });
@@ -508,6 +511,7 @@ export function createPersonalBilling({
       if (!orderId) return failure(res, 400, 'billing-order-invalid');
       const order = ordersOf(user.id).find(item => item.id === orderId);
       if (!order?.subscriptionId) return failure(res, 404, 'billing-order-unavailable');
+      if (!order.cancelledAt && !providerAvailable) return failure(res, 503, 'billing-provider-unavailable');
       if (!order.cancelledAt && !order.cancelRequested) updateOrder(order.id, null, draft => { draft.cancelRequested = true; });
       try { await cancelWithProvider(order.id); }
       catch { return failure(res, 503, 'billing-provider-unavailable'); }

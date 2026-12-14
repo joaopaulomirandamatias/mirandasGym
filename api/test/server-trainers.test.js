@@ -205,6 +205,7 @@ test('Personal seats and owner management survive a paused pilot on its own jour
     assert.equal((await call(null, 'GET', '/api/trainer', null, mobile)).body.seats.limit, 2);
     assert.equal((await call('u_tim', 'GET', '/api/trainer')).body.seats, null);
     const info = await call('u_marco', 'GET', billing);
+    assert.equal(info.body.providerAvailable, connected);
     assert.equal(info.body.plan.limit, 2);
     assert.equal(info.body.plan.buddyCredits, undefined);
     assert.deepEqual(info.body.plans, []);
@@ -212,7 +213,8 @@ test('Personal seats and owner management survive a paused pilot on its own jour
     assert.equal((await call('u_lea', 'POST', `${billing}/cancel`, { orderId: paidOrder.id })).status, 404);
     const cancellation = await call('u_marco', 'POST', `${billing}/cancel`, { orderId: paidOrder.id });
     assert.equal(cancellation.status, connected ? 200 : 503);
-    assert.equal((await call('u_marco', 'GET', billing)).body.renewal.status, connected ? 'cancelled' : 'cancelling');
+    assert.deepEqual((await call('u_marco', 'GET', billing)).body.renewal,
+      { orderId: paidOrder.id, status: connected ? 'cancelled' : 'active', canCancel: false });
     assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.limit, 2);
     if (connected) {
       assert.deepEqual((await call('u_marco', 'GET', '/api/config')).body.billing, { personalActiveCycle: true });

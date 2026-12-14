@@ -60,11 +60,11 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     async handleWebhook() { return false; }, async retryRemovedCheckouts() {}, async retryPendingCheckouts() {}, removeUser() {}, stop() {} };
   const asaas = provider || (recoveryCfg && createAsaasSandbox(recoveryCfg));
   const store = createBillingStore(file);
-  const budgets = cfg && createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
+  const budgets = asaas && cfg && createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
   const checkoutTasks = new Map();
   let processing = false;
 
-  const available = uid => cfg?.accounts.has(uid) ?? false;
+  const available = uid => !!asaas && cfg?.accounts.has(uid) === true;
   const ordersOf = uid => store.read().orders.filter(order => order.userId === uid);
   const orderBy = id => store.read().orders.find(order => order.id === id);
   const failure = (res, status, code) => json(res, status, { error: code, code });
@@ -92,7 +92,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
   }
 
   const sources = uid => targetsOf(uid).map(target => target.source);
-  const hasTargetReview = uid => !!asaas && !!uid && ordersOf(uid).some(needsTargetReview);
+  const hasTargetReview = uid => !!uid && ordersOf(uid).some(needsTargetReview);
   const groupLocked = (uid, scopeId) => !!uid && ordersOf(uid).some(order => order.target?.source === 'group' &&
     order.target.scopeId === scopeId && (open(order) || order.status === 'suspended'));
   const findTarget = (targets, source, targetKey) => targets.find(target => target.source === source && target.targetKey === targetKey);
@@ -101,7 +101,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     const latest = orders.at(-1);
     return orders.findLast(awaitsReview) || orders.findLast(open) || (latest?.targetUnavailable ? null : latest);
   }
-  const canViewOrder = uid => !!asaas && !!uid && !!orderForDisplay(ordersOf(uid));
+  const canViewOrder = uid => !!uid && !!orderForDisplay(ordersOf(uid));
 
   function snapshot(uid, targets) {
     const orders = ordersOf(uid);
@@ -118,7 +118,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       source, ...(targetKey ? { targetKey } : {}), packs: packsBySource[source].map(publicPack)
     }));
     return {
-      mode: 'sandbox', packs: destinations.find(target => target.source === 'individual')?.packs ?? [],
+      mode: 'sandbox', providerAvailable: !!asaas, packs: destinations.find(target => target.source === 'individual')?.packs ?? [],
       canStartCheckout: !!targets.length && !orders.some(open),
       ...(destinations.some(target => target.source !== 'individual') ? { destinations } : {}),
       ...(targetReview.total ? { targetReview } : {}),
@@ -384,11 +384,15 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
   }
 
   async function handleWebhook(event) {
-    if (!asaas) return false;
     const order = findOrder(event);
-    if (!order) return !!tagged(event.checkout || event.payment);
+    if (!order) {
+      const matchesTopup = !!tagged(event.checkout || event.payment);
+      if (matchesTopup && !asaas) throw retry();
+      return matchesTopup;
+    }
     if (store.read().events.includes(event.id)) return true;
-    if (processing) throw retry();
+    // An authenticated A2/A6 notice already queued locally still needs provider verification.
+    if (!asaas || processing) throw retry();
     processing = true;
     try {
       if (event.checkout) await checkoutEvent(order, event);
@@ -399,7 +403,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     }
   }
 
-  const routes = asaas ? {
+  const routes = {
     'GET /api/billing/buddy/topups': (req, res) => {
       const user = readSession(req);
       if (!user) return failure(res, 404, 'billing-unavailable');
@@ -477,7 +481,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         return currentTarget && sameTarget(order, currentTarget) ? json(res, 201, snapshot(user.id, currentTargets)) : unavailable();
       } catch { return failure(res, 503, 'billing-provider-unavailable'); }
     },
-  } : {};
+  };
 
   function removeUser(uid) {
     if (!uid || !ordersOf(uid).length) return;

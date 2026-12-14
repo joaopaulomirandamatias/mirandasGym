@@ -9252,10 +9252,11 @@ paths:
             Renewal is null or includes the BudBoost `orderId`, `canCancel` and one of
             `active`, `inactive`, `cancelling` or `cancelled`. An owner without the Personal role
             can manage their renewal with an empty catalog and no trainer benefits. Pausing new
-            checkouts leaves the paid seat cycle available to its eligible owner.
+            checkouts leaves the paid seat cycle available to its eligible owner. If the provider
+            credentials are unavailable, the owner can still see the recorded cycle and order.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/PersonalSandboxBilling' }
         '404':
           description: The account lacks access to checkout or to an existing Personal order.
     post:
@@ -9275,8 +9276,14 @@ paths:
       responses:
         '200':
           description: Existing checkout for the same plan at the recorded price, seat count and Buddy credit allowance.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSandboxBilling' }
         '201':
           description: A checkout was created. This does not confirm payment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PersonalSandboxBilling' }
         '400':
           description: Unknown sandbox plan.
         '404':
@@ -9314,10 +9321,10 @@ paths:
           description: Updated Personal billing snapshot with the confirmed cancellation.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/PersonalSandboxBilling' }
         '400': { description: Invalid BudBoost order ID or body. }
         '404': { description: Billing unavailable or no matching subscription owned by the caller. }
-        '503': { description: The provider has yet to confirm cancellation. }
+        '503': { description: The provider has yet to confirm cancellation or its credentials are unavailable. Without credentials no new cancellation is queued. }
 
   /api/billing/personal/checkout/cancel:
     post:
@@ -9344,11 +9351,11 @@ paths:
           description: Updated Personal billing snapshot with the canceled or expired checkout.
           content:
             application/json:
-              schema: { type: object }
+              schema: { $ref: '#/components/schemas/PersonalSandboxBilling' }
         '400': { description: Invalid BudBoost order ID or body. }
         '404': { description: Billing unavailable or no matching checkout owned by the caller. }
         '409': { description: The provider confirmed payment for this checkout. }
-        '503': { description: The outcome of the checkout cancellation is still unconfirmed. }
+        '503': { description: The outcome is still unconfirmed or the provider credentials are unavailable. Without credentials no new cancellation is queued. }
 
   /api/billing/buddy/topups:
     get:
@@ -9358,12 +9365,12 @@ paths:
       security: [{ cookieAuth: [] }]
       responses:
         '200':
-          description: Sandbox packs for eligible balances and checkout status for the signed-in buyer. Existing orders can be read during a pause in new checkouts while Sandbox recovery is configured.
+          description: Sandbox packs for eligible balances and checkout status for the signed-in buyer. The buyer can see the recorded orders and destination reviews when new sales are paused or provider credentials are unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddyTopupBilling' }
         '404':
-          description: Sandbox checkout and recovery are unavailable or the web account lacks an eligible balance or an existing order.
+          description: The request lacks an eligible web session or the web account has neither an available offer nor a visible order or destination review.
     post:
       tags: [coach]
       operationId: sandboxBuddyTopupCheckout
@@ -10273,6 +10280,18 @@ components:
               issues:
                 type: array
                 items: { type: string }
+    PersonalSandboxBilling:
+      type: object
+      required: [mode, providerAvailable, plans, canStartCheckout, plan, checkout, renewal]
+      properties:
+        mode: { type: string, const: sandbox }
+        providerAvailable: { type: boolean, description: Whether the Sandbox provider is configured for requests. When false, the snapshot exposes only the recorded cycle and order. }
+        plans: { type: array, description: Eligible offers for new checkouts. Empty when the provider is unavailable., items: { type: object } }
+        canStartCheckout: { type: boolean }
+        plan: { type: object, description: The current seat cycle with its limit and validity. }
+        checkout: { type: [object, 'null'], description: Stored checkout status and currently available actions. }
+        renewal: { type: [object, 'null'], description: Stored renewal status and currently available actions. }
+
     BuddyTopupPack:
       type: object
       required: [id, label, credits, amountCents]
@@ -10284,9 +10303,10 @@ components:
 
     BuddyTopupBilling:
       type: object
-      required: [mode, packs, canStartCheckout, checkout]
+      required: [mode, providerAvailable, packs, canStartCheckout, checkout]
       properties:
         mode: { type: string, const: sandbox }
+        providerAvailable: { type: boolean, description: Whether the Sandbox provider is configured. When false, the buyer can consult stored orders and reviews only. Packs are empty and checkout URLs are omitted. }
         packs:
           type: array
           description: Compatibility list for the individual balance.

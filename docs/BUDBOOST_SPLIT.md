@@ -110,6 +110,8 @@ Depois de confirmar o pagamento no navegador, volte ao aplicativo já conectado 
 
 Com o diário `DATA_DIR/billing/buddy-subscriptions-sandbox.json` preservado, o BudBoost mantém o acesso do Essencial e a franquia do grupo original pelos períodos já confirmados, mesmo se a API reiniciar sem as credenciais do Sandbox. Valem o vencimento e as reversões já registrados. A tela da assinatura mostra o estado registrado e a data do ciclo. Durante a indisponibilidade das credenciais, o BudBoost suspende novos checkouts e solicitações de cancelamento pelo app.
 
+No A1, o titular pode consultar o checkout e as vagas válidas do Personal mesmo se a API reiniciar sem as credenciais. Uma nova solicitação de cancelamento durante esse período retorna `503` sem agendar o cancelamento. Depois de restabelecer a configuração, atualize a tela e confirme a ação novamente. Uma solicitação registrada enquanto o Asaas estava configurado pode ser retomada quando o provedor voltar a responder. [Cancelamento de checkout no Asaas](https://docs.asaas.com/reference/cancelar-um-checkout)
+
 No ambiente de homologação, reinicie a API com o mesmo diário depois de confirmar um ciclo de cada modalidade. Retire a chave, o token ou ambos e compare a cota de exercícios, o histórico do Essencial e o saldo do grupo com os registros anteriores. Restabeleça as credenciais antes de testar renovação e estorno. Consulte os eventos pendentes em **Integrações → Webhooks** se o Asaas tiver interrompido o envio enquanto as credenciais estavam indisponíveis. [Fila do Asaas](https://docs.asaas.com/docs/fila-pausada)
 
 No A4, confira se a conta principal do Sandbox tem o Split habilitado. Quando o recurso estiver desativado, o titular pode habilitá-lo em **Integrações → Segurança → Habilitar Split de pagamento** e confirmar pelo SMS ou Token App. A habilitação se aplica também às subcontas. O Asaas devolve `invalid_action` quando a criação do split exige essa ativação. [Habilitar o Split no Asaas](https://docs.asaas.com/docs/split-de-pagamentos)
@@ -131,6 +133,8 @@ node api/billing/asaas-preflight.js https://budboost.com.br ESSENCIAL
 ### Recargas compartilhadas do Buddy
 
 A6 usa o mesmo checkout e webhook do A2. A checagem de A6 verifica se o catálogo oferece os destinos Grupo e Personal. No catálogo, configure `sources` como `group`, `trainer` ou ambos em formato de lista. Pacotes sem esse campo continuam individuais. Inclua na lista de contas de teste os titulares que vão comprar e os membros ou alunos que vão usar os créditos. Use um grupo ativo do Buddy e um ciclo Personal com franquia Buddy vigente para testar os dois destinos.
+
+Se a API reiniciar sem credenciais, o titular continua vendo a recarga registrada e as conferências pendentes do destino. A tela suspende novas compras e links de pagamento. Os créditos já confirmados continuam no saldo original e sujeitos às mesmas permissões de uso.
 
 1. Entre pelo site como titular e abra **Buddy → Recargas de teste**. Confira o destino e o pacote antes de abrir o checkout. Repita o acesso com a conta de um membro ou aluno sem saldo individual elegível e confira que ele não pode iniciar a compra compartilhada.
 2. Pague no checkout de teste e volte ao BudBoost. Confira que a situação e o destino correspondem ao pedido original. Repita a entrega do aviso e confira que o saldo avulso foi concedido uma vez.

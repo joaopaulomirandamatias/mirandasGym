@@ -46,9 +46,11 @@ export default function BuddyCredits() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const pending = useRef(null)
+  const readOnly = data && Object.hasOwn(data, 'providerAvailable') && data.providerAvailable !== true
+  const canStartCheckout = !readOnly && data?.canStartCheckout === true
 
   async function load(body) {
-    if (pending.current) return
+    if (pending.current || (body && (!canStartCheckout || error))) return
     const controller = new AbortController()
     pending.current = controller
     setLoading(true)
@@ -85,7 +87,7 @@ export default function BuddyCredits() {
     return () => { pending.current?.abort(); pending.current = null }
   }, [])
 
-  const destinations = availableDestinations(data)
+  const destinations = readOnly ? [] : availableDestinations(data)
   const intent = search.get('saldo')
   const destination = intent ? destinations.find(item => item.source === intent)
     : destinations.length === 1 ? destinations[0] : undefined
@@ -114,7 +116,8 @@ export default function BuddyCredits() {
       <h1>Recargas de teste do Buddy</h1>
     </header>
     <section className="card billing-order-card">
-      {(data?.canStartCheckout || link) && <p>Use dados de teste no Asaas Sandbox. A recarga é liberada depois da confirmação do pagamento.</p>}
+      {(canStartCheckout || link) && <p>Use dados de teste no Asaas Sandbox. A recarga é liberada depois da confirmação do pagamento.</p>}
+      {readOnly && <p>Você pode consultar as recargas registradas. Novas compras estão temporariamente indisponíveis.</p>}
       {checkoutLabel && <p>Destino da recarga <strong>{checkoutLabel}</strong></p>}
       {checkoutLabel && checkoutPack && <p>Pacote <strong>{checkoutPack}</strong></p>}
       {status && <p role="status">{status}</p>}
@@ -134,14 +137,15 @@ export default function BuddyCredits() {
       <div role="status">
         <p>{targetReview.total === 1 ? '1 pagamento de teste confirmado pelo Asaas.'
           : `${number.format(targetReview.total)} pagamentos de teste confirmados pelo Asaas.`}{' '}
-          O BudBoost está conferindo o destino original. Os créditos ainda não foram liberados.</p>
+          {readOnly ? 'A conferência do destino original está pendente.' : 'O BudBoost está conferindo o destino original.'}{' '}
+          Os créditos ainda não foram liberados.</p>
         <ul>
           {['group', 'trainer'].filter(source => targetReview[source] > 0).map(source =>
             <li key={source}>{fundingLabels[source]} · {number.format(targetReview[source])}</li>)}
         </ul>
       </div>
     </section>}
-    {data?.canStartCheckout && !link && <section className="card">
+    {canStartCheckout && !link && <section className="card">
       <h2>Pacotes de teste</h2>
       {destinations.length > 0 && <label className="intg-field">
         <span className="intg-label">Saldo para recarregar</span>

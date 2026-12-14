@@ -656,7 +656,7 @@ test('the owner can retry an interrupted cancellation with the catalog off and t
   assert.equal(f.ownsRenewal(uid), true);
   assert.equal((await f.status('u_other')).status, 404);
   const status = await f.status();
-  assert.deepEqual(status.body, { mode: 'sandbox', plans: [], canStartCheckout: false,
+  assert.deepEqual(status.body, { mode: 'sandbox', providerAvailable: true, plans: [], canStartCheckout: false,
     plan: { limit: 0, startsAt: 0, expiresAt: 0 }, checkout: null,
     renewal: { orderId, status: 'cancelling', canCancel: true } });
   f.setCancelWait(null);

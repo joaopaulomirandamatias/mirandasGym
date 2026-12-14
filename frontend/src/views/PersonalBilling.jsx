@@ -21,6 +21,7 @@ const errors = {
   'billing-order-unavailable': 'O pedido foi alterado ou está indisponível. Atualize a situação.',
   'rate-limited': 'Aguarde alguns minutos antes de tentar de novo.',
 }
+const providerAvailable = status => status.providerAvailable === true || !Object.hasOwn(status, 'providerAvailable')
 
 export default function PersonalBilling() {
   const nav = useNavigate()
@@ -30,11 +31,13 @@ export default function PersonalBilling() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [checkoutNeedsRefresh, setCheckoutNeedsRefresh] = useState(false)
+  const [billingNeedsRefresh, setBillingNeedsRefresh] = useState(false)
   const request = useRef(null)
   const mounted = useRef(false)
+  const changeSnapshot = useRef(null)
 
   async function load(path = '', body) {
-    if (!mounted.current || request.current) return
+    if (!mounted.current || request.current || (body && (!status || changeSnapshot.current !== status))) return
     const controller = new AbortController()
     request.current = controller
     setBusy(true)
@@ -52,6 +55,11 @@ export default function PersonalBilling() {
         return api(endpoint, { signal: controller.signal })
       })
       if (controller.signal.aborted) return
+      if (result?.mode !== 'sandbox' || !Array.isArray(result.plans) || !Number.isSafeInteger(result.plan?.limit)) {
+        throw new Error('Invalid Personal billing snapshot')
+      }
+      changeSnapshot.current = providerAvailable(result) ? result : null
+      setBillingNeedsRefresh(false)
       setStatus(result)
       // A refresh made just after an uncertain cancel can still show the old, payable checkout.
       setCheckoutNeedsRefresh(recovering && result.checkout?.orderId === body?.orderId && result.checkout?.status === 'ready')
@@ -68,8 +76,12 @@ export default function PersonalBilling() {
       if (controller.signal.aborted) return
       const code = err.data?.code
       if ([401, 403, 404].includes(err.status)) {
+        changeSnapshot.current = null
         setStatus(null)
         setPool(null)
+      } else if (!err.status || err.status === 503 || code === 'billing-provider-unavailable') {
+        changeSnapshot.current = null
+        setBillingNeedsRefresh(true)
       }
       if (path === '/cancel' && code === 'billing-provider-unavailable') {
         setError('O Asaas ainda não confirmou o cancelamento. Atualize a situação antes de tentar de novo.')
@@ -89,12 +101,14 @@ export default function PersonalBilling() {
     load()
     return () => {
       mounted.current = false
+      changeSnapshot.current = null
       request.current?.abort()
       request.current = null
     }
   }, [])
 
   function confirmCancellation(orderId) {
+    if (!status || changeSnapshot.current !== status) return
     confirmSheet({
       title: 'Cancelar a renovação?',
       message: 'O Asaas encerra as cobranças futuras e cancela as pendentes ou vencidas. Um ciclo já pago continua válido até o vencimento.',
@@ -105,6 +119,7 @@ export default function PersonalBilling() {
   }
 
   function confirmCheckoutCancellation(orderId) {
+    if (!status || changeSnapshot.current !== status || checkoutNeedsRefresh) return
     confirmSheet({
       title: 'Cancelar este checkout?',
       message: 'Esta tentativa de pagamento será encerrada no Asaas. Se já houve pagamento, o BudBoost vai atualizar a situação do pedido.',
@@ -115,7 +130,9 @@ export default function PersonalBilling() {
   }
 
   const checkout = status?.checkout
-  const link = !checkoutNeedsRefresh && checkout?.status === 'ready' && asaasSandboxLink(checkout.url)
+  const readOnly = status && !providerAvailable(status)
+  const canManage = !!status && !readOnly && !billingNeedsRefresh
+  const link = canManage && !busy && !checkoutNeedsRefresh && checkout?.status === 'ready' && asaasSandboxLink(checkout.url)
   const active = status?.plan?.limit > 0
   const renewal = status?.renewal
   const backTo = entry?.fromAccount ? '/settings/account' : '/trainer'
@@ -126,7 +143,8 @@ export default function PersonalBilling() {
       <h1>Assinatura de teste</h1>
     </div>
     <section className="card billing-order-card">
-      {(status?.canStartCheckout || link) && <p>Use dados de teste no Sandbox do Asaas. O BudBoost confirma a cobrança antes de liberar o pacote.</p>}
+      {canManage && (status.canStartCheckout || link) && <p>Use dados de teste no Sandbox do Asaas. O BudBoost confirma a cobrança antes de liberar o pacote.</p>}
+      {readOnly && <p>Você pode consultar esta assinatura. As vagas dos ciclos pagos confirmados continuam válidas até o vencimento. Compras e cancelamentos estão temporariamente indisponíveis.</p>}
       {active && <p>{status.plan.limit} vagas válidas até {date.format(status.plan.expiresAt)}.</p>}
       {pool?.unavailable && <p role="status">O saldo do Buddy está temporariamente indisponível.</p>}
       {pool && !pool.unavailable && <p>
@@ -146,18 +164,18 @@ export default function PersonalBilling() {
       {error && <p role="alert">{error}</p>}
       <div className="row">
         <Button disabled={busy} onClick={() => load()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
-        {checkout?.canCancel === true && typeof checkout.orderId === 'string' && <Button type="button" variant="ghost"
+        {canManage && checkout?.canCancel === true && typeof checkout.orderId === 'string' && <Button type="button" variant="ghost"
           disabled={busy || checkoutNeedsRefresh} onClick={() => confirmCheckoutCancellation(checkout.orderId)}>
           {checkout.status === 'cancelling' ? 'Tentar cancelar checkout novamente' : 'Cancelar checkout'}
         </Button>}
-        {renewal?.canCancel === true && typeof renewal.orderId === 'string' && <Button type="button" variant="ghost"
+        {canManage && renewal?.canCancel === true && typeof renewal.orderId === 'string' && <Button type="button" variant="ghost"
           disabled={busy} onClick={() => confirmCancellation(renewal.orderId)}>
           {renewal.status === 'cancelling' ? 'Tentar cancelar novamente' : 'Cancelar renovação'}
         </Button>}
       </div>
     </section>
     {active && status.plan.buddyCredits > 0 && <BuddyPersonalAllocations key={status.plan.startsAt} />}
-    {status?.canStartCheckout && !checkoutNeedsRefresh && !link && checkout?.status !== 'creating' && <section className="card">
+    {canManage && status.canStartCheckout && !checkoutNeedsRefresh && !link && checkout?.status !== 'creating' && <section className="card">
       <h2>Pacotes disponíveis</h2>
       {status.plans.map(plan => <div key={plan.id} className="row">
         <p>{plan.label} · {plan.seats} vagas · {plan.buddyCredits ? `${plan.buddyCredits} créditos do Buddy · ` : ''}{reais.format(plan.amountCents / 100)} por mês</p>

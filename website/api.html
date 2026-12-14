@@ -5022,11 +5022,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox packs for eligible balances and checkout status for the signed-in buyer. Existing orders can be read during a pause in new checkouts while Sandbox recovery is configured.<span class="r-sig"><a href="#schema-BuddyTopupBilling">BuddyTopupBilling</a></span></span>
+    <span class="p-desc">Sandbox packs for eligible balances and checkout status for the signed-in buyer. The buyer can see the recorded orders and destination reviews when new sales are paused or provider credentials are unavailable.<span class="r-sig"><a href="#schema-BuddyTopupBilling">BuddyTopupBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox checkout and recovery are unavailable or the web account lacks an eligible balance or an existing order.</span>
+    <span class="p-desc">The request lacks an eligible web session or the web account has neither an available offer nor a visible order or destination review.</span>
   </div>
     </div>
   </div>
@@ -8367,7 +8367,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. When a hosted checkout exists, its snapshot includes the BudBoost <code>orderId</code> and <code>canCancel</code>. On cancellation the checkout may be <code>cancelling</code>, with no payable URL. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits. Pausing new checkouts leaves the paid seat cycle available to its eligible owner.<span class="r-sig">object</span></span>
+    <span class="p-desc">Sandbox status with the verified seat cycle, available plans, hosted checkout and <code>renewal</code>. When a hosted checkout exists, its snapshot includes the BudBoost <code>orderId</code> and <code>canCancel</code>. On cancellation the checkout may be <code>cancelling</code>, with no payable URL. Renewal is null or includes the BudBoost <code>orderId</code>, <code>canCancel</code> and one of <code>active</code>, <code>inactive</code>, <code>cancelling</code> or <code>cancelled</code>. An owner without the Personal role can manage their renewal with an empty catalog and no trainer benefits. Pausing new checkouts leaves the paid seat cycle available to its eligible owner. If the provider credentials are unavailable, the owner can still see the recorded cycle and order.<span class="r-sig"><a href="#schema-PersonalSandboxBilling">PersonalSandboxBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
@@ -8399,11 +8399,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Existing checkout for the same plan at the recorded price, seat count and Buddy credit allowance.</span>
+    <span class="p-desc">Existing checkout for the same plan at the recorded price, seat count and Buddy credit allowance.<span class="r-sig"><a href="#schema-PersonalSandboxBilling">PersonalSandboxBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s2">201</span>
-    <span class="p-desc">A checkout was created. This does not confirm payment.</span>
+    <span class="p-desc">A checkout was created. This does not confirm payment.<span class="r-sig"><a href="#schema-PersonalSandboxBilling">PersonalSandboxBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -8451,7 +8451,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Updated Personal billing snapshot with the confirmed cancellation.<span class="r-sig">object</span></span>
+    <span class="p-desc">Updated Personal billing snapshot with the confirmed cancellation.<span class="r-sig"><a href="#schema-PersonalSandboxBilling">PersonalSandboxBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -8463,7 +8463,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">The provider has yet to confirm cancellation.</span>
+    <span class="p-desc">The provider has yet to confirm cancellation or its credentials are unavailable. Without credentials no new cancellation is queued.</span>
   </div>
     </div>
   </div>
@@ -8491,7 +8491,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Updated Personal billing snapshot with the canceled or expired checkout.<span class="r-sig">object</span></span>
+    <span class="p-desc">Updated Personal billing snapshot with the canceled or expired checkout.<span class="r-sig"><a href="#schema-PersonalSandboxBilling">PersonalSandboxBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -8507,7 +8507,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">The outcome of the checkout cancellation is still unconfirmed.</span>
+    <span class="p-desc">The outcome is still unconfirmed or the provider credentials are unavailable. Without credentials no new cancellation is queued.</span>
   </div>
     </div>
   </div>
@@ -13779,6 +13779,54 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep sch" id="schema-PersonalSandboxBilling">
+  <summary>
+    <span class="sch-name"><code>PersonalSandboxBilling</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">mode<em class="p-req" title="required">required</em></span>
+    <span class="p-type">always &quot;sandbox&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">providerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc">Whether the Sandbox provider is configured for requests. When false</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">plans<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object[]</span>
+    <span class="p-desc">Eligible offers for new checkouts. Empty when the provider is unavailable.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">canStartCheckout<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">plan<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object</span>
+    <span class="p-desc">The current seat cycle with its limit and validity.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">checkout<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object | null</span>
+    <span class="p-desc">Stored checkout status and currently available actions.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">renewal<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object | null</span>
+    <span class="p-desc">Stored renewal status and currently available actions.</span>
+  </div>
+</div>
+  </div>
+</details>
+
 <details class="ep sch" id="schema-BuddyTopupPack">
   <summary>
     <span class="sch-name"><code>BuddyTopupPack</code></span>
@@ -13825,6 +13873,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">mode<em class="p-req" title="required">required</em></span>
     <span class="p-type">always &quot;sandbox&quot;</span>
     <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">providerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc">Whether the Sandbox provider is configured. When false</span>
   </div>
   <div class="prow">
     <span class="p-name">packs<em class="p-req" title="required">required</em></span>

@@ -8,27 +8,44 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
-for (const source of ['individual', 'group']) test(`HTTP confirms and refunds the original ${source} balance while purchases are paused`, async t => {
+for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and refunds the original ${source} balance while purchases are paused`, async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-shared-topup-http-'));
   const secret = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
   const origin = 'https://budboost.test';
-  const shared = source === 'group';
+  const group = source === 'group';
+  const trainer = source === 'trainer';
+  const shared = group || trainer;
   const pack = { id: 'fixture-pack', label: 'Recarga de teste', amountCents: 1500, credits: 10, sources: [source] };
   const users = ['ana', 'caio', 'dora', 'admin'].map(id => ({ id, name: id, admin: id === 'admin' }));
   fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
   fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+  if (trainer) {
+    const startsAt = Date.now() - 60_000;
+    const expiresAt = startsAt + 3_600_000;
+    fs.writeFileSync(path.join(dir, 'org.json'), JSON.stringify({ v: 1, trainers: [{ userId: 'ana', since: startsAt }],
+      grants: [{ id: 'fixture-personal-link', kind: 'trainer', granteeId: 'ana', memberId: 'caio', gymId: null,
+        status: 'active', created: startsAt }] }));
+    fs.mkdirSync(path.join(dir, 'billing'));
+    fs.writeFileSync(path.join(dir, 'billing', 'asaas-sandbox.json'), JSON.stringify({ v: 1, events: [], orders: [{
+      id: 'fixture-paid-personal', userId: 'ana', subscriptionId: 'fixture-personal-sub', status: 'active',
+      plan: { id: 'personal', seats: 2, buddyCredits: 1, amountCents: 990 },
+      payments: [{ id: 'fixture-personal-payment', paid: true, startsAt, expiresAt }],
+    }] }));
+  }
 
   const shim = path.join(dir, 'provider.mjs');
   const refunded = path.join(dir, 'provider-refunded');
   const checkoutFile = path.join(dir, 'provider-checkout.json');
   const linkReady = path.join(dir, 'provider-link-ready');
+  const providerLog = path.join(dir, 'provider-calls');
   fs.writeFileSync(shim, `
-    import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+    import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
     const [checkoutFile, linkReady, refunded] = ${JSON.stringify([checkoutFile, linkReady, refunded])};
     globalThis.fetch = async (url, opts) => {
       const parsed = new URL(url);
       if (parsed.origin !== 'https://api-sandbox.asaas.com') throw Error('Network disabled in checkout fixture.');
+      appendFileSync(${JSON.stringify(providerLog)}, opts.method + ' ' + parsed.pathname + '\\n');
       if (parsed.pathname === '/v3/checkouts' && opts.method === 'POST') {
         const checkout = JSON.parse(opts.body);
         if (checkout.chargeTypes.join() !== 'DETACHED' || checkout.billingTypes.join() !== 'CREDIT_CARD' ||
@@ -58,15 +75,16 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
     child = null;
   }
   t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  async function start(enabled, accounts = 'ana,caio', credentials = true) {
+  async function start(enabled, accounts = 'ana,caio', { key = true, webhookToken = true } = {}) {
     await stop();
     child = spawn(process.execPath, ['--import', shim, 'server.js'], {
       cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
       env: { PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', ADMIN_UIDS: '',
-        TRAINERS: 'off', BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-key-unused',
+        TRAINERS: trainer ? 'on' : 'off', BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-key-unused',
+        ...(trainer ? { ASAAS_PERSONAL_SANDBOX: '0', ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'ana,caio' } : {}),
         ASAAS_BUDDY_TOPUPS_SANDBOX: enabled, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: accounts,
-        ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([pack]), ASAAS_SANDBOX_API_KEY: credentials ? 'synthetic-key-unused' : '',
-        ASAAS_SANDBOX_WEBHOOK_TOKEN: credentials ? token : '' },
+        ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([pack]), ...(key ? { ASAAS_SANDBOX_API_KEY: 'synthetic-key-unused' } : {}),
+        ...(webhookToken ? { ASAAS_SANDBOX_WEBHOOK_TOKEN: token } : {}) },
     });
     closed = once(child, 'close');
     let logs = '';
@@ -74,21 +92,28 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
     address = `http://127.0.0.1:${await boundPort(child, () => logs)}`;
   }
 
-  async function call(endpoint, { uid, method = 'GET', body, headers } = {}) {
-    const payload = `${uid}:${Date.now() + 60_000}:0`;
+  async function call(endpoint, { uid, method = 'GET', body, headers, native = false } = {}) {
+    const payload = `${uid}:${Date.now() + 60_000}:0:${native ? 'b' : 'c'}`;
     const signed = payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
+    const auth = native ? { Authorization: `Bearer ${signed}` } : { Cookie: `__Host-gymsid=${signed}` };
     const response = await fetch(address + endpoint, { method, body: body && JSON.stringify(body),
       headers: { Origin: origin, 'Content-Type': 'application/json',
-        ...(uid ? { Cookie: `__Host-gymsid=${signed}` } : {}), ...headers } });
+        ...(uid ? auth : {}), ...headers } });
     return { status: response.status, body: await response.json() };
   }
 
   await start('1');
-  const started = shared ? await call('/api/admin/buddy/friends', { uid: 'admin', method: 'PUT',
-    body: { ownerId: 'ana', revision: null, action: 'start', limit: 1, expiresAt: Date.now() + 3_600_000,
-      memberIds: ['ana', 'caio', 'dora'] } })
-    : await call('/api/admin/buddy/access', { uid: 'admin', method: 'POST', body: { userId: 'ana', plan: 'buddy', credits: 1 } });
-  assert.equal(started.status, 200);
+  let groupRevision;
+  if (group) {
+    const started = await call('/api/admin/buddy/friends', { uid: 'admin', method: 'PUT',
+      body: { ownerId: 'ana', revision: null, action: 'start', limit: 1, expiresAt: Date.now() + 3_600_000,
+        memberIds: ['ana', 'caio', 'dora'] } });
+    assert.equal(started.status, 200);
+    groupRevision = started.body.group.revision;
+  } else if (!trainer) {
+    assert.equal((await call('/api/admin/buddy/access', { uid: 'admin', method: 'POST',
+      body: { userId: 'ana', plan: 'buddy', credits: 1 } })).status, 200);
+  }
   const owner = { uid: 'ana' };
   const base = '/api/billing/buddy/topups';
   const catalog = await call(base, owner);
@@ -109,17 +134,41 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
     payment: { id: 'pay_shared_test', checkoutSession: 'checkout_shared_test' } };
   const paidCheckout = { id: 'evt_fixture_checkout_paid', event: 'CHECKOUT_PAID',
     checkout: { id: 'checkout_shared_test', status: 'PAID', chargeTypes: ['DETACHED'] } };
-  assert.equal((await call(webhook, { method: 'POST', body: paid })).status, 401);
-  if (shared) {
-    await start('0', 'ana,caio', false);
-    assert.equal((await purchase()).status, 404);
-    assert.equal((await call(base, owner)).status, 404);
-    assert.equal((await signedEvent(paid)).status, 404);
+  const providerCalls = () => fs.readFileSync(providerLog, 'utf8');
+  const journal = () => fs.readFileSync(path.join(dir, 'billing', 'buddy-topups-sandbox.json'));
+  async function assertGroupLocked() {
     const close = await call('/api/admin/buddy/friends', { uid: 'admin', method: 'PUT',
-      body: { ownerId: 'ana', revision: started.body.group.revision, action: 'close' } });
+      body: { ownerId: 'ana', revision: groupRevision, action: 'close' } });
     assert.equal(close.status, 409);
     assert.equal(close.body.code, 'group-topups-active');
   }
+  async function assertUnavailable(checkout) {
+    assert.equal((await purchase()).status, 404);
+    const local = await call(base, owner);
+    assert.equal(local.status, 200);
+    assert.equal(local.body.providerAvailable, false);
+    assert.deepEqual(local.body.packs, []);
+    assert.equal(local.body.destinations, undefined);
+    assert.equal(local.body.canStartCheckout, false);
+    const { url, ...expected } = checkout;
+    assert.deepEqual(local.body.checkout, expected);
+    assert.equal((await call(base, { uid: 'caio' })).status, 404);
+    assert.equal((await call(base, { ...owner, native: true })).status, 404);
+    const account = (await call('/api/buddy', owner)).body;
+    assert.equal(account.topupOrderAvailable, true);
+    assert.equal(account.topupSources, undefined);
+    assert.equal((await call('/api/buddy', { uid: 'caio' })).body.topupOrderAvailable, undefined);
+  }
+  assert.equal((await call(webhook, { method: 'POST', body: paid })).status, 401);
+  const beforePause = providerCalls();
+  const readyJournal = journal();
+  await start('0', 'ana,caio', { key: false, webhookToken: false });
+  await assertUnavailable(created.body.checkout);
+  assert.equal((await signedEvent(paid)).status, 404);
+  assert.equal((await funding()).credits, 1);
+  if (group) await assertGroupLocked();
+  assert.deepEqual(journal(), readyJournal);
+  assert.equal(providerCalls(), beforePause);
   await start('0');
   assert.equal((await purchase()).status, 404);
   const paused = await call(base, owner);
@@ -152,18 +201,32 @@ for (const source of ['individual', 'group']) test(`HTTP confirms and refunds th
   assert.equal((await call(base, owner)).body.checkout.status, 'paid');
   assert.equal((await funding()).credits, 11);
 
+  const originalFunding = await funding();
+  const memberFunding = shared ? await funding('caio') : null;
+  const paidOrder = (await call(base, owner)).body.checkout;
+  const paidJournal = journal();
+  const beforePartial = providerCalls();
+  // Both partially configured shapes must keep the verified order and its original wallet.
+  await start('0', 'ana,caio', { key: !shared, webhookToken: shared });
+  await assertUnavailable(paidOrder);
+  assert.deepEqual(await funding(), originalFunding);
   if (shared) {
-    assert.equal((await funding('caio')).extraCredits, 10);
-    assert.equal((await funding('dora')).credits, 1);
-    assert.equal((await funding('dora')).extraCredits, undefined);
-    await start('0', 'ana,caio', false);
+    assert.equal(memberFunding.extraCredits, 10);
+    assert.deepEqual(await funding('caio'), memberFunding);
+    assert.equal((await funding('dora'))?.extraCredits, undefined);
     assert.equal((await funding()).extraCredits, 10);
-    assert.equal((await funding('caio')).extraCredits, 10);
-    assert.equal((await funding('dora')).extraCredits, undefined);
-    assert.equal((await purchase()).status, 404);
-    assert.equal((await call('/api/buddy', owner)).body.topupOrderAvailable, undefined);
-    await start('0', 'ana');
-    assert.equal((await funding()).credits, 11);
+  }
+  if (group) {
+    assert.equal((await funding('dora')).credits, 1);
+    await assertGroupLocked();
+  }
+  assert.deepEqual(journal(), paidJournal);
+  assert.equal(providerCalls(), beforePartial);
+  await start('0', 'ana');
+  assert.equal((await call(base, owner)).body.providerAvailable, true);
+  assert.deepEqual(await funding(), originalFunding);
+  if (group) await assertGroupLocked();
+  if (shared) {
     assert.equal((await funding('caio')).credits, 1);
     assert.equal((await funding('caio')).extraCredits, undefined);
   }
