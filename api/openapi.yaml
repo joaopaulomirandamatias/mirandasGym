@@ -9730,6 +9730,7 @@ paths:
       tags: [trainers]
       operationId: receiveAsaasSandboxWebhook
       summary: Record a sandbox event for reconciliation against the provider's current records
+      description: With a valid Sandbox webhook token and an existing billing journal, delivery can continue while the API key is missing. The server accepts supported notices for a locally linked order and preserves them in the encrypted queue until provider verification can run.
       security: []
       parameters:
         - name: asaas-access-token
@@ -9738,15 +9739,15 @@ paths:
           schema: { type: string }
       responses:
         '200':
-          description: Event durably queued, already recorded, or unsupported by the pilot. Business reconciliation runs after acknowledgment.
+          description: Event durably queued, already recorded, or an unsupported event type. Business reconciliation runs after acknowledgment when the server has provider credentials.
         '400':
           description: Invalid event.
         '401':
           description: Invalid webhook token.
         '404':
-          description: Sandbox checkout and recovery are unavailable.
+          description: The Sandbox webhook has no configuration that can receive or recover deliveries.
         '503':
-          description: Retry because the server could not durably record the event.
+          description: Retry because the server could not durably record the event or could not associate a supported notice with an existing order while the API key was unavailable.
 
 components:
   securitySchemes:

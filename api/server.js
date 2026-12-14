@@ -3037,7 +3037,8 @@ let billingConfig;
 try { billingConfig = personalBillingConfig(process.env, ORIGIN); }
 catch { console.warn('Personal billing sandbox configuration is invalid'); }
 const personalBillingFile = path.join(DATA, 'billing', 'asaas-sandbox.json');
-const personalRecoveryConfig = billingConfig || (fs.existsSync(personalBillingFile) ? personalBillingRecoveryConfig(process.env) : null);
+const existingPersonalBillingJournal = fs.existsSync(personalBillingFile);
+const personalRecoveryConfig = billingConfig || (existingPersonalBillingJournal ? personalBillingRecoveryConfig(process.env) : null);
 let topupsConfig;
 try { topupsConfig = buddyTopupConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy top-up sandbox configuration is invalid'); }
@@ -3058,6 +3059,12 @@ catch { console.warn('Personal split sandbox configuration is invalid'); }
 const splitOrdersFile = path.join(DATA, 'billing', 'personal-split-orders-sandbox.json');
 const existingSplitJournal = fs.existsSync(splitOrdersFile) ? splitOrdersFile : null;
 const splitRecoveryConfig = splitConfig || (existingSplitJournal ? personalSplitRecoveryConfig(process.env) : null);
+const asaasWebhookOrigin = URL.parse(ORIGIN);
+const asaasWebhookToken = process.env.ASAAS_SANDBOX_WEBHOOK_TOKEN?.trim() || '';
+const asaasWebhookIntakeToken = !process.env.ASAAS_SANDBOX_API_KEY?.trim() &&
+  asaasWebhookOrigin?.protocol === 'https:' && asaasWebhookOrigin.href === `${asaasWebhookOrigin.origin}/` &&
+  (existingPersonalBillingJournal || existingTopupsJournal || existingSubscriptionJournal || existingSplitJournal) &&
+  /^[^\r\n]{32,4096}$/.test(asaasWebhookToken) ? asaasWebhookToken : null;
 const personalSplit = createPersonalSplitRoutes({
   cfg: splitConfig, recoveryCfg: splitRecoveryConfig, ordersFile: splitConfig ? splitOrdersFile : existingSplitJournal,
   ledgerFile: path.join(DATA, 'billing', 'personal-split-ledger-sandbox.json'),
@@ -3079,11 +3086,14 @@ const personalBilling = createPersonalBilling({
   file: personalBillingFile, readBody, json,
   readSession: readBillingBrowserSession,
   webhookCfg: personalRecoveryConfig || topupsRecoveryConfig || subscriptionRecoveryConfig || splitRecoveryConfig,
+  webhookIntakeToken: asaasWebhookIntakeToken,
   webhookInbox: { file: path.join(DATA, 'billing', 'asaas-inbox.enc'), secret: SECRET,
     onError: issue => console.error(issue === 'retries' ? 'Asaas webhook reconciliation is still pending' :
       'Asaas webhook inbox could not finish processing') },
   handleTopup: async event => await personalSplit.handleWebhook(event) || await buddyTopups.handleWebhook(event) ||
     await buddySubscriptions.handleWebhook(event),
+  webhookOrderMatchers: [event => personalSplit.knowsWebhookOrder(event), event => buddyTopups.knowsWebhookOrder(event),
+    event => buddySubscriptions.knowsWebhookOrder(event)],
   canTrain: uid => {
     const user = userById(uid);
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);

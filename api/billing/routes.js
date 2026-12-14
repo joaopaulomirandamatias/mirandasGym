@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
-import { createAsaasSandbox, normalizeAsaasWebhook } from './asaas.js';
+import { createAsaasSandbox, createAsaasWebhookVerifier, normalizeAsaasWebhook } from './asaas.js';
 import { createAsaasInbox } from './asaas-inbox.js';
 import { billingCycle, billingDay, createBillingStore, seatCycle } from './store.js';
 
@@ -60,11 +60,14 @@ function observeCycle(prior, payment, { matchesPlan, ...cycle }, event) {
 }
 
 export function createPersonalBilling({
-  cfg, pilotAccounts = cfg?.accounts, webhookCfg = cfg, handleTopup = () => false, file,
+  cfg, pilotAccounts = cfg?.accounts, webhookCfg = cfg, webhookIntakeToken, handleTopup = () => false,
+  webhookOrderMatchers = [], file,
   canTrain, readSession, readBody, json, now = Date.now, provider, webhookInbox
 }) {
   const asaas = provider || (webhookCfg && createAsaasSandbox(webhookCfg));
   const providerAvailable = !!asaas;
+  const verifyWebhookToken = asaas ? token => asaas.verifyWebhookToken(token) :
+    webhookIntakeToken && webhookInbox && createAsaasWebhookVerifier(webhookIntakeToken);
   const store = createBillingStore(file);
   const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: HOURS_2 } }, now });
   const cancellations = new Map();
@@ -78,8 +81,8 @@ export function createPersonalBilling({
     finally { processingEvent = false; }
   }
 
-  const inbox = asaas && webhookInbox ? createAsaasInbox({ ...webhookInbox, process: processWebhook }) : null;
-  inbox?.start();
+  const inbox = verifyWebhookToken && webhookInbox ? createAsaasInbox({ ...webhookInbox, process: processWebhook }) : null;
+  if (asaas) inbox?.start();
 
   const testAccount = uid => pilotAccounts?.has(uid) ?? false;
   const available = uid => providerAvailable && cfg?.accounts.has(uid) === true && canTrain(uid);
@@ -184,6 +187,38 @@ export function createPersonalBilling({
       (order.subscriptionId && order.subscriptionId === payment.subscriptionId) ||
       (order.checkoutId && order.checkoutId === payment.checkoutId) ||
       (!order.checkoutId && payment.checkoutId && order.id === payment.reference));
+  }
+
+  const paymentLinkAgrees = (order, payment) => !payment.invalidReference &&
+    (!payment.reference || payment.reference === order.id) &&
+    (!order.checkoutId || !payment.checkoutId || payment.checkoutId === order.checkoutId) &&
+    (!order.subscriptionId || !payment.subscriptionId || payment.subscriptionId === order.subscriptionId);
+
+  function knowsWebhookOrder(event) {
+    const { checkout, payment, subscription } = event;
+    const { reference } = checkout || payment || subscription;
+    const checkoutId = checkout?.id || payment?.checkoutId;
+    const subscriptionId = subscription?.id || payment?.subscriptionId;
+    const orders = store.read().orders.filter(order => order.id === reference ||
+      (checkoutId && order.checkoutId === checkoutId) || (subscriptionId && order.subscriptionId === subscriptionId) ||
+      (payment && order.payments.some(item => item.id === payment.id)));
+    if (!orders.length) return false;
+    const [order] = orders;
+    if (orders.length !== 1 || (reference && reference !== order.id) ||
+        (checkoutId && order.checkoutId && checkoutId !== order.checkoutId) ||
+        (subscriptionId && order.subscriptionId && subscriptionId !== order.subscriptionId) ||
+        (checkout?.status && checkout.status !== CHECKOUT_STATUS.get(event.type)) ||
+        (checkout?.chargeTypes.length && (checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'RECURRENT'))) {
+      throw new Error('Asaas webhook conflicts with a Sandbox Personal order');
+    }
+    // A subscription notice cannot establish the first link. Payment reconciliation does that.
+    return !subscription || order.subscriptionId === subscription.id;
+  }
+
+  function knowsWebhookContext(event) {
+    const resource = event.checkout || event.payment || event.subscription;
+    if (resource.invalidReference || resource.invalidLink) return false;
+    return [knowsWebhookOrder, ...webhookOrderMatchers].filter(matches => matches(event) === true).length === 1;
   }
 
   function recordCancellation(order, orders) {
@@ -393,9 +428,13 @@ export function createPersonalBilling({
       return;
     }
     if (!event.payment) return;
-    const order = byPayment(event.payment);
+    const linkedOrder = byPayment(event.payment);
+    const referencedOrder = !linkedOrder && event.payment.reference && !event.payment.invalidReference
+      ? orderBy(event.payment.reference) : null;
+    const order = linkedOrder || referencedOrder;
     if (!order || (!PAYMENT_EVENTS.has(event.type) && (order.userId || event.type !== 'PAYMENT_CREATED'))) return;
-    if (!order.userId && order.subscriptionId) return cancelWithProvider(order.id);
+    if (referencedOrder && !paymentLinkAgrees(order, event.payment)) return;
+    if (linkedOrder && !order.userId && order.subscriptionId) return cancelWithProvider(order.id);
     const prior = order.payments.find(item => item.id === event.payment.id);
     if (prior?.status === 'refunded') return;
     let found, lookupFailed;
@@ -412,7 +451,7 @@ export function createPersonalBilling({
       if (!deleted) throw new Error('sandbox payment unavailable');
       return;
     }
-    if (found.id !== event.payment.id) return;
+    if (found.id !== event.payment.id || (referencedOrder && !paymentLinkAgrees(order, found))) return;
     const canonical = byPayment(found);
     if (canonical && canonical.id !== order.id) return;
     // A confirmed first charge can appear before Asaas has populated both linkage fields.
@@ -518,14 +557,14 @@ export function createPersonalBilling({
       return readSession(req)?.id === user.id ? json(res, 200, snapshot(user.id)) : failure(res, 404, 'billing-unavailable');
     },
     'POST /api/billing/asaas/webhook': async (req, res) => {
-      if (!asaas.verifyWebhookToken(req.headers['asaas-access-token'])) return failure(res, 401, 'billing-webhook-unauthorized');
+      if (!verifyWebhookToken(req.headers['asaas-access-token'])) return failure(res, 401, 'billing-webhook-unauthorized');
       const body = await readBody(req, { limit: 64 * 1024 });
       let event;
-      try { event = normalizeAsaasWebhook(body); }
+      try { event = normalizeAsaasWebhook(body, { strictLinks: !asaas }); }
       catch { return failure(res, 400, 'billing-event-invalid'); }
       if (!event) return json(res, 200, { ok: true });
       try {
-        if (inbox) inbox.accept(event);
+        if (inbox) inbox.accept(event, asaas ? undefined : knowsWebhookContext);
         else await processWebhook(event);
         return json(res, 200, { ok: true });
       } catch {
@@ -610,7 +649,7 @@ export function createPersonalBilling({
   if (!cfg) {
     delete routes['POST /api/billing/personal'];
   }
-  if (!asaas) delete routes['POST /api/billing/asaas/webhook'];
+  if (!verifyWebhookToken) delete routes['POST /api/billing/asaas/webhook'];
   return { routes, available, testAccount, seatPlan, hasActiveCycle, ownsRenewal, ownsCheckout, removeUser, retryPendingCheckouts,
     stop() { inbox?.stop(); clearInterval(sweep); budgets.stop(); } };
 }

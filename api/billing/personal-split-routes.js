@@ -70,7 +70,7 @@ function finalRefundConfirmed(expected, charge) {
 
 export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, ledgerFile, readSession, readBody, json, linkFor, userById,
   now = Date.now, provider, onError = () => {} }) {
-  if (!ordersFile) return { routes: {}, available: () => false, handleWebhook: async () => false, removeUser() {},
+  if (!ordersFile) return { routes: {}, available: () => false, knowsWebhookOrder: () => false, handleWebhook: async () => false, removeUser() {},
     async retryCancellations() {}, async retryPaymentChecks() {}, stop() {} };
   // Confirmed orders and their statement stay readable independently of the provider client.
   const asaas = recoveryCfg && (provider || createAsaasSandbox(recoveryCfg));
@@ -454,6 +454,34 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     else if (bound.cancelRequested) await finishCancellation(order.id);
   }
 
+  function knowsWebhookOrder({ checkout, payment, subscription }) {
+    const resource = checkout || payment || subscription;
+    if (!resource?.id) return false;
+    const snapshot = readOrders();
+    if (!snapshot.length) return false;
+    const checkoutId = checkout?.id || payment?.checkoutId;
+    const subscriptionId = subscription?.id || payment?.subscriptionId;
+    const paymentId = payment?.id;
+    const fromPayment = paymentId && ledgerFile ? ledger.referenceOf(paymentId) : null;
+    const matches = snapshot.filter(order =>
+      (resource.reference != null && order.id === resource.reference) || (fromPayment && order.id === fromPayment) ||
+      (checkoutId && order.checkoutId === checkoutId) ||
+      (subscriptionId && order.subscriptionId === subscriptionId) || (paymentId && order.initialPaymentId === paymentId));
+    if (!matches.length) return false;
+    const [order] = matches;
+    const charge = fromPayment ? ledger.getCharge(paymentId, fromPayment) : null;
+    if (matches.length !== 1 || resource.invalidReference || (resource.reference != null && resource.reference !== order.id) ||
+        (checkoutId && order.checkoutId && checkoutId !== order.checkoutId) ||
+        (subscriptionId && order.subscriptionId && subscriptionId !== order.subscriptionId) ||
+        (fromPayment && (fromPayment !== order.id || charge?.paymentId !== paymentId)) ||
+        (charge?.subscriptionId && (subscriptionId && subscriptionId !== charge.subscriptionId ||
+          order.subscriptionId && order.subscriptionId !== charge.subscriptionId)) ||
+        (checkout?.chargeTypes?.length && (checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'RECURRENT'))) {
+      throw new Error('Conflicting Sandbox Personal split order references.');
+    }
+    return true;
+  }
+
   let processing = false;
   async function handleWebhook(event) {
     const { checkout, payment, subscription } = event;
@@ -469,6 +497,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     }
     const fromPayment = payment && ledger.referenceOf(payment.id);
     const matches = snapshot.filter(order => order.id === reference || order.id === fromPayment ||
+      (payment && order.initialPaymentId === payment.id) ||
       (checkoutId && order.checkoutId === checkoutId) || (subscriptionId && order.subscriptionId === subscriptionId));
     // Leave recognized events in the shared inbox until canonical verification is available.
     if (!asaas && (tagged || matches.length)) throw retry();
@@ -656,6 +685,6 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     void retryPaymentChecks();
   }, CANCELLATION_SWEEP_MS).unref();
 
-  return { routes, available, handleWebhook, removeUser, retryCancellations, retryPaymentChecks,
+  return { routes, available, knowsWebhookOrder, handleWebhook, removeUser, retryCancellations, retryPaymentChecks,
     stop() { clearInterval(sweep); budgets?.stop(); } };
 }

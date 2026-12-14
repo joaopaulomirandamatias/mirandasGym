@@ -28,6 +28,7 @@ const checkoutMatches = (order, id, resource) => !!id && !resource.invalidRefere
 export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, groupTarget = () => null,
   ownsGroup = () => false, canCheckout = () => true, now = Date.now, provider, onError = () => {} }) {
   if (!file) return { routes: {}, canManage: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
+    knowsWebhookOrder: () => false,
     async handleWebhook() { return false; }, async retryCancellations() {}, removeUser() {}, stop() {} };
 
   // The journal is also the source of confirmed entitlements during a provider configuration pause.
@@ -177,6 +178,26 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     return orders.find(order => (checkoutId && order.checkoutId === checkoutId) ||
       (subscriptionId && order.subscriptionId === subscriptionId) || (payment && order.payments.some(item => item.id === payment.id))) ||
       orders.find(order => order.id === (checkout || payment || subscription)?.reference);
+  }
+
+  function knowsWebhookOrder({ checkout, payment, subscription }) {
+    const resource = checkout || payment || subscription;
+    if (!resource?.id) return false;
+    const checkoutId = checkout?.id || payment?.checkoutId;
+    const subscriptionId = subscription?.id || payment?.subscriptionId;
+    const matches = store.read().orders.filter(order =>
+      (resource.reference != null && order.id === resource.reference) || (checkoutId && order.checkoutId === checkoutId) ||
+      (subscriptionId && order.subscriptionId === subscriptionId) ||
+      (payment && order.payments?.some(item => item.id === payment.id)));
+    if (!matches.length) return false;
+    const [order] = matches;
+    if (matches.length !== 1 || resource.invalidReference || (resource.reference != null && resource.reference !== order.id) ||
+        (checkoutId && order.checkoutId && checkoutId !== order.checkoutId) ||
+        (subscriptionId && order.subscriptionId && subscriptionId !== order.subscriptionId) ||
+        (checkout?.chargeTypes?.length && (checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'RECURRENT'))) {
+      throw new Error('Conflicting Sandbox Buddy subscription order references.');
+    }
+    return true;
   }
 
   async function reconcilePayment(order, event, paymentId, checkoutId) {
@@ -482,6 +503,6 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
   }
   const sweep = asaas && setInterval(() => { void retryCancellations(); }, 5 * 60_000).unref();
 
-  return { routes, canManage, cycle, appAccess, groupLocked, handleWebhook, removeUser, retryCancellations,
+  return { routes, canManage, cycle, appAccess, groupLocked, knowsWebhookOrder, handleWebhook, removeUser, retryCancellations,
     stop() { clearInterval(sweep); budgets?.stop(); } };
 }

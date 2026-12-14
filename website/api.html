@@ -8665,7 +8665,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Record a sandbox event for reconciliation against the provider's current records</span>
   </summary>
   <div class="ep-body">
-
+<p>With a valid Sandbox webhook token and an existing billing journal, delivery can continue while the API key is missing. The server accepts supported notices for a locally linked order and preserves them in the encrypted queue until provider verification can run.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -8679,7 +8679,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Event durably queued, already recorded, or unsupported by the pilot. Business reconciliation runs after acknowledgment.</span>
+    <span class="p-desc">Event durably queued, already recorded, or an unsupported event type. Business reconciliation runs after acknowledgment when the server has provider credentials.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -8691,11 +8691,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox checkout and recovery are unavailable.</span>
+    <span class="p-desc">The Sandbox webhook has no configuration that can receive or recover deliveries.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">Retry because the server could not durably record the event.</span>
+    <span class="p-desc">Retry because the server could not durably record the event or could not associate a supported notice with an existing order while the API key was unavailable.</span>
   </div>
     </div>
   </div>

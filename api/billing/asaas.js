@@ -142,11 +142,19 @@ export function asaasBillingWebhookEvents({ recurring, split }) {
 }
 
 /** Project the fields used in reconciliation. Authenticate before calling this on a webhook. */
-export function normalizeAsaasWebhook(body) {
+export function normalizeAsaasWebhook(body, { strictLinks = false } = {}) {
   const resource = EVENT_RESOURCE.get(body?.event);
   if (!resource && typeof body?.event === 'string' && STATES.test(body.event)) return null;
   if (resource && typeof body.id === 'string' && EVENT_ID.test(body.id) && object(body[resource])) {
-    const item = normalizeResource[resource](body[resource]);
+    const raw = body[resource];
+    const item = normalizeResource[resource](raw);
+    if (strictLinks) {
+      if (raw.externalReference != null && raw.externalReference !== '' && !item.reference) item.invalidReference = true;
+      if (resource === 'payment' && ((raw.checkoutSession != null && !item.checkoutId) ||
+          (raw.subscription != null && !item.subscriptionId))) item.invalidLink = true;
+      if (resource === 'checkout' && ((raw.status != null && !item.status) || (raw.chargeTypes != null &&
+          (!Array.isArray(raw.chargeTypes) || item.chargeTypes.length !== raw.chargeTypes.length)))) item.invalidLink = true;
+    }
     const at = eventTimeOf(body.dateCreated);
     const splitId = idOf(body.additionalInfo?.splitId);
     if (item.id) return { id: body.id, type: body.event, ...(at ? { at } : {}), ...(splitId ? { splitId } : {}), [resource]: item };
@@ -183,15 +191,19 @@ export function asaasSandboxCheckoutUrl(id, link) {
 
 const digest = value => createHash('sha256').update(value, 'utf8').digest();
 
-export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 10000 } = {}) {
+export function createAsaasWebhookVerifier(webhookToken) {
   const tokenConfigured = typeof webhookToken === 'string' && webhookToken.length > 0;
   const tokenDigest = digest(tokenConfigured ? webhookToken : '');
 
-  function verifyWebhookToken(token) {
+  return function verifyWebhookToken(token) {
     const present = typeof token === 'string' && token.length > 0 && token.length <= 4096;
     const equal = timingSafeEqual(tokenDigest, digest(present ? token : ''));
     return equal && present && tokenConfigured;
-  }
+  };
+}
+
+export function createAsaasSandbox({ apiKey, webhookToken, fetchImpl = globalThis.fetch, now = Date.now, timeoutMs = 10000 } = {}) {
+  const verifyWebhookToken = createAsaasWebhookVerifier(webhookToken);
 
   async function request(path, { body, allowMissing = false, method = 'GET' } = {}) {
     if (typeof apiKey !== 'string' || !apiKey || /\s/.test(apiKey)) {

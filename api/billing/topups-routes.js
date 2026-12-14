@@ -56,7 +56,7 @@ const retry = () => new Error('Buddy top-up confirmation pending');
 export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, wallet, now = Date.now,
   provider, onError = message => console.warn(message) }) {
   if (!file && !cfg) return { routes: {}, available: () => false, sources: () => [], groupLocked: () => false, hasTargetReview: () => false,
-    canViewOrder: () => false,
+    canViewOrder: () => false, knowsWebhookOrder: () => false,
     async handleWebhook() { return false; }, async retryRemovedCheckouts() {}, async retryPendingCheckouts() {}, removeUser() {}, stop() {} };
   const asaas = provider || (recoveryCfg && createAsaasSandbox(recoveryCfg));
   const store = createBillingStore(file);
@@ -151,6 +151,27 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     const linked = orders.find(order =>
       (checkoutId && order.checkoutId === checkoutId) || (payment && order.paymentId === payment.id));
     return linked || (tagged(resource) ? orders.find(order => order.id === resource.reference) : null);
+  }
+
+  // Admission to the durable inbox during a pause uses only existing local links.
+  function knowsWebhookOrder({ checkout, payment, subscription }) {
+    const resource = checkout || payment || subscription;
+    if (!file || !resource?.id) return false;
+    const checkoutId = checkout?.id || payment?.checkoutId;
+    const paymentId = payment?.id;
+    const matches = store.read().orders.filter(order =>
+      (resource.reference != null && order.id === resource.reference) || (checkoutId && order.checkoutId === checkoutId) ||
+      (paymentId && order.paymentId === paymentId));
+    if (!matches.length) return false;
+    const [order] = matches;
+    if (matches.length !== 1 || resource.invalidReference || (resource.reference != null && resource.reference !== order.id) ||
+        (checkoutId && order.checkoutId && checkoutId !== order.checkoutId) ||
+        (paymentId && order.paymentId && paymentId !== order.paymentId) ||
+        subscription || payment?.subscriptionId || payment?.detached === false ||
+        (checkout?.chargeTypes?.length && (checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'DETACHED'))) {
+      throw new Error('Conflicting Sandbox Buddy top-up order references.');
+    }
+    return true;
   }
 
   function grant(order, active) {
@@ -552,6 +573,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     void retryPendingCheckouts();
   }, 5 * 60_000);
   sweep?.unref();
-  return { routes, available, sources, groupLocked, hasTargetReview, canViewOrder, handleWebhook, removeUser, retryRemovedCheckouts, retryPendingCheckouts,
+  return { routes, available, sources, groupLocked, hasTargetReview, canViewOrder, knowsWebhookOrder, handleWebhook, removeUser,
+    retryRemovedCheckouts, retryPendingCheckouts,
     stop() { clearInterval(sweep); budgets?.stop(); } };
 }

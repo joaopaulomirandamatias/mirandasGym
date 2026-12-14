@@ -34,10 +34,11 @@ export function createAsaasInbox({ file, secret, process, now = Date.now, onErro
     state = next;
   }
 
-  function accept(event) {
+  function accept(event, validate) {
     const current = read();
     if (current.completed.includes(event.id) || current.pending.some(row => row.event.id === event.id)) return false;
     if (current.pending.length >= MAX_PENDING) throw new Error('Asaas webhook inbox full');
+    if (validate && validate(event) !== true) throw new Error('Asaas webhook order has not been verified locally');
     save({ ...current, pending: [...current.pending, { event, attempts: 0, retryAt: now() }] });
     wake();
     return true;
