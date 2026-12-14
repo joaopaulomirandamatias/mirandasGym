@@ -4469,6 +4469,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "まだどこでもトレーナーになっていません。管理者またはジムリーダーが設定できます。",
   "You changed it since. Undo anyway?": "その後あなたが変更しました。それでも元に戻しますか？",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "その後あなた自身が変更しました。元に戻すと、{0}の変更前の状態になります。",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "元に戻すと、後からコピーを追加した曜日やローテーションからも、そのコピーが削除されます。他のルーティンはプランに残ります。",
   "You kept {0} as a private trainer": "{0}を個人トレーナーとして維持しました",
   "You stop seeing anything at once. What you assigned stays theirs.": "すぐに何も見えなくなります。割り当てた内容は相手のものとして残ります。",
   "You took a suggestion from {0}": "{0}からの提案を採用しました",

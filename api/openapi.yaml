@@ -6708,7 +6708,8 @@ paths:
       operationId: sharingUndo
       summary: 'The member: undo a trainer''s change'
       description: >-
-        Puts the entries back as they were, as the member's own newest change, so it wins on every device. 409 `changed-since` when the member changed them after the trainer did (send again with `force`), 409 `already-undone`, 410 after 30 days.
+        Restores entries as the member's own newest edit. A `changed-since` conflict requires confirmation with `force`.
+        Undoing a copied routine also checks where the member scheduled it afterward. After confirmation, the copy leaves those slots and unrelated routines stay scheduled.
       requestBody:
         required: true
         content:
@@ -6732,6 +6733,23 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '404':
           description: Not found, or `trainers-off`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: The member changed the entries since the trainer's edit (`changed-since`), or the edit was already undone (`already-undone`).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - type: object
+                    properties:
+                      removesScheduledCopy:
+                        type: boolean
+                        description: Present and true when undo would remove a trainer's copy from places the member scheduled it afterward.
+        '410':
+          description: The change is older than the 30-day undo window (`too-old`).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

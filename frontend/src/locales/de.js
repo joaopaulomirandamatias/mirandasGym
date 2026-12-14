@@ -4539,6 +4539,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Du bist noch nirgends Trainer. Ein Admin oder die Studioleitung kann das ändern.",
   "You changed it since. Undo anyway?": "Du hast es seitdem geändert. Trotzdem rückgängig machen?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Du hast es seitdem selbst geändert. Rückgängig stellt den Stand vor {0} wieder her.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Beim Rückgängigmachen wird die Kopie auch aus den Tagen oder der Rotation entfernt, in die du sie später eingeplant hast. Deine anderen Routinen bleiben im Plan.",
   "You kept {0} as a private trainer": "Du hast {0} als privaten Trainer behalten",
   "You stop seeing anything at once. What you assigned stays theirs.": "Du siehst sofort nichts mehr. Was du zugewiesen hast, bleibt bei ihnen.",
   "You took a suggestion from {0}": "Du hast einen Vorschlag von {0} angenommen",

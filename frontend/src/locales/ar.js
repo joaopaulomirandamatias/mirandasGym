@@ -4574,6 +4574,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "لست مدرّبًا في أي مكان بعد. يمكن للمشرف أو مسؤول النادي تغيير ذلك.",
   "You changed it since. Undo anyway?": "غيّرته منذ ذلك الحين. هل تريد التراجع رغم ذلك؟",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "غيّرته بنفسك منذ ذلك الحين. التراجع يعيده كما كان قبل {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "يُزيل التراجع النسخة أيضًا من الأيام أو التناوب الذي أضفتها إليه لاحقًا. تبقى برامجك الأخرى في الخطة.",
   "You kept {0} as a private trainer": "أبقيت {0} مدرّبًا خاصًا",
   "You stop seeing anything at once. What you assigned stays theirs.": "تتوقف عن رؤية أي شيء فورًا. ما عيّنته يبقى لهم.",
   "You took a suggestion from {0}": "أخذت اقتراحًا من {0}",

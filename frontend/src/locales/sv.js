@@ -4566,6 +4566,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Du är inte tränare någonstans än. En admin eller gymchef kan ändra det.",
   "You changed it since. Undo anyway?": "Du har ändrat det sedan dess. Ångra ändå?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Du har ändrat det själv sedan dess. Ångra sätter tillbaka det som det var före {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Ångra tar även bort kopian från de dagar eller den rotation där du senare lade in den. Dina andra rutiner finns kvar i planen.",
   "You kept {0} as a private trainer": "Du behöll {0} som privat tränare",
   "You stop seeing anything at once. What you assigned stays theirs.": "Du slutar se allt direkt. Det du tilldelat stannar hos dem.",
   "You took a suggestion from {0}": "Du tog ett förslag från {0}",

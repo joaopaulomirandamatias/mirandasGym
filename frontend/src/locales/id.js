@@ -4484,6 +4484,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Kamu belum menjadi trainer di mana pun. Admin atau pengelola gym bisa mengubahnya.",
   "You changed it since. Undo anyway?": "Kamu mengubahnya sejak itu. Tetap urungkan?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Kamu sendiri mengubahnya sejak itu. Urungkan mengembalikannya seperti sebelum {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Membatalkan perubahan juga akan menghapus salinan dari hari atau rotasi tempat Anda menjadwalkannya kemudian. Rutinitas lain tetap ada dalam rencana.",
   "You kept {0} as a private trainer": "Kamu mempertahankan {0} sebagai trainer pribadi",
   "You stop seeing anything at once. What you assigned stays theirs.": "Kamu langsung berhenti melihat apa pun. Yang kamu tetapkan tetap jadi milik mereka.",
   "You took a suggestion from {0}": "Kamu mengambil saran dari {0}",

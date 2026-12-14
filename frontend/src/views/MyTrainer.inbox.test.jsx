@@ -217,6 +217,28 @@ describe('the inbox in Trainer & gym', () => {
     expect(mocks.posts).toContainEqual(['/api/sharing/undo', { id: 'u1', force: false }])
     expect(confirmSheet).toHaveBeenCalled()
     expect(confirmSheet.mock.calls.at(-1)[0].title).toBe('Undo anyway?')
+    expect(confirmSheet.mock.calls.at(-1)[0].message).toContain('before Marco')
+  })
+  it('explains the effect on the schedule before undoing a copy the student scheduled later', async () => {
+    const { confirmSheet } = await import('../sheets.jsx')
+    const route = '/api/sharing/undo'
+    mocks.answers['POST ' + route] = Object.assign(new Error('changed'), {
+      data: { code: 'changed-since', removesScheduledCopy: true },
+    })
+    const page = render(<MyTrainerPage />)
+    await settle()
+    await click(button(page, 'Undo'))
+    await settle()
+    const prompt = confirmSheet.mock.calls.at(-1)[0]
+    expect(prompt.message).toBe('Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.')
+    expect(mocks.posts.filter(([path]) => path === route)).toEqual([[route, { id: 'u1', force: false }]])
+
+    mocks.answers['POST ' + route] = { ok: true }
+    await act(async () => { await prompt.onConfirm() })
+    expect(mocks.posts.filter(([path]) => path === route)).toEqual([
+      [route, { id: 'u1', force: false }],
+      [route, { id: 'u1', force: true }],
+    ])
   })
   it('a gym code opens the join screen with the lead row only', async () => {
     mocks.answers['POST /api/sharing/code'] = { kind: 'gym', gym: { id: 'g1', name: 'FitBox', contact: '', leads: ['Anna'] }, leadMode: 'row', member: false,

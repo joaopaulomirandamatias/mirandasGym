@@ -362,6 +362,80 @@ export function applyRestores(S, restores, { t }) {
   }
 }
 
+function removeScheduleReferences(S, removed, previousRoutines, t) {
+  if (!removed.size) return false;
+  let changed = false;
+  for (const [day, value] of Object.entries(isMap(S.week) ? S.week : {})) {
+    if (!/^[0-6]$/.test(day)) continue;
+    const ids = weekIds(value);
+    const remaining = ids.filter(id => !removed.has(id));
+    if (remaining.length === ids.length) continue;
+    setWeek(S, day, remaining, t);
+    changed = true;
+  }
+  for (const [date, id] of Object.entries(isMap(S.dayPlan) ? S.dayPlan : {})) {
+    if (id === 'rest' || !removed.has(id)) continue;
+    delete S.dayPlan[date];
+    noteEdited(S, `dayPlan.${date}`, t);
+    changed = true;
+  }
+  if (Array.isArray(S.queue?.ids) && S.queue.ids.some(id => removed.has(id))) {
+    const ids = S.queue.ids.filter(id => !removed.has(id));
+    S.queue = ids.length ? { ...S.queue, ids } : null;
+    noteEdited(S, 'queue', t);
+    changed = true;
+  }
+  if (Array.isArray(S.rotation?.sequence) && S.rotation.sequence.some(id => id !== 'rest' && removed.has(id))) {
+    const { at, sequence } = S.rotation;
+    const keep = id => id === 'rest' || !removed.has(id);
+    S.rotation = { ...S.rotation, sequence: sequence.filter(keep) };
+    // The cursor indexes the effective sequence, which skips IDs of already absent routines.
+    const oldSequence = sequence.filter(id => id === 'rest' || previousRoutines.has(id));
+    if (Number.isInteger(at) && at >= 0 && at < oldSequence.length) {
+      const remaining = oldSequence.filter(keep).length;
+      S.rotation.at = oldSequence.slice(0, at).filter(keep).length % (remaining || 1);
+    }
+    noteEdited(S, 'rotation', t);
+    changed = true;
+  }
+  return changed;
+}
+
+function restoreUnusedCustomExercises(S, restores, t) {
+  if (!restores.length) return;
+  const unused = new Set(restores.map(r => String(r.key)));
+  for (const [items, field] of [[S.routines, 'ex'], [S.workouts, 'entries']]) {
+    for (const item of Array.isArray(items) ? items : []) {
+      const entries = item?.[field];
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (idOk(entry?.id)) unused.delete(String(entry.id));
+        if (Array.isArray(entry?.subs)) for (const id of entry.subs) if (idOk(id)) unused.delete(String(id));
+      }
+    }
+  }
+  applyRestores(S, restores.filter(r => unused.has(String(r.key))), { t });
+}
+
+/** Project an Undo on the write draft. The caller skips persistence when confirmation is needed. */
+export function restoreTrainerChange(S, undo, { t }) {
+  const restores = undo.inverse || [];
+  const current = fingerprintOf(S, undo.touched || []);
+  const later = new Set(Object.keys(undo.fp || {}).filter(key => current[key] !== undo.fp[key]));
+  const removesRoutine = r => r.list === 'routines' && r.value === null;
+  const removed = new Set(restores.filter(removesRoutine).map(r => r.key));
+  const previousRoutines = removed.size && Array.isArray(S.routines) ? new Set(S.routines.map(r => r?.id)) : new Set();
+  const addedDays = new Set((undo.summary || []).filter(row => row.kind === 'week.add').map(row => String(row.day)));
+  const copiedCustom = r => r.list === 'customEx' && r.value === null;
+  applyRestores(S, restores.filter(r => {
+    if (copiedCustom(r)) return false;
+    // On a day edited after assignment, keep the newer schedule and strip the copy below.
+    return !(removed.size && r.list === 'week' && addedDays.has(r.key) && later.has(`week|${r.key}`));
+  }), { t });
+  const removesScheduledCopy = removeScheduleReferences(S, removed, previousRoutines, t);
+  restoreUnusedCustomExercises(S, restores.filter(copiedCustom), t);
+  return { changed: later.size > 0 || removesScheduledCopy, removesScheduledCopy };
+}
+
 /** A trainer's own custom exercise as it travels with an assigned routine: no media, no stamps. */
 export const customCopy = c => noMedia(c);
 /** A trainer's own routine as it travels to a member: the same cleaning a routine.put gets. */

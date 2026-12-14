@@ -149,6 +149,12 @@ function fixture(t) {
       delete saved.orders.find(order => order.id === orderId).checkoutPaymentCheck;
       fs.writeFileSync(ordersFile, JSON.stringify(saved));
     },
+    seedLegacyPaymentCheck(notice, at) {
+      const saved = readOrders();
+      const order = saved.orders.find(order => order.id === orderId);
+      order.pendingChecks = { ...order.pendingChecks, [notice.payment.id]: { eventId: notice.id, at } };
+      fs.writeFileSync(ordersFile, JSON.stringify(saved));
+    },
     setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
     setPaymentSummaries(value) { paymentSummaries = value; },
     setSubscriptionReference(value) { subscriptionReference = value; },
@@ -523,6 +529,140 @@ test('renewals, overdue notices, settlement, late estorno and retry reconcile a 
   assert.deepEqual([feb.status, feb.trainerNetCents, feb.issuerNetCents, feb.customerRefundedCents], ['REFUNDED', 0, -400, 10000]);
   assert.equal(jan.trainerNetCents, 4800);
   assert.equal((await f.call(learner)).body.orders[0].status, 'suspended');
+});
+
+test('a charge-level split expiry waits for the terminal state of its own renewal after restart', async t => {
+  for (const status of ['CANCELLED', 'DONE']) await t.test(status, async t => {
+    const f = fixture(t);
+    f.restart([{ ...orderOffer, percentualValue: undefined, fixedCents: 9500 }]);
+    f.setTemplate([{ walletId: recipient, fixedValue: 95 }]);
+    assert.equal((await f.create()).status, 201);
+    const rule = { walletId: recipient, fixedValue: 95 };
+    f.pay('pay_first', { split: [{ ...rule, id: splitId, status: 'DONE', totalValue: 95 }] });
+    await f.confirmCheckout();
+
+    const renewal = 'pay_february';
+    const renewalSplitId = '00000000-0000-4000-8000-000000000004';
+    const blockedSplit = { ...rule, id: renewalSplitId, status: 'BLOCKED_BY_VALUE_DIVERGENCE' };
+    const blocked = f.pay(renewal, { dueDate: '2027-02-20', netValue: 90, split: [blockedSplit] });
+    f.setTime('2027-02-24T12:00:00Z');
+    const block = { id: 'evt_renewal_split_block', event: 'PAYMENT_SPLIT_DIVERGENCE_BLOCK', dateCreated: '2027-02-20 09:00:00', payment: blocked };
+    assert.equal((await f.postNotice(block)).status, 200);
+    assert.equal(await f.openInbox().run(), 1);
+    const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries;
+    const [previousRenewal, previousFirst] = await statement();
+    assert.equal(previousFirst.trainerNetCents, 9500);
+    assert.equal(previousRenewal.splitStatus, 'BLOCKED_BY_VALUE_DIVERGENCE');
+    assert.equal(previousRenewal.trainerNetCents, null);
+
+    const terminalSplit = { ...blockedSplit, status, ...(status === 'DONE' ? { totalValue: 95 } : {}) };
+    const terminal = { ...blocked, netValue: status === 'DONE' ? 97 : 90, split: [terminalSplit] };
+    const finished = { id: 'evt_renewal_split_finished', event: 'PAYMENT_SPLIT_DIVERGENCE_BLOCK_FINISHED',
+      dateCreated: '2027-02-24 09:00:00', payment: { ...blocked, split: [{ ...blockedSplit, status: 'CANCELLED' }] },
+      additionalInfo: { splitId: renewalSplitId } };
+    const unrelated = { ...finished, id: 'evt_unrelated_split_finished', additionalInfo: { splitId } };
+    assert.equal((await f.postNotice(unrelated)).status, 200);
+    assert.equal(await f.openInbox().run(), 1);
+    assert.deepEqual(await statement(), [previousRenewal, previousFirst]);
+    assert.equal((await f.postNotice(finished)).status, 200);
+    assert.equal(await f.openInbox().run(), 1);
+    assert.deepEqual(await statement(), [previousRenewal, previousFirst]);
+
+    f.restart([]);
+    f.setTime('2027-02-24T12:00:05Z');
+    const divergentSplit = status === 'CANCELLED' ? { ...terminalSplit, id: splitId } : { ...terminalSplit, walletId: issuer };
+    f.pay(renewal, { ...terminal, split: [divergentSplit] });
+    assert.equal(await f.openInbox().run(), 1);
+    assert.deepEqual(await statement(), [previousRenewal, previousFirst]);
+
+    f.setTime('2027-02-24T12:00:15Z');
+    f.pay(renewal, terminal);
+    assert.equal(await f.openInbox().run(), 1);
+    const completed = await statement();
+    assert.deepEqual(completed[1], previousFirst);
+    assert.deepEqual([completed[0].paymentId, completed[0].splitStatus, completed[0].trainerNetCents],
+      [renewal, status, status === 'DONE' ? 9500 : null]);
+
+    assert.equal((await f.postNotice(finished)).status, 200);
+    assert.equal(await f.openInbox().run(), 0);
+    f.pay(renewal, blocked);
+    const delayed = { ...finished, id: 'evt_renewal_split_finished_delayed', dateCreated: '2027-02-23 09:00:00' };
+    assert.equal((await f.postNotice(delayed)).status, 200);
+    assert.equal(await f.openInbox().run(), 1);
+    assert.deepEqual(await statement(), completed);
+    assert.equal(f.requests.some(item => item.method === 'DELETE'), false);
+  });
+});
+
+test('a charge-level split expiry cannot clear a full refund awaiting confirmation', async t => {
+  const f = fixture(t);
+  f.restart([{ ...orderOffer, percentualValue: undefined, fixedCents: 9500 }]);
+  f.setTemplate([{ walletId: recipient, fixedValue: 95 }]);
+  await f.create();
+  const split = { id: splitId, walletId: recipient, fixedValue: 95, status: 'BLOCKED_BY_VALUE_DIVERGENCE' };
+  const paymentId = 'pay_first';
+  const blocked = f.pay(paymentId, { netValue: 90, split: [split] });
+  await f.confirmCheckout();
+  const cancelled = { ...blocked, split: [{ ...split, status: 'CANCELLED' }] };
+  const refunded = { ...cancelled, status: 'REFUNDED', refunds: [{ status: 'DONE', value: 100, refundedSplits: [] }] };
+  const refund = { id: 'evt_refund_during_split_divergence', event: 'PAYMENT_REFUNDED',
+    dateCreated: '2027-01-20 11:00:00', payment: refunded };
+  assert.equal((await f.postNotice(refund)).status, 200);
+  assert.equal(await f.openInbox().run(), 1);
+  const hold = f.savedOrder().pendingChecks?.[paymentId];
+  assert.deepEqual(hold?.finalRefund, { full: true });
+
+  const finished = { id: 'evt_split_expired_during_refund', event: 'PAYMENT_SPLIT_DIVERGENCE_BLOCK_FINISHED',
+    dateCreated: '2027-01-20 11:01:00', payment: cancelled };
+  f.pay(paymentId, cancelled);
+  assert.equal((await f.postNotice(finished)).status, 200);
+  assert.equal(await f.openInbox().run(), 1);
+  assert.deepEqual(f.savedOrder().pendingChecks?.[paymentId], hold);
+  const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  assert.ok((await statement()).issues.includes('verification-pending'));
+
+  f.restart([]);
+  f.pay(paymentId, refunded);
+  f.setTime('2027-01-20T12:00:05Z');
+  assert.equal(await f.openInbox().run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.[paymentId], undefined);
+  const completed = await statement();
+  assert.deepEqual([completed.status, completed.splitStatus, completed.customerRefundedCents], ['REFUNDED', 'CANCELLED', 10000]);
+});
+
+test('a split expiry can resume its own legacy verification hold on an already settled split', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const partial = f.pay(paid.id, { ...paid, status: 'PARTIALLY_REFUNDED',
+    refunds: [{ status: 'DONE', value: 20, refundedSplits: [] }] });
+  await f.send('PAYMENT_PARTIALLY_REFUNDED', { payment: partial }, '2027-01-20 11:00:00');
+  const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const original = await statement();
+  assert.deepEqual([original.splitStatus, original.customerRefundedCents, original.trainerNetCents], ['DONE', 2000, 4800]);
+
+  const finished = { id: 'evt_legacy_split_expiry', event: 'PAYMENT_SPLIT_DIVERGENCE_BLOCK_FINISHED',
+    dateCreated: '2027-01-20 11:01:00', payment: paid, additionalInfo: { splitId } };
+  f.seedLegacyPaymentCheck(finished, normalizeAsaasWebhook(finished).at);
+  f.restart([]);
+  assert.equal((await f.postNotice(finished)).status, 200);
+  f.pay(paid.id, paid);
+  assert.equal(await f.openInbox().run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.[paid.id]?.eventId, finished.id);
+  assert.ok((await statement()).issues.includes('verification-pending'));
+
+  f.setTime('2027-01-20T12:00:05Z');
+  f.pay(paid.id, { ...partial, split: [{ ...paid.split[0], status: 'CANCELLED' }] });
+  assert.equal(await f.openInbox().run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.[paid.id]?.eventId, finished.id);
+  assert.equal((await statement()).splitStatus, 'DONE');
+
+  f.setTime('2027-01-20T12:00:15Z');
+  f.pay(paid.id, partial);
+  assert.equal(await f.openInbox().run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.[paid.id], undefined);
+  assert.deepEqual(await statement(), original);
 });
 
 test('cancellation is private, retryable across provider failure and independent of a revoked link', async t => {

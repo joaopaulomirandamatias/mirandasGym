@@ -4485,6 +4485,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Bạn chưa là huấn luyện viên ở đâu cả. Quản trị viên hoặc quản lý phòng gym có thể đổi điều đó.",
   "You changed it since. Undo anyway?": "Bạn đã đổi nó kể từ đó. Vẫn hoàn tác?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Bạn tự đổi nó kể từ đó. Hoàn tác đưa nó về như trước {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Khi hoàn tác, bản sao cũng sẽ bị gỡ khỏi những ngày hoặc vòng luân phiên mà bạn đã xếp lịch sau đó. Các lịch tập khác vẫn nằm trong kế hoạch.",
   "You kept {0} as a private trainer": "Bạn đã giữ {0} làm huấn luyện viên riêng",
   "You stop seeing anything at once. What you assigned stays theirs.": "Bạn thôi thấy mọi thứ ngay lập tức. Những gì bạn đã giao vẫn là của họ.",
   "You took a suggestion from {0}": "Bạn đã nhận một gợi ý từ {0}",

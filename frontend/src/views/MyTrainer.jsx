@@ -247,7 +247,12 @@ function MyTrainerAccount({ scope }) {
     }
   }
   const undo = (u, force) => undoChange(u.id, force).then(() => { toast(t('Undone. Your devices catch up in a moment.')); load() }).catch(e => {
-    if (e?.data?.code === 'changed-since') return confirmSheet({ title: t('Undo anyway?'), message: t('You changed it yourself since. Undo puts it back the way it was before {0}.', u.by?.name || t('your trainer')), confirmText: t('Undo'), onConfirm: () => undo(u, true) })
+    if (e?.data?.code === 'changed-since') {
+      const message = e.data.removesScheduledCopy === true
+        ? t('Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.')
+        : t('You changed it yourself since. Undo puts it back the way it was before {0}.', u.by?.name || t('your trainer'))
+      return confirmSheet({ title: t('Undo anyway?'), message, confirmText: t('Undo'), onConfirm: () => undo(u, true) })
+    }
     toast(trainerError(e))
   })
   const preview = c => previewGrant(c.id).then(p => openSheet(close => <><TrainerMember d={p} preview /><Button onClick={close}>{t('Close')}</Button></>, { wide: true }))

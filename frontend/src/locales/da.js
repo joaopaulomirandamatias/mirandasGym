@@ -4474,6 +4474,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Du er ikke træner nogen steder endnu. En admin eller centerleder kan ændre det.",
   "You changed it since. Undo anyway?": "Du har ændret det siden. Fortryd alligevel?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Du har selv ændret det siden. Fortryd sætter det tilbage, som det var før {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Fortryd fjerner også kopien fra de dage eller den rotation, hvor du senere placerede den. Dine andre rutiner bliver i planen.",
   "You kept {0} as a private trainer": "Du beholdt {0} som privat træner",
   "You stop seeing anything at once. What you assigned stays theirs.": "Du holder straks op med at se noget. Det, du har tildelt, forbliver deres.",
   "You took a suggestion from {0}": "Du tog imod et forslag fra {0}",

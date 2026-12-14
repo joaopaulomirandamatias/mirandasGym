@@ -4485,6 +4485,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Zatím nejsi trenér nikde. Může to změnit admin nebo vedoucí posilovny.",
   "You changed it since. Undo anyway?": "Od té doby jsi to změnil(a). Přesto vrátit zpět?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Od té doby jsi to změnil(a) sám/sama. Vrácení zpět obnoví stav před: {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Vrácení změny odebere kopii také ze dnů nebo z rotace, kam jste ji později naplánovali. Ostatní tréninkové sestavy zůstanou v plánu.",
   "You kept {0} as a private trainer": "Nechal(a) jsi {0} jako soukromého trenéra",
   "You stop seeing anything at once. What you assigned stays theirs.": "Hned přestaneš vidět cokoli. Co jsi přiřadil(a), zůstává jim.",
   "You took a suggestion from {0}": "Přijal(a) jsi návrh od: {0}",

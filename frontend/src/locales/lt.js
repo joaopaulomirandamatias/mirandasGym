@@ -4516,6 +4516,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Kol kas niekur nesate treneris. Tai gali pakeisti administratorius arba salės vadovas.",
   "You changed it since. Undo anyway?": "Nuo tada tai pakeitėte. Vis tiek atšaukti?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Nuo tada patys tai pakeitėte. Atšaukimas grąžins taip, kaip buvo prieš {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Atšaukus pakeitimą kopija bus pašalinta ir iš dienų arba rotacijos, kurioms ją vėliau priskyrėte. Kitos treniruočių programos liks plane.",
   "You kept {0} as a private trainer": "{0} likote kaip asmeninis treneris",
   "You stop seeing anything at once. What you assigned stays theirs.": "Iš karto nebematysite nieko. Tai, ką priskyrėte, lieka jiems.",
   "You took a suggestion from {0}": "Priėmėte {0} pasiūlymą",

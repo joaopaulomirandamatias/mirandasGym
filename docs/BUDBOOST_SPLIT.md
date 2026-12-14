@@ -85,6 +85,8 @@ Se o Asaas avisar que a cobrança voltou a ser confirmada após um chargeback e 
 
 Um aviso anterior à liquidação do repasse pode chegar quando o detalhe da cobrança ainda mostra o split como pendente. Para a mesma cobrança, com valores e vencimento preservados, o extrato mantém o repasse confirmado. Bloqueios, divergências e estornos confirmados continuam atualizando o extrato. [Eventos de cobrança e split do Asaas](https://docs.asaas.com/docs/webhook-para-cobrancas)
 
+Quando o Asaas avisa que o bloqueio por divergência de uma cobrança expirou, a consulta pode ainda mostrar o estado anterior. A fila conserva o aviso até verificar o desfecho do mesmo repasse e retoma a consulta após reiniciar. O ajuste fica na cobrança vinculada e preserva os ciclos anteriores. [Expiração do bloqueio por divergência](https://docs.asaas.com/changelog/bloqueio-por-diverg%C3%AAncia-de-split)
+
 Ao testar o cancelamento, confira que uma resposta inconclusiva do Asaas mantém o pedido em conferência e permite nova tentativa. O aviso autenticado de cancelamento ou expiração encerra o checkout. Se o checkout já foi pago, a confirmação da cobrança ainda passa pela conciliação. Se chegar `SUBSCRIPTION_DELETED` e a consulta ainda mostrar a assinatura ativa, o aviso permanece na fila local até uma nova consulta. O extrato permanece disponível quando a exclusão é confirmada. [Cancelar checkout](https://docs.asaas.com/reference/cancelar-um-checkout) · [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout)
 
 As operações no navegador estão documentadas em [OpenAPI](../api/openapi.yaml) e no [guia de API](../website/api.html). A rota de retorno do checkout é `/#/personal-split`.

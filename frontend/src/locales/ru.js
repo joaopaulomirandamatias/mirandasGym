@@ -4523,6 +4523,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Ты пока нигде не тренер. Это может изменить админ или руководитель зала.",
   "You changed it since. Undo anyway?": "Ты изменил(а) это с тех пор. Всё равно отменить?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Ты изменил(а) это сам с тех пор. Отмена вернёт всё, как было до {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "При отмене копия также исчезнет из дней или цикла, в которые вы добавили её позже. Другие программы останутся в плане.",
   "You kept {0} as a private trainer": "Ты оставил(а) {0} своим частным тренером",
   "You stop seeing anything at once. What you assigned stays theirs.": "Ты сразу перестаёшь что-либо видеть. Назначенное остаётся у них.",
   "You took a suggestion from {0}": "Ты принял(а) предложение от {0}",

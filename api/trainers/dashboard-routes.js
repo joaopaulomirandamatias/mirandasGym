@@ -24,7 +24,7 @@
 import { OrgError } from './org-store.js';
 import { CATEGORY_IDS, cleanScopes, rank } from './scopes.js';
 import { summarize, project, customNames, progressPhotos, weeklyReviewOf } from './projections.js';
-import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy, validateWeekExpectations } from './ops.js';
+import { cleanOps, applyOps, restoreTrainerChange, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy, validateWeekExpectations } from './ops.js';
 import { originFor } from '../origin.js';
 import { validProgressDay, validProgressZone } from '../coach/core/progress-periods.js';
 import { dayIn } from '../integrations/calendar.js';
@@ -668,19 +668,18 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     // entry since, it asks first (409 changed-since, then again with force).
     'POST /api/sharing/undo': guard('sharing.write', async (req, res, user) => {
       const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
       const u = log.undos(user.id).find(x => x.id === String(body.id || ''));
       if (!u) return json(res, 404, { error: 'nothing to undo there', code: 'no-undo' });
       if (u.undoneAt) return json(res, 409, { error: 'already undone', code: 'already-undone' });
       if (u.at < nowMs() - UNDO_DAYS * DAY) return json(res, 410, { error: 'too old to undo', code: 'too-old' });
       try {
-        const changed = state.write(user.id, (S, t) => {
-          const now = fingerprintOf(S, u.touched || []);
-          const moved = Object.keys(u.fp || {}).some(k => now[k] !== u.fp[k]);
-          if (moved && body.force !== true) return true;
-          applyRestores(S, u.inverse || [], { t });
-          return false;
-        }, { skipIf: v => v === true });
-        if (changed) return json(res, 409, { error: 'you changed it since; undo anyway?', code: 'changed-since' });
+        const needsConfirmation = result => result.changed && body.force !== true;
+        const result = state.write(user.id, (S, t) => restoreTrainerChange(S, u, { t }), { skipIf: needsConfirmation });
+        if (needsConfirmation(result)) return json(res, 409, {
+          error: 'you changed it since; undo anyway?', code: 'changed-since',
+          ...(result.removesScheduledCopy ? { removesScheduledCopy: true } : {}),
+        });
       } catch (e) { if (opFail(res, e)) return; throw e; }
       log.markUndone(user.id, u.id);
       log.append(user.id, { ev: 'trainer.undo', actor: { kind: 'self', id: user.id, name: user.name }, peer: u.by, msg: summaryLine(u.summary || []) });

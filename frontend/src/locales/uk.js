@@ -4516,6 +4516,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Ти поки ніде не тренер. Це може змінити адміністратор або керівник залу.",
   "You changed it since. Undo anyway?": "Ти змінив(ла) це відтоді. Усе одно скасувати?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Ти сам(а) змінив(ла) це відтоді. Скасування поверне все, як було до {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Скасування також вилучить копію з днів або циклу, до яких ви додали її згодом. Інші програми залишаться в плані.",
   "You kept {0} as a private trainer": "Ти залишив(ла) {0} своїм приватним тренером",
   "You stop seeing anything at once. What you assigned stays theirs.": "Ти одразу перестаєш щось бачити. Призначене лишається в них.",
   "You took a suggestion from {0}": "Ти прийняв(ла) пропозицію від {0}",

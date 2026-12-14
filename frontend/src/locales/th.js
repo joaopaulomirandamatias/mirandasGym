@@ -4530,6 +4530,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "คุณยังไม่ได้เป็นเทรนเนอร์ที่ไหนเลย แอดมินหรือผู้จัดการยิมเปลี่ยนให้ได้",
   "You changed it since. Undo anyway?": "คุณเปลี่ยนมันหลังจากนั้น เลิกทำอยู่ดีไหม",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "คุณเปลี่ยนมันเองหลังจากนั้น การเลิกทำจะคืนเป็นแบบก่อน {0}",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "การเลิกทำจะนำสำเนาออกจากวันหรือลำดับการฝึกที่คุณเพิ่มไว้ภายหลังด้วย รูทีนอื่นยังอยู่ในแผน",
   "You kept {0} as a private trainer": "คุณเก็บ {0} ไว้เป็นเทรนเนอร์ส่วนตัว",
   "You stop seeing anything at once. What you assigned stays theirs.": "คุณหยุดเห็นทุกอย่างทันที สิ่งที่คุณกำหนดไว้ยังเป็นของเขา",
   "You took a suggestion from {0}": "คุณรับข้อเสนอแนะจาก {0}",

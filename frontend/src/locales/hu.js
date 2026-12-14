@@ -4522,6 +4522,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Még sehol sem vagy edző. Egy admin vagy a terem vezetője ezt módosíthatja.",
   "You changed it since. Undo anyway?": "Azóta módosítottad. Mégis visszavonod?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Azóta magad módosítottad. A visszavonás a(z) {0} előtti állapotot állítja vissza.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "A visszavonás a másolatot azokról a napokról és abból a rotációból is eltávolítja, ahová később beütemezted. A többi edzésprogramod a tervben marad.",
   "You kept {0} as a private trainer": "{0} maradt a magánedződ",
   "You stop seeing anything at once. What you assigned stays theirs.": "Azonnal semmit sem látsz többé. Amit kiosztottál, az náluk marad.",
   "You took a suggestion from {0}": "Elfogadtál egy javaslatot tőle: {0}",

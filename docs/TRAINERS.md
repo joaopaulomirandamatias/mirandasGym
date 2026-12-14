@@ -274,7 +274,10 @@ adding a second one.
 **Undo.** Each change keeps its inverse (what every touched entry was before) for 30 days in the
 member's sharing file. `POST /api/sharing/undo` puts it back as the member's own newest change, so
 it wins on every device. When the member changed one of those entries since, it answers 409
-`changed-since` and the app asks before sending it again with `force`.
+`changed-since` and the app asks before sending it again with `force`. If the member scheduled a
+trainer's copy afterward, that response includes `removesScheduledCopy: true`. Confirming removes
+the copy from the schedule and keeps other routines the member added. The warning identifies
+that effect before the member confirms.
 
 ## The member's inbox and notices
 

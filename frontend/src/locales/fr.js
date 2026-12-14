@@ -4519,6 +4519,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Tu n’es encore coach nulle part. Un admin ou un responsable de salle peut y remédier.",
   "You changed it since. Undo anyway?": "Tu l’as modifié depuis. Annuler quand même ?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Tu l’as modifié toi-même depuis. Annuler remet les choses comme avant {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "L’annulation retire aussi la copie des jours ou de la rotation où vous l’avez ajoutée par la suite. Vos autres routines restent dans le programme.",
   "You kept {0} as a private trainer": "Tu as gardé {0} comme coach privé",
   "You stop seeing anything at once. What you assigned stays theirs.": "Tu ne vois plus rien tout de suite. Ce que tu as attribué leur reste.",
   "You took a suggestion from {0}": "Tu as accepté une suggestion de {0}",

@@ -462,6 +462,84 @@ test('trainer classes manage active links and distribute templates with exact co
   assert.equal((await call('u_marco', 'GET', '/api/trainer')).body.seats.used, 2);
 });
 
+test('undoing a class assignment asks before removing the copy from a newer student schedule', async t => {
+  const routines = ['r1', 'r2', 'r3'].map(id => ({ id, name: id, ex: [{ id: 'bench' }] }));
+  const h = await start(t, {}, { routines, week: { 1: 'r1', 5: ['r3'] }, weekApart: { 1: true, 3: true } });
+  const { call, state } = h;
+  const { conn } = await connected(h, { plans: 'apply' });
+  await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_marco', free: true });
+  const { body: { class: group } } = await call('u_marco', 'POST', '/api/trainer/classes', { name: 'Strength' });
+  assert.equal((await call('u_marco', 'POST', '/api/trainer/classes/update', {
+    id: group.id, revision: group.revision, grantIds: [conn.id],
+  })).status, 200);
+  const { body: { template } } = await call('u_marco', 'POST', '/api/trainer/templates', { name: 'Class workout', routineId: 'm1' });
+  const assign = async () => {
+    const result = await call('u_marco', 'POST', '/api/trainer/assign', {
+      classId: group.id, memberIds: ['u_lea'], templateId: template.id, templateRevision: template.revision, day: 1,
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.applied, 1);
+    const copied = state('u_lea').routines.find(r => r.origin?.sourceId === template.id).id;
+    const { body: { undo } } = await call('u_lea', 'GET', '/api/sharing/inbox');
+    return { copied, id: undo.find(row => row.summary.some(op => op.id === copied)).id };
+  };
+  const undo = (id, force) => call('u_lea', 'POST', '/api/sharing/undo', { id, force });
+  const savePlan = async patch => {
+    const { body: current } = await call('u_lea', 'GET', '/api/data');
+    assert.equal((await call('u_lea', 'PUT', '/api/data', { baseRev: current.rev, baseWid: current.state._wid,
+      stamped: true, state: { ...current.state, ...patch } })).status, 200);
+  };
+
+  // Without a newer reference, the original scalar weekday value is restored as it was.
+  const initial = await assign();
+  assert.equal((await undo(initial.id)).status, 200);
+  assert.deepEqual(state('u_lea').week, { 1: 'r1', 5: ['r3'] });
+  assert.equal(state('u_lea').customEx.length, 0);
+
+  const { id, copied } = await assign();
+  const assigned = state('u_lea');
+  const pinned = addDays(today, 1), rest = addDays(today, 2), unrelated = addDays(today, 3);
+  const rotation = { id: 'loop', sequence: [copied, 'rest', 'r2', copied, 'r3'], at: 2, label: 'Strength days' };
+  const queue = { ids: ['r2', copied, 'r3'], startsOn: today, since: 30, rotationId: 'loop', strict: true };
+  const weekday = { ...assigned.week, 2: copied, 3: ['r2', copied, 'r3'] };
+  const overrides = { [pinned]: copied, [rest]: 'rest', [unrelated]: 'r3' };
+
+  // Each reference independently blocks Undo, while the original assigned Monday is unchanged.
+  for (const extra of [{ week: weekday }, { dayPlan: overrides }, { queue }, { rotation }]) {
+    await savePlan({ week: assigned.week, dayPlan: {}, queue: null, rotation: null, ...extra });
+    const before = state('u_lea');
+    const conflict = await undo(id);
+    assert.equal(conflict.status, 409);
+    assert.equal(conflict.body.code, 'changed-since');
+    assert.equal(conflict.body.removesScheduledCopy, true);
+    assert.deepEqual(state('u_lea'), before, 'declining the confirmation leaves disk and revision unchanged');
+  }
+
+  // The student also changes Monday, uses a copied custom exercise and completes a session.
+  // The confirmed undo works on the latest snapshot and removes only the copy's schedule links.
+  const custom = template.customEx[0].id;
+  const historic = { ...assigned.workouts[0], routineId: copied, routineIds: [copied],
+    entries: [{ id: custom, sets: [{ w: 20, r: 6, done: true }] }] };
+  await savePlan({ week: { ...weekday, 1: ['r3', copied, 'r1'] }, dayPlan: overrides, queue, rotation,
+    workouts: [historic, ...assigned.workouts.slice(1)], weekApart: { 1: true, 3: true, 5: true } });
+  const before = state('u_lea');
+  assert.equal((await undo(id, true)).status, 200);
+  const restored = state('u_lea');
+  assert.deepEqual(restored.week, { 1: ['r3', 'r1'], 3: ['r2', 'r3'], 5: ['r3'] });
+  assert.deepEqual(restored.dayPlan, { [rest]: 'rest', [unrelated]: 'r3' });
+  assert.deepEqual(restored.weekApart, before.weekApart);
+  assert.deepEqual(restored.queue, { ...queue, ids: ['r2', 'r3'] });
+  assert.deepEqual(restored.rotation, { ...rotation, sequence: ['rest', 'r2', 'r3'], at: 1 });
+  assert.deepEqual(restored.routines, routines);
+  assert.deepEqual(restored.customEx, before.customEx);
+  assert.deepEqual(restored.workouts, before.workouts);
+  assert.ok(restored.deleted.routines[copied] > 0);
+  for (const key of ['week.1', 'week.2', 'week.3', `dayPlan.${pinned}`, 'queue', 'rotation']) {
+    assert.equal(restored.edited[key], restored._ts);
+  }
+  assert.equal((await undo(id, true)).body.code, 'already-undone');
+});
+
 test('connect, share, read, assign, suggest, comment, undo, lead, disconnect: 403', async t => {
   const h = await start(t);
   const { call } = h;

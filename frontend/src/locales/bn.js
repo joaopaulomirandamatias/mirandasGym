@@ -4598,6 +4598,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "আপনি এখনও কোথাও ট্রেইনার নন। অ্যাডমিন বা জিম প্রধান এটা বদলাতে পারেন।",
   "You changed it since. Undo anyway?": "এরপর আপনি এটা বদলেছেন। তবু ফিরিয়ে নেবেন?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "এরপর আপনি নিজেই এটা বদলেছেন। ফিরিয়ে নিলে {0}-এর আগে যেমন ছিল তেমন হয়ে যাবে।",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "পূর্বাবস্থায় ফিরিয়ে আনলে পরে যে দিন বা রোটেশনে কপিটি রেখেছিলেন, সেখান থেকেও সেটি সরে যাবে। আপনার অন্য রুটিনগুলো পরিকল্পনায় থাকবে।",
   "You kept {0} as a private trainer": "আপনি {0}-কে ব্যক্তিগত ট্রেইনার হিসেবে রেখেছেন",
   "You stop seeing anything at once. What you assigned stays theirs.": "আপনি সঙ্গে সঙ্গে কিছু দেখা বন্ধ করেন। যা আপনি দিয়েছেন তা তাঁদেরই থাকে।",
   "You took a suggestion from {0}": "আপনি {0}-এর একটা পরামর্শ নিয়েছেন",

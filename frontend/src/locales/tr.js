@@ -4519,6 +4519,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Henüz hiçbir yerde antrenör değilsin. Bunu bir yönetici ya da salon yöneticisi değiştirebilir.",
   "You changed it since. Undo anyway?": "O zamandan beri değiştirdin. Yine de geri alınsın mı?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "O zamandan beri kendin değiştirdin. Geri alma, {0} öncesindeki haline döndürür.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Geri almak, kopyayı daha sonra eklediğin günlerden veya döngüden de kaldırır. Diğer rutinlerin planda kalır.",
   "You kept {0} as a private trainer": "{0} kişisini özel antrenör olarak tuttun",
   "You stop seeing anything at once. What you assigned stays theirs.": "Hemen hiçbir şey görmezsin. Atadıkların onlarda kalır.",
   "You took a suggestion from {0}": "{0} kişisinin bir önerisini kabul ettin",

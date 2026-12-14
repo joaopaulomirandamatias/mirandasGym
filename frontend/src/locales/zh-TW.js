@@ -4512,6 +4512,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "你還不是任何地方的教練。管理員或健身房負責人可以改這個。",
   "You changed it since. Undo anyway?": "之後你改過它。仍要復原嗎？",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "之後你自己改過它。復原會恢復到{0}之前的樣子。",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "復原後，這份副本也會從您後來排入的日期或輪替順序中移除。計畫中的其他訓練安排會保留。",
   "You kept {0} as a private trainer": "你把{0}保留為私人教練",
   "You stop seeing anything at once. What you assigned stays theirs.": "你會立刻什麼都看不到。你指派的內容仍歸對方。",
   "You took a suggestion from {0}": "你接受了{0}的一則建議",

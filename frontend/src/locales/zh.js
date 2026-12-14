@@ -4519,6 +4519,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "你还不是任何地方的教练。管理员或健身房负责人可以改这个。",
   "You changed it since. Undo anyway?": "之后你改过它。仍要撤销吗？",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "之后你自己改过它。撤销会恢复到{0}之前的样子。",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "撤销后，这份副本也会从您后来安排的日期或轮换顺序中移除。计划中的其他训练安排会保留。",
   "You kept {0} as a private trainer": "你把{0}保留为私人教练",
   "You stop seeing anything at once. What you assigned stays theirs.": "你会立刻什么都看不到。你分配的内容仍归对方。",
   "You took a suggestion from {0}": "你接受了{0}的一条建议",

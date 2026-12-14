@@ -3777,6 +3777,7 @@ export const PT_BR_OVERRIDES = {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "Você ainda não é treinador em lugar nenhum. Um admin ou o responsável da academia pode mudar isso.",
   "You changed it since. Undo anyway?": "Você mudou depois disso. Desfazer mesmo assim?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "Você mesmo mudou depois disso. Desfazer volta ao jeito que estava antes de {0}.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "Desfazer também retira a cópia dos dias ou da sequência em que você a programou depois. As outras rotinas ficam no plano.",
   "You kept {0} as a private trainer": "Você manteve {0} como treinador particular",
   "You stop seeing anything at once. What you assigned stays theirs.": "Você deixa de ver tudo na hora. O que você atribuiu continua com eles.",
   "You took a suggestion from {0}": "Você aceitou uma sugestão de {0}",

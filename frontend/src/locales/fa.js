@@ -4485,6 +4485,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "هنوز هیچ‌جا ترینر نیستی. ادمین یا مدیر باشگاه می‌تواند این را عوض کند.",
   "You changed it since. Undo anyway?": "از آن موقع تغییرش داده‌ای. باز هم واگرد شود؟",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "از آن موقع خودت تغییرش داده‌ای. واگرد آن را به حالت قبل از {0} برمی‌گرداند.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "با لغو تغییر، نسخهٔ کپی از روزها یا چرخه‌ای هم که بعداً برای آن تعیین کرده‌اید حذف می‌شود. برنامه‌های تمرینی دیگر شما در برنامهٔ کلی باقی می‌مانند.",
   "You kept {0} as a private trainer": "{0} را به‌عنوان ترینر خصوصی نگه داشتی",
   "You stop seeing anything at once. What you assigned stays theirs.": "همان لحظه دیگر چیزی نمی‌بینی. آنچه اختصاص دادی مال خودشان می‌ماند.",
   "You took a suggestion from {0}": "پیشنهادی از {0} را پذیرفتی",

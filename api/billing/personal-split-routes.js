@@ -26,6 +26,8 @@ const CONFIRMATIONS = new Set(['CHECKOUT_PAID', ...RECEIPTS]);
 const CHARGEBACK_STATES = new Set(['CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const SPLIT_AWAITING_SETTLEMENT = new Set(['PENDING', 'PROCESSING', 'AWAITING_CREDIT']);
 const SETTLED_SPLIT = new Set(['DONE', 'REFUNDED']);
+const TERMINAL_SPLIT = new Set([...SETTLED_SPLIT, 'CANCELLED', 'REFUSED']);
+const PAYMENT_SPLIT_DIVERGENCE_FINISHED = 'PAYMENT_SPLIT_DIVERGENCE_BLOCK_FINISHED';
 const SPLIT_DIVERGENCE_BLOCK = 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK';
 const SPLIT_DIVERGENCE_FINISHED = 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK_FINISHED';
 const INCOMPLETE_SPLIT_REFUND = new Set([
@@ -412,7 +414,18 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     }
     const notice = event.payment;
     const temporaryReversal = prior && TEMPORARY_REVERSALS.has(event.type);
+    const splitDivergenceFinished = event.type === PAYMENT_SPLIT_DIVERGENCE_FINISHED;
+    const splitWasTerminal = splitDivergenceFinished && TERMINAL_SPLIT.has(prior?.splitStatus);
     const seenBeforeLookup = order.observedAt?.[paymentId];
+    if (splitDivergenceFinished) {
+      const ownsPendingCheck = pending?.eventId === event.id;
+      if (!order.subscriptionId || !matchesPaymentNotice(notice, order, paymentId) || notice.installmentLinked ||
+          (splitWasTerminal && !ownsPendingCheck) ||
+          (prior && notice.dueDate && notice.dueDate !== prior.dueDate) ||
+          (event.splitId && prior?.splitId && event.splitId !== prior.splitId) ||
+          (event.at && seenBeforeLookup && event.at < seenBeforeLookup) || pending?.finalRefund) return;
+      if (pending && !ownsPendingCheck) throw retry();
+    }
     if (temporaryReversal && (prior.status === 'REFUNDED' || !matchesPaymentNotice(notice, order, paymentId) ||
         notice.installmentLinked || (notice.dueDate && notice.dueDate !== prior.dueDate) ||
         (event.at && [seenBeforeLookup, pending?.at].some(at => at && event.at < at)))) return;
@@ -453,13 +466,14 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         (payment.customer != null && payment.customer !== order.customerId) ||
         (order.subscriptionId && payment.subscription != null && order.subscriptionId !== payment.subscription) ||
         (payment.checkoutSession && order.checkoutId && payment.checkoutSession !== order.checkoutId) ||
-        (temporaryReversal && (contradictsInitialTerms(order, payment) ||
-          (payment.dueDate != null && payment.dueDate !== prior.dueDate)))) {
+        ((temporaryReversal || splitDivergenceFinished) && (contradictsInitialTerms(order, payment) ||
+          (prior && payment.dueDate != null && payment.dueDate !== prior.dueDate)))) {
       if (temporaryReversal && pending?.eventId === event.id) {
         edit(order.id, draft => { delete draft.pendingChecks[paymentId]; });
       }
       return;
     }
+    if (splitDivergenceFinished && incompleteInitialTerms(payment)) throw retry();
     if (order.subscriptionId && (payment.customer == null || payment.subscription == null ||
         (awaitReversal && incompleteInitialTerms(payment)))) {
       if (!matchesPaymentNotice(event.payment, order, paymentId) || contradictsInitialTerms(order, payment)) return;
@@ -518,6 +532,16 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       scope.subscriptionId = payment.subscription;
     }
     let projected = projectPersonalSplit(scope, payment);
+    if (splitDivergenceFinished) {
+      const expectedSplitId = prior?.splitId || event.splitId;
+      const changesTerminal = splitWasTerminal && projected.splitStatus !== prior.splitStatus &&
+        !(prior.splitStatus === 'DONE' && projected.splitStatus === 'REFUNDED');
+      // Expiry may reach the inbox before the charge reflects the cancellation. A concurrent
+      // correction can also have settled this split already, so use the verified current state.
+      if (!projected.splitId || (expectedSplitId && expectedSplitId !== projected.splitId) ||
+          !matchesPersonalSplitRule(payment.split, personalSplitRule(scope)) || !TERMINAL_SPLIT.has(projected.splitStatus) ||
+          changesTerminal || (SETTLED_SPLIT.has(projected.splitStatus) && projected.issues.length)) throw retry();
+    }
     const checked = orderBy(order.id);
     const seen = checked?.observedAt?.[paymentId];
     const pendingSince = checked?.pendingChecks?.[paymentId];

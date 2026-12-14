@@ -4519,6 +4519,7 @@ export default {
   "You are not a trainer anywhere yet. An admin or gym lead can change that.": "아직 어디에서도 트레이너가 아니에요. 관리자나 헬스장 관리자가 바꿀 수 있어요.",
   "You changed it since. Undo anyway?": "그 뒤에 직접 바꿨어요. 그래도 되돌릴까요?",
   "You changed it yourself since. Undo puts it back the way it was before {0}.": "그 뒤에 직접 바꿨어요. 되돌리면 {0} 이전 상태로 돌아가요.",
+  "Undo also removes the copy from any days or rotation where you scheduled it afterward. Your other routines stay in the plan.": "실행을 취소하면 이후에 사본을 추가한 요일이나 순환 일정에서도 사본이 삭제됩니다. 다른 루틴은 계획에 그대로 남습니다.",
   "You kept {0} as a private trainer": "{0} 님을 개인 트레이너로 유지했어요",
   "You stop seeing anything at once. What you assigned stays theirs.": "바로 아무것도 볼 수 없게 돼요. 지정해 둔 내용은 상대에게 남아요.",
   "You took a suggestion from {0}": "{0} 님의 제안을 받았어요",

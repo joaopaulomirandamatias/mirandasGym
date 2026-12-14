@@ -8333,7 +8333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">The member: undo a trainer's change</span>
   </summary>
   <div class="ep-body">
-<p>Puts the entries back as they were, as the member's own newest change, so it wins on every device. 409 <code>changed-since</code> when the member changed them after the trainer did (send again with <code>force</code>), 409 <code>already-undone</code>, 410 after 30 days.</p>
+<p>Restores entries as the member's own newest edit. A <code>changed-since</code> conflict requires confirmation with <code>force</code>. Undoing a copied routine also checks where the member scheduled it afterward. After confirmation, the copy leaves those slots and unrelated routines stay scheduled.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -8365,6 +8365,14 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Not found, or <code>trainers-off</code>.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">The member changed the entries since the trainer's edit (<code>changed-since</code>), or the edit was already undone (<code>already-undone</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">410</span>
+    <span class="p-desc">The change is older than the 30-day undo window (<code>too-old</code>).</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">422</span>
