@@ -36,12 +36,15 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
 
   const shim = path.join(dir, 'provider.mjs');
   const refunded = path.join(dir, 'provider-refunded');
+  const held = path.join(dir, 'provider-hold');
   const checkoutFile = path.join(dir, 'provider-checkout.json');
   const linkReady = path.join(dir, 'provider-link-ready');
   const providerLog = path.join(dir, 'provider-calls');
   fs.writeFileSync(shim, `
     import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
-    const [checkoutFile, linkReady, refunded] = ${JSON.stringify([checkoutFile, linkReady, refunded])};
+    const [checkoutFile, linkReady, refunded, held] = ${JSON.stringify([checkoutFile, linkReady, refunded, held])};
+    const realNow = Date.now;
+    Date.now = () => realNow() + Number(process.env.FIXTURE_CLOCK_ADVANCE);
     globalThis.fetch = async (url, opts) => {
       const parsed = new URL(url);
       if (parsed.origin !== 'https://api-sandbox.asaas.com') throw Error('Network disabled in checkout fixture.');
@@ -56,7 +59,8 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
       }
       const checkout = JSON.parse(readFileSync(checkoutFile, 'utf8'));
       const reversed = existsSync(refunded);
-      const payment = { id: 'pay_shared_test', status: reversed ? 'REFUNDED' : 'CONFIRMED',
+      const payment = { id: 'pay_shared_test',
+        status: reversed ? 'REFUNDED' : existsSync(held) ? 'AWAITING_CHARGEBACK_REVERSAL' : 'CONFIRMED',
         checkoutSession: existsSync(linkReady) ? 'checkout_shared_test' : null, externalReference: checkout.externalReference,
         value: ${pack.amountCents / 100}, billingType: 'CREDIT_CARD',
         refunds: reversed ? [{ status: 'DONE', value: ${pack.amountCents / 100} }] : null };
@@ -76,11 +80,12 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
     child = null;
   }
   t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
-  async function start(enabled, accounts = 'ana,caio', { key = true, webhookToken = true } = {}) {
+  async function start(enabled, accounts = 'ana,caio', { key = true, webhookToken = true, clockAdvance = 0 } = {}) {
     await stop();
     child = spawn(process.execPath, ['--import', shim, 'server.js'], {
       cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
       env: { PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', ADMIN_UIDS: '',
+        FIXTURE_CLOCK_ADVANCE: String(clockAdvance),
         TRAINERS: trainer ? 'on' : 'off', BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-key-unused',
         ...(trainer ? { ASAAS_PERSONAL_SANDBOX: '0', ASAAS_PERSONAL_SANDBOX_ACCOUNTS: 'ana,caio' } : {}),
         ASAAS_BUDDY_TOPUPS_SANDBOX: enabled, ASAAS_BUDDY_TOPUPS_SANDBOX_ACCOUNTS: accounts,
@@ -247,6 +252,26 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   if (shared) {
     assert.equal((await funding('caio')).credits, 1);
     assert.equal((await funding('caio')).extraCredits, undefined);
+  }
+
+  if (group) {
+    fs.writeFileSync(held, '');
+    const reported = Date.now();
+    const notice = (id, event, time) => ({ ...paid, id, event, dateCreated: new Date(time).toISOString().slice(0, 19) });
+    const hold = notice('evt_fixture_chargeback_hold', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL', reported);
+    assert.equal((await signedEvent(hold)).status, 200);
+    await eventually(async () => (await call(base, owner)).body.checkout.status === 'suspended');
+    const restored = notice('evt_fixture_chargeback_restored', 'PAYMENT_RECEIVED', reported + 1_000);
+    assert.equal((await signedEvent(restored)).status, 200);
+    await eventually(() => retried(restored.id));
+    assert.equal((await funding()).extraCredits, 0);
+
+    fs.unlinkSync(held);
+    await start('0', 'ana', { clockAdvance: 6_000 });
+    await eventually(async () => (await call(base, owner)).body.checkout.status === 'paid');
+    assert.deepEqual(await funding(), originalFunding);
+    assert.equal((await signedEvent(restored)).status, 200);
+    assert.deepEqual(await funding(), originalFunding);
   }
 
   fs.writeFileSync(refunded, '');

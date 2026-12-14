@@ -229,6 +229,18 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         return;
       }
       const older = event.at && order.observedAt && event.at < order.observedAt;
+      if (status === 'suspended' && !payment.deleted && validPack && order.paymentId === payment.id &&
+          (order.status === 'paid' || order.status === 'suspended') && RECEIPTS.has(event.type)) {
+        const notice = event.payment;
+        if (notice?.id !== payment.id || notice.invalidReference || notice.invalidLink || notice.detached === false ||
+            !sameCheckout(order, notice.checkoutId || checkoutId, notice.reference)) return;
+        // Keep a newer receipt pending while the provider still reports a temporary hold.
+        if (event.at && (!order.observedAt || event.at > order.observedAt)) {
+          order.status = 'suspended';
+          return VERIFY_AGAIN;
+        }
+        if (order.status === 'suspended') return;
+      }
       const chargeStateUnconfirmed = !!order.paymentId && validPack && status === null;
       // An authenticated adverse notice for a verified charge can get ahead of the lookup.
       // Hold the grant until a retry sees the provider's state, unless a later receipt is known.

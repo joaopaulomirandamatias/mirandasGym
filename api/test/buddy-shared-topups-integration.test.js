@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createAsaasInbox } from '../billing/asaas-inbox.js';
 import { createBuddyTopups } from '../billing/topups-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
 
@@ -20,7 +21,8 @@ for (const source of ['group', 'trainer']) {
     const readSession = req => users.get(req.uid);
     const readBody = async req => req.body;
     const json = (res, status, body) => Object.assign(res, { status, body });
-    const now = () => TIME;
+    let time = TIME;
+    const now = () => time;
     const personalCycle = { ownerId: 'owner', startsAt: TIME, expiresAt: TIME + DAY, buddyCredits: 1 };
     const cfg = {
       accounts,
@@ -74,10 +76,13 @@ for (const source of ['group', 'trainer']) {
     assert.equal((await call(billing, `GET ${TOPUPS}`, 'member')).status, 404);
     const created = await call(billing, `POST ${TOPUPS}`, 'owner', { source, targetKey: target.targetKey, packId: 'extra' });
     assert.equal(created.status, 201);
-    const paymentEvent = (event, type, seconds = 0) => billing.handleWebhook({
+    const notice = (event, type, seconds = 0) => ({
       id: event, type, at: new Date(TIME + seconds * 1000).toISOString().slice(0, 19),
       payment: { id: 'pay_sandbox', checkoutId: 'sandbox-checkout', reference: checkout.reference },
     });
+    const paymentEvent = (...args) => billing.handleWebhook(notice(...args));
+    const openInbox = () => createAsaasInbox({ file: path.join(dir, 'inbox.enc'), secret: 'fixture-shared-topup-inbox',
+      now, process: event => billing.handleWebhook(event) });
     assert.equal(await paymentEvent('confirmed', 'PAYMENT_CONFIRMED'), true);
     billing.stop();
     billing = startBilling();
@@ -109,9 +114,25 @@ for (const source of ['group', 'trainer']) {
     state = 'CHARGEBACK_REQUESTED';
     assert.equal(await chargeback(), true);
     assert.equal((await funding()).credits, 0);
-    state = 'CONFIRMED';
-    assert.equal(await paymentEvent('restored', 'PAYMENT_RESTORED', 3), true);
+    const restored = notice('restored', 'PAYMENT_RECEIVED', 3);
+    let inbox = openInbox();
+    assert.equal(inbox.accept(restored), true);
+    assert.equal(await inbox.run(), 1);
+    assert.equal((await funding()).credits, 0);
+
+    billing.stop();
+    billing = startBilling(null);
+    inbox = openInbox();
+    assert.equal(inbox.accept(restored), false);
+    time += 4_999;
+    state = 'RECEIVED';
+    assert.equal(await inbox.run(), 0);
+    assert.equal((await funding()).extraCredits, 0);
+    time++;
+    assert.equal(await inbox.run(), 1);
     assert.equal((await funding()).extraCredits, 1);
+    assert.equal(inbox.accept(restored), false);
+    assert.equal(await inbox.run(), 0);
 
     state = 'REFUNDED';
     assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED', 4), true);

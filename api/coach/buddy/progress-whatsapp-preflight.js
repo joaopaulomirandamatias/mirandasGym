@@ -3,14 +3,19 @@ import { progressPilotAccounts } from './progress-pilot-accounts.js';
 import { readWhatsAppProviderJson, validWhatsAppRecipient, whatsappEvolutionConfig, whatsappTransportOptions } from './progress-whatsapp-transport.js';
 import { buddyWhatsAppWebhookConfig, whatsappWebhookOptions } from './progress-whatsapp-webhook.js';
 
-const RESPONSE_LIMIT = 256 * 1024;
+const EVOLUTION_RESPONSE_LIMIT = 256 * 1024;
+const META_RESPONSE_LIMIT = 8 * 1024;
+const META_GRAPH = 'https://graph.facebook.com/v25.0/';
+const META_TOKEN = /^[A-Za-z0-9._-]{1,4096}$/;
+const META_PHONE_CHARS = /^[+0-9 ()\u00a0-]{1,64}$/u;
+const META_PHONE_DISPLAY = /^\+?\d+(?:[ -]\d+)*(?: ?\(\d{1,5}\) ?\d+(?:[ -]\d+)*)?$/;
 const VERIFIED = 'conferido';
 
-async function getFromEvolution(config, path, fetchImpl) {
+async function getProviderJson(url, { headers, redirect, limit }, fetchImpl) {
   try {
-    const response = await fetchImpl(new URL(path, config.base).href, {
-      method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(10_000),
-      headers: { apikey: config.apiKey, accept: 'application/json' },
+    const response = await fetchImpl(url.href, {
+      method: 'GET', redirect, signal: AbortSignal.timeout(10_000),
+      headers: { ...headers, accept: 'application/json' },
     });
     if (response.redirected || !response.ok) {
       void response.body?.cancel().catch(() => {});
@@ -20,22 +25,27 @@ async function getFromEvolution(config, path, fetchImpl) {
       if (response.status === 429) return { status: 'limite-do-provedor' };
       return { status: 'consulta-indisponivel' };
     }
-    const data = await readWhatsAppProviderJson(response, RESPONSE_LIMIT);
-    return Array.isArray(data) ? { data } : { status: 'resposta-invalida' };
+    return { data: await readWhatsAppProviderJson(response, limit) };
   } catch {
     return { status: 'consulta-indisponivel' };
   }
 }
 
 function instanceStatus(records, instance, webhook) {
+  if (!Array.isArray(records)) return 'resposta-invalida';
   if (!records.length) return 'nao-localizada';
   if (records.length !== 1 || records[0]?.name !== instance) return 'instancia-divergente';
   const [entry] = records;
   if (entry.integration !== 'WHATSAPP-BUSINESS') return 'instancia-fora-da-cloud';
-  return entry.businessId === webhook.wabaId && entry.number === webhook.numberId ? VERIFIED : 'ids-da-meta-divergentes';
+  if (entry.businessId !== webhook.wabaId || entry.number !== webhook.numberId) return 'ids-da-meta-divergentes';
+  if (entry.connectionStatus === 'open') return VERIFIED;
+  if (entry.connectionStatus === 'close') return 'instancia-fechada';
+  if (entry.connectionStatus === 'connecting') return 'instancia-conectando';
+  return 'estado-da-instancia-desconhecido';
 }
 
 function templateStatus(records, { templateName, language }, central) {
+  if (!Array.isArray(records)) return 'resposta-invalida';
   const candidates = records.filter(entry => entry?.name === templateName && entry?.language === language);
   if (candidates.length !== 1) return candidates.length ? 'modelo-ambiguo' : 'modelo-nao-localizado';
   const [template] = candidates;
@@ -59,8 +69,32 @@ function templateStatus(records, { templateName, language }, central) {
   return links.some(value => URL.parse(value)?.href === central.href) ? VERIFIED : 'link-da-central-ausente';
 }
 
+async function checkMetaNumber({ token, numberId, businessNumber }, fetchImpl) {
+  if (!token) return 'token-ausente';
+  if (typeof token !== 'string' || !META_TOKEN.test(token)) return 'token-invalido';
+
+  const url = new URL(numberId, META_GRAPH);
+  url.searchParams.set('fields', 'id,display_phone_number');
+  const result = await getProviderJson(url, {
+    headers: { authorization: `Bearer ${token}` }, redirect: 'error', limit: META_RESPONSE_LIMIT,
+  }, fetchImpl);
+  if (result.status) return result.status;
+  const { data } = result;
+  if (!data || typeof data.id !== 'string' || typeof data.display_phone_number !== 'string' ||
+      !META_PHONE_CHARS.test(data.display_phone_number)) return 'resposta-invalida';
+  if (data.id !== numberId) return 'id-da-meta-divergente';
+
+  const display = data.display_phone_number.replace(/[ \u00a0]+/gu, ' ').trim().replace(/ ?- ?/g, '-');
+  if (!META_PHONE_DISPLAY.test(display)) return 'resposta-invalida';
+  const compact = display.replace(/[ ()-]/g, '');
+  const e164 = compact.startsWith('+') ? compact : '+' + compact;
+  if (!validWhatsAppRecipient(e164)) return 'resposta-invalida';
+  return e164 === businessNumber ? VERIFIED : 'numero-da-meta-divergente';
+}
+
 export async function runWhatsAppPreflight({ env = process.env, fetchImpl = globalThis.fetch } = {}) {
-  const report = { ready: false, config: 'incompleta-ou-invalida', pilotAccounts: 0, instance: 'nao-verificada', template: 'nao-verificado' };
+  const report = { ready: false, config: 'incompleta-ou-invalida', pilotAccounts: 0, instance: 'nao-verificada',
+    template: 'nao-verificado', metaNumber: 'nao-verificado' };
   let evolution, webhook, site;
   try {
     report.pilotAccounts = progressPilotAccounts(env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS)?.size ?? 0;
@@ -72,16 +106,24 @@ export async function runWhatsAppPreflight({ env = process.env, fetchImpl = glob
   } catch { return report; }
 
   report.config = VERIFIED;
+  const evolutionRequest = { headers: { apikey: evolution.apiKey }, redirect: 'manual', limit: EVOLUTION_RESPONSE_LIMIT };
   const query = new URLSearchParams({ instanceName: evolution.instance });
-  const instances = await getFromEvolution(evolution, `/instance/fetchInstances?${query}`, fetchImpl);
+  const instances = await getProviderJson(new URL(`/instance/fetchInstances?${query}`, evolution.base), evolutionRequest, fetchImpl);
   report.instance = instances.status ?? instanceStatus(instances.data, evolution.instance, webhook);
   if (report.instance !== VERIFIED) return report;
 
-  const templates = await getFromEvolution(evolution, `/template/find/${evolution.instance}`, fetchImpl);
+  const templates = await getProviderJson(new URL(`/template/find/${evolution.instance}`, evolution.base), evolutionRequest, fetchImpl);
   site.pathname = `${site.pathname.replace(/\/+$/, '')}${(env.BASE_PATH || '').replace(/\/+$/, '')}/`;
   site.hash = '/central';
   report.template = templates.status ?? templateStatus(templates.data, evolution, site);
-  report.ready = report.template === VERIFIED;
+  if (report.template !== VERIFIED) return report;
+
+  report.metaNumber = await checkMetaNumber({
+    token: env.BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN,
+    numberId: webhook.numberId,
+    businessNumber: env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER,
+  }, fetchImpl);
+  report.ready = report.metaNumber === VERIFIED;
   return report;
 }
 

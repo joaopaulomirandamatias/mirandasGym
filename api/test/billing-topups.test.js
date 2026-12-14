@@ -747,6 +747,53 @@ for (const source of ['individual', 'group']) {
   });
 }
 
+test('only a newer compatible receipt waits for restoration and a final refund settles the pending notice', async t => {
+  const s = setup(t);
+  await s.begin();
+  const paid = s.payment({ externalReference: s.reference() });
+  const held = { ...paid, status: 'AWAITING_CHARGEBACK_REVERSAL' };
+  const notice = (type, eventId, min, payment = paid) => normalizeAsaasWebhook({
+    event: type, id: eventId, dateCreated: at(min), payment,
+  });
+  let inbox = s.openInbox();
+  s.lookup.set(id, paid);
+  inbox.accept(notice('PAYMENT_CONFIRMED', 'initial', 1));
+  await inbox.run();
+  s.lookup.set(id, held);
+  inbox.accept(notice('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'hold', 3, held));
+  await inbox.run();
+  assert.equal(await s.status(), 'suspended');
+  const { observedAt } = s.orders()[0];
+
+  inbox.accept(notice('PAYMENT_RECEIVED', 'older-receipt', 2));
+  inbox.accept(notice('PAYMENT_RECEIVED', 'other-checkout', 5, { ...paid, checkoutSession: 'different_checkout' }));
+  assert.equal(await inbox.run(), 2);
+  assert.equal(s.orders()[0].observedAt, observedAt);
+  s.now += 5_000;
+  assert.equal(await inbox.run(), 0);
+
+  const restore = notice('PAYMENT_RECEIVED', 'valid-receipt', 4);
+  assert.equal(inbox.accept(restore), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.orders()[0].observedAt, observedAt);
+  assert.equal([...s.grants.values()][0].active, false);
+  const refunded = { ...paid, status: 'REFUNDED', refunds: [{ value: fixture.amountCents / 100, status: 'DONE' }] };
+  s.lookup.set(id, refunded);
+  inbox.accept(notice('PAYMENT_REFUNDED', 'final-refund', 6, refunded));
+  assert.equal(await inbox.run(), 1);
+  assert.equal(await s.status(), 'refunded');
+
+  s.reopen({ cfg: null });
+  inbox = s.openInbox();
+  s.lookup.set(id, paid);
+  s.now += 5_000;
+  assert.equal(await inbox.run(), 1);
+  assert.equal(await s.status(), 'refunded');
+  assert.equal([...s.grants.values()][0].active, false);
+  assert.equal(inbox.accept(restore), false);
+  assert.equal(await inbox.run(), 0);
+});
+
 test('a final top-up refund holds through a failed lookup, restart and lagging receipts', async t => {
   const s = setup(t);
   await s.begin();

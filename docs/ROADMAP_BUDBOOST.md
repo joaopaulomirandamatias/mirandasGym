@@ -155,7 +155,7 @@ Para o piloto sem custo de licenciamento, usar uma seleção do wger com autoria
 
 **Proposta para o piloto.** No Grátis, oferecer uma seleção de exercícios básicos para casa e academia e permitir registrar até dois exercícios distintos por data de treino na conta. Séries e repetições do mesmo exercício ocupam uma única vaga no limite diário. A consulta ao histórico no app começa com uma janela proposta de 30 dias. No Essencial, a R$ 19,90 por mês na proposta comercial, liberar o catálogo disponível, o histórico completo e o registro sem limite diário comercial. O Plus e o Max incluem o mesmo acesso, com franquias maiores do Buddy.
 
-Treinos manuais, histórico e sincronização funcionam de forma independente do chat e do saldo de IA. O Essencial inclui 60 créditos do Buddy por mês, de uso opcional. Ao voltar ao Grátis, preservar os treinos salvos e manter a exportação completa. O acesso do plano acompanha a conta na troca de dispositivo.
+Treinos manuais, histórico e sincronização funcionam de forma independente do chat e do saldo de IA. O roteiro de homologação do Essencial usa zero créditos para conferir o acesso ao app com o Buddy desligado. A franquia opcional de 60 créditos por mês segue como proposta comercial. Ao voltar ao Grátis, a pessoa mantém os treinos salvos e pode exportar o histórico completo. O acesso do plano acompanha a conta na troca de dispositivo. [Roteiro de homologação do Essencial](BUDBOOST_SPLIT.md#aceite-com-as-contas-do-asaas)
 
 O seletor, a prévia e a tela de treino mostram a cota do Grátis conforme a data do registro. A contagem sincronizada reúne o que já chegou de todos os dispositivos. Quando houver diferenças ou a consulta estiver indisponível, o app identifica a contagem deste aparelho.
 

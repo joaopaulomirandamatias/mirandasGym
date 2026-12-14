@@ -15,37 +15,48 @@ const env = {
   BUDDY_PROGRESS_WHATSAPP_EVOLUTION_ORIGIN: 'https://evolution.example',
   BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE: 'budboost-fake',
   BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY: 'fake-provider-credential',
+  BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN: 'fake-meta-read-only-credential',
   BUDDY_PROGRESS_WHATSAPP_TEMPLATE: 'budboost_resumo',
 };
-const instance = { name: 'budboost-fake', integration: 'WHATSAPP-BUSINESS', number: '654321', businessId: '123456', token: 'private-instance-value' };
+const instance = { name: 'budboost-fake', integration: 'WHATSAPP-BUSINESS', number: '654321', businessId: '123456',
+  connectionStatus: 'open', token: 'private-instance-value' };
 const template = { name: 'budboost_resumo', language: 'pt_BR', status: 'APPROVED', components: [
   { type: 'BODY', text: 'Seu resumo está pronto.' },
   { type: 'BUTTONS', buttons: [{ type: 'URL', url: central, text: 'Abrir no BudBoost' }] },
 ] };
+const metaNumber = { id: '654321', display_phone_number: '+1 (202) 555-0100' };
+const metaEndpoint = 'https://graph.facebook.com/v25.0/654321?fields=id%2Cdisplay_phone_number';
 
-function fixture({ instances = [instance], templates = [template] } = {}) {
+function fixture({ instances = [instance], templates = [template], meta = metaNumber } = {}) {
   const calls = [];
   const fetchImpl = async (url, options) => {
     calls.push(url);
     assert.equal(options.method, 'GET');
-    assert.equal(options.redirect, 'manual');
-    assert.equal(options.headers.apikey, env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY);
     assert.equal(options.body, undefined);
-    const payload = calls.length === 1 ? instances : templates;
+    assert.ok(options.signal instanceof AbortSignal);
+    const graph = url === metaEndpoint;
+    assert.equal(options.redirect, graph ? 'error' : 'manual');
+    assert.deepEqual(options.headers, graph ? {
+      authorization: 'Bearer ' + env.BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN, accept: 'application/json',
+    } : { apikey: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY, accept: 'application/json' });
+    const payload = graph ? meta : calls.length === 1 ? instances : templates;
+    if (payload instanceof Error) throw payload;
     return payload instanceof Response ? payload : Response.json(payload);
   };
   return { calls, fetchImpl };
 }
 
-test('matches the exact Cloud instance and approved Portuguese template while the pilot is off', async () => {
+test('matches the open Cloud instance, approved template and Meta display number while the pilot is off', async () => {
   const { calls, fetchImpl } = fixture();
   const result = await runWhatsAppPreflight({ env, fetchImpl });
-  assert.deepEqual(result, { ready: true, config: 'conferido', pilotAccounts: 1, instance: 'conferido', template: 'conferido' });
+  assert.deepEqual(result, { ready: true, config: 'conferido', pilotAccounts: 1, instance: 'conferido',
+    template: 'conferido', metaNumber: 'conferido' });
   assert.deepEqual(calls, ['https://evolution.example/instance/fetchInstances?instanceName=budboost-fake',
-    'https://evolution.example/template/find/budboost-fake']);
+    'https://evolution.example/template/find/budboost-fake', metaEndpoint]);
   const report = JSON.stringify(result);
   for (const value of [env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY, env.BUDDY_PROGRESS_WHATSAPP_META_APP_SECRET,
-    env.BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN, 'fixture_account', instance.token, env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER]) {
+    env.BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN, 'fixture_account', instance.token, env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER,
+    env.BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN, metaNumber.display_phone_number, metaNumber.id, instance.businessId]) {
     assert.ok(!report.includes(value));
   }
 });
@@ -74,6 +85,10 @@ test('stops before reading templates for ambiguous instances, the wrong Cloud id
     [[{ ...instance, integration: 'WHATSAPP-BAILEYS' }], 'instancia-fora-da-cloud'],
     [[{ ...instance, number: '654322' }], 'ids-da-meta-divergentes'],
     [[{ ...instance, businessId: '123457' }], 'ids-da-meta-divergentes'],
+    [[{ ...instance, connectionStatus: 'close' }], 'instancia-fechada'],
+    [[{ ...instance, connectionStatus: 'connecting' }], 'instancia-conectando'],
+    [[{ ...instance, connectionStatus: undefined }], 'estado-da-instancia-desconhecido'],
+    [[{ ...instance, connectionStatus: 'OPEN' }], 'estado-da-instancia-desconhecido'],
   ]) {
     const { calls, fetchImpl } = fixture({ instances });
     const result = await runWhatsAppPreflight({ env, fetchImpl });
@@ -81,6 +96,64 @@ test('stops before reading templates for ambiguous instances, the wrong Cloud id
     assert.equal(result.instance, expected);
     assert.equal(result.template, 'nao-verificado');
     assert.equal(calls.length, 1);
+  }
+});
+
+test('keeps the Evolution checks available without treating a missing or invalid Meta token as ready', async () => {
+  for (const [token, expected] of [[undefined, 'token-ausente'], ['incorrect\nheader', 'token-invalido']]) {
+    const { calls, fetchImpl } = fixture();
+    const result = await runWhatsAppPreflight({ env: { ...env, BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN: token }, fetchImpl });
+    assert.equal(result.ready, false);
+    assert.equal(result.instance, 'conferido');
+    assert.equal(result.template, 'conferido');
+    assert.equal(result.metaNumber, expected);
+    assert.equal(calls.length, 2);
+  }
+});
+
+test('requires the exact Meta ID and accepts only its matching international display number', async () => {
+  for (const [payload, expected] of [
+    [{ ...metaNumber, id: '654322' }, 'id-da-meta-divergente'],
+    [{ ...metaNumber, id: 654321 }, 'resposta-invalida'],
+    [{ ...metaNumber, display_phone_number: '+1 (202) 555-0199' }, 'numero-da-meta-divergente'],
+    [{ ...metaNumber, display_phone_number: '1\u00a0202-555-0100' }, 'conferido'],
+    [{ ...metaNumber, display_phone_number: '+1(202)5550100' }, 'conferido'],
+    [{ ...metaNumber, display_phone_number: 'Call +1 (202) 555-0100' }, 'resposta-invalida'],
+    [{ ...metaNumber, display_phone_number: '+1 (202) 555-0100 ext 12' }, 'resposta-invalida'],
+    [{ ...metaNumber, display_phone_number: '+1 (202)) 555--0100' }, 'resposta-invalida'],
+  ]) {
+    const { calls, fetchImpl } = fixture({ meta: payload });
+    const result = await runWhatsAppPreflight({ env, fetchImpl });
+    assert.equal(result.metaNumber, expected);
+    assert.equal(result.ready, expected === 'conferido');
+    assert.equal(calls.at(-1), metaEndpoint);
+  }
+});
+
+test('bounds the Meta read and refuses redirects without exposing provider responses or following their location', async t => {
+  const timeout = AbortSignal.timeout;
+  const timeouts = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    timeouts.push(ms);
+    return timeout(ms);
+  });
+  for (const [meta, expected] of [
+    [Response.redirect('https://not-meta.example'), 'redirecionamento-recusado'],
+    [new TypeError('redirect to not-meta.example'), 'consulta-indisponivel'],
+    [Response.json({ error: 'private-meta-error' }, { status: 401 }), 'acesso-recusado'],
+    [Response.json({ error: 'private-meta-error' }, { status: 429 }), 'limite-do-provedor'],
+    [new Response('x'.repeat(8 * 1024 + 1)), 'resposta-invalida'],
+  ]) {
+    const { calls, fetchImpl } = fixture({ meta });
+    const result = await runWhatsAppPreflight({ env, fetchImpl });
+    assert.equal(result.ready, false);
+    assert.equal(result.instance, 'conferido');
+    assert.equal(result.template, 'conferido');
+    assert.equal(result.metaNumber, expected);
+    assert.equal(calls.length, 3);
+    assert.equal(calls.at(-1), metaEndpoint);
+    assert.doesNotMatch(JSON.stringify(result), /private-meta-error|not-meta\.example/);
+    assert.deepEqual(timeouts.splice(0), [10_000, 10_000, 10_000]);
   }
 });
 
