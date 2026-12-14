@@ -1236,7 +1236,9 @@ export default function Settings({ page = null, find = null, via = null, entryKe
             Here and not under Server & sync, which a phone kept local never shows. Switching it on
             also brings back the no-server line its × hid (#454). */}
         {!DEMO && <Row icon="cloud" iconTint="var(--blue)" title={t('Show connection status')}
-          subtitle={t('Off: the bar at the top is hidden. A dot on Home still warns when syncing is stuck.')}>
+          subtitle={<>{t('Off: the bar at the top is hidden. A dot on Home still warns when syncing is stuck.')}{!MOBILE && (baseLang(lang) === 'pt'
+            ? ' Os avisos sobre o salvamento de treinos neste navegador continuam visíveis.'
+            : ' Warnings about saving workouts in this browser stay visible.')}</>}>
           <Switch checked={S.connStatus !== false} onChange={v => update(s => { s.connStatus = v; if (v) s.connLocal = true })} />
         </Row>}
       </Section>

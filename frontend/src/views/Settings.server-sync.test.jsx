@@ -154,6 +154,18 @@ describe('Server & sync', () => {
     expect(rowByTitle(block(page), 'All synced').textContent).not.toContain('Not on your server yet')
   })
 
+  it('shows the local save status in the browser in place of the ordinary synced result', async () => {
+    mocks.MOBILE = false
+    mocks.sync = sync('ok', { localWorkoutSave: 'recovery', localWorkoutSaveHasOtherChanges: true })
+    const page = mount(<Settings page="account" />)
+    const b = block(page)
+    expect(rowByTitle(b, 'All synced')).toBeUndefined()
+    expect(rowByTitle(b, 'Workout kept. Other changes are still unsaved.').textContent).toContain('Keep this tab open.')
+    await act(async () => { rowByTitle(b, 'Try again').click() })
+    expect(mocks.syncNow).toHaveBeenCalledOnce()
+    expect(mocks.toast).toHaveBeenCalledWith('Workout kept. Other changes are still unsaved.')
+  })
+
   it('a phone kept local has no server block, and lists the changes a forced disconnect kept', async () => {
     mocks.user = null
     mocks.sync = sync('local', { server: null })

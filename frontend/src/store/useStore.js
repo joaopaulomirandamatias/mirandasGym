@@ -15,13 +15,14 @@ import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
 import { liftLegacy } from '../lib/sync-legacy.js'
-import { mergeStates, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey } from '../lib/sync-merge.js'
+import { mergeStates, mergeEntry, mergeWorkoutMedia, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey } from '../lib/sync-merge.js'
 import { convertStateUnit } from '../lib/units.js'
 import { pendingRefCount, settleMedia, loadPending } from '../lib/media-owed.js'
 import { keptHashes } from '../lib/media-refs.js'
 import { mediaStore, mediaStoreInUse } from '../lib/media-store.js'
 import { countChanges, syncFingerprint } from '../lib/sync-changes.js'
 import { changedRecoveryWorkouts, createSyncRecovery, earlierServerCopy, pendingRecoveryWorkouts, recoveryRequestBody, recoveryWorkoutIds } from '../lib/sync-recovery.js'
+import { createWebWorkoutRecovery, webRecoveryWorkout } from '../lib/web-workout-recovery.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
 import { planWorkoutQuotaConflicts, workoutAccessIssue, workoutAccessSnapshot, workoutLimitMessage } from '../lib/plan-workout-access.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
@@ -438,8 +439,24 @@ export function restoredStateFor(local, remote, dirty = false) {
 const workoutShape = a => a ? JSON.stringify([a.id, a.start, a.cur, a.pausedAt, (a.entries || []).map(e => [e.id,
   (e.sets || []).map(x => [!!x.done, !!x.sides?.L?.done, !!x.sides?.R?.done])])]) : null
 
+const recoveryComparable = ({ _wid, _wids, ...state }) => state
+const withoutWorkouts = ({ active, workouts, ...state }) => recoveryComparable(state)
+const completedKey = workout => entryKey('workouts', workout)
+const webActiveId = active => active?.id ?? active?.editingWorkoutId
+
+function changedWebWorkouts(next, previous) {
+  if (next?.workouts === previous?.workouts) return []
+  const before = new Map((previous?.workouts || []).map(w => [completedKey(w), w]))
+  return (next?.workouts || []).filter(workout => {
+    const old = before.get(completedKey(workout))
+    return workout !== old && JSON.stringify(workout) !== JSON.stringify(old)
+  }).map(completedKey)
+}
+
 export const useStore = create((set, get) => {
   const syncRecovery = createSyncRecovery(() => localStorage)
+  const webWorkoutRecovery = !MOBILE && !DEMO ? createWebWorkoutRecovery() : null
+  let webSave = null
   let pushTm = null
   let saveTm = null
   let toldTooLarge = false
@@ -600,6 +617,7 @@ export const useStore = create((set, get) => {
         setRemoteAuth('', null)
         get().setUser(null)
       }
+      if (webWorkoutRecovery && get().sync.localWorkoutSave) showWebSave()
       setSync({ auth: true, offline: false, lastError, ...extra })
     }
     else if (isNetworkError(e)) {
@@ -623,6 +641,10 @@ export const useStore = create((set, get) => {
       if (fpOf !== S) { localStorage.setItem(SYNCED_FP_KEY, JSON.stringify(syncFingerprint(S))); fpOf = S }
     } catch { /* storage refused — only the count is lost */ }
     workoutAccessBlock = null
+    if (webWorkoutRecovery && get().S === S && get().sync.localWorkoutSave) {
+      if (webSave?.tok === currentSession()) webSave.confirmed = S
+      setSync({ localWorkoutSaveHasOtherChanges: false })
+    }
     reached({ pending: false, lastSynced: at, ...(get().sync.workoutAccessIssue ? { workoutAccessIssue: null } : {}) })
   }
   const readFingerprint = () => { try { return JSON.parse(localStorage.getItem(SYNCED_FP_KEY)) } catch { return null } }
@@ -657,6 +679,8 @@ export const useStore = create((set, get) => {
     pulling = null
     adopting = null
     workoutAccessBlock = null
+    webSave = null
+    if (get()?.sync?.localWorkoutSave) setSync({ localWorkoutSave: undefined, localWorkoutSaveHasOtherChanges: undefined })
     if (get()?.sync?.workoutAccessIssue) setSync({ workoutAccessIssue: null, lastError: null })
     const stored = readStoredAppAccess(syncSession)
     if (get() && get().storedAppAccess !== stored) set({ storedAppAccess: stored })
@@ -786,6 +810,131 @@ export const useStore = create((set, get) => {
   const readSaved = () => {
     try { const raw = localStorage.getItem(KEY); return raw ? Object.assign(clone(DEF), JSON.parse(raw)) : null } catch { return null }
   }
+
+  const canRecoverWeb = tok => !!(webWorkoutRecovery && tok.uid && tok.server && isCurrent(tok) &&
+    !handedOver && !sandbox && !adoptHold && !get().sync.auth && !logoutOwed() && seenOwner === tok.uid && savedIsMine())
+  const webContext = tok => {
+    if (webSave?.tok !== tok) webSave = { tok, read: null, stamp: 0, snapshot: null, attempt: null, restored: null }
+    return webSave
+  }
+  const showWebSave = (localWorkoutSave, otherChanges) => setSync({
+    localWorkoutSave, localWorkoutSaveHasOtherChanges: localWorkoutSave ? !!otherChanges : undefined,
+  })
+  const activeFromWeb = (active, S, snapshot) => {
+    if (webActiveId(active) == null) return null
+    const id = String(webActiveId(active))
+    const retired = snapshot.retiredIds?.some(key => String(key) === id)
+    const openedAt = Number(active.reopenedAt || active.editingStartedAt) || 0
+    if (retired && openedAt <= (Number(snapshot.retiredAt?.[id]) || snapshot.stamp)) return null
+    if ((Number(S.resetAt) || 0) >= snapshot.stamp ||
+      (!active.reopenedAt && Number(S.deleted?.workouts?.[id]) > openedAt)) return null
+    return active.editingWorkoutId != null || active.reopenedAt || !(S.workouts || []).some(w => completedKey(w) === id) ? active : null
+  }
+  const restoreWebWorkout = tok => {
+    if (!canRecoverWeb(tok) || typeof indexedDB === 'undefined') return null
+    const context = webContext(tok)
+    if (context.read === true) return null
+    if (context.read) return context.read
+    const initial = get().S
+    context.read = webWorkoutRecovery.read(tok).then(snapshot => {
+      if (!snapshot || !canRecoverWeb(tok) || context.snapshot) return
+      context.snapshot = snapshot
+      context.stamp = Math.max(context.stamp, snapshot.stamp)
+      const S = get().S
+      const incoming = inUnitOf({ unit: snapshot.unit || S.unit, active: snapshot.active, workouts: snapshot.workouts }, S)
+      const workouts = new Map((S.workouts || []).map(w => [completedKey(w), w]))
+      if ((Number(S.resetAt) || 0) < snapshot.stamp) for (const workout of incoming.workouts) {
+        const id = completedKey(workout)
+        if ((Number(S.deleted?.workouts?.[id]) || 0) >= (Number(workout._ts) || snapshot.stamp)) continue
+        if (S.resetIds?.workouts?.includes?.(id)) continue
+        const mine = workouts.get(id)
+        workouts.set(id, mine ? mergeWorkoutMedia(mergeWorkoutMedia(mergeEntry(mine, workout), mine), workout) : workout)
+      }
+      const stillActive = activeFromWeb(S.active, S, snapshot)
+      const backupActive = activeFromWeb(incoming.active, { ...S, workouts: [...workouts.values()] }, snapshot)
+      const active = S !== initial || Number(S._ts) > snapshot.stamp ? stillActive : backupActive || stillActive
+      const removedByReopen = !!active?.reopenedAt && active === backupActive && workouts.delete(String(active.id))
+      const merged = [...workouts.values()].sort((a, b) => a.d === b.d ? (a.start || 0) - (b.start || 0) : a.d < b.d ? -1 : 1)
+      const historyChanged = JSON.stringify(merged) !== JSON.stringify(S.workouts || [])
+      if (historyChanged || active !== S.active) {
+        const next = { ...S, ...(historyChanged ? { workouts: merged } : {}), active }
+        if (removedByReopen) {
+          next.deleted = clone(S.deleted || {})
+          next.edited = clone(S.edited || {})
+          next._ts = stampChange(S, next, snapshot.stamp)
+        }
+        const { base, owed } = metaOf(S)
+        meta.set(next, { base, owed: owed || historyChanged })
+        context.restored = next
+        storeLag = true
+        saveMarker(base)
+        if (historyChanged) saveOwed(true)
+        set({ S: next })
+      }
+      if (historyChanged || active !== S.active || snapshot.workouts.length || snapshot.active) showWebSave('recovery', false)
+    }).catch(() => {}).finally(() => { context.read = true })
+    return context.read
+  }
+
+  // Keep the verified alternative while the primary copy is stale, even after a server ACK.
+  // The server never stores the active session, and the stale primary may still hold its draft.
+  const saveWebWorkout = (S, previous, saved, changedLocally) => {
+    if (!webWorkoutRecovery) return
+    const tok = currentSession()
+    if (!canRecoverWeb(tok)) {
+      if (!saved) showWebSave('unsafe', true)
+      else if (get().sync.localWorkoutSave) showWebSave()
+      return
+    }
+    const context = webContext(tok)
+    const prior = context.snapshot
+    const oldId = webActiveId(previous?.active)
+    const ended = oldId != null && String(oldId) !== String(webActiveId(S.active))
+    if (saved && !prior) { if (get().sync.localWorkoutSave) showWebSave(); return }
+    const stamp = Math.max(Date.now(), Number(S._ts) || 0, context.stamp + 1)
+    context.stamp = stamp
+    const retiredIds = [...new Set([...(prior?.retiredIds || []), ...(ended ? [String(oldId)] : [])])]
+    const retiredAt = { ...prior?.retiredAt, ...(ended ? { [String(oldId)]: stamp } : {}) }
+    if (saved) {
+      context.attempt = null
+      context.snapshot = null
+      showWebSave()
+      if (ended && webActiveId(prior.active) != null && String(webActiveId(prior.active)) === String(oldId)) {
+        // Record a draft's end too, in case another tab was holding the former active session.
+        const retired = { ...prior, stamp, active: null, retiredIds, retiredAt }
+        void webWorkoutRecovery.write(tok, retired).then(written => {
+          if (written && canRecoverWeb(tok)) return webWorkoutRecovery.clear(tok, stamp)
+        }).catch(() => {})
+      } else {
+        void webWorkoutRecovery.clear(tok, prior.stamp).catch(() => {})
+      }
+      return
+    }
+
+    const disk = readSaved() || freshState()
+    const missing = new Set(changedWebWorkouts(S, disk))
+    const pending = new Set(prior?.workouts.map(completedKey))
+    if (changedLocally) for (const id of changedWebWorkouts(S, previous)) pending.add(id)
+    const workouts = (S.workouts || []).filter(w => webRecoveryWorkout(w) && pending.has(completedKey(w)) && missing.has(completedKey(w)))
+    const active = webActiveId(S.active) != null && JSON.stringify(S.active) !== JSON.stringify(disk.active) ? S.active : null
+    const restoresDraft = retiredIds.includes(String(webActiveId(disk.active))) || ended || !!prior?.active && !S.active
+    const present = new Set((S.workouts || []).map(completedKey))
+    const protectedKeys = new Set(workouts.map(completedKey))
+    const otherChanges = countChanges(withoutWorkouts(S), syncFingerprint(withoutWorkouts(disk))) > 0 ||
+      (disk.workouts || []).some(w => !present.has(completedKey(w))) ||
+      [...missing].some(id => !protectedKeys.has(id))
+    if (!active && !workouts.length && !restoresDraft) { showWebSave('unsafe', otherChanges); return }
+    const snapshot = { stamp, ...(S.unit === 'kg' || S.unit === 'lb' ? { unit: S.unit } : {}), active, workouts, retiredIds, retiredAt }
+    context.snapshot = snapshot
+    context.attempt = snapshot
+    showWebSave('saving', context.confirmed !== S && otherChanges)
+    void webWorkoutRecovery.write(tok, snapshot).then(saved => {
+      if (canRecoverWeb(tok) && context.attempt === snapshot) showWebSave(saved ? 'recovery' : 'unsafe', context.confirmed !== S && otherChanges)
+    }).catch(() => {
+      if (canRecoverWeb(tok) && context.attempt === snapshot) showWebSave('unsafe', context.confirmed !== S && otherChanges)
+    })
+  }
+
   // Another tab's copy joined into `mine`; `touched` when this change set the running workout.
   const joinTabs = (mine, theirs, touched) => {
     const merged = Object.assign(clone(DEF), mergeStates(mine, theirs))
@@ -869,6 +1018,7 @@ export const useStore = create((set, get) => {
     const workoutMoved = MOBILE && workoutShape(previous?.active) !== workoutShape(S.active)
     const reminderDestinationMoved = MOBILE && preferredReminderBrowser(previous) !== preferredReminderBrowser(S)
     set({ S })
+    saveWebWorkout(S, previous, saved, push || stamp)
     // A copy that replaces the last one wholesale and keeps an older stamp — adopted from the
     // server — goes to the file at once. Until it does, the file holds the copy it replaced,
     // which looks newer, and a start in between would take that one back (restoreFromMirror).
@@ -1272,6 +1422,9 @@ export const useStore = create((set, get) => {
   const clearLocalSession = () => {
     const hadMedia = keptHashes(get().S).size > 0
     const unpaired = BUDBOOST_SERVER ? forgetRemote() : null
+    const tok = currentSession()
+    const clearedWeb = webWorkoutRecovery && tok.uid && tok.server && seenOwner === tok.uid && readOwner() === tok.uid
+      ? webWorkoutRecovery.clear(tok).catch(() => false) : null
     syncRecovery.forget(recoveryScope())
     get().setUser(null)
     localStorage.removeItem('gym_guest')
@@ -1312,7 +1465,7 @@ export const useStore = create((set, get) => {
         .then(all => mediaStore.retainOnly(new Set(Object.values(all).flatMap(e => [...keptHashes(e?.state)])), { keepPutAfter: since }))
         .catch(() => {})
     }
-    return MOBILE ? Promise.all([wiped, coachGone, unpaired]).then(([w]) => w) : wiped
+    return MOBILE ? Promise.all([wiped, coachGone, unpaired]).then(([w]) => w) : clearedWeb
   }
 
   /* The changes a forced sign-out or disconnect keeps, so that no change is ever lost silently.
@@ -1449,6 +1602,9 @@ export const useStore = create((set, get) => {
     const user = get().user
     if (!user) return
     const tok = currentSession()
+    const recovery = restoreWebWorkout(tok)
+    if (recovery) await recovery
+    if (!isCurrent(tok)) return
     const all = await readStashes()
     if (!isCurrent(tok)) return
     const exact = stashKey(serverBase(), user.id)
@@ -1460,7 +1616,9 @@ export const useStore = create((set, get) => {
     merged = Object.assign(clone(DEF), merged)
     // A kept running workout comes back in the unit of the copy it joins: the account may have
     // switched to lb (converting every weight) since it was kept in kg.
-    merged.active = S.active || keys.map(k => carryActive(all[k].state, merged)).find(Boolean) || null
+    const snapshot = webSave?.tok === tok ? webSave.snapshot : null
+    merged.active = S.active || keys.map(k => carryActive(all[k].state, merged))
+      .find(active => snapshot ? activeFromWeb(active, merged, snapshot) : active) || null
     persist(merged, false)
     markOwed(true)
     if (MOBILE) await nativePersist(true)   // the durable copy holds it before the stash goes
@@ -1537,9 +1695,13 @@ export const useStore = create((set, get) => {
     }
     const S0 = get().S
     if (!state) {
-      const push = hasData(S0) && (!alwaysAsk || sameAccount || await askAbout(localExtras(S0, null)))
+      let push = hasData(S0) && (!alwaysAsk || sameAccount || await askAbout(localExtras(S0, null)))
       if (gone()) return STALE
       releaseAdopt()
+      const recovery = restoreWebWorkout(tok)
+      if (recovery) await recovery
+      if (gone()) return STALE
+      if (webSave?.restored === get().S && !asked) push ||= hasData(get().S)
       if (hasData(get().S) && !push) {
         if (asked) await keepDeviceCopy()
         if (gone()) return STALE
@@ -1563,6 +1725,9 @@ export const useStore = create((set, get) => {
       // server's revision. Only a copy with nothing of its own since its base takes the
       // server's as it is, so an entry deleted elsewhere meanwhile stays deleted.
       releaseAdopt()
+      const recovery = restoreWebWorkout(tok)
+      if (recovery) await recovery
+      if (gone()) return STALE
       const S = get().S
       const { base, owed } = metaOf()
       if (!hasData(S) || (!owed && base && !localChanged(S))) {
@@ -1767,6 +1932,7 @@ export const useStore = create((set, get) => {
       // keeps a removal and the edit made last, even from a device whose clock runs behind
       // (lib/sync-merge.js stampChange).
       S._ts = stampChange(prev, S, Date.now())
+      if (webWorkoutRecovery && !prev.active && S.active?.editingWorkoutId != null) S.active.editingStartedAt = S._ts
       if (prevJson !== null && JSON.stringify(prev) !== prevJson) throw new Error('update(): the previous state was changed in place')
       persist(S, push)
       // A photo or video added to a workout is a change worth the day's backup too: the one
@@ -2069,6 +2235,9 @@ export const useStore = create((set, get) => {
       pushTm = null
       if (adoptHold) return   // the sign-in has not decided what this copy is yet (adoptProfile)
       const tok = currentSession()   // before `pushing`: one for an account left behind is not waited on
+      const recovery = restoreWebWorkout(tok)
+      if (recovery) await recovery
+      if (!isCurrent(tok) || adoptHold) return
       if (pushing) { pushAgain = true; return pushing.then(() => pushing) }
       if (sameBlockedWorkouts()) return
       pushing = doPush(tok).finally(() => {
@@ -2090,6 +2259,9 @@ export const useStore = create((set, get) => {
       if (pulling) return pulling
       pulling = (async () => {
         try {
+          const recovery = restoreWebWorkout(tok)
+          if (recovery) await recovery
+          if (!isCurrent(tok) || adoptHold) return
           if (pushTm) { clearTimeout(pushTm); pushTm = null; await get().pushState() }
           else if (pushing) await pushing
           if (!isCurrent(tok)) return
@@ -2101,6 +2273,17 @@ export const useStore = create((set, get) => {
           const { state, rev } = res
           const S = get().S
           const { base, owed } = metaOf()
+          if (state && webSave?.restored === S) {
+            const remote = sanitizeAccent(Object.assign(clone(DEF), state))
+            if (countChanges(recoveryComparable(S), syncFingerprint(recoveryComparable(remote))) === 0 &&
+              JSON.stringify(S.deleted ?? {}) === JSON.stringify(remote.deleted ?? {})) {
+              if (rev != null) writeSync(rev, S._ts, state._wid)
+              else dropSync()
+              markOwed(false)
+              confirmed(S)
+              return
+            }
+          }
           // Owed to the server: a push that failed, or a change made while boot was still pulling.
           const dirty = owed || pushPending
           // A server from before revisions: the old rule, newer `_ts` wins outright.
@@ -2154,6 +2337,9 @@ export const useStore = create((set, get) => {
     // `sync` every screen reads — status 'ok' when the two agree.
     async syncNow() {
       if (MOBILE) await reloadCfAccess().catch(() => false)   // #1529: Try again reads the Access token again first
+      if (webWorkoutRecovery && !adoptHold && !get().sync.auth && get().sync.localWorkoutSave) {
+        persist(get().S, false, false)
+      }
       if (!get().user) { setSync({}); return get().sync }
       const tok = currentSession()
       if (currentAppAccess(get())) await get().refreshConfig()
@@ -2532,12 +2718,15 @@ export const useStore = create((set, get) => {
       // refuse — the only way the switch reaches someone already inside is here, on their next
       // boot. Ending the session needs a positive `allow_guest: false`; see lib/guest.js for why
       // an unreachable server must not be allowed to lock anyone out (#42).
+      let webBoot = currentSession()
       const cfg = await get().loadConfig()
+      if (!isCurrent(webBoot)) return
       if (!guestAllowed(cfg)) get().setGuest(false)
       // A sign-out that could not reach the server: finish it first. Still unanswered, the
       // browser stays signed out rather than adopt the session it left behind.
       if (logoutOwed()) {
         try { await api('/api/logout', { method: 'POST', body: '{}' }); logoutOwed(false) } catch { /* owed until it is answered */ }
+        if (!isCurrent(webBoot)) return
         if (logoutOwed()) { finishBoot(); return }
       }
       // Back from the identity provider (lib/oidc.js): a fresh sign-in is a sign-in like a
@@ -2550,11 +2739,14 @@ export const useStore = create((set, get) => {
         // alone: a server from before the flag, or one that did not answer, is asked as before.
         if (cfg?.signed_in === false) throw Object.assign(new Error('not signed in'), { status: 401 })
         const me = await api('/api/me')
+        if (!isCurrent(webBoot)) return
         if (!me.user?.id) throw Object.assign(new Error('no user'), { status: 200, code: 'bad-response' })
         get().setUser(me.user, arrived ? { adopt: true } : undefined)
+        webBoot = currentSession()
         if (arrived) {
           finishBoot()
           const { askAddDeviceData } = await import('../sheets.jsx')
+          if (!isCurrent(webBoot)) return
           get().adoptProfile(askAddDeviceData)
             .then(() => import('./useUI.js')).then(({ useUI }) => useUI.getState().toast(t('Welcome, {0}', me.user.name)))
             .catch(() => {})
@@ -2576,9 +2768,12 @@ export const useStore = create((set, get) => {
           return
         }
         await get().pullState()
+        if (!isCurrent(webBoot)) return
         if (!get().sync.lastError) await applyStash()   // only once the server really answered
+        if (!isCurrent(webBoot)) return
         restampTz()
       } catch (e) {
+        if (!isCurrent(webBoot)) return
         // The session ended (expired, revoked, signed out everywhere): back to the sign-in
         // screen, which says so. The copy stays here with its owner, and signing in again as the
         // same account merges it (adoptProfile). A later reload still says so while that copy
@@ -2592,7 +2787,12 @@ export const useStore = create((set, get) => {
         // Started without a network (a home-screen app reopened in the gym's basement), or
         // behind a proxy answering for the server: keep the signed-in copy and say so from the
         // first screen, not only after the first failed push.
-        else if (get().user) failed(e, { pending: owes() })
+        else if (get().user) {
+          const recovery = restoreWebWorkout(webBoot)
+          if (recovery) await recovery
+          if (!isCurrent(webBoot)) return
+          failed(e, { pending: owes() })
+        }
       }
       finishBoot()
     }

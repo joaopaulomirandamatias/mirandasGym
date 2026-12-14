@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setLang } from '../lib/i18n.js'
 import SyncBanner, { PENDING_GRACE_MS, useConnectionTrouble } from './SyncBanner.jsx'
 import { connectionView } from './ServerSync.jsx'
 
@@ -38,7 +40,9 @@ vi.mock('../store/useUI.js', () => {
   useUI.getState = snap
   return { useUI }
 })
-vi.mock('react-router-dom', () => ({ useNavigate: () => to => mocks.navs.push(to) }))
+vi.mock('react-router-dom', async importOriginal => ({
+  ...await importOriginal(), useNavigate: () => to => mocks.navs.push(to),
+}))
 vi.mock('../lib/mobile.js', () => ({ get MOBILE() { return mocks.MOBILE } }))
 vi.mock('../lib/demo.js', () => ({ get DEMO() { return mocks.DEMO } }))
 vi.mock('../lib/api.js', () => ({ webauthnOK: () => mocks.webauthn, passkeyLogin: (...a) => mocks.passkeyLogin(...a) }))
@@ -448,5 +452,98 @@ describe('with the connection status switched off', () => {
     both()
     expect(bar()).not.toBeNull()
     expect(trouble()).toBe(false)
+  })
+})
+
+describe('local workout saving in the browser', () => {
+  it('reports saving immediately without offering a second save or claiming that the profile is synced', () => {
+    vi.useFakeTimers()
+    mocks.S = { connStatus: false, connLocal: false }
+    mocks.sync = sync('pending', { localWorkoutSave: 'saving', pending: true })
+    render()
+    expect(text()).toContain('Keep this tab open while the browser confirms')
+    expect(button()).toBeNull()
+    expect(connectionView(sync('ok', { localWorkoutSave: 'saving' })).line).toBe('Saving the workout in this browser')
+
+    mocks.sync = sync('ok')
+    render()
+    expect(bar()).toBeNull()
+  })
+
+  it('keeps the attention message across Home and an active workout and retries even offline', async () => {
+    network(false)
+    mocks.S = { connStatus: false, active: { id: 'w1' } }
+    mocks.sync = sync('offline', { localWorkoutSave: 'unsafe', pending: true })
+    act(() => root.render(<MemoryRouter initialEntries={['/home']}>
+      <Routes>
+        <Route path="/home" element={<><h1>Home</h1><Link to="/workout">Open workout</Link></>} />
+        <Route path="/workout" element={<h1>Active workout</h1>} />
+      </Routes>
+      <SyncBanner />
+    </MemoryRouter>))
+    expect(host.querySelector('h1').textContent).toBe('Home')
+    expect(text()).toContain('Some changes are still only in this tab.')
+    expect(text()).not.toContain('Your changes are saved')
+    expect(label()).toBe('Try again')
+    expect(conn()).not.toBe('')
+    await act(async () => { host.querySelector('a').click() })
+    expect(host.querySelector('h1').textContent).toBe('Active workout')
+    expect(text()).toContain('Keep this tab open')
+    await act(async () => { button().click() })
+    expect(mocks.syncNow).toHaveBeenCalledExactlyOnceWith()
+    expect(mocks.toast).toHaveBeenCalledWith('Some changes are still only in this tab')
+  })
+
+  it('says when a recovery copy is adequate to close the tab and when other profile changes still need it', async () => {
+    await setLang('pt-BR')
+    try {
+      mocks.sync = sync('ok', { localWorkoutSave: 'recovery' })
+      render()
+      expect(text()).toContain('guardado na cópia de emergência deste navegador')
+      expect(text()).not.toContain('sincroniza')
+      expect(text()).toContain('Você pode fechar esta aba e voltar neste mesmo navegador.')
+      expect(host.textContent).not.toContain('Tudo sincronizado')
+
+      mocks.sync = sync('offline', { localWorkoutSave: 'recovery', localWorkoutSaveHasOtherChanges: true })
+      render()
+      expect(text()).toContain('Outras alterações do perfil continuam sem cópia.')
+      expect(text()).toContain('Mantenha a aba aberta.')
+      expect(text()).not.toContain('Você pode fechar')
+      expect(bar()).not.toBeNull()
+    } finally { await setLang('en') }
+  })
+
+  it('keeps the sign-in and adoption actions when connection status has a different label', async () => {
+    mocks.user = null
+    mocks.sync = sync('offline', { localWorkoutSave: 'unsafe', auth: true })
+    render()
+    expect(text()).toContain('Some changes are still only in this tab.')
+    expect(text()).toContain('Sign in again to sync.')
+    expect(label()).toBe('Sign in')
+    await act(async () => { button().click() })
+    expect(mocks.passkeyLogin).toHaveBeenCalledOnce()
+    expect(mocks.syncNow).not.toHaveBeenCalled()
+
+    mocks.user = { id: 'u1' }
+    mocks.sync = sync('error', { localWorkoutSave: 'unsafe', held: true })
+    render()
+    expect(text()).toContain('Confirm what to do with the workouts on this device.')
+    expect(label()).toBe('Answer')
+    await act(async () => { button().click() })
+    expect(mocks.syncNow).toHaveBeenCalledOnce()
+  })
+
+  it('lets a guest retry writing their workout and leaves native connection status unchanged', async () => {
+    Object.assign(mocks, { user: null, guest: true, sync: sync('local', { localWorkoutSave: 'unsafe' }) })
+    render()
+    expect(text()).toContain('Some changes are still only in this tab.')
+    expect(label()).toBe('Try again')
+    await act(async () => { button().click() })
+    expect(mocks.syncNow).toHaveBeenCalledOnce()
+
+    Object.assign(mocks, { MOBILE: true, user: { id: 'u1' }, guest: false, sync: sync('ok', { localWorkoutSave: 'unsafe' }) })
+    render()
+    expect(bar()).toBeNull()
+    expect(connectionView(mocks.sync).line).toBe('All synced')
   })
 })

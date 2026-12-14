@@ -14,8 +14,9 @@ export const PENDING_GRACE_MS = 5000
 /* The connection, always in view while the app is not connected to a server: offline, the server
    unreachable or answering with an error (its HTTP code, for whoever runs it), a server that no
    longer accepts this device, an answer that is not openGym's, and a guest in a browser. A
-   problem cannot be dismissed; it goes when the condition does — or when Settings → "Show
-   connection status" is off, and then a dot on Home says a problem is there. The guest line alone
+   connection problem cannot be dismissed; it goes when the condition does or when Settings →
+   "Show connection status" is off and a dot on Home takes its place. Local workout save warnings
+   stay visible until the browser has resolved them. The guest line alone
    has an ×, which hides it for good (#454): no server is a choice there, not a fault. A phone kept
    local never sees any of it. The others say what is wrong and that the changes are kept here,
    with the one thing to do about it (retry, pair again, sign in).
@@ -50,7 +51,8 @@ function useConnection() {
   const view = connectionView(sync, { online })
   // Signed out on the web, the sign-in screen is the whole app: it hears only that the server
   // ended the session, and that the changes are still here.
-  const show = !DEMO && !onboarding && !!view?.banner && (!!user || guest || status === 'auth') && (status !== 'pending' || waited)
+  const show = !DEMO && !onboarding && !!view?.banner && (!!view.localSave ||
+    ((!!user || guest || status === 'auth') && (status !== 'pending' || waited)))
   return { view, show, user, status }
 }
 
@@ -72,7 +74,7 @@ export const showsLocalLine = S => S?.connLocal !== false
 export function useConnectionTrouble() {
   const on = useStore(s => showsConnection(s.S))
   const { view, show } = useConnection()
-  return !on && show && (view.tone === 'off' || view.tone === 'bad' || view.tone === 'wait')
+  return !on && show && !view.localSave && (view.tone === 'off' || view.tone === 'bad' || view.tone === 'wait')
 }
 
 export default function SyncBanner() {
@@ -83,7 +85,7 @@ export default function SyncBanner() {
   const conn = useConnection()
   const { view, user, status } = conn
   const quiet = view?.tone === 'quiet'
-  const show = conn.show && on && (!quiet || local)
+  const show = conn.show && (!!view.localSave || on) && (!quiet || local)
   const row = useRef(null)
 
   useLayoutEffect(() => {
@@ -105,7 +107,7 @@ export default function SyncBanner() {
     connect: connectServer,
     // Signed in, or with a session the server ended: the passkey right here. A guest goes to
     // Settings, where signing in sits next to creating a profile.
-    signin: () => (user || status === 'auth' ? signInAgain() : nav('/settings/account')),
+    signin: () => (user || status === 'auth' || view.localSave ? signInAgain() : nav('/settings/account')),
   }[view.action]
   const label = actionLabel(view)
   const inner = <>

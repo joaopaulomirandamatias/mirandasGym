@@ -48,6 +48,47 @@ export function useOnline() {
   return online
 }
 
+function localWorkoutSaveView(sync) {
+  const save = sync.localWorkoutSave
+  if (save !== 'saving' && save !== 'recovery' && save !== 'unsafe') return null
+  const pt = getLang().startsWith('pt')
+  const text = (portuguese, english) => pt ? portuguese : english
+  const auth = sync.auth || sync.status === 'auth'
+  const held = sync.held || sync.status === 'held'
+  const next = auth
+    ? text('Entre novamente para sincronizar.', 'Sign in again to sync.')
+    : held ? text('Confirme o que fazer com os treinos deste aparelho.', 'Confirm what to do with the workouts on this device.')
+      : ''
+  const action = auth ? 'signin' : held || save !== 'saving' ? 'retry' : null
+  const label = !auth && held ? text('Responder', 'Answer') : undefined
+  if (save === 'saving') {
+    const line = text('Salvando o treino neste navegador', 'Saving the workout in this browser')
+    const banner = text('Mantenha esta aba aberta enquanto o navegador confirma a gravação do treino.',
+      'Keep this tab open while the browser confirms that the workout was saved.')
+    return { localSave: save, tone: 'wait', icon: 'clock', line, banner: [banner, next].filter(Boolean).join(' '), action, label }
+  }
+  const others = sync.localWorkoutSaveHasOtherChanges === true
+    ? text('Outras alterações do perfil continuam sem cópia.', 'Other profile changes still have no saved copy.') : ''
+  if (save === 'recovery') {
+    const line = others
+      ? text('Treino guardado. Outras alterações ainda sem cópia.', 'Workout kept. Other changes are still unsaved.')
+      : text('Treino guardado em cópia de emergência', 'Workout kept in a recovery copy')
+    const stored = text('O treino está guardado na cópia de emergência deste navegador.',
+      'The workout is stored in this browser’s recovery copy.')
+    const advice = others
+      ? text('Mantenha a aba aberta.', 'Keep this tab open.')
+      : text('Você pode fechar esta aba e voltar neste mesmo navegador.', 'You can close this tab and return in this same browser.')
+    return { localSave: save, tone: others ? 'bad' : 'wait', icon: 'warning', line,
+      banner: [stored, others, advice, next].filter(Boolean).join(' '), action, label }
+  }
+  const line = text('Há alterações que ainda estão só nesta aba', 'Some changes are still only in this tab')
+  const advice = next
+    ? text('Mantenha esta aba aberta.', 'Keep this tab open.')
+    : text('Mantenha esta aba aberta e tente salvar novamente.', 'Keep this tab open and try saving again.')
+  return { localSave: save, tone: 'bad', icon: 'warning', line,
+    banner: [line + '.', advice, next].filter(Boolean).join(' '), action, label }
+}
+
 /* One state of `sync`, in words:
      tone    'ok' | 'wait' | 'off' | 'bad' | 'quiet' — the colour, from fine to deliberate local use
      line    the short status line: Settings, and the toast after "Sync now"
@@ -59,6 +100,8 @@ export function useOnline() {
    first. */
 export function connectionView(sync, { mobile = MOBILE, online = isOnline(), offline = offlineBuild() } = {}) {
   if (!sync) return null
+  const localSave = !mobile && localWorkoutSaveView(sync)
+  if (localSave) return localSave
   const err = sync.lastError || {}
   // A device that says it has no network is offline whatever the last request found: said the
   // moment it goes, not at the next sync attempt, which may be a poll away. Only the states that
@@ -209,7 +252,7 @@ export function OwedSheet({ kind, count: count0, media: media0 = 0, exportBackup
   const view = connectionView(sync)
   // Refused because it is paired or signed in to a server that no longer takes it: trying
   // again cannot work, and pairing or signing in again brings the changes to the server.
-  const refused = sync?.status === 'auth'
+  const refused = sync?.status === 'auth' || (view?.localSave && sync?.auth)
   const finish = r => { close(); done(r) }
   const retry = async () => {
     setBusy(true)
@@ -238,10 +281,15 @@ export function OwedSheet({ kind, count: count0, media: media0 = 0, exportBackup
       {count > 0 ? t('Not on your server yet: {0}', changeCount(count)) : t('Some changes on this device have not reached your server.')}
     </div>}
     {media > 0 && <div style={{ marginBottom: 6, fontWeight: 600 }}>{tn('{0} photo or video has not reached your server yet.', '{0} photos or videos have not reached your server yet.', media)}</div>}
-    {(tried || refused) && view && <div className="small" style={{ color: 'var(--red)', marginBottom: 6 }}>{view.line}</div>}
+    {(tried || refused) && view && !view.localSave && <div className="small" style={{ color: 'var(--red)', marginBottom: 6 }}>{view.line}</div>}
     {/* It names the button below it: Try again, or Pair again / Sign in where the server refuses. */}
     <div className="muted small" style={{ marginBottom: 18, lineHeight: 1.5 }}>
-      {refused
+      {view?.localSave ? <>
+        <p>{view.banner}</p>
+        <p>{getLang().startsWith('pt')
+          ? 'Se preferir sair, você pode exportar uma cópia. O app só conclui a saída se conseguir guardar o que falta.'
+          : 'You can export a backup before leaving. The app only finishes signing out if it can keep the outstanding changes.'}</p>
+      </> : refused
         ? (MOBILE
           ? t('Pair again, or export a backup first. Going ahead anyway keeps a copy of these changes on this device until it connects to this server as this account again. Then they’re added back.')
           : t('Sign in again, or export a backup first. Going ahead anyway keeps a copy of these changes on this device until it connects to this server as this account again. Then they’re added back.'))
@@ -283,6 +331,7 @@ export function ServerSyncSection({ children }) {
   // is wrong, how much is waiting is exactly what the person needs.
   const owed = sync.status !== 'ok' && typeof unsynced === 'function' ? unsynced() : { owed: false }
   const sub = [
+    view.localSave && view.banner,
     sync.lastSynced ? t('Last synced: {0}', fmtAgo(sync.lastSynced)) : t('Not synced with this server yet'),
     owed.owed && (owed.count > 0 ? t('Not on your server yet: {0}', changeCount(owed.count)) : owed.count == null ? t('Some changes on this device have not reached your server.') : null),
   ].filter(Boolean).join(' · ')
@@ -299,12 +348,14 @@ export function ServerSyncSection({ children }) {
     <Row icon={view.icon} iconTint={TINT[view.tone]} title={view.line} subtitle={sub} className="sync-status" />
     {view.action === 'history' && <Row icon="history" iconTint="var(--acc)" title={view.label}
       subtitle={view.banner} accessory="chevron" onClick={() => nav('/history')} />}
-    <Row icon="reset" iconTint="var(--acc)" title={busy ? t('Syncing…') : t('Sync now')} onClick={now} />
+    {(!view.localSave || view.action === 'retry') && <Row icon="reset" iconTint="var(--acc)"
+      title={busy ? t('Syncing…') : (view.localSave ? actionLabel(view) : t('Sync now'))} onClick={now} />}
     {MOBILE && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
       onClick={() => ui().openSheet(close => <CfAccessSheet close={close} server={sync.server || ''} />)} />}
-    {sync.status === 'auth' && (MOBILE
+    {(sync.status === 'auth' || (view.localSave && sync.auth)) && (MOBILE
       ? <Row icon="qr" iconTint="var(--indigo)" title={t('Pair again')} subtitle={t('Your changes are kept here, and merged into your account once it is paired again.')} accessory="chevron" onClick={pairAgain} />
-      : canSignIn() && <Row icon={pwOn() ? 'person' : 'fingerprint'} iconTint="var(--blue)" title={pwOn() ? t('Sign in') : t('Sign in with passkey')} subtitle={t('Your changes are kept here, and merged into your account once you are signed in again.')} accessory="chevron" onClick={signInAgain} />)}
+      : canSignIn() && <Row icon={pwOn() ? 'person' : 'fingerprint'} iconTint="var(--blue)" title={pwOn() ? t('Sign in') : t('Sign in with passkey')}
+        subtitle={view.localSave ? undefined : t('Your changes are kept here, and merged into your account once you are signed in again.')} accessory="chevron" onClick={signInAgain} />)}
     {/* another account's, kept when this one signed in over a copy that still owed them */}
     <KeptChangesRows />
     {children}
