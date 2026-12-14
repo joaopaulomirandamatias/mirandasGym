@@ -38,6 +38,18 @@ const COPY = {
 
 const copyFor = lang => COPY[lang] || COPY.en;
 
+// The generated reminder copy follows the app's language packs. An automatic profile
+// keeps its untouched stored language even when the app displays the instance default.
+const REMINDER_LANGS = new Map([...Object.keys(NUDGE_COPY), 'de-CH'].map(lang => [lang.toLowerCase(), lang]));
+export function reminderPushLanguage(profile, defaultLang) {
+  if (profile?.langAuto !== true || typeof defaultLang !== 'string') return profile?.lang;
+  const tag = defaultLang.trim().replace(/_/g, '-').toLowerCase();
+  const exact = REMINDER_LANGS.get(tag);
+  if (exact) return exact;
+  if (/^zh-(hant|hk|mo)(-|$)/.test(tag) && REMINDER_LANGS.has('zh-tw')) return 'zh-TW';
+  return REMINDER_LANGS.get(tag.split('-')[0]) || profile.lang;
+}
+
 // A routine's `emoji` field held a literal emoji until the glyph redesign; since then it holds
 // an icon key ('dumbbell', 'figureRun') that the app renders as an SVG. A push notification has
 // no SVG to render, so an unmapped key reaches the phone as its own name — "dumbbell Push

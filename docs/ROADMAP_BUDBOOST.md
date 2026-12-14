@@ -16,6 +16,8 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 | Lembretes e metas | Configuração verificada | No emulador, o lembrete por dia de treino aceitou ativação e mostrou o campo de horário. Lembretes de academia e de registro aparecem no app. O menu web e a chave pública de notificações estão acessíveis. A entrega em segundo plano em aparelhos reais continua como teste de aceitação. |
 | Central semanal | Publicada no Railway | A mesma conta abriu a central no domínio do BudBoost em navegadores com tela de computador e celular. A tela mostra o progresso da semana, o próximo treino, os marcos pessoais e o acesso aos lembretes. [Acompanhamento com o Buddy](BUDDY_ACOMPANHAMENTO.md) |
 
+Na tela de entrada, o BudBoost aplica a última escolha de idioma. Isso vale também quando um pacote solicitado antes termina de carregar depois da escolha mais recente.
+
 ## Próximas entregas
 
 ### 1. Desafios em grupo
@@ -101,6 +103,7 @@ Depois do piloto atual, adicionar feedback por exercício e ao finalizar o trein
 
 - O resumo semanal do Buddy separa o total de treinos registrados do progresso da meta e sugere o próximo passo sem gastar créditos. A pessoa pode abrir a sessão pendente, retomar um treino ou revisar o plano. Os incentivos permanecem vinculados à preferência de lembretes.
 - Horário silencioso com fuso, pausa até a meia-noite local ou por sete dias, retomada manual e prévia já têm controles e testes. A regra vale para treino, incentivos e check-ins. O APK 63 foi validado no emulador com a preferência sincronizada.
+- Com o idioma do perfil no modo automático, os lembretes de treino, incentivo e check-in enviados pelo BudBoost usam o idioma padrão do servidor. No domínio oficial, esse idioma é português do Brasil. Quando a pessoa escolhe um idioma no perfil, os avisos traduzidos seguem essa preferência.
 - O site permite escolher um navegador inscrito como destino exclusivo de treino, incentivo e check-in. Os aplicativos atualizados cancelam os avisos locais desses tipos na próxima sincronização. Cada tipo aceita frequência padrão, segunda a sexta ou dias escolhidos. A entrega em segundo plano em aparelhos reais segue para validação.
 - Quando iOS ou Android executam a checagem em segundo plano, o app pode cancelar avisos locais que perderam a validade após mudanças feitas em outro dispositivo. A checagem considera as preferências vigentes e os treinos ou check-ins já registrados. A entrega com tela bloqueada continua como teste de aceitação em aparelho físico.
 - Verificar entrega de notificações em equipamentos reais e navegador compatível antes de oferecer lembretes como recurso de um plano.

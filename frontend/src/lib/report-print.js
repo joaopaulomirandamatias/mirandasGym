@@ -7,7 +7,7 @@ import { EXIDX } from './exercises.js'
 import { setLabel, sessionSections, workoutVolume, sessionVolume, countsWarmups, workoutDuration, workoutDay } from './history.js'
 import { isWarmupRow, hasCompletedWork } from './workout-model.js'
 import { fmtNum, fmtVol, fmtDur, fmtDate, todayISO, DAYS, weekOrder, weekDayOffset } from './format.js'
-import { t, tn, dateLocale } from './i18n-core.js'
+import { t, tn, dateLocale, getLang } from './i18n-core.js'
 import { speedUnitOf } from './speed.js'
 import { printedName } from './plan-share.js'
 import { esc, printShell, printDocument, probeMarks, paperDate } from './print-doc.js'
@@ -359,16 +359,21 @@ function summaryHTML(R, unit) {
     ? card(t('Body weight'), `${esc(signed(T.bwChange))}<small>${esc(unit)}</small>`, `<div class="c-s">${esc(fmtNum(T.bwStart))} → ${esc(fmtNum(T.bwEnd))} ${esc(unit)}</div>`)
     : card(t('Body weight'), T.bwEnd != null ? `${esc(fmtNum(T.bwEnd))}<small>${esc(unit)}</small>` : '–', `<div class="c-s">${esc(T.bwEnd != null ? t('One weigh-in') : t('No weigh-ins'))}</div>`)
   const cards = [
-    card(t('Workouts'), esc(fmtNum(T.workouts)), delta(T.workouts, P.workouts)),
-    card(t('Volume'), `${esc(compact(T.volume))}<small>${esc(unit)}</small>`, delta(T.volume, P.volume, v => `${compact(v)} ${unit}`)),
-    card(t('Work sets'), esc(fmtNum(T.sets)), delta(T.sets, P.sets)),
-    card(t('Training time'), esc(T.ms >= 60000 ? fmtDur(T.ms) : '–'), delta(T.ms, P.ms, v => fmtDur(Math.max(60000, v)))),
-    card(t('New bests'), esc(fmtNum(T.prs)), delta(T.prs, P.prs)),
+    card(t('Workouts'), esc(fmtNum(T.workouts)), delta(T.workouts, P?.workouts)),
+    card(t('Volume'), `${esc(compact(T.volume))}<small>${esc(unit)}</small>`, delta(T.volume, P?.volume, v => `${compact(v)} ${unit}`)),
+    card(t('Work sets'), esc(fmtNum(T.sets)), delta(T.sets, P?.sets)),
+    card(t('Training time'), esc(T.ms >= 60000 ? fmtDur(T.ms) : '–'), delta(T.ms, P?.ms, v => fmtDur(Math.max(60000, v)))),
+    card(t('New bests'), esc(fmtNum(T.prs)), delta(T.prs, P?.prs)),
     bw,
   ]
-  // The note only when at least one card carries an arrow.
-  const note = cards.some(c => c.includes('class="delta')) ? `<div class="note-line">${esc(t('Arrows compare with the {0} days before.', R.range.days))}</div>` : ''
-  return `<div class="cards">${cards.join('')}</div>${note}`
+  let note = ''
+  if (P === null) {
+    note = getLang().startsWith('pt') ? 'O histórico disponível é insuficiente para comparar com o período anterior.'
+      : 'The available history is too short to compare with the previous period.'
+  } else if (cards.some(c => c.includes('class="delta'))) {
+    note = t('Arrows compare with the {0} days before.', R.range.days)
+  }
+  return `<div class="cards">${cards.join('')}</div>${note ? `<div class="note-line">${esc(note)}</div>` : ''}`
 }
 
 function volumeHTML(R, unit) {
@@ -485,11 +490,11 @@ function workoutListItem(S, w, unit, speedUnit, m, id, lead = '') {
  * calendar, muscles, estimated 1RM of the top lifts, body weight), and the lists (new bests,
  * every workout with its sets).
  */
-export function reportPrintHTML(S, { range = '4w', from, to, owner = '', probe = false, today, nutrition = null } = {}) {
+export function reportPrintHTML(S, { range = '4w', from, to, owner = '', probe = false, today, nutrition = null, historyFrom = null } = {}) {
   const m = probeMarks(probe)
   const unit = S.unit || 'kg'
   const speedUnit = speedUnitOf(S)
-  const R = reportData(S, { range, from, to, today, nutrition })
+  const R = reportData(S, { range, from, to, today, nutrition, historyFrom })
   const r = R.range
   // A section: its heading travels with its first block, which stays whole on a page.
   const section = (id, title, html) => `<div class="keep panel">${m.s(id)}${m.h(id)}<h3 class="sec-h">${esc(title)}</h3>${html}${m.e(id)}</div>`

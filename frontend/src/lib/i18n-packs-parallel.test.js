@@ -5,6 +5,8 @@
 import { describe, expect, it, vi } from 'vitest'
 
 const log = vi.hoisted(() => [])
+const spanish = vi.hoisted(() => Promise.withResolvers())
+const french = vi.hoisted(() => Promise.withResolvers())
 vi.mock('../locales/de.js', async () => {
   log.push('words')
   await new Promise(r => setTimeout(r, 30))
@@ -13,6 +15,14 @@ vi.mock('../locales/de.js', async () => {
 })
 vi.mock('../instr/de.js', () => { log.push('steps'); return { default: {} } })
 vi.mock('../exercise-names/de.js', () => { log.push('names'); return { default: {} } })
+vi.mock('../locales/es.js', async () => {
+  await spanish.promise
+  return { default: { History: 'Historial' } }
+})
+vi.mock('../locales/fr.js', async () => {
+  await french.promise
+  return { default: { History: 'Historique' } }
+})
 
 import { setLang, t, getLang } from './i18n.js'
 
@@ -25,5 +35,26 @@ describe('setLang', () => {
     expect(log.indexOf('names')).toBeGreaterThan(-1)
     expect(log.indexOf('steps')).toBeLessThan(log.indexOf('words done'))
     expect(log.indexOf('names')).toBeLessThan(log.indexOf('words done'))
+  })
+
+  it('keeps the active language when it is chosen again before a different pack arrives', async () => {
+    await setLang('pt-BR')
+    const older = setLang('es')
+    await setLang('pt-BR')
+    spanish.resolve()
+    await older
+    expect(getLang()).toBe('pt-BR')
+    expect(document.documentElement.lang).toBe('pt-BR')
+    expect(t('History')).toBe('Histórico')
+  })
+
+  it('applies the newest choice even when the previous one finishes later', async () => {
+    await setLang('en')
+    const older = setLang('fr')
+    await setLang('pt-BR')
+    french.resolve()
+    await older
+    expect(getLang()).toBe('pt-BR')
+    expect(t('History')).toBe('Histórico')
   })
 })

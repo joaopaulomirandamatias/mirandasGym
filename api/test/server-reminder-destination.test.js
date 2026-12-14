@@ -9,6 +9,8 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { boundPort, writeState } from './helpers.mjs';
+import { checkinPush } from '../checkin-reminder.js';
+import { dayReminderPush, nudgePush, restTimerPush, testPush } from '../push-messages.js';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -36,8 +38,10 @@ const controlledPush = `
   const webpush = createRequire(process.cwd() + '/package.json')('web-push');
   const heldPushes = [];
   const attempts = [];
-  webpush.sendNotification = async ({ endpoint, keys }) => {
+  const messages = [];
+  webpush.sendNotification = async ({ endpoint, keys }, payload) => {
     attempts.push(endpoint);
+    messages.push({ endpoint, payload: JSON.parse(payload) });
     console.log('push-attempt ' + endpoint);
     if (endpoint.includes('/waiting/') && keys.auth === 'a') {
       await new Promise(resolve => heldPushes.push(resolve));
@@ -59,7 +63,7 @@ const controlledPush = `
     return timer;
   };
   // Send attempts with the acknowledgement so stdout delivery cannot race the test.
-  const acknowledge = action => setImmediate(() => process.send({ [action]: true, attempts }));
+  const acknowledge = action => setImmediate(() => process.send({ [action]: true, attempts, messages }));
   process.on('message', command => {
     if (command.tick === true && reminderTick) {
       reminderTick();
@@ -72,7 +76,7 @@ const controlledPush = `
   });
 `;
 
-async function server(t, subs, { manual = false } = {}) {
+async function server(t, subs, { manual = false, defaultLang = '' } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-reminder-destination-'));
   const dbPath = path.join(dataDir, 'db.json');
   const users = [userId, 'another-account'].map(id => ({ id, name: id }));
@@ -81,7 +85,7 @@ async function server(t, subs, { manual = false } = {}) {
   const inject = manual ? ['--import', 'data:text/javascript,' + encodeURIComponent(controlledPush)] : [];
   const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', ...inject, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', REMINDER_TICK_MS: '60' },
+    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'localhost', REMINDER_TICK_MS: '60', DEFAULT_LANG: defaultLang },
   });
   let log = '';
   child.stdout.on('data', data => { log += data; });
@@ -90,18 +94,19 @@ async function server(t, subs, { manual = false } = {}) {
   const port = await boundPort(child, () => log);
   const db = () => JSON.parse(fs.readFileSync(dbPath, 'utf8'));
   const api = `http://127.0.0.1:${port}`;
-  const session = (kind) => {
-    const content = `${userId}:${Date.now() + 86_400_000}:0:${kind}`;
+  const session = (kind, uid = userId) => {
+    const content = `${uid}:${Date.now() + 86_400_000}:0:${kind}`;
     const signature = crypto.createHmac('sha256', SECRET).update(content).digest('base64url');
     return content + '.' + signature;
   };
-  const post = async (route, body) => {
+  const post = async (route, body, uid) => {
     const result = await fetch(api + route, { method: 'POST', headers: {
-      Origin: ORIGIN, Cookie: `gymsid=${session('c')}`, 'Content-Type': 'application/json',
+      Origin: ORIGIN, Cookie: `gymsid=${session('c', uid)}`, 'Content-Type': 'application/json',
     }, body: JSON.stringify(body) });
     assert.equal(result.status, 200);
   };
   let attempts = [];
+  let messages = [];
   const command = async action => {
     const reply = once(child, 'message');
     child.send({ [action]: true });
@@ -109,13 +114,16 @@ async function server(t, subs, { manual = false } = {}) {
     assert.equal(result[action], true);
     assert.ok(Array.isArray(result.attempts));
     attempts = result.attempts;
+    messages = result.messages;
   };
   return {
     read: () => db().subs.map(row => row.endpoint),
     subscriptionKeys: endpoint => db().subs.find(row => row.endpoint === endpoint)?.keys,
     recorded: key => db().users.find(user => user.id === userId)[key],
     attempts: () => attempts,
-    write: state => writeState(dataDir, userId, state),
+    messages: () => messages,
+    write: (state, uid = userId) => writeState(dataDir, uid, state),
+    post,
     log: () => log,
     async at(iso) {
       const now = Date.parse(iso);
@@ -169,6 +177,50 @@ test('workout, nudge and check-in use only the latest endpoint of the chosen bro
       assert.deepEqual(h.read(), [rotated.endpoint, unsubscribed.endpoint, other.endpoint, otherAccount.endpoint]);
     });
   }
+});
+
+test('scheduled and test pushes honor the instance language without overriding an explicit profile language', async t => {
+  const automatic = pwa('automatic');
+  const explicit = { ...pwa('explicit'), userId: otherAccount.userId };
+  for (const [kind, expected] of [
+    ['workout', (lang, state) => dayReminderPush(lang, state.routines[0])],
+    ['nudge', (lang, state) => nudgePush(lang, 'friendly', state.routines[0], DAY)],
+    ['checkin', lang => checkinPush(lang, 'measure')],
+  ]) await t.test(kind, async t => {
+    const h = await server(t, [automatic, explicit], { manual: true, defaultLang: 'pt-BR' });
+    const plan = due(kind, { preferredBrowserId });
+    h.write({ ...plan, lang: 'en', langAuto: true });
+    h.write({ ...plan, lang: 'en', langAuto: false }, explicit.userId);
+    await h.at(`${DAY}T20:05:00Z`);
+    await h.tick();
+    assert.deepEqual(h.messages(), [
+      { endpoint: automatic.endpoint, payload: expected('pt-BR', plan) },
+      { endpoint: explicit.endpoint, payload: expected('en', plan) },
+    ]);
+    for (const [browser, lang] of [[automatic, 'pt-BR'], [explicit, 'en']]) {
+      await h.post('/api/push/test', {}, browser.userId);
+      await h.post('/api/push/test-device', { deviceId: browser.deviceId }, browser.userId);
+      await h.tick();
+      const expectedTest = { endpoint: browser.endpoint, payload: { ...testPush(lang), title: 'BudBoost' } };
+      assert.deepEqual(h.messages().slice(-2), [expectedTest, expectedTest]);
+    }
+  });
+});
+
+test('a pending rest timer uses the language last synchronized before delivery', async t => {
+  const browser = pwa('rest');
+  const h = await server(t, [browser], { manual: true, defaultLang: 'pt-BR' });
+  h.write({ lang: 'en', langAuto: true });
+  await h.post('/api/push/rest-timer', { deviceId: browser.deviceId, seconds: 1 });
+  await until(h, () => h.log().split('push-attempt ').length === 2);
+  await h.tick();
+  assert.deepEqual(h.messages(), [{ endpoint: browser.endpoint, payload: restTimerPush('pt-BR') }]);
+
+  await h.post('/api/push/rest-timer', { deviceId: browser.deviceId, seconds: 1 });
+  h.write({ lang: 'en', langAuto: false });
+  await until(h, () => h.log().split('push-attempt ').length === 3);
+  await h.tick();
+  assert.deepEqual(h.messages().at(-1), { endpoint: browser.endpoint, payload: restTimerPush('en') });
 });
 
 test('old profiles still reach every subscribed browser of the account', async t => {

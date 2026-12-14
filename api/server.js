@@ -51,7 +51,7 @@ import { createNoticeReturns } from './challenges/notice-returns.js';
 import { ChallengeError } from './challenges/limits.js';
 import { startCadence } from './coach/cadence.js';
 import { startWarmup } from './coach/warmup.js';
-import { dayReminderPush, nudgePush, restTimerPush, testPush } from './push-messages.js';
+import { dayReminderPush, nudgePush, reminderPushLanguage, restTimerPush, testPush } from './push-messages.js';
 import { createPushLockTests } from './push-lock-test.js';
 import { reminderOf as checkinReminderOf, dueKeys as checkinDueKeys, dueKind as checkinDueKind, checkinPush } from './checkin-reminder.js';
 import { browserDeviceId as deviceIdOf, preferredReminderBrowser, reminderAllowedAt, reminderOccursOn, reminderQuietStartsWithin } from './reminder-policy.js';
@@ -556,7 +556,7 @@ const restKey = (userId, deviceId) => `${userId}:${deviceId || ''}`;
 // devices they train with. Each request with a new id used to leave another hour-long timer (and
 // its push to every id-less subscription) behind, without limit; past this many, the oldest goes.
 const MAX_REST_TIMERS_PER_USER = 5;
-function scheduleRestTimer(userId, deviceId, sec, lang, next = null) {
+function scheduleRestTimer(userId, deviceId, sec, next = null) {
   const k = restKey(userId, deviceId);
   const t = restTimers.get(k);
   if (t) clearTimeout(t);
@@ -567,6 +567,7 @@ function scheduleRestTimer(userId, deviceId, sec, lang, next = null) {
   }
   restTimers.set(k, setTimeout(() => {
     restTimers.delete(k);
+    const lang = reminderPushLanguage(readStateCached(userId), DEFAULT_LANG);
     sendPush(userId, restTimerPush(lang, next), deviceId);
   }, sec * 1000));
 }
@@ -879,7 +880,7 @@ function nudgeTick(user, S, now) {
   if (!rid) return;
   const routine = (S.routines || []).find(r => r?.id === rid);
   const late = hhmmToMin(now.hhmm) - nudgeMinute(S.reminder.time);
-  if (sendScheduledPush(user, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(S.lang, toneOf(S.reminder), routine, now.date))) {
+  if (sendScheduledPush(user, S, 'nudge', now, late, S.reminder.tz || 'UTC', nudgePush(reminderPushLanguage(S, DEFAULT_LANG), toneOf(S.reminder), routine, now.date))) {
     console.log('nudge firing', user.id, rid);
   }
 }
@@ -924,7 +925,7 @@ function checkinTick(user, sum) {
   const S = readStateCached(user.id);
   const kind = checkinDueKind(checkinDueKeys(S, now.date));
   if (!kind) { sum.chkSettled = now.date; return; }
-  if (sendScheduledPush(user, S, 'checkin', now, late, timeZone, checkinPush(S?.lang, kind))) {
+  if (sendScheduledPush(user, S, 'checkin', now, late, timeZone, checkinPush(reminderPushLanguage(S, DEFAULT_LANG), kind))) {
     console.log('checkin reminder firing', user.id, kind);
   }
 }
@@ -971,7 +972,7 @@ setInterval(() => {
       const rid = effectiveRoutineId(S, now.date);
       if (!rid) { sum.settled = now.date; continue; } // rest day — nothing planned
       const routine = (S.routines || []).find(r => r?.id === rid);
-      if (sendScheduledPush(user, S, 'workout', now, late, timeZone, dayReminderPush(S.lang, routine))) {
+      if (sendScheduledPush(user, S, 'workout', now, late, timeZone, dayReminderPush(reminderPushLanguage(S, DEFAULT_LANG), routine))) {
         console.log('reminder firing', user.id, rid);
       }
     } catch (e) {
@@ -4177,7 +4178,8 @@ const routes = {
     const user = readSession(req);
     if (!user) return json(res, 401, { error: 'not signed in' });
     if (pushThrottled(res, PUSH_TESTS, user)) return;
-    await sendPush(user.id, testPush(readStateCached(user.id)?.lang));
+    const lang = reminderPushLanguage(readStateCached(user.id), DEFAULT_LANG);
+    await sendPush(user.id, { ...testPush(lang), title: 'BudBoost' });
     json(res, 200, { ok: true });
   },
 
@@ -4188,7 +4190,8 @@ const routes = {
     const deviceId = deviceIdOf(body?.deviceId);
     if (!deviceId) return json(res, 400, { error: 'valid deviceId required' });
     if (pushThrottled(res, PUSH_TESTS, user)) return;
-    const payload = { ...testPush(readStateCached(user.id)?.lang || DEFAULT_LANG), title: 'BudBoost' };
+    const lang = reminderPushLanguage(readStateCached(user.id), DEFAULT_LANG) || DEFAULT_LANG;
+    const payload = { ...testPush(lang), title: 'BudBoost' };
     // Use the same strict destination as a scheduled reminder for a chosen browser.
     const accepted = await sendPush(user.id, payload, deviceId, undefined, true);
     if (accepted === null) return json(res, 409, { code: 'push-test-subscription', error: 'No push subscription for this browser.' });
@@ -4252,7 +4255,7 @@ const routes = {
     const n = typeof raw === 'number' || typeof raw === 'string' ? Number(raw) : NaN;
     if (!(n >= 1)) return json(res, 400, { error: 'seconds required' });
     const sec = Math.min(3600, Math.round(n));
-    scheduleRestTimer(user.id, deviceIdOf(body.deviceId), sec, readStateCached(user.id)?.lang, typeof body.next === 'string' ? body.next : null);
+    scheduleRestTimer(user.id, deviceIdOf(body.deviceId), sec, typeof body.next === 'string' ? body.next : null);
     json(res, 200, { ok: true });
   },
 

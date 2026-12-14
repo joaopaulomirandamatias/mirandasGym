@@ -51,9 +51,12 @@ const subs = new Set()
 const notify = () => { subs.forEach(f => f()) }
 let lastShowEn = undefined
 let lastEnOnly = undefined
+let latestLanguageRequest = 0
 
 export async function setLang(l, showEn, enOnly) {
   if (!LANGS[l]) l = 'en'
+  // Reselecting the active language still supersedes any pending change.
+  const request = ++latestLanguageRequest
   const show = showEn !== false
   const only = enOnly === true
   // Both display switches participate in the early-exit, so toggling the parens or the
@@ -62,8 +65,6 @@ export async function setLang(l, showEn, enOnly) {
   // A derived locale (de-CH) ships no packs of its own: it loads its base language's and
   // transforms the strings on the way through. `l` stays the selected language throughout, so
   // dateLocale() still reports de-CH and formats numbers Swiss-style.
-  lastShowEn = show
-  lastEnOnly = only
   const base = baseLang(l)
   // The three packs are fetched side by side: one after the other, a start in any language but
   // English waited three round trips before Home could draw.
@@ -73,6 +74,9 @@ export async function setLang(l, showEn, enOnly) {
     base === 'en' || !INSTR_LANGS.includes(base) ? null : pack(instrPacks, '../instr/' + base + '.js', null),
     base === 'en' || !EXERCISE_NAME_LANGS.includes(base) ? null : pack(exerciseNamePacks, '../exercise-names/' + base + '.js', null),
   ])
+  if (request !== latestLanguageRequest) return
+  lastShowEn = show
+  lastEnOnly = only
   _setLangState(l, derivePack(l, dict), derivePack(l, instr), derivePack(l, exerciseNames), show, only)
   if (detailsLoaded) loadDetails()
   document.documentElement.lang = l

@@ -69,11 +69,35 @@ describe('ReportSheet', () => {
     const [limited, range] = mocks.printReport.mock.calls[0]
     expect(limited.workouts.map(w => w.id)).toEqual(['a', 'b'])
     const { from, to } = reportRange('4w', { today: todayISO() })
-    expect(range).toMatchObject({ range: 'custom', from, to })
+    expect(range).toMatchObject({ range: 'custom', from, to, historyFrom: iso(29) })
     act(() => root.render(<ReportSheet key="settings" close={close} />))
     act(() => button('3 months').click())
     act(() => button('Create PDF').click())
     expect(mocks.printReport.mock.calls[1][0]).toBe(mocks.S)
     expect(mocks.S.workouts).toHaveLength(3)
+  })
+
+  it('restores an open History report’s original range after Essential is reactivated', () => {
+    const essential = { userId: 'ana', tier: 'essential', historyDays: null, expiresAt: Date.now() + 60_000 }
+    const renderHistory = () => act(() => root.render(<ReportSheet key="history" close={close} fromHistory />))
+    mocks.config = { appAccess: essential }
+    renderHistory()
+    act(() => button('3 months').click())
+    expect(summary()).toContain('3 workouts')
+
+    mocks.config = { appAccess: { userId: 'ana', tier: 'free', historyDays: 30 } }
+    renderHistory()
+    expect(summary()).toContain('2 workouts')
+    act(() => button('Create PDF').click())
+    expect(mocks.printReport.mock.calls[0][1]).toMatchObject({ historyFrom: iso(29) })
+
+    mocks.config = { appAccess: { ...essential, expiresAt: Date.now() + 120_000 } }
+    renderHistory()
+    expect(summary()).toContain('3 workouts')
+    act(() => button('Create PDF').click())
+    const [data, range] = mocks.printReport.mock.calls[1]
+    expect(data).toBe(mocks.S)
+    expect(range.range).toBe('3m')
+    expect(range.historyFrom).toBeUndefined()
   })
 })

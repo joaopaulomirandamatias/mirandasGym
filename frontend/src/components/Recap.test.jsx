@@ -24,8 +24,9 @@ beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(new Date('2026-10-26T09:00:00'))   // a Monday
+  printReport.mockClear()
   useUI.setState({ sheets: [] })
-  useStore.setState({ S: { ...structuredClone(DEF), weekStart: 1, workouts: [wk('2026-10-20'), wk('2026-10-22')] }, user: null })
+  useStore.setState({ S: { ...structuredClone(DEF), weekStart: 1, workouts: [wk('2026-10-20'), wk('2026-10-22')] }, user: null, config: null })
 })
 afterEach(() => { act(() => { mounted.splice(0).forEach(r => r.unmount()) }); vi.useRealTimers() })
 
@@ -47,4 +48,20 @@ describe('Your week on Home', () => {
     useStore.setState(s => ({ S: { ...s.S, recap: false } }))
     expect(render(<RecapHomeCard S={useStore.getState().S} />).textContent).toBe('')
   })
+})
+
+it('passes the history boundary to the monthly recap PDF that is visible on Free', () => {
+  vi.setSystemTime(new Date('2027-03-01T09:00:00'))
+  useStore.setState({ user: { id: 'ana', name: 'Ana' }, config: { appAccess: { userId: 'ana', tier: 'free', historyDays: 30 } },
+    S: { ...structuredClone(DEF), workouts: [wk('2027-01-27'), wk('2027-01-31'), wk('2027-02-14')] } })
+  const S = useStore.getState().S
+  const host = render(<RecapHomeCard S={S} />)
+  act(() => host.querySelector('.recap-card .tap-main').click())
+  const sheet = useUI.getState().sheets.at(-1)
+  const sh = render(sheet.render(() => {}))
+  act(() => [...sh.querySelectorAll('button')].find(b => b.textContent.includes('Save as PDF')).click())
+  const [profile, opts] = printReport.mock.calls[0]
+  expect(opts).toMatchObject({ range: 'custom', from: '2027-02-01', to: '2027-02-28', historyFrom: '2027-01-31' })
+  expect(profile.workouts.map(w => w.d)).toEqual(['2027-01-31', '2027-02-14'])
+  expect(S.workouts).toHaveLength(3)
 })

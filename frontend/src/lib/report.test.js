@@ -2,6 +2,9 @@
 import { describe, it, expect } from 'vitest'
 import { reportRange, reportData, totalsOf, bucketsOf, calendarOf, topLiftsOf, prsOf, inRange, workSetsOf } from './report.js'
 import { reportPrintHTML, workoutPrintHTML, barChartSVG, lineChartSVG } from './report-print.js'
+import { planHistoryState, planHistoryWindow } from './plan-history-access.js'
+import { workoutsCSV } from './export-csv.js'
+import { _setLangState, getLang } from './i18n-core.js'
 
 const at = (iso, h = 18) => new Date(iso + `T${String(h).padStart(2, '0')}:00:00`).getTime()
 const workout = (d, entries, extra = {}) => ({ id: 'w' + d, d, start: at(d), end: at(d) + 60 * 60000, name: 'Push', entries, ...extra })
@@ -142,6 +145,38 @@ describe('report and workout printouts', () => {
     expect(html).toContain('Arrows compare with the 28 days before.')
     // Same count both weeks: a flat line, no arrow.
     expect(reportPrintHTML(state(), { range: '7d', today: TODAY })).toContain('<div class="delta flat">± 0</div>')
+  })
+  it('omits the comparison when the available history does not cover the whole previous period', () => {
+    const today = '2026-12-12'
+    const full = { ...state(), bodyweight: [], workouts: [
+      workout('2026-11-01', [bench(80)], { name: 'Earlier saved session' }),
+      workout('2026-11-14', [bench(80)]),
+      workout('2026-11-22', [bench(80)]),
+      workout('2026-12-08', [bench(80)], { name: 'Recent session' }),
+    ] }
+    const range = { range: '4w', today }
+    const window = planHistoryWindow({ historyDays: 30 }, today)
+    const free = planHistoryState(full, window)
+    const limited = { ...range, historyFrom: window.from }
+    expect(reportData(free, limited)).toMatchObject({ totals: { workouts: 2 }, prev: null })
+    const html = reportPrintHTML(free, limited)
+    expect(html).toContain('Recent session')
+    expect(html).not.toContain('Earlier saved session')
+    expect(html).not.toContain('class="delta')
+    expect(html).not.toContain('Arrows compare')
+    expect(html).toContain('The available history is too short to compare with the previous period.')
+    const lang = getLang()
+    try {
+      _setLangState('pt-BR')
+      expect(reportPrintHTML(free, limited)).toContain('O histórico disponível é insuficiente para comparar com o período anterior.')
+    } finally { _setLangState(lang) }
+    expect(workoutsCSV(full)).toContain('Earlier saved session')
+    expect(reportData(full, range)).toMatchObject({ totals: { workouts: 2 }, prev: { workouts: 2 } })
+    expect(reportPrintHTML(full, range)).toContain('<div class="delta flat">± 0</div>')
+
+    const week = { range: '7d', today, historyFrom: '2026-11-29' }
+    expect(reportData(free, week).prev).toMatchObject({ workouts: 0 })
+    expect(reportPrintHTML(free, week)).toContain('Arrows compare with the 7 days before.')
   })
   it('nothing before the range: the change without a percentage; nothing at all: no arrows, no note', () => {
     const S = { ...state(), workouts: state().workouts.slice(-1), bodyweight: [] }

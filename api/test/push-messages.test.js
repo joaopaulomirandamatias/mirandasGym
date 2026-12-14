@@ -1,6 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dayReminderPush, restTimerPush, routineEmoji, testPush, cleanNext } from '../push-messages.js';
+import { dayReminderPush, reminderPushLanguage, restTimerPush, routineEmoji, testPush, cleanNext } from '../push-messages.js';
+
+test('reminder copy uses the instance language only for automatic profiles with a supported default', () => {
+  const automatic = { lang: 'en', langAuto: true };
+  assert.equal(reminderPushLanguage(automatic, 'pt_BR'), 'pt-BR');
+  assert.equal(reminderPushLanguage(automatic, 'es-MX'), 'es');
+  assert.equal(reminderPushLanguage(automatic, 'de-CH'), 'de-CH');
+  assert.equal(reminderPushLanguage(automatic, 'zh-HK'), 'zh-TW');
+  assert.equal(reminderPushLanguage(automatic, 'und-XX'), 'en');
+  assert.equal(reminderPushLanguage(automatic, ''), 'en');
+  assert.equal(reminderPushLanguage({ lang: 'en', langAuto: false }, 'pt-BR'), 'en');
+  assert.equal(reminderPushLanguage({ lang: 'en' }, 'pt-BR'), 'en');
+  assert.equal(reminderPushLanguage(undefined, 'pt-BR'), undefined);
+});
 
 test('localizes every server-generated notification in pt-BR', () => {
   assert.deepEqual(restTimerPush('pt-BR'), {

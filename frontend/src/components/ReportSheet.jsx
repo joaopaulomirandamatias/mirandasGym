@@ -38,7 +38,8 @@ export function ReportSheet({ close, fromHistory = false }) {
   const make = () => {
     const owner = useStore.getState().user?.name || ''
     close()
-    printReport(S, { range: limit ? 'custom' : range, from: r.from, to: r.to, owner, nutrition: withFood ? daysIn(food, r.from, r.to) : null })
+    printReport(S, { range: limit ? 'custom' : range, from: r.from, to: r.to, owner,
+      historyFrom: limit?.from, nutrition: withFood ? daysIn(food, r.from, r.to) : null })
   }
   return <>
     <h3>{t('Performance report')}</h3>

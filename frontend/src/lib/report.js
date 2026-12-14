@@ -209,25 +209,25 @@ function longestDayRun(workouts) {
 /**
  * The whole report for `range` (reportRange's '7d' | '4w' | '3m' | 'custom' with from/to).
  * `prev` holds the same totals for the stretch of equal length just before, for the "vs before"
- * line under each number.
+ * line under each number. When `historyFrom` makes that stretch incomplete, `prev` is null.
  *
  * `nutrition` (gm-hooks): openNutrition's days for the range when this device is linked
  * (lib/sister-nutrition.js daysIn), summed up as `R.nutrition`; null leaves it out. Activities
  * (lib/activities.js: runs, matches) are always counted, as `R.activities`.
  */
-export function reportData(S, { range = '4w', from, to, today = todayISO(), nutrition = null } = {}) {
+export function reportData(S, { range = '4w', from, to, today = todayISO(), nutrition = null, historyFrom = null } = {}) {
   const r = reportRange(range, { from, to, today })
   const ws = weekStartOf(S)
   const workouts = inRange(S, r)
   const weighIns = weighInsIn(S, r)
   const before = { from: addDays(r.from, -r.days), to: addDays(r.from, -1), days: r.days }
-  const prevWorkouts = inRange(S, before)
+  const prev = historyFrom && before.from < historyFrom ? null : totalsOf(inRange(S, before), weighInsIn(S, before), S)
   const totals = totalsOf(workouts, weighIns, S)
   return {
     range: { ...r, kind: range },
     workouts,
     totals,
-    prev: totalsOf(prevWorkouts, weighInsIn(S, before), S),
+    prev,
     perWeek: Math.round(workouts.length / (r.days / 7) * 10) / 10,
     buckets: bucketsOf(workouts, r, ws, S),
     calendar: calendarOf(workouts, r, S),

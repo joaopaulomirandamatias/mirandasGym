@@ -153,6 +153,8 @@ No piloto, use `BUDBOOST_APP_ACCESS_PILOT=1` e liste as contas de teste em `BUDB
 
 Quando a gravação excede a cota, **Treinos a ajustar** mostra os registros que acrescentaram exercícios à data em conflito. Os treinos já sincronizados continuam no histórico normal, sujeitos aos 30 dias de consulta do Grátis.
 
+Os relatórios do Histórico, de Estatísticas e do resumo mensal calculam os totais do período disponível. O PDF só mostra a comparação quando todo o período anterior estiver dentro da janela de consulta. O relatório e os backups em **Configurações → Dados** mantêm o histórico completo para exportação.
+
 ## Entender meu progresso
 
 Na área **Meu progresso**, a pessoa abre o período desejado e escolhe **Entender meu progresso**. O chat mostra o período, o saldo que será usado e o custo de um crédito antes de enviar. Cada pedido precisa de confirmação para compartilhar os totais desse período com a OpenAI. No piloto dos planos, o Essencial pode pedir a análise quando tiver crédito disponível. O Grátis continua com o resumo na Central e o acesso ao chat comum conforme o saldo.

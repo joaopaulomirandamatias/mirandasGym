@@ -156,9 +156,8 @@ test('the poll really is reading through the stat cache', async t => {
   assert.equal(await rev(), put.rev, 'a write through the app is on the very next poll');
 });
 
-// The other two sites want `lang` for a push payload, which nothing outside the push service can
-// observe — so they are pinned here, at the only place that can see them: the source.
-test('the three hot-path state reads all go through readStateCached', () => {
+// Verify that profile reads for push go through the same cache as the revision poll.
+test('revision polling and push language use the state cache, and scheduling a rest reads no profile', () => {
   const src = fs.readFileSync(path.join(API, 'server.js'), 'utf8');
   // Every route is one `'METHOD /path': async (req, res) => {` entry in the routes object, so a
   // handler runs from its key to the start of the next one.
@@ -168,11 +167,21 @@ test('the three hot-path state reads all go through readStateCached', () => {
     const end = src.indexOf("\n  '", at + 1);
     return src.slice(at, end === -1 ? undefined : end);
   };
-  for (const key of ['GET /api/data/rev', 'POST /api/push/test', 'POST /api/push/rest-timer']) {
+  for (const key of ['GET /api/data/rev', 'POST /api/push/test']) {
     const body = handler(key);
     assert.match(body, /readStateCached\(user\.id\)/, `${key} should read through the cache`);
     assert.doesNotMatch(body, /readState\(user\.id\)/, `${key} parses the whole document again`);
   }
+  const rest = handler('POST /api/push/rest-timer');
+  assert.match(rest, /scheduleRestTimer\(/);
+  assert.doesNotMatch(rest, /\breadState(?:Cached|Strict)?\s*\(/, 'scheduling should not read the profile');
+  const timer = src.match(/^function scheduleRestTimer\([^)]*\) \{[\s\S]*?^\}/m)?.[0];
+  assert.ok(timer, 'rest timer scheduler is gone — this test needs rewriting');
+  const dispatch = timer.indexOf('setTimeout(() => {');
+  assert.notEqual(dispatch, -1, 'the timer should read the latest language when it fires');
+  assert.doesNotMatch(timer.slice(0, dispatch), /\breadState(?:Cached|Strict)?\s*\(/, 'creating the timer should not read the profile');
+  assert.match(timer.slice(dispatch), /readStateCached\(userId\)/, 'dispatch should read through the cache');
+  assert.doesNotMatch(timer, /\breadState(?:Strict)?\s*\(/, 'the timer should not read the raw state');
   // GET /api/data hands out the document itself and PUT compares against it — both want the real
   // thing, uncached.
   // (readStateStrict: a file that cannot be read is a 503, not an empty profile.)
