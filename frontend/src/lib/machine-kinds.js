@@ -61,7 +61,7 @@ export const MACHINE_KINDS = [
   { id: 'assisted-pullup', group: 'racks', icon: 'pullup', label: () => t('Assisted pull-up and dip'), aliases: ['gravitron', 'assisted', 'pull-up', 'chin-up', 'dip'] },
   { id: 'ab-machine', group: 'more', icon: 'abs', label: () => t('Ab and twist machines'), aliases: ['crunch', 'abs', 'torso rotation', 'twist'] },
   { id: 'push-sled', group: 'more', icon: 'figureRun', label: () => t('Push and pull sled'), aliases: ['prowler', 'power sled', 'drag'] },
-  { id: 'cardio', group: 'more', icon: 'bike', label: () => t('Cardio machines'), aliases: ['treadmill', 'bike', 'rower', 'stepper', 'cross trainer'] },
+  { id: 'cardio', group: 'more', icon: 'bike', label: () => t('Cardio machines'), aliases: ['bike', 'rower', 'stepper', 'cross trainer'] },
   { id: 'pilates', group: 'more', icon: 'stretch', label: () => t('Pilates reformer'), aliases: ['reformer', 'pilates'] },
   { id: 'other', group: 'more', icon: 'machine', label: () => t('All other machines'), aliases: ['neck', 'shrug', 'pullover', 'gripper', 'other'] },
 ]

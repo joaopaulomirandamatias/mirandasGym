@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { STARTER_PLANS } from '../../../api/coach/core/starter-plans.js'
-import { allExercises, canonicalExId, CATALOGUE, EXIDX, searchExercises } from './exercises.js'
+import { allExercises, byEquipment, canonicalExId, CATALOGUE, EXIDX, searchExercises } from './exercises.js'
 import { currentAppAccess, pickableExerciseById, pickableExercises } from './plan-exercise-access.js'
 
 const free = { tier: 'free', exerciseCatalog: 'basic' }
@@ -45,6 +45,13 @@ describe('exercise selection by BudBoost plan', () => {
       routines.flatMap(([, , , entries]) => entries.map(([id]) => id)))
     expect([...ids]).toEqual(expect.arrayContaining(starterIds))
     expect([...ids]).toEqual(expect.arrayContaining(['2258', '2259', '2193', '2192', '1161']))
+  })
+
+  it('keeps the treadmill walk and its alias available on Grátis', () => {
+    expect(byEquipment(pickableExercises({}, free), ['treadmill']).list.map(e => e.id)).toEqual(['2259'])
+    expect(pickableExerciseById({}, free, '2260')).toBe(EXIDX['2259'])
+    expect(byEquipment(pickableExercises({}, essential), ['treadmill']).list.map(e => e.id))
+      .toEqual(['2197', '9608', '3666', '2259'])
   })
 
   it('keeps existing search and resolves a legacy alias to the same allowed exercise', () => {

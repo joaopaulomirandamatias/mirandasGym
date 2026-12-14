@@ -858,6 +858,7 @@ export default {
   'kettlebell': '壶铃', 'clubbell': '棍铃', 'macebell': '锤铃', 'leverage machine': '杠杆器械', 'medicine ball': '药球',
   'olympic barbell': '奥杆', 'resistance band': '阻力带', 'roller': '滚轴', 'massage ball': '按摩球',
   'rope': '绳', 'skierg machine': '滑雪机', 'sled machine': '雪橇',
+  'treadmill': '跑步机',
   'smith machine': '史密斯机', 'stability ball': '健身球', 'stationary bike': '动感单车',
   'stepmill machine': '爬楼机', 'tire': '轮胎', 'trap bar': '六角杠',
   'upper body ergometer': '上肢功率车', 'weighted': '负重', 'wheel roller': '健腹轮',

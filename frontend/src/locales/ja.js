@@ -602,6 +602,7 @@ export default {
   "sled machine": "スレッド",
   "smith machine": "スミスマシン",
   "stability ball": "バランスボール",
+  "treadmill": "トレッドミル",
   "stationary bike": "エアロバイク",
   "stepmill machine": "ステップミル",
   "tire": "タイヤ",

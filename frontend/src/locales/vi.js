@@ -891,6 +891,7 @@ export default {
   'sled machine': 'xe đẩy tạ (sled)',
   'smith machine': 'máy Smith',
   'stability ball': 'bóng thăng bằng',
+  'treadmill': 'máy chạy bộ',
   'stationary bike': 'xe đạp tập cố định',
   'stepmill machine': 'máy leo thang',
   'tire': 'lốp xe',

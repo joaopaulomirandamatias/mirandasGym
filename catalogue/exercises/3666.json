@@ -2,8 +2,7 @@
   "id": "3666",
   "name": "walking on incline treadmill",
   "bodyPart": "cardio",
-  "equipment": "leverage machine",
-  "machineKind": "cardio",
+  "equipment": "treadmill",
   "target": "cardiovascular system",
   "secondaryMuscles": [
     "quadriceps",

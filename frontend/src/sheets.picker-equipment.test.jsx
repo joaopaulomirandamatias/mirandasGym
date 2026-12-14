@@ -8,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
-import { exercisePicker } from './sheets.jsx'
+import { equipmentProfileSheet, exercisePicker } from './sheets.jsx'
+import { ACC_V, profileEquipment } from './lib/equipment.js'
+import { mergeEntry, stampEntries } from './lib/sync-merge.js'
 
 const mounted = []
 
@@ -86,6 +88,34 @@ describe('exercise picker equipment filter', () => {
     act(() => chipByText(host, 'Any equipment').click())
     expect(isOn(chipByText(host, 'dumbbell'))).toBe(false)
   })
+})
+
+it('preserves an unchecked treadmill and custom kit when an older app edits the equipment profile', () => {
+  const legacy = { id: 'garage', name: 'Garage', accV: 3, equipment: ['stationary bike'], kit: ['Esteira', 'Rings'] }
+  useStore.setState(({ S }) => ({ S: { ...S, equipProfiles: [legacy] } }))
+  equipmentProfileSheet(legacy)
+  const host = renderTop()
+  const treadmill = chipByText(host, 'treadmill')
+  expect(isOn(treadmill)).toBe(true)
+  act(() => treadmill.click())
+  expect(isOn(treadmill)).toBe(false)
+  const save = [...host.querySelectorAll('button')].find(button => button.textContent.trim() === 'Save')
+  act(() => save.click())
+
+  const web = useStore.getState().S.equipProfiles[0]
+  expect(web).toMatchObject({ accV: ACC_V, treadmillExplicit: true, equipment: ['stationary bike'], kit: ['Esteira', 'Rings'] })
+  expect(JSON.parse(localStorage.getItem('gym_state_v1')).equipProfiles[0]).toHaveProperty('treadmillExplicit', true)
+
+  // The previous editor assigns its version and changes the name on the loaded profile in place.
+  const oldApp = { ...structuredClone(web), name: 'Garage Android', accV: 3 }
+  stampEntries([web], [oldApp], web._ts + 1)
+  const synced = mergeEntry(web, oldApp)
+  expect(synced).toMatchObject({ accV: 3, treadmillExplicit: true, name: 'Garage Android', kit: ['Esteira', 'Rings'] })
+  expect(profileEquipment(synced)).not.toContain('treadmill')
+
+  const offlineEdit = { ...legacy, name: 'Garage offline' }
+  stampEntries([legacy], [offlineEdit], web._ts + 1)
+  expect(mergeEntry(web, offlineEdit)).toMatchObject({ treadmillExplicit: true, name: 'Garage offline' })
 })
 
 // #1082: the picker finds an exercise by the machine brand set for it at a gym.

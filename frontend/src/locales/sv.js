@@ -877,6 +877,7 @@ export default {
   'olympic barbell': 'olympisk skivstång', 'resistance band': 'gummiband', 'roller': 'foamroller',
   'massage ball': 'massageboll',
   'rope': 'rep', 'skierg machine': 'SkiErg', 'sled machine': 'släde',
+  'treadmill': 'löpband',
   'smith machine': 'smithmaskin', 'stability ball': 'pilatesboll', 'stationary bike': 'motionscykel',
   'stepmill machine': 'trappmaskin', 'tire': 'däck', 'trap bar': 'trap bar',
   'upper body ergometer': 'armergometer', 'weighted': 'med vikt', 'wheel roller': 'magrulle',

@@ -227,6 +227,14 @@ export function librarySlice(S, equipment, { keep = [], max = MAX_LIBRARY, focus
   // What the user already trains comes first, filter or no filter.
   for (const id of pinned) add(LIB_BY_ID.get(id));
   const limit = Math.max(max, Math.min(out.length + Math.max(0, fresh | 0), MAX_LIBRARY));
+  // Keep the few treadmill choices reachable when the person has one. The cardio lane can fill
+  // with bodyweight exercise before it reaches them, even when the library slice has room for lifts.
+  if (wanted.includes('treadmill')) {
+    for (const e of base) {
+      if (out.length >= limit) break;
+      if (e.eq === 'treadmill') add(e);
+    }
+  }
   const named = focusOf(...(Array.isArray(focus) ? focus : [focus]));
   if (base.length + out.length <= limit) {
     base.forEach(add);

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ACC_V } from '../lib/equipment.js'
+import { t } from '../lib/i18n.js'
 import { useStore } from '../store/useStore.js'
 import AdaptWorkout from './AdaptWorkout.jsx'
 
@@ -74,6 +75,25 @@ it('uses the requested routine and starts only the configuration that the user r
     'Rotina B · sessão adaptada', undefined, { fixed: true, validate: expect.any(Function) })
   expect(mocks.start.mock.calls[0][3].validate()).toBe(true)
   expect(useStore.getState().S.routines[1].ex[0].weight).toBe(60)
+})
+
+it('allows a treadmill routine only after selecting the treadmill for today', async () => {
+  const S = useStore.getState().S
+  const cardio = [{ id: '2197', mode: 'cardio', min: 12, sets: 1 }]
+  await set({ S: { ...S, routines: [S.routines[0], { ...S.routines[1], ex: cardio }] } })
+  await render()
+  await change(setup(host).equipment, 'custom')
+  const equipment = name => [...host.querySelectorAll('fieldset input[type=checkbox]')]
+    .find(input => input.labels[0].textContent.trim() === t(name))
+
+  await act(async () => equipment('stationary bike').click())
+  await click('Gerar prévia')
+  expect(button('Iniciar sessão adaptada')).toBeUndefined()
+
+  await act(async () => equipment('treadmill').click())
+  await click('Gerar prévia')
+  await click('Iniciar sessão adaptada')
+  expect(mocks.start.mock.calls[0][0]).toEqual([expect.objectContaining({ id: '2197', mode: 'cardio' })])
 })
 
 it('requires a new review if a synced routine changed after preview', async () => {

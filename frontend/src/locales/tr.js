@@ -858,6 +858,7 @@ export default {
   'kettlebell': 'kettlebell', 'clubbell': 'clubbell', 'macebell': 'macebell', 'leverage machine': 'kaldıraçlı makine', 'medicine ball': 'sağlık topu',
   'olympic barbell': 'olimpik halter', 'resistance band': 'direnç bandı', 'roller': 'silindir', 'massage ball': 'masaj topu',
   'rope': 'ip', 'skierg machine': 'SkiErg', 'sled machine': 'kızak',
+  'treadmill': 'koşu bandı',
   'smith machine': 'Smith makinesi', 'stability ball': 'pilates topu', 'stationary bike': 'kondisyon bisikleti',
   'stepmill machine': 'merdiven makinesi', 'tire': 'lastik', 'trap bar': 'trap bar',
   'upper body ergometer': 'üst vücut ergometresi', 'weighted': 'ağırlıklı', 'wheel roller': 'karın tekeri',

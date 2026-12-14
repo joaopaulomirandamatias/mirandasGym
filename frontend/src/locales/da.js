@@ -909,6 +909,7 @@ export default {
   "sled machine": "trækslæde",
   "smith machine": "smith-stativ",
   "stability ball": "træningsbold",
+  "treadmill": "løbebånd",
   "stationary bike": "motionscykel",
   "stepmill machine": "trappemaskine",
   "tire": "traktordæk",

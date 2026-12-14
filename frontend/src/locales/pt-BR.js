@@ -4337,6 +4337,7 @@ export const PT_BR_OVERRIDES = {
   'Name and rest of this superset': 'Nome e descanso deste superset',
   'Superset position {0}': 'Posição no superset {0}',
   'Without one, the superset rests as long as its longest exercise rest.': 'Sem isso, o superset descansa o mesmo tempo que o maior descanso entre os exercícios dele.',
+  'treadmill': 'esteira',
   'weight plate': 'anilha',
   'Back-off sets': 'Séries de back-off',
   'Exercise drawings': 'Ilustrações dos exercícios',

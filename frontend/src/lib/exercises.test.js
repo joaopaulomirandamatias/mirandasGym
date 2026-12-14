@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { matchExercise, normalizeStr, byCategory, byCategories, byEquipment, togglePick } from './exercises.js'
+import { EXIDX, canonicalExId, matchExercise, normalizeStr, byCategory, byCategories, byEquipment, togglePick } from './exercises.js'
 import { _setLangState } from './i18n-core.js'
 
 describe('normalizeStr', () => {
@@ -134,6 +134,18 @@ describe('the exercise dataset', () => {
     const { EXDB } = await import('./exercises-data.js')
     const found = EXDB.filter(e => matchExercise(e, '45° leg press')).map(e => e.id)
     expect(found).toEqual(expect.arrayContaining(['0739', '1464', '0740']))
+  })
+
+  it('filters treadmill exercises separately and keeps their saved variant IDs', () => {
+    const cardio = ['2197', '9608', '3666', '2259', '2193', '2258'].map(id => EXIDX[id])
+    const treadmills = byEquipment(cardio, ['treadmill'])
+    expect(treadmills.on).toEqual(['treadmill'])
+    expect(treadmills.list.map(e => e.id)).toEqual(['2197', '9608', '3666', '2259'])
+    expect(byEquipment(cardio, ['stationary bike']).list.map(e => e.id)).toEqual(['2193'])
+    expect(byEquipment(cardio, ['body weight']).list.map(e => e.id)).toEqual(['2258'])
+    expect(canonicalExId('5209')).toBe('3666')
+    expect(canonicalExId('2260')).toBe('2259')
+    expect([EXIDX['5209'].eq, EXIDX['2260'].eq]).toEqual(['treadmill', 'treadmill'])
   })
 })
 

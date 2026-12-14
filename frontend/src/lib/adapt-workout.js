@@ -26,7 +26,6 @@ const exerciseId = ex => canonicalExId(ex?.id)
 const workSets = cfg => Math.max(1, Math.round(Number(cfg.sets) || 1))
 const positive = n => Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0
 const movementGroup = ex => MOVEMENT.get(exerciseId(ex)) || `${ex.cat || 'custom'}:${ex.tg || ex.bp || ex.id}`
-const isTreadmill = ex => /\btreadmill\b/i.test(ex.n || '')
 
 function routineEquipment(exercises) {
   const equipment = new Set()
@@ -36,9 +35,7 @@ function routineEquipment(exercises) {
     if (!ex) continue
     for (const accessory of accessoriesOf(ex)) equipment.add(accessory)
     kit.push(...kitOf(ex))
-    if (isTreadmill(ex)) {
-      kit.push('treadmill')
-    } else if (MACHINE_EQ.includes(ex.eq)) {
+    if (MACHINE_EQ.includes(ex.eq)) {
       // Broad machine tags do not establish access to a different machine.
       const kind = machineKindOf(ex)
       if (kind && kind !== NO_MACHINE && kind !== 'cardio' && kind !== 'other') machines.add(kind)
@@ -52,11 +49,6 @@ function routineEquipment(exercises) {
 function canUse(ex, profile, equipment, machines) {
   if (!ex) return false
   if (ex.eq !== 'body weight' && !ALL_EQUIPMENT.includes(ex.eq) && !ex.kit?.length) return false
-  // The legacy catalogue also has treadmills tagged as stationary bikes. A bike selection
-  // cannot confirm a treadmill; an existing gym can declare one explicitly in its own kit.
-  if (isTreadmill(ex)) {
-    return kitAvailable(profile, { kit: ['esteira'] }) || kitAvailable(profile, { kit: ['treadmill'] })
-  }
   // Some bodyweight catalogue entries use a box or chair that a bare equipment selection
   // cannot declare. Keep them available in the explicit "equipment as planned" mode.
   if (ex.eq === 'body weight' && BODYWEIGHT_SUPPORT.test(ex.n || '')) return false

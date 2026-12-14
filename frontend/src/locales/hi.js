@@ -858,6 +858,7 @@ export default {
   'kettlebell': 'केटलबेल', 'clubbell': 'क्लबबेल', 'macebell': 'मेसबेल', 'leverage machine': 'लीवरेज मशीन', 'medicine ball': 'मेडिसिन बॉल',
   'olympic barbell': 'ओलंपिक बारबेल', 'resistance band': 'रेज़िस्टेंस बैंड', 'roller': 'रोलर', 'massage ball': 'मसाज बॉल',
   'rope': 'रस्सी', 'skierg machine': 'स्कीअर्ग', 'sled machine': 'स्लेड मशीन',
+  'treadmill': 'ट्रेडमिल',
   'smith machine': 'स्मिथ मशीन', 'stability ball': 'स्टेबिलिटी बॉल', 'stationary bike': 'स्थिर साइकिल',
   'stepmill machine': 'स्टेपमिल', 'tire': 'टायर', 'trap bar': 'ट्रैप बार',
   'upper body ergometer': 'अपर बॉडी एर्गोमीटर', 'weighted': 'वज़न सहित', 'wheel roller': 'एब व्हील',

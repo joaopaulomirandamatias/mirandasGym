@@ -892,6 +892,7 @@ export default {
   "sled machine": "stūmimo rogės",
   "smith machine": "Smith treniruoklis",
   "stability ball": "stabilumo kamuolys",
+  "treadmill": "bėgimo takelis",
   "stationary bike": "stacionarus dviratis",
   "stepmill machine": "laiptų treniruoklis",
   "tire": "padanga",

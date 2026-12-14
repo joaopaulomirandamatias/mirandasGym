@@ -860,6 +860,7 @@ export default {
   'kettlebell': 'kettlebell', 'clubbell': 'clubbell', 'macebell': 'macebell', 'leverage machine': 'emelőkaros gép', 'medicine ball': 'medicinlabda',
   'olympic barbell': 'olimpiai rúd', 'resistance band': 'ellenállószalag', 'roller': 'henger', 'massage ball': 'masszázslabda',
   'rope': 'kötél', 'skierg machine': 'SkiErg', 'sled machine': 'szán',
+  'treadmill': 'futópad',
   'smith machine': 'Smith-gép', 'stability ball': 'fitneszlabda', 'stationary bike': 'szobabicikli',
   'stepmill machine': 'lépcsőzőgép', 'tire': 'gumiabroncs', 'trap bar': 'trap rúd',
   'upper body ergometer': 'felsőtest ergométer', 'weighted': 'súlyozott', 'wheel roller': 'hasgörgő',

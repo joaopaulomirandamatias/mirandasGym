@@ -730,6 +730,7 @@ export default {
   'sled machine': 'جهاز السليد',
   'smith machine': 'جهاز سميث',
   'stability ball': 'كرة توازن',
+  'treadmill': 'جهاز المشي',
   'stationary bike': 'دراجة ثابتة',
   'stepmill machine': 'جهاز صعود الدرج',
   'tire': 'إطار',

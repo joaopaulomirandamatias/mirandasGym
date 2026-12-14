@@ -429,6 +429,69 @@ test('the app\'s active equipment profile stands in when the Coach was told no e
   assert.deepEqual(payload.build(S, { handle: handleFor('u1'), kind: 'create' }).coachProfile.equipment, ['barbell']);
 });
 
+test('the Coach projects the selected treadmill without including private gear tags', () => {
+  const markers = ['Academia confidencial 478', 'Bicicleta secreta 913'];
+  const treadmillIds = ['2197', '2259', '3666', '9608'];
+  const S = sampleState({
+    coach: { profile: { equipment: [] } },
+    equipFilterOn: true,
+    activeEquipId: 'home',
+    equipProfiles: [{ id: 'home', name: markers[0], equipment: ['dumbbell'], kit: ['  ESTEIRA  ', markers[1]], accV: 3 }]
+  });
+  const build = (kind = 'create', options = {}) => payload.build(S, { handle: handleFor('u1'), kind, ...options });
+  const treadmillRows = p => p.library.filter(row => treadmillIds.includes(row.id)).map(row => row.id).sort();
+  for (const kind of ['create', 'review', 'ask']) {
+    const result = build(kind);
+    assert.deepEqual(result.gym.equipment, ['dumbbell', 'treadmill']);
+    assert.deepEqual(result.coachProfile.equipment, result.gym.equipment);
+    assert.deepEqual(treadmillRows(result), treadmillIds);
+    for (const marker of markers) assert.equal(JSON.stringify(result).includes(marker), false);
+    assert.equal(JSON.stringify(result).includes('ESTEIRA'), false);
+  }
+
+  const gym = S.equipProfiles[0];
+  gym.equipment = ['stationary bike', 'leverage machine'];
+  gym.kit = ['cardio', 'bicicleta', 'treadmill room'];
+  assert.deepEqual(build().gym.equipment, gym.equipment);
+  assert.deepEqual(treadmillRows(build()), []);
+
+  gym.accV = 4;
+  gym.kit = ['treadmill'];
+  assert.deepEqual(build().gym.equipment, gym.equipment);
+  assert.deepEqual(treadmillRows(build()), []);
+  gym.equipment = [];
+  const bodyweight = build();
+  assert.deepEqual(bodyweight.coachProfile.equipment, ['body weight'], 'the active v4 profile has deliberately unticked every equipment option');
+  assert.deepEqual(treadmillRows(bodyweight), []);
+  const equipmentById = new Map(payload.LIBRARY.map(row => [row.id, row.eq]));
+  const planned = new Set(bodyweight.plan.routines.flatMap(routine => routine.ex.map(row => row.id)));
+  assert.ok(bodyweight.library.every(row => planned.has(row.id) || equipmentById.get(row.id) === 'body weight'));
+
+  gym.accV = 3;
+  gym.treadmillExplicit = true;
+  const afterLegacyEdit = build();
+  assert.deepEqual(afterLegacyEdit.coachProfile.equipment, ['body weight']);
+  assert.deepEqual(treadmillRows(afterLegacyEdit), []);
+
+  gym.equipment = ['dumbbell'];
+  S.dumbbells = { none: { on: true } };
+  const withoutDumbbells = build('ask', { note: 'Treadmill' });
+  assert.deepEqual(withoutDumbbells.coachProfile.equipment, ['body weight']);
+  assert.deepEqual(treadmillRows(withoutDumbbells), []);
+  delete S.dumbbells;
+
+  gym.equipment = ['treadmill'];
+  assert.deepEqual(treadmillRows(build()), treadmillIds);
+  assert.deepEqual(treadmillRows({ library: payload.librarySlice({}, ['treadmill'], { max: 4 }) }), treadmillIds);
+  gym.equipment = ['stationary bike'];
+  const explicit = build('create', { intake: { equipment: ['treadmill'] } });
+  assert.deepEqual(explicit.coachProfile.equipment, ['treadmill']);
+  assert.deepEqual(treadmillRows(explicit), treadmillIds);
+  S.equipFilterOn = false;
+  assert.equal(build().gym, undefined);
+  assert.deepEqual(build().coachProfile.equipment, []);
+});
+
 test('the plan the Coach reads carries each exercise note and its backups (#1003)', () => {
   const p = payload.cleanPlan({ routines: [{ id: 'r1', name: 'A', ex: [
     { id: '0001', sets: 3, reps: 10, note: '  Brace first.  ', subs: ['0007', 3, '', '0043'] },

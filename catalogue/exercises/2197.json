@@ -2,7 +2,7 @@
   "id": "2197",
   "name": "run on treadmill",
   "bodyPart": "cardio",
-  "equipment": "stationary bike",
+  "equipment": "treadmill",
   "target": "cardiovascular system",
   "secondaryMuscles": [
     "calves",

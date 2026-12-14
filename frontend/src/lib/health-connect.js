@@ -59,8 +59,8 @@ const CARDIO_TYPES = {
 export const SESSION_TYPES = ['strength_training', 'walking', 'running', 'biking_stationary', 'biking', 'elliptical', 'stair_climbing_machine',
   'rowing', 'jump_rope', 'hiit', 'mixed_cardio', 'yoga', 'flexibility', 'other_workout']
 
-// Catalogue cardio by its name, first match wins: the treadmill before the bike ("run on treadmill"
-// is filed with the stationary bike), the bike before the run ("assault bike run").
+// Catalogue cardio by its name, first match wins. For example, "run on treadmill" is a run
+// and "assault bike run" is a ride.
 const BY_NAME = [
   [/treadmill/, n => (/walk/.test(n) ? 'walking' : 'running')],
   [/\b(bike|bicycle|cycl\w*|aquabike)\b/, (n, ex) => (ex.eq === 'stationary bike' ? 'biking_stationary' : 'biking')],

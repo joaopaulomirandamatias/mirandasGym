@@ -78,8 +78,7 @@ const NO_KNOB = /\brope\b|jump|jack|burpee|run|walk|swim|skat/i
 export function levelFits(ex) {
   if (!ex || typeof ex !== 'object') return false
   const name = String(ex.n || '')
-  // A treadmill has a grade, not a knob, and a bike outdoors has gears (whatever the catalogue
-  // files "run on treadmill" under).
+  // A treadmill has a grade, not a knob, and a bike outdoors has gears.
   if (/treadmill|outdoor|aqua/i.test(name)) return false
   if (NO_KNOB.test(name) && !LEVELED_EQ.has(String(ex.eq || '').toLowerCase())) return false
   return LEVELED.test(name) || LEVELED_EQ.has(String(ex.eq || '').toLowerCase())

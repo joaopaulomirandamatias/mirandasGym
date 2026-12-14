@@ -154,7 +154,29 @@ describe('adaptWorkout', () => {
     const result = adaptWorkout(state(), original, { minutes: 30, profile: profile('stationary bike', 'dumbbell') })
     expect(result.omitted).toContainEqual({ index: 0, id: '2197', reason: 'equipment' })
     expect(result.rows.every(item => item.cfg.id !== '0289')).toBe(true)
-    expect(adaptWorkout(state(), original, { minutes: 30, profile: { ...profile(), kit: ['Esteira'] } }).rows.map(item => item.cfg.id)).toContain('2197')
+    const run = routine([original.ex[0]])
+    const adaptUnder = selected => adaptWorkout(state(), run, { minutes: 30, profile: selected }).rows.map(item => item.cfg.id)
+    expect(adaptUnder({ ...profile(), accV: 3, kit: ['Esteira'] })).toEqual(['2197'])
+    expect(adaptUnder({ ...profile(), kit: ['Esteira'] })).toEqual([])
+    expect(adaptUnder({ ...profile('leverage machine'), machines: ['cardio'] })).toEqual([])
+    expect(adaptUnder(profile('treadmill'))).toEqual(['2197'])
+  })
+
+  it('retains a saved treadmill alias and respects the plan catalogue when choosing a treadmill alternative', () => {
+    const free = { exerciseCatalog: 'basic' }
+    const options = { minutes: 30, profile: profile('treadmill'), appAccess: free }
+    const old = routine([{ id: '2260', mode: 'cardio', sets: 1, min: 12 }])
+    expect(adaptWorkout(state(), old, options).rows[0]).toMatchObject({ cfg: { id: '2260' }, swap: null })
+    expect(adaptWorkout(state(), old, { ...options, profile: profile() }).omitted).toEqual([
+      { index: 0, id: '2260', reason: 'equipment' },
+    ])
+
+    const walk = routine([{ id: '2258', mode: 'cardio', sets: 1, min: 12, subs: ['2197', '2260'] }])
+    expect(adaptWorkout(state(), walk, { ...options, choices: { 0: '2260' } }).rows[0]).toMatchObject({
+      cfg: { id: '2259' }, alternatives: [{ id: '2258', swap: null }, { id: '2259', swap: 'backup' }],
+    })
+    expect(adaptWorkout(state(), walk, { ...options, appAccess: { exerciseCatalog: 'full' }, choices: { 0: '2197' } })
+      .rows[0]).toMatchObject({ cfg: { id: '2197' }, swap: 'backup' })
   })
 
   it('respects supersets, recovery routines and coach-prescribed sessions', () => {

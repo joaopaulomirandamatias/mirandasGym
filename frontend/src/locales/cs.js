@@ -891,6 +891,7 @@ export default {
   'sled machine': 'saně',
   'smith machine': 'multipress',
   'stability ball': 'gymnastický míč',
+  'treadmill': 'běžecký pás',
   'stationary bike': 'rotoped',
   'stepmill machine': 'schodišťový trenažér',
   'tire': 'pneumatika',

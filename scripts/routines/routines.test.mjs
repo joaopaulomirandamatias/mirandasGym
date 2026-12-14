@@ -118,6 +118,8 @@ test('kit, volume and focus are read off the exercises', () => {
   assert.deepEqual(kitOf(cat.get('0652')), ['pull-up bar'])
   assert.deepEqual(kitOf(cat.get('0662')), [])
   assert.deepEqual(kitOf(cat.get('0025')).sort(), ['barbell', 'bench'])
+  assert.deepEqual(kitOf(cat.get('2259')), ['machine'])
+  assert.deepEqual(kitOf(cat.get('3666')), ['machine'])
   const r = check(good()).routine
   const v = weeklyVolume(r, cat)
   assert.equal(v.lats, 3 * 2)               // 3 sets of pull-ups, Bar A twice a week

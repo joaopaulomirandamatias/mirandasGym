@@ -75,7 +75,7 @@ export async function attemptOnce({ adapter, cfg, kind, payload, model, timeoutM
   const customNames = new Map((payload.library || [])
     .filter(e => e && e.custom && typeof e.n === 'string' && e.n)
     .map(e => [e.id, e.n]));
-  const equipment = payload.coachProfile?.equipment || [];
+  const equipment = payload.coachProfile?.equipment ?? payload.gym?.equipment ?? [];
   const offered = new Set((payload.library || []).map(e => e && e.id));
   const noDumbbells = payload.noDumbbells === true;
   const machines = Array.isArray(payload.machines) ? payload.machines.filter(k => typeof k === 'string') : null;

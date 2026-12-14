@@ -858,6 +858,7 @@ export default {
   'kettlebell': 'kettlebell', 'clubbell': 'clubbell', 'macebell': 'macebell', 'leverage machine': 'máquina de alavanca', 'medicine ball': 'bola medicinal',
   'olympic barbell': 'barra olímpica', 'resistance band': 'banda de resistência', 'roller': 'rolo', 'massage ball': 'bola de massagem',
   'rope': 'corda', 'skierg machine': 'SkiErg', 'sled machine': 'trenó',
+  'treadmill': 'passadeira',
   'smith machine': 'máquina Smith', 'stability ball': 'bola de estabilidade', 'stationary bike': 'bicicleta estática',
   'stepmill machine': 'escadora', 'tire': 'pneu', 'trap bar': 'barra hexagonal',
   'upper body ergometer': 'ergómetro de braços', 'weighted': 'com peso extra', 'wheel roller': 'roda abdominal',

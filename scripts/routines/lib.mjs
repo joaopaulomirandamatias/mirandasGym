@@ -90,7 +90,7 @@ export function loadNames(dir, ids) {
 const KIT_OF = {
   barbell: 'barbell', 'ez barbell': 'barbell', 'olympic barbell': 'barbell', 'trap bar': 'barbell', landmine: 'barbell',
   dumbbell: 'dumbbell', kettlebell: 'kettlebell', cable: 'cable',
-  'leverage machine': 'machine', 'smith machine': 'machine', 'sled machine': 'machine', 'stationary bike': 'machine', 'elliptical machine': 'machine', 'stepmill machine': 'machine', 'skierg machine': 'machine', 'upper body ergometer': 'machine',
+  'leverage machine': 'machine', 'smith machine': 'machine', 'sled machine': 'machine', 'stationary bike': 'machine', 'elliptical machine': 'machine', 'stepmill machine': 'machine', 'skierg machine': 'machine', 'upper body ergometer': 'machine', treadmill: 'machine',
   band: 'band', 'resistance band': 'band',
   'suspension trainer': 'suspension'
 }
@@ -109,7 +109,7 @@ export function kitOf(e) {
   }
   const needs = new Set(e.needs || [])
   if (needs.has('pull-up bar') || NAME_BAR.test(e.n)) out.add('pull-up bar')
-  if (needs.has('bench') || NAME_BENCH.test(e.n)) out.add('bench')
+  if (needs.has('bench') || (e.eq !== 'treadmill' && NAME_BENCH.test(e.n))) out.add('bench')
   return [...out]
 }
 

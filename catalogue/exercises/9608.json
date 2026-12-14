@@ -2,8 +2,7 @@
   "id": "9608",
   "name": "walking backward on a treadmill",
   "bodyPart": "cardio",
-  "equipment": "leverage machine",
-  "machineKind": "cardio",
+  "equipment": "treadmill",
   "target": "cardiovascular system",
   "secondaryMuscles": [
     "quadriceps",

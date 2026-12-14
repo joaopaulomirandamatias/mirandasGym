@@ -35,7 +35,7 @@ describe('sessionType', () => {
   it.each([
     ['5216', 'running'],            // sprint
     ['4004', 'running'],            // place jog
-    ['2197', 'running'],            // run on treadmill (filed with the stationary bike)
+    ['2197', 'running'],            // run on treadmill
     ['2259', 'walking'],            // walking on treadmill
     ['2258', 'walking'],
     ['1161', 'rowing'],             // rowing (with rowing machine)

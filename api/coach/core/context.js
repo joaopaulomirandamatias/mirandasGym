@@ -14,6 +14,7 @@
  * No clock is read: `now` is handed in (epoch ms), so the server, the phone and the tests agree.
  */
 import { LIB_BY_ID } from './library.js';
+import { hasLegacyTreadmill, hasTreadmillChecklistChoice } from './equipment-preferences.js';
 
 const DAY = 86400000;
 const iso = ms => new Date(ms).toISOString().slice(0, 10);
@@ -73,6 +74,16 @@ const MAX_BELLS = 40;
 const cleanSizes = (v, max) => [...new Set(list(v).map(fin).filter(n => n > 0 && n < 1000))]
   .sort((a, b) => a - b).slice(0, max);
 
+export function activeGymEquipment(S) {
+  const profile = S?.equipFilterOn ? list(S.equipProfiles).find(p => p && p.id === S.activeEquipId) : null;
+  if (!profile) return [];
+  const equipment = list(profile.equipment).filter(e => typeof e === 'string' && e);
+  if (hasLegacyTreadmill(profile) && !equipment.includes('treadmill')) equipment.push('treadmill');
+  // An empty current checklist limits the active gym to bodyweight. With no gym selected, [] leaves the library open.
+  if (!equipment.length && hasTreadmillChecklistChoice(profile)) return ['body weight'];
+  return equipment.slice(0, 40).map(e => e.slice(0, 40));
+}
+
 /**
  * The active gym, as far as loading goes: its equipment, the plate sizes it has (a list of sizes,
  * no counts) and the dumbbells it owns, in the profile's unit. Null when there is nothing to say.
@@ -80,8 +91,7 @@ const cleanSizes = (v, max) => [...new Set(list(v).map(fin).filter(n => n > 0 &&
  */
 export function gymOf(S) {
   const unit = S?.unit === 'lb' ? 'lb' : 'kg';
-  const prof = S?.equipFilterOn ? list(S.equipProfiles).find(p => p && p.id === S.activeEquipId) : null;
-  const equipment = list(prof?.equipment).filter(e => typeof e === 'string' && e).slice(0, 40).map(e => e.slice(0, 40));
+  const equipment = activeGymEquipment(S);
   const plateMap = isMap(S?.plates?.[unit]) ? S.plates[unit] : null;
   const plates = plateMap ? cleanSizes(Object.entries(plateMap).filter(([k, n]) => fin(k) > 0 && fin(n) > 0).map(([k]) => k), MAX_SIZES) : [];
   const bells = isMap(S?.dumbbells?.[unit]) ? cleanSizes(S.dumbbells[unit].weights, MAX_BELLS) : [];

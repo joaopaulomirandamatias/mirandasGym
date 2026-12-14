@@ -913,6 +913,7 @@ export default {
   "sled machine": "mesin sled",
   "smith machine": "mesin Smith",
   "stability ball": "bola stabilitas",
+  "treadmill": "treadmill",
   "stationary bike": "sepeda statis",
   "stepmill machine": "mesin stepmill",
   "tire": "ban",

@@ -2,6 +2,7 @@ import { t } from './i18n-core.js'
 import { EXDB } from './exercises-data.js'
 import { ownsNoDumbbells } from './dumbbells.js'
 import { machineKindOf, profileMachines, NO_MACHINE } from './machine-kinds.js'
+import { hasLegacyTreadmill, TREADMILL_PROFILE_VERSION } from '../../../api/coach/core/equipment-preferences.js'
 
 // Pieces of kit the catalogue never names as an exercise's equipment — "dumbbell bench press" is
 // tagged `dumbbell`, yet it needs a bench; "chin-up" is tagged `body weight`, yet it needs a bar.
@@ -148,13 +149,16 @@ export function knownKit(S) {
 // ball exercises it always showed, again until it is saved.
 // Version 3 split the adjustable bench off the bench (1.4.5): a profile that had a bench kept its
 // incline and decline work, again until it is saved.
-export const ACC_V = 3
+// Version 4 moves the treadmill onto the checklist. Older profiles can keep a treadmill they
+// named in their own kit until they save that choice in the new checklist.
+export const ACC_V = TREADMILL_PROFILE_VERSION
 export function profileEquipment(p) {
   const have = p?.equipment || []
   if (!p || p.accV === ACC_V) return have
   const add = (p.accV || 0) < 1 ? [...ACCESSORIES] : []
   if ((p.accV || 0) < 2 && have.includes('roller')) add.push('massage ball')
   if ((p.accV || 0) < 3 && (have.includes('bench') || add.includes('bench'))) add.push('adjustable bench')
+  if (hasLegacyTreadmill(p)) add.push('treadmill')
   return [...new Set([...have, ...add])]
 }
 

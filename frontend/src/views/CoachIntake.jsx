@@ -22,7 +22,7 @@ import { OptionalRows } from '../components/CoachSees.jsx'
 import { DEMO } from '../lib/demo.js'
 import { useCoachGate } from '../lib/use-coach-gate.js'
 import { MOBILE } from '../lib/mobile.js'
-import { activeProfile } from '../lib/equipment.js'
+import { activeProfile, profileEquipment } from '../lib/equipment.js'
 import Icon from '../components/Icon.jsx'
 import { Button, TextArea } from '../components/ui.jsx'
 import { HourMinuteWheel } from '../components/DurationWheel.jsx'
@@ -45,12 +45,12 @@ const EXPERIENCE = [
   ['regular', () => [t('Training regularly'), t('Consistent for a while now.')], 'trophy']
 ]
 
-// Equipment options come from the library's own taxonomy, most common first, so every choice
-// on screen has exercises behind it.
+// Keep the most common choices from the library and let the person choose a treadmill explicitly.
 const EQUIPMENT = (() => {
   const count = {}
   EXDB.forEach(e => { if (e.eq) count[e.eq] = (count[e.eq] || 0) + 1 })
-  return Object.keys(count).sort((a, b) => count[b] - count[a]).slice(0, 14)
+  const common = Object.keys(count).filter(e => e !== 'treadmill').sort((a, b) => count[b] - count[a]).slice(0, 14)
+  return [...common, 'treadmill']
 })()
 
 const QUICK_MIN = [30, 45, 60, 90]
@@ -78,7 +78,7 @@ export default function CoachIntake() {
   const [p, setP] = useState(() => ({
     goal: null, experience: null, daysPerWeek: 3, preferredDays: defaultTrainingDays(3),
     // A home gym already set up under Settings → Equipment is the best first guess here.
-    sessionMin: 60, equipment: (activeProfile(S)?.equipment || []).filter(e => EQUIPMENT.includes(e)), limitations: '', likes: '', dislikes: '', notes: '',
+    sessionMin: 60, equipment: profileEquipment(activeProfile(S)).filter(e => EQUIPMENT.includes(e)), limitations: '', likes: '', dislikes: '', notes: '',
     ...(S.coach?.profile || {})
   }))
   const set = patch => setP(v => ({ ...v, ...patch }))
@@ -219,7 +219,7 @@ export default function CoachIntake() {
         <h1 className="ob-h">{t('What can you train with?')}</h1>
         <p className="ob-p">{t('Pick everything you have access to. Leave it empty and the Coach will use the whole library.')}</p>
         <div className="ob-chips">
-          {EQUIPMENT.map(e => <button key={e} className={'chip' + (p.equipment.includes(e) ? ' on' : '')} onClick={() => toggleEq(e)}>{t(e)}</button>)}
+          {EQUIPMENT.map(e => <button key={e} className={'chip' + (p.equipment.includes(e) ? ' on' : '')} aria-pressed={p.equipment.includes(e)} onClick={() => toggleEq(e)}>{t(e)}</button>)}
         </div>
       </>}
 

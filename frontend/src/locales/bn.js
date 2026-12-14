@@ -909,6 +909,7 @@ export default {
   'sled machine': 'স্লেড মেশিন',
   'smith machine': 'স্মিথ মেশিন',
   'stability ball': 'স্টেবিলিটি বল',
+  'treadmill': 'ট্রেডমিল',
   'stationary bike': 'স্টেশনারি বাইক',
   'stepmill machine': 'স্টেপমিল মেশিন',
   'tire': 'টায়ার',

@@ -163,6 +163,39 @@ test('adapt pipeline: its own rules and schema reach the provider; a bad answer 
   assert.match(calls[1].prompt, /REPAIR REQUEST/);
 });
 
+test('adapt validates treadmill availability against the active gym before a Coach profile exists', async () => {
+  const candidate = '2259';
+  const workout = { name: 'Cardio', entries: [
+    { id: '3198', target: { sets: 1, min: 5, mode: 'cardio' }, sets: [{ min: 5, done: false }] }
+  ] };
+  const propose = equipment => {
+    const session = { ...S, equipProfiles: [{ id: 'g1', accV: 4, equipment, kit: ['treadmill'] }] };
+    return payloadLib.build(session, { handle: H, kind: 'adapt', now: NOW, today: workout, focus: { entry: 0, reason: 'busy' } });
+  };
+  const answer = { coach_contract: 1, summary: 'Use the treadmill.', changes: [{ type: 'swap', entry: 0, to: candidate, why: 'Keep the cardio session.' }] };
+  const run = async (payload, calls) => {
+    const adapter = { spawns: false, async invoke(req) {
+      calls.push(req);
+      const suggested = calls.length === 1 ? answer : { coach_contract: 1, nochange: true, reading: 'Carry on.' };
+      return { code: 0, text: JSON.stringify(suggested) };
+    } };
+    return runPipeline({ adapter, cfg: {}, kind: 'adapt', payload });
+  };
+  const withoutTreadmill = propose(['stationary bike']);
+  assert.equal(withoutTreadmill.coachProfile, null);
+  assert.equal(withoutTreadmill.library.some(row => row.id === candidate), false);
+  const denied = [];
+  assert.equal((await run(withoutTreadmill, denied)).nochange, true);
+  assert.match(denied[1].prompt, /needs equipment the user does not have/);
+
+  const withTreadmill = propose(['treadmill']);
+  assert.equal(withTreadmill.library.some(row => row.id === candidate), true);
+  const allowed = [];
+  const result = await run(withTreadmill, allowed);
+  assert.equal(result.result.changes[0].to, candidate);
+  assert.equal(allowed.length, 1);
+});
+
 test('the adapt schema survives the strict copy: every change field is a plain scalar', () => {
   const strict = strictSchema(SCHEMAS.adapt);
   const item = strict.properties.changes.items;

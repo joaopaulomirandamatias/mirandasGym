@@ -457,6 +457,26 @@ describe('CoachIntake — the answers themselves', () => {
     expect(mocks.S.coach.profile.equipment).toEqual([chips[2].textContent])
   })
 
+  it('offers the treadmill as a separate equipment choice and sends its catalogue value', async () => {
+    mount(); walkTo('Equipment')
+    expect(all('.ob-chips .chip')).toHaveLength(15)
+    const chip = find('.ob-chips .chip', 'treadmill')
+    expect(chip.getAttribute('aria-pressed')).toBe('false')
+    act(() => chip.click())
+    expect(chip.getAttribute('aria-pressed')).toBe('true')
+    walkTo('Almost there'); cont(); await settle()
+    expect(mocks.S.coach.profile.equipment).toEqual(['treadmill'])
+    expect(requestPlan).toHaveBeenCalledWith(expect.objectContaining({ equipment: ['treadmill'] }))
+  })
+
+  it.each([[3, 'true'], [4, 'false']])('reads a treadmill tag only for the legacy v%d gym profile', (accV, selected) => {
+    mocks.S.equipFilterOn = true
+    mocks.S.activeEquipId = 'gym'
+    mocks.S.equipProfiles = [{ id: 'gym', accV, equipment: ['dumbbell'], kit: ['Esteira'] }]
+    mount(); walkTo('Equipment')
+    expect(find('.ob-chips .chip', 'treadmill').getAttribute('aria-pressed')).toBe(selected)
+  })
+
   it('the quick length chips and the two wheels write the same field', () => {
     mount(); walkTo('Session length')
     tap('.ob-quick .chip', '90')

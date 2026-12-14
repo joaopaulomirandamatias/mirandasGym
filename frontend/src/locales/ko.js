@@ -858,6 +858,7 @@ export default {
   'kettlebell': '케틀벨', 'clubbell': '클럽벨', 'macebell': '메이스벨', 'leverage machine': '레버리지 머신', 'medicine ball': '메디신볼',
   'olympic barbell': '올림픽 바벨', 'resistance band': '저항 밴드', 'roller': '롤러', 'massage ball': '마사지 볼',
   'rope': '로프', 'skierg machine': '스키에르그', 'sled machine': '슬레드',
+  'treadmill': '러닝머신',
   'smith machine': '스미스 머신', 'stability ball': '짐볼', 'stationary bike': '실내 자전거',
   'stepmill machine': '스텝밀', 'tire': '타이어', 'trap bar': '트랩바',
   'upper body ergometer': '상체 에르고미터', 'weighted': '중량', 'wheel roller': 'AB휠',

@@ -12,7 +12,7 @@
  */
 import { glyphStr } from './glyphs.js';
 import { LIBRARY, LIB_BY_ID, libraryHas, libraryName, librarySlice, swapSlice, isStretch, MAX_LIBRARY, ownsNoDumbbells, gymMachines } from './library.js';
-import { muscleLoad, gymOf, challengesOf, recordsOf, measurementsOf, healthOf, rotationOf } from './context.js';
+import { muscleLoad, gymOf, activeGymEquipment, challengesOf, recordsOf, measurementsOf, healthOf, rotationOf } from './context.js';
 import { shareOf } from './categories.js';
 import { asksForBodyweight, cleanHits } from './routine-library.js';
 
@@ -57,7 +57,7 @@ export const PROFILE_TEXT_MAX = { limitations: 600, likes: 300, dislikes: 300, n
 // Goal and experience are enum words today (strength, returning, ...); 40 leaves room for new
 // ones without letting either carry a paragraph.
 export const PROFILE_WORD_MAX = 40;
-// The equipment taxonomy has 28 values, the longest 20 characters.
+// Allow room for the equipment taxonomy and the accessories.
 export const PROFILE_EQUIPMENT_MAX = 40;
 // Routine, workout and custom-exercise names have no length limit in the app. The Coach writes
 // its own names at 40 (validate.js); twice that keeps any name a person would really type.
@@ -114,12 +114,6 @@ const bpOf = (id, custom) => {
   return typeof bp === 'string' && bp ? bp.slice(0, 40) : null;
 };
 
-// The equipment of the profile the app is filtering by, or nothing when filtering is off.
-function activeEquipment(S) {
-  if (!S.equipFilterOn) return [];
-  const prof = list(S.equipProfiles).find(x => x && x.id === S.activeEquipId);
-  return list(prof?.equipment);
-}
 function cleanProfile(profile) {
   const days = Array.isArray(profile.preferredDays) ? profile.preferredDays : [];
   const equipment = Array.isArray(profile.equipment) ? profile.equipment : [];
@@ -686,7 +680,7 @@ export function build(S, opts = {}) {
   // question empty was handed the whole catalogue, leverage machines and all. The profile they
   // are filtering the app with is the better answer than "everything".
   if (p.coachProfile && !p.coachProfile.equipment.length) {
-    p.coachProfile.equipment = cleanProfile({ equipment: activeEquipment(S) }).equipment;
+    p.coachProfile.equipment = p.gym?.equipment ?? activeGymEquipment(S);
   }
   // Owning no dumbbells (the app's switch) wins over an equipment answer that lists them: they go
   // from what the model is told it has, and the validator turns a dumbbell lift away (noDumbbells).
@@ -696,8 +690,12 @@ export function build(S, opts = {}) {
   if (machines) p.machines = machines;
   if (ownsNoDumbbells(S)) {
     p.noDumbbells = true;
-    if (p.coachProfile) p.coachProfile.equipment = p.coachProfile.equipment.filter(e => e.toLowerCase() !== 'dumbbell');
+    if (p.coachProfile?.equipment.length) {
+      const remaining = p.coachProfile.equipment.filter(e => e.toLowerCase() !== 'dumbbell');
+      p.coachProfile.equipment = remaining.length ? remaining : ['body weight'];
+    }
   }
+  const equipmentForLibrary = p.coachProfile?.equipment ?? p.gym?.equipment;
 
   // What the user already turned down, so the Coach does not re-propose it without new
   // evidence (FR-26). Summaries only — the log's full before/after stays on the device.
@@ -758,7 +756,7 @@ export function build(S, opts = {}) {
     // What the Coach may do from the chat (core/ask-actions.js) names exercises by id, so the
     // question gets a library slice, leaning to what the question names. "Only bodyweight" narrows
     // it to exercises that need nothing.
-    const eq = asksForBodyweight(opts.note) ? ['body weight'] : p.coachProfile?.equipment;
+    const eq = asksForBodyweight(opts.note) ? ['body weight'] : equipmentForLibrary;
     p.library = librarySlice(S, eq, { keep: trainedIds(S, workouts), max: ASK_LIBRARY, focus: focusTexts(p.coachProfile, opts.note) });
     // Routines from the library (core/routine-library.js) the app found for this question.
     const hits = cleanHits(opts.routines);
@@ -781,7 +779,7 @@ export function build(S, opts = {}) {
     if (opts.note) p.userNote = String(opts.note).slice(0, MAX_NOTE_CHARS);
     const recent = (S.workouts || []).filter(w => w && w.d).slice(-ADAPT_RECENT);
     p.window = { workouts: recent.map(x => compactWorkout(x, custom)) };
-    p.library = swapSlice(S, p.coachProfile?.equipment?.length ? p.coachProfile.equipment : (p.gym?.equipment || []), entry?.id, {
+    p.library = swapSlice(S, equipmentForLibrary, entry?.id, {
       keep: (today?.entries || []).map(en => en.id), max: 36
     });
   } else if (opts.kind === 'review') {
@@ -799,9 +797,9 @@ export function build(S, opts = {}) {
     // A review names mostly what is already trained; 60 candidates is plenty for a swap. But
     // REVIEW_FRESH of them are always new to the plan, and the body parts the note or the
     // profile names get the bigger share (#829: "more core" offered four ab exercises).
-    p.library = librarySlice(S, p.coachProfile?.equipment, { keep: trainedIds(S, workouts), max: 60, fresh: REVIEW_FRESH, focus: focusTexts(p.coachProfile, opts.note) });
+    p.library = librarySlice(S, equipmentForLibrary, { keep: trainedIds(S, workouts), max: 60, fresh: REVIEW_FRESH, focus: focusTexts(p.coachProfile, opts.note) });
   } else {
-    p.library = librarySlice(S, p.coachProfile?.equipment, { keep: trainedIds(S, S.workouts || []), focus: focusTexts(p.coachProfile, opts.refine) });
+    p.library = librarySlice(S, equipmentForLibrary, { keep: trainedIds(S, S.workouts || []), focus: focusTexts(p.coachProfile, opts.refine) });
     // Creation for a returning user: what they have actually handled, so proposed baselines
     // start from evidence rather than optimism (B2/FR-20).
     const best = {};

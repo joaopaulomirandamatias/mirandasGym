@@ -717,6 +717,7 @@ export default {
   "sled machine": "دستگاه سورتمه",
   "smith machine": "دستگاه اسمیت",
   "stability ball": "توپ تعادل",
+  "treadmill": "تردمیل",
   "stationary bike": "دوچرخه ثابت",
   "stepmill machine": "دستگاه پله",
   "tire": "لاستیک",

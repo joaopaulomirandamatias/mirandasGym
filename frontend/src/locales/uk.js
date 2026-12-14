@@ -694,6 +694,7 @@ export default {
   'kettlebell': 'гиря', 'clubbell': 'клаббел', 'macebell': 'булава', 'leverage machine': 'важільний тренажер', 'medicine ball': 'медбол',
   'olympic barbell': 'олімпійська штанга', 'resistance band': 'еспандер', 'roller': 'ролик', 'massage ball': 'масажний м’яч',
   'rope': 'канат', 'skierg machine': 'SkiErg', 'sled machine': 'сани',
+  'treadmill': 'бігова доріжка',
   'smith machine': 'машина Сміта', 'stability ball': 'фітбол', 'stationary bike': 'велотренажер',
   'stepmill machine': 'степмілл', 'tire': 'покришка', 'trap bar': 'трап-гриф',
   'upper body ergometer': 'ручний ергометр', 'weighted': 'з обтяженням', 'wheel roller': 'ролик для преса',

@@ -860,6 +860,7 @@ export default {
   'kettlebell': 'เคทเทิลเบล', 'clubbell': 'คลับเบล', 'macebell': 'เมซเบล', 'leverage machine': 'เครื่องคานงัด', 'medicine ball': 'เมดิซินบอล',
   'olympic barbell': 'บาร์เบลโอลิมปิก', 'resistance band': 'ยางยืดออกกำลังกาย', 'roller': 'ลูกกลิ้ง', 'massage ball': 'ลูกบอลนวด',
   'rope': 'เชือก', 'skierg machine': 'เครื่องสกีเอิร์ก', 'sled machine': 'สเลด',
+  'treadmill': 'ลู่วิ่งไฟฟ้า',
   'smith machine': 'สมิธแมชชีน', 'stability ball': 'บอลออกกำลังกาย', 'stationary bike': 'จักรยานปั่นอยู่กับที่',
   'stepmill machine': 'เครื่องเดินขึ้นบันได', 'tire': 'ยางรถ', 'trap bar': 'แทร็ปบาร์',
   'upper body ergometer': 'เครื่องปั่นแขน', 'weighted': 'มีน้ำหนักถ่วง', 'wheel roller': 'ล้อกลิ้งหน้าท้อง',
