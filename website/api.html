@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>291 endpoints</span>
+    <span>292 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -2692,13 +2692,23 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="ep-body">
 
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
-
+<p class="ep-h">Query parameters</p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">deviceId</span>
+    <span class="p-type">string <span class="p-hint">(&le; 64 chars)</span></span>
+    <span class="p-desc">Look up the latest test for this subscribed browser in the current session. Use without id.</span>
+  </div>
+</div>
 
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Current test status. An accepted subscription request does not prove display on the device.<span class="r-sig"><a href="#schema-LockedPushTest">LockedPushTest</a></span></span>
+    <span class="p-desc">A snapshot for id, or the latest matching snapshot in test when queried by deviceId. Acceptance by the push service does not prove display on the device.<span class="r-sig"><a href="#schema-LockedPushTest">LockedPushTest</a> | object</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid device ID or both selectors were used.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -3812,7 +3822,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Masked login address, verification status and current consent.<span class="r-sig"><a href="#schema-BuddyProgressEmailSettings">BuddyProgressEmailSettings</a></span></span>
+    <span class="p-desc">Masked login address, verification status, expiry of an active verification and current consent.<span class="r-sig"><a href="#schema-BuddyProgressEmailSettings">BuddyProgressEmailSettings</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -7191,7 +7201,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">The trainer or gym lead: one member</span>
   </summary>
   <div class="ep-body">
-<p>The projection of one member: only the categories they share with this person (<code>shared</code>), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by <code>before</code>. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 <code>not-shared</code> once a connection ended. With metrics shared, <code>metrics.weeklyReview</code> includes the inclusive <code>from</code> and <code>to</code> dates in <code>recentPeriod</code> and <code>previousPeriod</code>. The two seven-day periods end before the reference day. With both metrics and plans shared, a valid calendar-week goal adds <code>metrics.trainingGoal</code> with inclusive <code>from</code> and <code>to</code> dates, <code>target</code> sessions and <code>done</code> sessions through the reference day. For shared metrics, <code>today</code> follows the member's civil date when a valid reminder time zone is saved.</p>
+<p>The projection of one member: only the categories they share with this person (<code>shared</code>), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by <code>before</code>. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 <code>not-shared</code> once a connection ended. With metrics shared, <code>metrics.weeklyReview</code> includes the inclusive <code>from</code> and <code>to</code> dates in <code>recentPeriod</code> and <code>previousPeriod</code>. The two seven-day periods end before the reference day. With both metrics and plans shared, a valid calendar-week goal adds <code>metrics.trainingGoal</code> with inclusive <code>from</code> and <code>to</code> dates, <code>target</code> sessions and <code>done</code> sessions through the reference day. For shared metrics, <code>today</code> follows the member's civil date when a valid reminder time zone is saved. A pending suggestion includes <code>canWithdraw: true</code> when its author still has permission to withdraw it.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -7352,6 +7362,55 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">503</span>
     <span class="p-desc">The server could not read the profile's app access. No workout changes were committed.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-trainerWithdrawSuggestion">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/trainer/suggestion/withdraw</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Withdraw a pending suggestion</span>
+  </summary>
+  <div class="ep-body">
+<p>The author can withdraw a suggestion while the original connection is active and the member still allows suggestions in each affected category. A retry by the authorized author returns the same result. Withdrawal adds a sharing log entry and does not change the member's workout data.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">memberId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">id<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Suggestion id.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">The suggestion is withdrawn.<span class="r-sig">{ ok: true, status: &quot;withdrawn&quot; }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Item unavailable (<code>no-item</code>), or trainers disabled (<code>trainers-off</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">410</span>
+    <span class="p-desc">The suggestion is already closed (<code>not-open</code>).</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">Over the trainer's answer budget (<code>rate-limited</code>).</span>
   </div>
     </div>
   </div>
@@ -8151,7 +8210,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">The member: answer an inbox item</span>
   </summary>
   <div class="ep-body">
-<p>A suggestion: <code>accept</code> applies it (labelled with the trainer, undoable), otherwise it is declined; 410 when the connection ended. An offer: <code>accept</code> with the current consent makes a private connection, otherwise the paused one ends. A notice or comment: dismissed.</p>
+<p>A suggestion: <code>accept</code> applies it (labelled with the trainer, undoable), otherwise it is declined. A closed suggestion returns 410 <code>not-open</code> with its current status, including <code>withdrawn</code>. An offer: <code>accept</code> with the current consent makes a private connection, otherwise the paused one ends. A notice or comment: dismissed.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
@@ -8193,6 +8252,10 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Not found, or <code>trainers-off</code>.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">410</span>
+    <span class="p-desc">The connection ended, the item expired, or the item is already closed. A <code>not-open</code> response includes the current status.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">422</span>
@@ -14549,6 +14612,16 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">verified<em class="p-req" title="required">required</em></span>
     <span class="p-type">boolean</span>
     <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">expiresAt</span>
+    <span class="p-type">integer</span>
+    <span class="p-desc">UTC milliseconds for the active verification of this account's current address</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">verificationId</span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Optional opaque identifier for the current account's exact email challenge. It remains the same when that challenge is confirmed and cannot verify an address.</span>
   </div>
   <div class="prow">
     <span class="p-name">cadence<em class="p-req" title="required">required</em></span>

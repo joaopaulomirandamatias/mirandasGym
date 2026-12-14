@@ -5,6 +5,7 @@
  *             GET  /api/trainer/member       one member, only the categories they shared
  *             GET  /api/trainer/member/photo one progress photo, only with the photos category shared
  *             POST /api/trainer/ops          a change: applied where "Change directly", a suggestion where "Suggest"
+ *             POST /api/trainer/suggestion/withdraw close one's own pending suggestion
  *             POST /api/trainer/assign       one of the trainer's routines to one or many members
  *             POST /api/trainer/comment      a note on a workout, into the member's inbox
  *             POST /api/trainer/leave-gym    stop working at a gym (members get the private offer)
@@ -76,6 +77,13 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
   }
   const trainerSuggestions = (inbox, trainerId, levels) => inbox.filter(i => i.kind === 'suggest' &&
     i.from?.id === trainerId && sharesActivity(i, levels));
+  function mayWithdrawSuggestion(item, trainer, memberId, levels) {
+    if (item?.kind !== 'suggest' || item.from?.id !== trainer.id || !item.cats?.length || !sharesActivity(item, levels)) return false;
+    const g = org.grant(item.grantId);
+    return g?.memberId === memberId && org.activeTrainerGrant(trainer.id, g) && item.cats.every(cat =>
+      perms.can(trainer, 'suggest', { memberId }, cat).ok &&
+      (!item.exactGrant || rank(g.scopes?.[cat]) >= rank('suggest')));
+  }
   const pendingCount = items => items.filter(i => i.status === 'open').length;
   const lookedAt = (memberId, actor, cats) => { for (const c of cats) { try { log.noteAccess(memberId, actor, c); } catch (e) { console.error('share log', e.message); } } };
   const prNames = (S, sum) => {
@@ -230,7 +238,8 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         .map(i => ({ id: i.id, workoutId: i.workoutId, text: i.text, at: i.at, seen: !!i.seen })) : [];
       const suggestionRows = trainerSuggestions(inbox, user.id, acc.levels);
       const suggestions = suggestionRows.slice(-20)
-        .map(i => ({ id: i.id, at: i.at, status: i.status, summary: i.summary, cats: i.cats }));
+        .map(i => ({ id: i.id, at: i.at, status: i.status, summary: i.summary, cats: i.cats,
+          ...(i.status === 'open' && mayWithdrawSuggestion(i, user, member.id, acc.levels) ? { canWithdraw: true } : {}) }));
       const changes = log.undos(member.id).filter(u => u.by?.id === user.id && !u.accepted && sharesActivity(u, acc.levels)).slice(-20)
         .map(u => ({ id: u.id, at: u.at, summary: u.summary, undoneAt: u.undoneAt || null }));
       const grants = org.get().grants.filter(g => g.memberId === member.id && g.status === 'active'
@@ -287,6 +296,24 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         if (tri.sugg.length) item = suggest(member, tri.sugg, by, tri.via, message);
         json(res, 200, { ok: true, applied: tri.apply.length, suggested: tri.sugg.length, refused: tri.refused.length, undoId: undo?.id || null, suggestionId: item?.id || null });
       } catch (e) { if (opFail(res, e)) return; throw e; }
+    }),
+
+    'POST /api/trainer/suggestion/withdraw': guard('trainer.answer', async (req, res, user) => {
+      const body = await readBody(req);
+      if (!sessionCurrent(req, res, user)) return;
+      const member = userById(idOf(body?.memberId));
+      const id = idOf(body?.id);
+      const noItem = () => json(res, 404, { error: 'no such suggestion', code: 'no-item' });
+      if (!member || member.disabled || !id) return noItem();
+      const acc = access(user, member.id);
+      const item = acc.any ? log.inbox(member.id).find(i => i.id === id) : null;
+      if (!mayWithdrawSuggestion(item, user, member.id, acc.levels)) return noItem();
+      if (item.status === 'withdrawn') return json(res, 200, { ok: true, status: 'withdrawn' });
+      if (item.status !== 'open') return json(res, 410, { error: 'that one is not open any more', code: 'not-open', status: item.status });
+
+      log.updateInbox(member.id, i => i.id === id && i.status === 'open', { status: 'withdrawn', seen: true, answeredAt: nowMs() });
+      log.append(member.id, { ev: 'suggest.withdraw', actor: label(user), grantId: item.grantId });
+      json(res, 200, { ok: true, status: 'withdrawn' });
     }),
 
     'GET /api/trainer/classes': guard('trainer.list', (req, res, user) => {

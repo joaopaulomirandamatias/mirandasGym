@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { levelsFor, summarize, logLine, sharingError, consentWords, TRAINER_CONSENT, sharingOn } from './sharing-api.js'
+import { _setLangState } from './i18n-core.js'
+import ptBR from '../locales/pt-BR.js'
 import { CONSENT_TEXTS } from '../../../api/consent.js'
 
 describe('sharing helpers', () => {
@@ -24,6 +26,17 @@ describe('sharing helpers', () => {
     expect(logLine({ ev: 'grant.end', actor: { kind: 'trainer', name: 'Marco' } })).toBe('Marco ended the connection')
     expect(logLine({ ev: 'access', actor: { kind: 'trainer', name: 'Marco' }, cat: 'workouts' })).toBe('Marco looked at Workouts')
     expect(logLine({ ev: 'data.admin-view' })).toBe('An admin opened your training data')
+  })
+  it('names the trainer who withdrew a suggestion in the student’s activity log', () => {
+    const event = { ev: 'suggest.withdraw', actor: { kind: 'trainer', id: 'u_marco', name: 'Marco' } }
+    expect(logLine(event)).toBe('Suggestion withdrawn by Marco')
+    expect(logLine({ ev: 'suggest.withdraw' })).toContain('A former trainer')
+    _setLangState('pt-BR', ptBR)
+    try {
+      expect(logLine(event)).toBe('Sugestão retirada por Marco')
+    } finally {
+      _setLangState('en', {})
+    }
   })
   it('words the refusals', () => {
     expect(sharingError({ data: { code: 'code-invalid' } })).toMatch(/wrong, used up or expired/)

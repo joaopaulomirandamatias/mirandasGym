@@ -331,6 +331,36 @@ describe('trainer classes', () => {
 })
 
 describe('one member', () => {
+  it.each(['withdrawn', 'accepted'])('updates the activity when an open suggestion becomes %s', async status => {
+    const endpoint = '/api/trainer/suggestion/withdraw'
+    const projection = mocks.answers['/api/trainer/member']
+    const summary = [{ kind: 'week.set', day: 1, name: 'Strong 5x5' }]
+    projection.suggestions = [
+      { id: 's1', at: 3, status: 'open', canWithdraw: true, summary },
+      { id: 's2', at: 2, status: 'open', summary },
+      { id: 's3', at: 1, status: 'declined', summary },
+    ]
+    mocks.params = { id: 'u_lea' }
+    let respond
+    mocks.answers['POST ' + endpoint] = () => new Promise((resolve, reject) => {
+      respond = () => status === 'withdrawn'
+        ? resolve({ status })
+        : reject(Object.assign(new Error('Already answered'), { status: 410, data: { code: 'not-open', status } }))
+    })
+    const host = render(<TrainerPage />)
+    await settle()
+    click(byText(host, 'You'))
+    const buttons = [...host.querySelectorAll('button')].filter(b => b.textContent === 'Withdraw suggestion')
+    expect(buttons).toHaveLength(1)
+    act(() => { buttons[0].click(); buttons[0].click() })
+    expect(mocks.posts).toEqual([[endpoint, { memberId: 'u_lea', id: 's1' }]])
+    expect(buttons[0].disabled).toBe(true)
+    projection.suggestions[0] = { ...projection.suggestions[0], status, canWithdraw: false }
+    await act(async () => { respond() })
+    expect(host.querySelector('.tr-activity-meta').textContent).toContain(status === 'withdrawn' ? 'Withdrawn' : 'Taken')
+    expect(byText(host, 'Withdraw suggestion')).toBeUndefined()
+    expect(mocks.toasts.includes('Suggestion withdrawn.')).toBe(status === 'withdrawn')
+  })
   const weeklyPeriods = {
     recentPeriod: { from: '2024-12-28', to: '2025-01-03' },
     previousPeriod: { from: '2024-12-21', to: '2024-12-27' },

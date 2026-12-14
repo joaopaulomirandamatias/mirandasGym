@@ -4194,6 +4194,9 @@ button.wl-summary{width:100%;padding:0 0 10px;text-align:start;border-radius:var
 .tr-line-v b.up{color:var(--green);font-weight:600}
 .tr-line-v b.down{color:var(--red);font-weight:600}
 .tr-line-i{color:var(--label-2);font-size:var(--fs-footnote)}
+.tr-activity-title{align-items:baseline;flex-wrap:nowrap;overflow-wrap:anywhere}
+.tr-activity-title .tr-line-i{flex:none}
+.tr-activity-meta{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:6px 10px;min-width:0;max-width:100%;margin-inline-start:auto}
 .tr-pr{color:var(--yellow);font-size:var(--fs-footnote)}
 .tr-note{flex-basis:100%;font-size:var(--fs-footnote);color:var(--label-2);font-style:italic}
 .tr-badge{font-size:var(--fs-caption2);font-weight:600;padding:1px 7px;border-radius:99px;color:var(--acc-ink);background:var(--acc-soft)}

@@ -203,6 +203,7 @@ in the store, localStorage or a file.
 | `GET /api/trainer/member?id=` | trainer, gym lead | One member's projection (`api/trainers/projections.js`): only shared categories are in the answer at all. Workouts come without media and photos, and without notes unless notes are shared, paged by `before`. Plans with the week, the next 28 days of day plans, queue and rotation. Body weight, measurements, day notes of 90 days, the progress photos (count, newest date and the newest 60 as references). Plus this person's own comments, suggestions and changes. Each category shown is one line per day in the member's sharing log. Budget `trainer.detail`. |
 | `GET /api/trainer/member/photo?id=&hash=` | trainer, gym lead | One progress photo (a still filed under a day or on a workout), only while `photos` is shared with this person, checked for every file. 403 `level` without the grant. Form videos, custom exercise pictures, sounds and the profile picture are never served. Logged like any other look. Budget `trainer.photo`. |
 | `POST /api/trainer/ops` | trainer | Changes, see below. Budget `trainer.ops`. |
+| `POST /api/trainer/suggestion/withdraw` | author | Withdraws the author's pending suggestion for a member who still grants the required access. Budget `trainer.answer`. |
 | `POST /api/trainer/assign` | trainer | One of the trainer's own routines to up to 50 members, optionally onto a weekday. Per member `applied`, `suggested` or `skipped` (with the reason). Each member spends one `trainer.ops`. |
 | `POST /api/trainer/comment` | trainer | A comment on a workout (needs workouts at See). It goes to the member's inbox and a push, never into their data. Budget `trainer.comment`. |
 | `POST /api/trainer/leave-gym` | trainer | See above. |
@@ -254,6 +255,15 @@ The lists contain routine names. An empty item represents an unavailable name, a
 represents a rest day. If an accept fails because the day changed or a requested routine was
 removed, the suggestion expires. The response retains the original error code and includes
 `status: 'expired'`, so the client can close the suggestion even if its next inbox read fails.
+
+The trainer's detail response includes `canWithdraw: true` on their open suggestions when the
+original connection is active and the member still allows suggestions in every category involved.
+Send `{ memberId, id }` to `POST /api/trainer/suggestion/withdraw`. It returns
+`{ ok: true, status: 'withdrawn' }` on success and on a retry by the same authorized trainer.
+The member's sharing log records `suggest.withdraw`. The withdrawn item remains in their inbox
+history without a pending action. Their training data and Undo stay untouched.
+If the member already answered, a `410 not-open` includes the current status. An unknown item,
+a different author or revoked access gets the same `404 no-item` response.
 
 Every entry a trainer writes carries `_by: { kind: 'trainer', id, name, at }`. It syncs as an
 ordinary field (an older app keeps it, `sync-merge.js` merges it like any other), and the app shows

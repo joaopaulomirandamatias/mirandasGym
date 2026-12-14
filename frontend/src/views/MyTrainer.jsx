@@ -8,7 +8,7 @@ import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
 import { t, baseLang } from '../lib/i18n.js'
 import { fmtDate, weekStartOf } from '../lib/format.js'
-import { MOBILE, shareExport } from '../lib/mobile.js'
+import { MOBILE, onAppActive, shareExport } from '../lib/mobile.js'
 import { CATEGORY_IDS, TRAINER_DEFAULTS, leadScopes, sharesNothing } from '../lib/sharing-scopes.js'
 import {
   getSharing, checkCode, connectTrainer, declineCode, updateGrant, disconnectGrant, leaveGym, sharingLog, sharingExport,
@@ -199,8 +199,17 @@ function MyTrainerAccount({ scope }) {
   }
   useEffect(() => {
     active.current = true
-    load()
-    return () => { active.current = false }
+    const visible = () => { if (document.visibilityState === 'visible') void load() }
+    const nativeActive = onAppActive(load)
+    document.addEventListener('visibilitychange', visible)
+    window.addEventListener('online', load)
+    void load()
+    return () => {
+      active.current = false
+      nativeActive?.then(listener => listener?.remove()).catch(() => {})
+      document.removeEventListener('visibilitychange', visible)
+      window.removeEventListener('online', load)
+    }
   }, [])
   // Acknowledge only the open cards fetched for this account.
   useEffect(() => {
@@ -221,7 +230,9 @@ function MyTrainerAccount({ scope }) {
       if (status && status !== 'open') {
         setInbox(inbox => inbox && { ...inbox, items: inbox.items.map(i => i.id === item.id ? { ...i, status, seen: true } : i) })
       }
-      if (item.kind === 'suggest' && (status === 'accepted' || status === 'declined' || !error)) {
+      if (item.kind === 'suggest' && status === 'withdrawn') {
+        toast(t('Your trainer withdrew this suggestion.'))
+      } else if (item.kind === 'suggest' && (status === 'accepted' || status === 'declined' || !error)) {
         const accepted = status === 'accepted' || (!status && yes)
         toast(accepted ? t('Done. It syncs to your devices in a moment.') : t('Turned down. No hard feelings.'))
       } else if (item.kind === 'suggest' && (error?.data?.code === 'week-changed' || (status === 'expired' && error?.data?.code === 'no-routine'))) {

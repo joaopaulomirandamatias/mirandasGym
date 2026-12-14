@@ -158,6 +158,28 @@ describe('the inbox in Trainer & gym', () => {
     expect(mocks.toasts.at(-1)).toBe('The week plan changed. Ask your trainer for a new suggestion.')
     expect(button(page, 'Take it')).toBeUndefined()
   })
+  it('removes a withdrawn suggestion from the inbox on reconnect', async () => {
+    const page = render(<MyTrainerPage />)
+    await settle()
+    expect(button(page, 'Take it')).toBeDefined()
+    mocks.answers[inboxPath] = { ...inbox(), items: inbox().items.map(i => i.id === 'i1' ? { ...i, status: 'withdrawn', seen: true } : i) }
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    expect(button(page, 'Take it')).toBeUndefined()
+    expect(button(page, 'Stay connected')).toBeDefined()
+    expect(decisions()).toEqual([])
+  })
+  it('explains a withdrawal when a stale answer conflicts and the refresh fails', async () => {
+    mocks.answers[`POST ${decisionPath}`] = () => {
+      mocks.answers[inboxPath] = () => Promise.reject(new Error('Connection lost'))
+      return Promise.reject(Object.assign(new Error('Already closed'), { status: 410, data: { code: 'not-open', status: 'withdrawn' } }))
+    }
+    const page = render(<MyTrainerPage />)
+    await settle()
+    click(button(page, 'Take it'))
+    await settle()
+    expect(mocks.toasts).toEqual(['Your trainer withdrew this suggestion.'])
+    expect(button(page, 'Take it')).toBeUndefined()
+  })
   it.each(['uid', 'server'])('drops old suggestions and ignores a late decision after the %s changes', async field => {
     let complete
     mocks.answers[`POST ${decisionPath}`] = () => new Promise(resolve => { complete = resolve })

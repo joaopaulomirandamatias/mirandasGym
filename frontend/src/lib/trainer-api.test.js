@@ -1,14 +1,31 @@
 // The trainer dashboard's pure helpers: who shows first, flags and changes in words, how an
 // assignment will land, whether the dashboard shows at all. And the server's trainer write
 // (api/trainers/ops.js) merging on a member's device like any second device's change, `_by` and all.
-import { describe, expect, it } from 'vitest'
-import { sortMembers, flagText, changeText, changeLines, weekChangeRows, assignOutcome, assignResult, showsDashboard, trainerRoles, trainerError, initials, attentionOf } from './trainer-api.js'
+import { describe, expect, it, vi } from 'vitest'
+import { sortMembers, flagText, changeText, changeLines, weekChangeRows, assignOutcome, assignResult, showsDashboard, trainerRoles, trainerError, initials, attentionOf, withdrawSuggestion } from './trainer-api.js'
 import { _setLangState, t } from './i18n-core.js'
 import ptBR from '../locales/pt-BR.js'
 import { mergeStates } from './sync-merge.js'
 import { applyOps, cleanOps } from '../../../api/trainers/ops.js'
 
 const m = (id, name, summary = {}, extra = {}) => ({ grantId: 'g' + id, member: { id, name }, summary: { flags: [], ...summary }, ...extra })
+
+it('sends the member and suggestion IDs, and preserves the server status if the student already decided', async () => {
+  const conflict = { code: 'not-open', status: 'accepted' }
+  const fetch = vi.fn()
+    .mockResolvedValueOnce(Response.json({ ok: true, status: 'withdrawn' }))
+    .mockResolvedValueOnce(Response.json(conflict, { status: 410 }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    await expect(withdrawSuggestion('member-1', 'suggestion-1')).resolves.toEqual({ ok: true, status: 'withdrawn' })
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/trainer/suggestion/withdraw', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ memberId: 'member-1', id: 'suggestion-1' }),
+    }))
+    await expect(withdrawSuggestion('member-1', 'suggestion-2')).rejects.toMatchObject({ status: 410, data: conflict })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 describe('sortMembers', () => {
   it('alphabetizes two tied members when the attention order has no stats to distinguish them', () => {

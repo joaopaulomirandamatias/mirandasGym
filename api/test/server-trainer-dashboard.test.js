@@ -974,6 +974,118 @@ test('only a missing routine from a modern week operation expires a suggestion o
   assert.deepEqual(state('u_lea'), before);
 });
 
+test('only the author with current suggestion permission can withdraw without changing the plan or Undo', async t => {
+  const h = await start(t);
+  const { call, state } = h;
+  const { gym, conn, consent } = await connected(h, { plans: 'suggest', metrics: 'view' });
+  assert.equal((await call('u_admin', 'POST', '/api/admin/gyms/staff', { gymId: gym.id, userId: 'u_tim', role: 'trainer' })).status, 200);
+  const { code } = (await call('u_tim', 'POST', '/api/trainer/codes', { gymId: gym.id })).body;
+  const preview = (await call('u_lea', 'POST', '/api/sharing/code', { code })).body;
+  const colleague = (await call('u_lea', 'POST', '/api/sharing/connect', { code, scopes: { plans: 'suggest' }, consent: preview.consent })).body;
+  assert.equal((await call('u_tim', 'POST', '/api/trainer/requests/answer', { id: colleague.id, accept: true })).status, 200);
+  const send = async day => {
+    const response = await call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops: [{ op: 'week.set', day, ids: ['r1'], expectedIds: [] }] });
+    assert.equal(response.status, 200);
+    return response.body.suggestionId;
+  };
+  const id = await send(1);
+  const withdraw = (uid, item = id, memberId = 'u_lea') => call(uid, 'POST', '/api/trainer/suggestion/withdraw', { memberId, id: item });
+  const detail = async uid => (await call(uid, 'GET', '/api/trainer/member?id=u_lea')).body;
+  const inbox = async () => (await call('u_lea', 'GET', '/api/sharing/inbox')).body;
+  const answer = (id, accept) => call('u_lea', 'POST', '/api/sharing/inbox/answer', { id, accept });
+  const before = state('u_lea');
+  const initial = await inbox();
+  const missing = await withdraw('u_marco', 'i_unknown');
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.code, 'no-item');
+  assert.equal((await withdraw(null)).status, 401);
+  assert.equal((await detail('u_marco')).suggestions[0].canWithdraw, true);
+  assert.equal((await detail('u_tim')).levels.plans, 'suggest');
+  assert.equal((await detail('u_lena')).levels.plans, 'view');
+  for (const uid of ['u_tim', 'u_lena', 'u_admin', 'u_lea']) assert.deepEqual(await withdraw(uid), missing);
+  assert.deepEqual(await withdraw('u_marco', id, 'u_tim'), missing);
+
+  const share = scopes => call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, scopes, consent });
+  assert.equal((await share({ plans: 'view', metrics: 'view' })).status, 200);
+  assert.deepEqual(await withdraw('u_marco'), missing);
+  assert.equal((await detail('u_marco')).suggestions[0].canWithdraw, undefined);
+  assert.equal((await share({ plans: 'off', metrics: 'view' })).status, 200);
+  assert.deepEqual(await withdraw('u_marco'), missing);
+  assert.deepEqual((await detail('u_marco')).suggestions, []);
+  assert.equal((await inbox()).items.find(item => item.id === id).status, 'open');
+  assert.equal((await share({ plans: 'suggest', metrics: 'view' })).status, 200);
+  const pending = await inbox();
+
+  const withdrawn = { status: 200, body: { ok: true, status: 'withdrawn' } };
+  assert.deepEqual(await withdraw('u_marco'), withdrawn);
+  assert.deepEqual(await withdraw('u_marco'), withdrawn);
+  const history = await inbox();
+  const item = history.items.find(row => row.id === id);
+  assert.equal(item.status, 'withdrawn');
+  assert.equal(item.seen, true);
+  assert.equal(Number.isFinite(item.answeredAt), true);
+  assert.equal(history.unseen, pending.unseen - 1);
+  assert.deepEqual(history.undo, initial.undo);
+  assert.deepEqual(state('u_lea'), before);
+  const trainer = await detail('u_marco');
+  assert.equal(trainer.pending, 0);
+  assert.equal(trainer.suggestions.find(row => row.id === id).status, 'withdrawn');
+  assert.equal(trainer.suggestions.find(row => row.id === id).canWithdraw, undefined);
+  const events = (await call('u_lea', 'GET', '/api/sharing/log')).body.log.filter(row => row.ev === 'suggest.withdraw');
+  assert.equal(events.length, 1);
+  assert.deepEqual(events[0].actor, { kind: 'trainer', id: 'u_marco', name: 'Marco' });
+  assert.equal(events[0].msg, undefined);
+  const tooLate = await answer(id, true);
+  assert.equal(tooLate.status, 410);
+  assert.equal(tooLate.body.code, 'not-open');
+  assert.equal(tooLate.body.status, 'withdrawn');
+
+  for (const [day, take, status] of [[2, true, 'accepted'], [3, false, 'declined']]) {
+    const decided = await send(day);
+    assert.equal((await answer(decided, take)).body.status, status);
+    const conflict = await withdraw('u_marco', decided);
+    assert.equal(conflict.status, 410);
+    assert.equal(conflict.body.code, 'not-open');
+    assert.equal(conflict.body.status, status);
+  }
+  assert.deepEqual(state('u_lea').week, { 2: ['r1'] });
+  assert.equal((await inbox()).undo.length, initial.undo.length + 1);
+  assert.equal((await call('u_marco', 'POST', '/api/trainer/disconnect', { id: conn.id })).status, 200);
+  assert.deepEqual(await withdraw('u_marco'), missing);
+});
+
+test('accepting and withdrawing the same suggestion concurrently produces exactly one outcome', async t => {
+  const h = await start(t);
+  const { call, state } = h;
+  await connected(h, { plans: 'suggest' });
+  const proposal = await call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops: [{ op: 'week.set', day: 1, ids: ['r1'], expectedIds: [] }] });
+  assert.equal(proposal.status, 200);
+  const id = proposal.body.suggestionId;
+  const before = state('u_lea');
+  const [answer, withdrawal] = await Promise.all([
+    call('u_lea', 'POST', '/api/sharing/inbox/answer', { id, accept: true }),
+    call('u_marco', 'POST', '/api/trainer/suggestion/withdraw', { memberId: 'u_lea', id }),
+  ]);
+  const accepted = answer.status === 200;
+  const status = accepted ? 'accepted' : 'withdrawn';
+  const [winner, loser] = accepted ? [answer, withdrawal] : [withdrawal, answer];
+  assert.equal(winner.status, 200);
+  assert.equal(winner.body.status, status);
+  assert.equal(loser.status, 410);
+  assert.equal(loser.body.code, 'not-open');
+  assert.equal(loser.body.status, status);
+
+  const after = state('u_lea');
+  const inbox = (await call('u_lea', 'GET', '/api/sharing/inbox')).body;
+  assert.equal(inbox.items.find(item => item.id === id).status, status);
+  assert.equal(inbox.undo.length, accepted ? 1 : 0);
+  assert.deepEqual(after.week, accepted ? { 1: ['r1'] } : before.week);
+  assert.equal(after._rev, before._rev + Number(accepted));
+  const events = (await call('u_lea', 'GET', '/api/sharing/log')).body.log
+    .filter(item => ['suggest.withdraw', 'suggest.accept'].includes(item.ev));
+  assert.deepEqual(events.map(item => item.ev), [accepted ? 'suggest.accept' : 'suggest.withdraw']);
+});
+
 test('the pilot Free limit applies to personal trainer writes and suggestion acceptance', async t => {
   const h = await start(t, {
     BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'u_lea',

@@ -258,16 +258,20 @@ function Notes({ d }) {
   </div>)}</div>
 }
 
-function Activity({ d }) {
+function Activity({ d, onWithdraw, withdrawing }) {
   const rows = [
-    ...(d.changes || []).map(c => ({ at: c.at, icon: 'pencil', text: changeLines(c.summary, d.unit).join(', '), sub: c.undoneAt ? t('Undone by them') : t('Changed directly') })),
+    ...(d.changes || []).map(c => ({ key: 'change:' + c.id, at: c.at, icon: 'pencil', text: changeLines(c.summary, d.unit).join(', '), sub: c.undoneAt ? t('Undone by them') : t('Changed directly') })),
     ...(d.suggestions || []).map(s => ({ at: s.at, icon: 'lightbulb', text: changeLines(s.summary, d.unit).join(', '),
-      sub: { open: t('Waiting for an answer'), accepted: t('Taken'), declined: t('Not taken'), expired: t('Lapsed') }[s.status] || s.status })),
+      key: 'suggestion:' + s.id, actionId: s.status === 'open' && s.canWithdraw === true ? s.id : null,
+      sub: { open: t('Waiting for an answer'), accepted: t('Taken'), declined: t('Not taken'), expired: t('Lapsed'), withdrawn: t('Withdrawn') }[s.status] || s.status })),
   ].sort((a, b) => b.at - a.at)
   if (!rows.length) return <p className="tr-empty">{t('Nothing from you yet. Assign a routine or leave a comment.')}</p>
-  return <div className="tr-card">{rows.map((r, i) => <div key={i} className="tr-line">
-    <span className="tr-line-t"><Icon name={r.icon} className="tr-line-i" />{r.text}</span>
-    <span className="tr-line-v muted">{r.sub} · {fmtDate(new Date(r.at).toISOString().slice(0, 10))}</span>
+  return <div className="tr-card">{rows.map(r => <div key={r.key} className="tr-line">
+    <span className="tr-line-t tr-activity-title"><Icon name={r.icon} className="tr-line-i" /><span>{r.text}</span></span>
+    <div className="tr-activity-meta">
+      <span className="tr-line-v muted">{r.sub} · {fmtDate(new Date(r.at).toISOString().slice(0, 10))}</span>
+      {onWithdraw && r.actionId && <Button size="sm" variant="tinted" disabled={withdrawing} onClick={() => onWithdraw(r.actionId)}>{t('Withdraw suggestion')}</Button>}
+    </div>
   </div>)}</div>
 }
 
@@ -275,7 +279,7 @@ function Activity({ d }) {
  * `d` is a projection (GET /api/trainer/member or /api/sharing/preview). The handlers are optional:
  * without them the view is read-only (the member's preview, a gym lead).
  */
-export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onAssign, onEditWeek, onWeigh, onMeasure, onRemoveRoutine, onDisconnect, onMore, more, preview = false }) {
+export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onAssign, onEditWeek, onWeigh, onMeasure, onRemoveRoutine, onDisconnect, onMore, more, onWithdrawSuggestion, withdrawing, preview = false }) {
   const shared = useMemo(() => new Set(d.shared || []), [d])
   const tabs = useMemo(() => [
     { value: 'overview', label: t('Overview') },
@@ -318,7 +322,7 @@ export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onA
       {tab === 'plan' && shared.has('plans') && d.plans && <Plan d={d} onAssign={onAssign} onEditWeek={preview ? undefined : onEditWeek} onRemove={onRemoveRoutine} levels={levels} />}
       {tab === 'body' && <Body d={d} onWeigh={onWeigh} onMeasure={onMeasure} levels={levels} />}
       {tab === 'notes' && <Notes d={d} />}
-      {tab === 'activity' && <Activity d={d} />}
+      {tab === 'activity' && <Activity d={d} onWithdraw={onWithdrawSuggestion} withdrawing={withdrawing} />}
       {tab === 'overview' && shared.has('nutrition') && <div className="tr-card"><div className="tr-card-t">{t('Nutrition')}</div>
         <p className="tr-empty">{d.nutrition?.status === 'ok' ? t('Linked. Numbers arrive with the next version of openNutrition.') : t('Shared, but no nutrition app is linked yet.')}</p></div>}
       {tab === 'overview' && shared.has('photos') && <TrainerPhotos photos={d.photos} memberId={preview ? null : d.member?.id} />}

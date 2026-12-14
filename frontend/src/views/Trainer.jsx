@@ -16,7 +16,7 @@ import { BUD_BRANDING } from '../lib/brand.js'
 import { fmtDaysAgo, todayISO } from '../lib/format.js'
 import { categoryLabel } from '../lib/sharing-api.js'
 import {
-  getOverview, getMembers, getMember, getGym, sendOps, answerRequest, dropMember, setGymTrainer,
+  getOverview, getMembers, getMember, getGym, sendOps, answerRequest, dropMember, setGymTrainer, withdrawSuggestion,
   sortMembers, trainerError, trainerRoles, showsDashboard,
 } from '../lib/trainer-api.js'
 import { confirmSheet } from '../sheets.jsx'
@@ -37,6 +37,7 @@ import { InviteSheet, GymCodeSheet, AssignSheet, CommentSheet, WeighSheet, Worko
 let listCache = null
 const SORTS = () => [{ value: 'attention', label: t('Needs you first') }, { value: 'last', label: t('Last workout') }, { value: 'streak', label: t('Streak') }, { value: 'name', label: t('Name') }]
 const CACHE_MS = 15000
+const trainerAccount = s => JSON.stringify([s.sync?.server, s.user?.id])
 
 function useWide() {
   const q = '(min-width: 1000px)'
@@ -278,13 +279,15 @@ function memberAccess(d) {
   ])
 }
 
-function Detail({ id, entry, onBack, reloadList }) {
+function Detail({ id, accountKey, onBack, reloadList }) {
   const toast = useUI(s => s.toast)
   const openSheet = useUI(s => s.openSheet)
   const nav = useNavigate()
   const [d, setD] = useState(null)
   const [err, setErr] = useState(null)
   const [more, setMore] = useState(false)
+  const [withdrawing, setWithdrawing] = useState(false)
+  const withdrawalPending = useRef(false)
   const currentRequest = useRef(0)
   const mounted = useRef(false)
   const access = useRef(null)
@@ -310,6 +313,7 @@ function Detail({ id, entry, onBack, reloadList }) {
       if (request !== currentRequest.current) return
       replace(projection)
       setErr(null)
+      return projection
     } catch (error) {
       if (request !== currentRequest.current) return
       replace(null)
@@ -339,6 +343,27 @@ function Detail({ id, entry, onBack, reloadList }) {
   const levels = d.levels || {}
   const asMember = { member, levels }
   const writable = c => levels[c] === 'suggest' || levels[c] === 'apply'
+  const withdraw = async suggestionId => {
+    const current = () => mounted.current && trainerAccount(useStore.getState()) === accountKey
+    if (!current() || withdrawalPending.current || !d.suggestions?.some(s => s.id === suggestionId && s.status === 'open' && s.canWithdraw)) return
+    withdrawalPending.current = true
+    setWithdrawing(true)
+    try {
+      const { result, error } = await withdrawSuggestion(member.id, suggestionId).then(result => ({ result }), error => ({ error }))
+      if (!current()) return
+      const fresh = await load()
+      if (!current()) return
+      reloadList()
+      const status = result?.status || error?.data?.status || fresh?.suggestions?.find(s => s.id === suggestionId)?.status
+      if (status === 'withdrawn') toast(t('Suggestion withdrawn.'))
+      else if (error) toast(trainerError(error))
+    } finally {
+      if (current()) {
+        withdrawalPending.current = false
+        setWithdrawing(false)
+      }
+    }
+  }
   const older = async () => {
     const request = ++currentRequest.current
     setMore(true)
@@ -376,8 +401,9 @@ function Detail({ id, entry, onBack, reloadList }) {
     confirmText: t('Disconnect'), danger: true,
     onConfirm: () => dropMember(mine.id).then(() => { toast(t('Disconnected')); reloadList(); nav('/trainer', { replace: true }) }).catch(e => toast(trainerError(e))),
   })
-  return <TrainerMember d={d} onBack={onBack} more={more}
+  return <TrainerMember d={d} onBack={onBack} more={more} withdrawing={withdrawing}
     onMore={older}
+    onWithdrawSuggestion={mine ? withdraw : null}
     onComment={levels.workouts !== 'off' && mine ? w => openMemberSheet(close => <CommentSheet member={member} workout={w} close={close} done={load} />) : null}
     onAssign={writable('plans') && mine ? () => openMemberSheet(close => <AssignSheet members={[asMember]} close={close} done={load} />) : null}
     onEditWeek={writable('plans') && mine && d.plans ? () => openMemberSheet(close => <TrainerWeekSheet member={member} plans={d.plans} level={levels.plans} close={close} done={load} />) : null}
@@ -391,9 +417,7 @@ function Detail({ id, entry, onBack, reloadList }) {
 
 export default function TrainerPage() {
   const config = useStore(s => s.config)
-  const uid = useStore(s => s.user?.id)
-  const server = useStore(s => s.sync?.server)
-  const cacheKey = JSON.stringify([server, uid])
+  const cacheKey = useStore(trainerAccount)
   if (!config) return <p className="muted small tr-pad">{t('Loading…')}</p>
   if (!showsDashboard(config)) return <Navigate to="/home" replace />
   return <Dashboard key={cacheKey} cacheKey={cacheKey} config={config} />
@@ -437,11 +461,11 @@ function Dashboard({ cacheKey, config }) {
   const left = view === 'mine'
     ? <MemberList list={list} overview={overview} reload={load} selected={selected} setSelected={setSelected} openMember={open} currentId={id} loading={loading} canUseTemplates={roles.trainer} />
     : <GymView gymId={view} openMember={open} />
-  if (id && !wide) return <div className="tr-dash"><Detail key={id} id={id} onBack={back} reloadList={load} /></div>
+  if (id && !wide) return <div className="tr-dash"><Detail key={id} id={id} accountKey={cacheKey} onBack={back} reloadList={load} /></div>
   return <div className={'tr-dash' + (wide ? ' wide' : '')}>
     <div className="tr-col-l">{switcher}{left}</div>
     {wide && <div className="tr-col-r">
-      {id ? <Detail key={id} id={id} reloadList={load} /> : <div className="tr-placeholder"><Icon name="personCircle" /><p>{t('Pick someone on the left. You see what they chose to share, and nothing else.')}</p></div>}
+      {id ? <Detail key={id} id={id} accountKey={cacheKey} reloadList={load} /> : <div className="tr-placeholder"><Icon name="personCircle" /><p>{t('Pick someone on the left. You see what they chose to share, and nothing else.')}</p></div>}
     </div>}
   </div>
 }

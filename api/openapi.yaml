@@ -5931,6 +5931,7 @@ paths:
         The projection of one member: only the categories they share with this person (`shared`), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by `before`. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 `not-shared` once a connection ended.
         With metrics shared, `metrics.weeklyReview` includes the inclusive `from` and `to` dates in `recentPeriod` and `previousPeriod`. The two seven-day periods end before the reference day. With both metrics and plans shared, a valid calendar-week goal adds `metrics.trainingGoal` with inclusive `from` and `to` dates, `target` sessions and `done` sessions through the reference day.
         For shared metrics, `today` follows the member's civil date when a valid reminder time zone is saved.
+        A pending suggestion includes `canWithdraw: true` when its author still has permission to withdraw it.
       parameters:
         - { name: id, in: query, required: false, schema: { type: string }, description: 'Member id' }
         - { name: before, in: query, required: false, schema: { type: string }, description: 'Workouts before this date (YYYY-MM-DD)' }
@@ -6039,6 +6040,57 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '503': { $ref: '#/components/responses/AppAccessUnavailable' }
+
+  /api/trainer/suggestion/withdraw:
+    post:
+      tags: [trainers]
+      operationId: trainerWithdrawSuggestion
+      summary: Withdraw a pending suggestion
+      description: >-
+        The author can withdraw a suggestion while the original connection is active and the member still allows suggestions in each affected category. A retry by the authorized author returns the same result. Withdrawal adds a sharing log entry and does not change the member's workout data.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [memberId, id]
+              properties:
+                memberId: { type: string }
+                id: { type: string, description: Suggestion id. }
+      responses:
+        '200':
+          description: The suggestion is withdrawn.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, status]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  status: { type: string, enum: [withdrawn] }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Item unavailable (`no-item`), or trainers disabled (`trainers-off`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: The suggestion is already closed (`not-open`).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, code, status]
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [not-open] }
+                  status: { type: string, description: Current suggestion status. }
+        '429':
+          description: Over the trainer's answer budget (`rate-limited`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
 
   /api/trainer/classes:
     get:
@@ -6524,7 +6576,7 @@ paths:
       operationId: sharingInboxAnswer
       summary: 'The member: answer an inbox item'
       description: >-
-        A suggestion: `accept` applies it (labelled with the trainer, undoable), otherwise it is declined; 410 when the connection ended. An offer: `accept` with the current consent makes a private connection, otherwise the paused one ends. A notice or comment: dismissed.
+        A suggestion: `accept` applies it (labelled with the trainer, undoable), otherwise it is declined. A closed suggestion returns 410 `not-open` with its current status, including `withdrawn`. An offer: `accept` with the current consent makes a private connection, otherwise the paused one ends. A notice or comment: dismissed.
       requestBody:
         required: true
         content:
@@ -6553,6 +6605,17 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: The connection ended, the item expired, or the item is already closed. A `not-open` response includes the current status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, code]
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [expired, not-open] }
+                  status: { type: string, description: Current item status when it is already closed. }
         '422': { $ref: '#/components/responses/WorkoutAccessRefused' }
         '429':
           description: Over the account budget (`rate-limited`).
