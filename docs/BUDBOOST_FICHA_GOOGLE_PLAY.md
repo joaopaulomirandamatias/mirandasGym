@@ -1,6 +1,6 @@
 # Ficha do BudBoost no Google Play
 
-Minuta para revisão interna em 14/12/2026. Use a variante Android `play` do pacote `com.mirandastech.budboost` para validar os textos, os dados e o acesso antes de preencher o Console. O [roteiro de lojas](BUDBOOST_LOJAS.md) reúne a preparação dessa variante.
+Rascunho salvo no Play Console em 14/12/2026. As descrições em português do Brasil estão disponíveis para revisão. Confira os textos, os dados e o acesso em uma instalação da variante Android `play` do pacote `com.mirandastech.budboost` antes de enviar a ficha para análise. [Ficha no Play Console](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/store-listings) · [Roteiro de lojas](BUDBOOST_LOJAS.md)
 
 ## Descrições em português do Brasil
 
@@ -21,9 +21,9 @@ Nos desafios em grupo, faça check-ins, compartilhe fotos com os participantes e
 
 O Buddy é o parceiro de treino com IA do BudBoost. Nos planos com acesso ao chat, use seus créditos para conversar sobre organização dos treinos e recuperação.
 
-Se você é personal trainer, use o painel do treinador para organizar seus alunos e compartilhar rotinas de acordo com as permissões da equipe.
+Se você é personal trainer, use o painel do treinador para organizar seus alunos e compartilhar rotinas conforme as permissões de cada aluno.
 
-O nome tem 8 de 30 caracteres, a descrição curta tem 80 de 80 e a descrição completa tem 759 de 4.000. Confirme no candidato Android as opções exibidas por plano, função e configuração antes de usar a descrição completa. [Limites da ficha](https://support.google.com/googleplay/android-developer/answer/9859152?hl=pt-BR)
+O nome tem 8 de 30 caracteres, a descrição curta tem 80 de 80 e a descrição completa tem 758 de 4.000. Confirme no candidato Android as opções exibidas por plano, função e configuração antes de enviar a ficha para análise. [Limites da ficha](https://support.google.com/googleplay/android-developer/answer/9859152?hl=pt-BR)
 
 ## App access
 
@@ -31,12 +31,12 @@ O acesso por senha aparece quando o servidor habilita essa opção. Use perfis e
 
 ### Instructions for the reviewer
 
-1. Open BudBoost and tap **Entrar com senha** (Sign in with password).
+1. Open BudBoost and tap **Entrar** (Sign in). This opens the **Entrar com senha** (Sign in with password) form.
 2. Enter the supplied review account identifier in **Nome ou e-mail** (Name or email) and the supplied password in **Senha** (Password). Submit the form. If Android shows an optional notification prompt, you may dismiss it.
 3. Open **Plano** (Plan) to view a sample routine. Open **Estatísticas** (Statistics) to view the sample training activity.
 4. From the home screen, tap **Desafios em grupo** (Group challenges) and open the prepared sample challenge to view its ranking and check-ins.
 5. From the home screen, tap **Conversar com o Buddy** (Chat with Buddy). Review the consent screen and send a test question if you want to inspect the chat. The review account must have usable test credits.
-6. To inspect the trainer workspace, sign in with the separate trainer review account. From the home screen, open the gear icon for **Configurações** (Settings), then select **Painel do treinador** (Trainer dashboard) and open the prepared sample student.
+6. To inspect the trainer workspace, sign in with the separate trainer review account. From the home screen, open the gear icon for **Configurações** (Settings), open **Conta** (Account), select **Painel do treinador** (Trainer dashboard), and open the prepared sample student.
 7. To inspect optional Android health integration on a compatible device, open **Configurações → Integrações → Health Connect**. The sample workout log can be reviewed without granting Health Connect permissions.
 
 ### Campos para o responsável
@@ -55,13 +55,17 @@ O login, os botões da tela inicial e as rotas do painel podem ser conferidos em
 | Material | Arquivo ou origem | Verificação para a ficha |
 | --- | --- | --- |
 | Símbolo coral e logotipo | [Símbolo](../frontend/public/budboost-mark.png) e [logotipo](../frontend/public/budboost-wordmark.png) | Artes do BudBoost disponíveis como fonte para os exports. |
-| Ícone da ficha | [Ícone do app](../frontend/public/icon-512.png) | 512×512, 164.016 bytes, três canais. Exportar PNG de 32 bits com alfa. |
-| Banner da ficha | [Molde local](../scripts/store/feature-graphic.html) | 1.024×500 no molde com a marca openGym. Compor e exportar banner do BudBoost em JPEG ou PNG de 24 bits sem alfa. |
+| Ícone da ficha | `output/google-play/BudBoost-icone-512.png` | PNG RGBA de 512×512 e 185.932 bytes. Preserva os pixels da [arte do app](../frontend/public/icon-512.png). |
+| Gráfico de destaque | `output/google-play/BudBoost-destaque-1024x500.png` | PNG RGB de 1.024×500 e 339.414 bytes. Mostra o Buddy e o logotipo BudBoost. |
 | Capturas da entrada e tela inicial | `BudBoost - entrada Android 16 - 26862bd51.png`, `BudBoost coral no Android.png`, `Android 65 - tela inicial.png` e `Android 66 - tela inicial.png` | 1.080×2.400, RGBA. Dimensões dentro do limite geral de celular. Converter para JPEG ou PNG de 24 bits sem alfa se reutilizar uma tela conferida contra o candidato. |
 | Captura dos Desafios | `Desafios no Android - teste do primeiro acesso.png` | 1.080×1.920, RGBA. Dimensões válidas inclusive para o formato recomendado. Exportar sem alfa se a tela ainda representar o candidato. |
 | Telas de demonstração da home | [Plano](../frontend/public/budboost-site/plano.webp), [Buddy](../frontend/public/budboost-site/chat.webp), [Desafios](../frontend/public/budboost-site/desafios.webp) e [Personal](../frontend/public/budboost-site/personal.webp) | Referências para selecionar as cenas. Capturar a interface Android e exportar no formato da loja. |
 
 As capturas Android estão na pasta de visualizações do chat `2026/12/05/01a243b7-cfcf-7e50-8b46-2fd2b62af52e`. Para celular, preparar de duas a oito imagens JPEG ou PNG de 24 bits sem alfa, com até 8 MB cada, lados entre 320 e 3.840 px e razão máxima de 2,3 entre o lado maior e o menor. Para o formato de recomendação em retrato, preparar quatro imagens 9:16 de pelo menos 1.080×1.920. Usar a variante Play e dados fictícios nas telas de plano, registro, desafios e Buddy. O ícone de 512×512 tem limite de 1.024 KB. [Especificações de ativos do Google Play](https://support.google.com/googleplay/android-developer/answer/9866151?hl=pt-BR)
+
+O ícone e o gráfico de destaque estão na pasta de revisão local. O Console ainda solicita os dois recursos e as capturas de telefone. Para o texto alternativo do gráfico de destaque, use “Buddy ao lado do logotipo BudBoost e da frase Treinos, progresso e desafios em grupo”.
+
+Em 14/12/2026, a checagem local do AAB Play sem assinatura da revisão `196760e58` confirmou a API-alvo 36, o `versionCode` 66, a Play Billing Library 9.1.0 e o alinhamento de 16 KiB nas três bibliotecas nativas de 64 bits verificadas. O emulador de teste estava sem o pacote Play instalado. As capturas finais aguardam uma instalação da variante Play. [Checagem do AAB](BUDBOOST_LOJAS.md#piloto-android)
 
 ## Segurança dos dados
 
