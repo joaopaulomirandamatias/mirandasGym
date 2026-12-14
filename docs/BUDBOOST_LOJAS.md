@@ -52,6 +52,8 @@ Antes de enviar, compare o SHA-256 do certificado da keystore usada pelo Expo co
 
 Antes de disponibilizar o AAB, o perfil `play-internal` confere a assinatura e usa o Bundletool com versão e SHA-256 fixos. A checagem valida o pacote do BudBoost, o manifesto da variante Play e o alinhamento de 16 KiB solicitado para os APKs que o Play gerar. Também confere o alinhamento dos segmentos de carga em cada biblioteca nativa de 64 bits. A mesma verificação de conteúdo funciona com um AAB local sem assinatura, usando Java e `unzip`. [Bundletool 1.18.1](https://github.com/google/bundletool/releases/tag/1.18.1) · [Alinhamento de 16 KiB no Android](https://developer.android.com/guide/practices/page-sizes)
 
+A verificação local mostra a API-alvo e o `versionCode` do manifesto compilado. Para o BudBoost, ela exige API-alvo 36 ou superior e um `versionCode` entre 1 e 2.100.000.000. Antes do envio, confira se o código é superior ao da versão anterior e ainda está disponível no Play Console. [API-alvo exigida pelo Google Play](https://support.google.com/googleplay/android-developer/answer/11926878) · [Versionamento no Android](https://developer.android.com/studio/publish/versioning)
+
 ```sh
 node scripts/verify-play-android-aab.mjs caminho/para/BudBoost-Play.aab caminho/para/bundletool-all-1.18.1.jar
 ```

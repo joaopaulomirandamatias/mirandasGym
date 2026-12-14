@@ -141,6 +141,12 @@ jobs:
             esac
           done <<< "$changed"
           write_scope "$entry" "$reminders" "$storekit" "$offline_upgrade"
+      - name: Prepare the previous version for the offline upgrade test
+        id: offline_baseline
+        if: ${{ steps.scope.outputs.offline_upgrade == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        run: bash ios/ci/check-offline-upgrade.sh --prepare-baseline
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: ${{ steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' || steps.scope.outputs.offline_upgrade == 'true' }}
         with:
@@ -301,7 +307,13 @@ jobs:
         timeout-minutes: 45
         env:
           SIMULATOR_RUNTIME: ${{ steps.test_runtime.outputs.identifier }}
-        run: bash ios/ci/check-offline-upgrade.sh
+          BASELINE_OUTCOME: ${{ steps.offline_baseline.outcome }}
+        run: |
+          if [[ "$BASELINE_OUTCOME" != success ]]; then
+            echo '::error::The offline upgrade could not run because the previous version was unavailable.'
+            exit 1
+          fi
+          bash ios/ci/check-offline-upgrade.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: ${{ !cancelled() && steps.scope.outputs.offline_upgrade == 'true' }}
         with:

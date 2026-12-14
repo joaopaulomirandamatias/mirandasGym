@@ -38,6 +38,7 @@ function elf({ machine = 183, alignments = [16_384n], virtualAddress = 0n } = {}
 
 function verify({
   appPackage = 'com.mirandastech.budboost', billingVersion = '9.1.0', billingPermission = BILLING,
+  targetSdk = '36', versionCode = '66',
   debuggableModule, installerModule, config = BUNDLE_CONFIG,
   manifests = [BASE_MANIFEST], libraries = { [ARM64]: elf() }, extraEntries = [],
 } = {}) {
@@ -57,6 +58,8 @@ function verify({
     if (xpath.includes(INSTALL)) return module === installerModule ? INSTALL : '\n';
     if (xpath.includes(BILLING)) return billingPermission;
     if (xpath.includes('billingclient.version')) return billingVersion;
+    if (xpath === '--xpath=/manifest/uses-sdk/@android:targetSdkVersion') return targetSdk;
+    if (xpath === '--xpath=/manifest/@android:versionCode') return versionCode;
     expect(xpath).toBe('--xpath=/manifest/@package');
     return appPackage;
   };
@@ -70,7 +73,21 @@ describe('Play AAB release verification', () => {
       [X86_64]: elf({ machine: 62 }),
       'base/lib/armeabi-v7a/libtest.so': Buffer.alloc(0),
     };
-    expect(verify({ billingVersion: '10.2.3', libraries })).toEqual({ billingVersion: '10.2.3', libraries64: 2 });
+    expect(verify({ targetSdk: '37', billingVersion: '10.2.3', libraries })).toEqual({
+      targetSdk: 37, versionCode: 66, billingVersion: '10.2.3', libraries64: 2,
+    });
+  });
+
+  it.each(['', '35', 'CinnamonBun', '36\n37', '999999999999999999'])('rejects the target SDK %j', (targetSdk) => {
+    expect(() => verify({ targetSdk })).toThrow(/API 36/);
+  });
+
+  it.each(['', '0', '-1', '66\n67', '2100000001'])('rejects the version code %j', (versionCode) => {
+    expect(() => verify({ versionCode })).toThrow(/versionCode/);
+  });
+
+  it('accepts the highest allowed version code', () => {
+    expect(verify({ versionCode: '2100000000' }).versionCode).toBe(2_100_000_000);
   });
 
   it('rejects the wrong package and missing Play Billing declarations', () => {

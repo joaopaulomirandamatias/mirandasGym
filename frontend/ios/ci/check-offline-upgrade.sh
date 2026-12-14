@@ -4,6 +4,30 @@ set -euo pipefail
 frontend=$(cd "$(dirname "$0")/../.." && pwd)
 repository=$(git -C "$frontend" rev-parse --show-toplevel)
 baseline=9dc58b3e42ce78bdaa524307960ece72fad0a7b7 # Last revision before the backup exclusion change.
+
+prepare_baseline() {
+  local attempt
+  if git -C "$repository" cat-file -e "$baseline^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  for attempt in 1 2 3; do
+    if git -C "$repository" fetch --no-tags --depth=1 origin "$baseline" &&
+      git -C "$repository" cat-file -e "$baseline^{commit}"; then
+      return 0
+    fi
+    if [[ "$attempt" -lt 3 ]]; then
+      sleep "$((attempt * 5))"
+    fi
+  done
+  printf 'Could not prepare the offline upgrade baseline %s after 3 attempts.\n' "$baseline" >&2
+  return 1
+}
+
+prepare_baseline
+if [[ "${1:-}" == --prepare-baseline ]]; then
+  exit 0
+fi
+
 bundle=com.mirandastech.budboost
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/budboost-offline-upgrade.XXXXXX")
 report="$frontend/ios/build/offline-upgrade"
@@ -19,9 +43,6 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if ! git -C "$repository" cat-file -e "$baseline^{commit}" 2>/dev/null; then
-  git -C "$repository" fetch --no-tags --depth=1 origin "$baseline"
-fi
 mkdir "$work/baseline"
 git -C "$repository" archive "$baseline" | tar -xf - -C "$work/baseline"
 

@@ -6,6 +6,8 @@ const APP_PACKAGE = 'com.mirandastech.budboost';
 const BILLING_PERMISSION = 'com.android.vending.BILLING';
 const UPDATE_PERMISSION = 'android.permission.REQUEST_INSTALL_PACKAGES';
 const BILLING_METADATA = 'com.google.android.play.billingclient.version';
+const PLAY_MIN_TARGET_SDK = 36;
+const PLAY_MAX_VERSION_CODE = 2_100_000_000;
 const MANIFEST_ENTRY = /^([a-zA-Z][a-zA-Z0-9_]*)\/manifest\/AndroidManifest\.xml$/;
 const NATIVE_ENTRY = /^[a-zA-Z][a-zA-Z0-9_]*\/lib\/([a-z0-9_-]+)\/[a-zA-Z0-9_.+-]+\.so$/;
 const ELF64_MACHINE = { 'arm64-v8a': 183, x86_64: 62 };
@@ -39,6 +41,16 @@ function verifyManifest(bundletool, modules) {
   if (query('/manifest/@package') !== APP_PACKAGE) {
     throw new Error('O AAB precisa usar o identificador do BudBoost para a Play Store.');
   }
+  const targetSdkValue = query('/manifest/uses-sdk/@android:targetSdkVersion');
+  const targetSdk = Number(targetSdkValue);
+  if (!/^\d+$/.test(targetSdkValue) || !Number.isSafeInteger(targetSdk) || targetSdk < PLAY_MIN_TARGET_SDK) {
+    throw new Error(`O AAB da Play Store precisa ter como alvo a API ${PLAY_MIN_TARGET_SDK} do Android ou superior.`);
+  }
+  const versionCodeValue = query('/manifest/@android:versionCode');
+  const versionCode = Number(versionCodeValue);
+  if (!/^[1-9]\d*$/.test(versionCodeValue) || versionCode > PLAY_MAX_VERSION_CODE) {
+    throw new Error(`O versionCode do AAB da Play Store precisa estar entre 1 e ${PLAY_MAX_VERSION_CODE}.`);
+  }
   const billingVersion = query(`/manifest/application/meta-data[@android:name="${BILLING_METADATA}"]/@android:value`);
   if (query(`/manifest/uses-permission[@android:name="${BILLING_PERMISSION}" and not(@android:maxSdkVersion)]/@android:name`) !== BILLING_PERMISSION ||
       !/^[1-9]\d*\.\d+\.\d+$/.test(billingVersion)) {
@@ -52,7 +64,7 @@ function verifyManifest(bundletool, modules) {
       throw new Error('O AAB da Play Store solicita permissão para instalar APKs.');
     }
   }
-  return billingVersion;
+  return { targetSdk, versionCode, billingVersion };
 }
 
 function verifyBundleAlignment(output) {
@@ -119,7 +131,7 @@ export function verifyPlayAndroidAab(bundleArg, jarArg, run = runCommand) {
     modules.add(module);
   }
   if (!modules.has('base')) throw new Error('O AAB está sem o manifesto do módulo base.');
-  const billingVersion = verifyManifest(bundletool, modules);
+  const manifest = verifyManifest(bundletool, modules);
   verifyBundleAlignment(bundletool(['dump', 'config'], 'Não foi possível ler a configuração do AAB.'));
 
   const libraries = entries.filter(entry => /^[^/]+\/lib\/.+\.so$/.test(entry));
@@ -138,13 +150,14 @@ export function verifyPlayAndroidAab(bundleArg, jarArg, run = runCommand) {
     const elf = run('unzip', ['-p', bundle, entry], `Não foi possível ler a biblioteca nativa em ${entry}.`, true);
     verifyElf(elf, abi, entry);
   }
-  return { billingVersion, libraries64: libraries64.length };
+  return { ...manifest, libraries64: libraries64.length };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const { billingVersion, libraries64 } = verifyPlayAndroidAab(process.argv[2], process.argv[3]);
-    console.log(`AAB do BudBoost validado. Play Billing ${billingVersion}, ${libraries64} bibliotecas de 64 bits com alinhamento de 16 KiB.`);
+    const { targetSdk, versionCode, billingVersion, libraries64 } = verifyPlayAndroidAab(process.argv[2], process.argv[3]);
+    console.log(`AAB do BudBoost validado. API-alvo ${targetSdk}, versionCode ${versionCode}.`);
+    console.log(`Play Billing ${billingVersion}, ${libraries64} bibliotecas de 64 bits com alinhamento de 16 KiB.`);
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
