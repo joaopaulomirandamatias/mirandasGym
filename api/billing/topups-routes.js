@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
-import { createAsaasSandbox } from './asaas.js';
+import { asaasSandboxCheckoutUrl, createAsaasSandbox } from './asaas.js';
 import { createBillingStore } from './store.js';
 
 const PREFIX = 'buddy_topup_';
@@ -276,10 +276,10 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
 
   async function checkoutEvent(order, event) {
     const checkout = event.checkout;
-    if (checkout.invalidReference || !sameCheckout(order, checkout.id, checkout.reference) ||
+    if (checkout.status !== CHECKOUT_STATES.get(event.type) || checkout.invalidReference ||
+        !sameCheckout(order, checkout.id, checkout.reference) ||
         checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'DETACHED') return;
     if (order.removed) {
-      if (checkout.status !== CHECKOUT_STATES.get(event.type)) return;
       const current = markRemovedCheckout(order.id, checkout, event);
       if (checkout.status === 'PAID' && current?.status === 'awaiting-payment') await recoverRemovedCheckout(order.id, event);
       if (checkout.status === 'ACTIVE' && current?.status === 'closing') continueRemovedCheckout(order.id);
@@ -291,13 +291,17 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         draft.checkoutId ||= checkout.id;
         // A delayed checkout status cannot override an observed payment or pending confirmation.
         if (!draft.paymentId && ['creating', 'ready'].includes(draft.status)) {
-          if (event.type === 'CHECKOUT_CANCELED' && checkout.status === 'CANCELED') draft.status = 'cancelled';
-          if (event.type === 'CHECKOUT_EXPIRED' && checkout.status === 'EXPIRED') draft.status = 'expired';
+          if (event.type === 'CHECKOUT_CREATED' && checkout.reference === draft.id &&
+              draft.status === 'creating' && draft.checkoutUntil > now()) {
+            draft.checkoutUrl = asaasSandboxCheckoutUrl(checkout.id);
+            draft.status = 'ready';
+          }
+          if (event.type === 'CHECKOUT_CANCELED') draft.status = 'cancelled';
+          if (event.type === 'CHECKOUT_EXPIRED') draft.status = 'expired';
         }
       }, event);
       return;
     }
-    if (checkout.status !== 'PAID') return;
     updateOrder(order.id, (draft, orders) => {
       if (!sameCheckout(draft, checkout.id, checkout.reference) || orders.some(item => item.id !== order.id && item.checkoutId === checkout.id)) return;
       draft.checkoutId ||= checkout.id;

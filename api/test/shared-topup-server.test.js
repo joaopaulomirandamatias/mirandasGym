@@ -51,6 +51,7 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
         if (checkout.chargeTypes.join() !== 'DETACHED' || checkout.billingTypes.join() !== 'CREDIT_CARD' ||
             checkout.items[0].value !== ${pack.amountCents / 100}) throw Error('Checkout mismatch.');
         writeFileSync(checkoutFile, JSON.stringify(checkout), { flag: 'wx' });
+        if (${source === 'individual'}) return new Response(null, { status: 503 });
         return Response.json({ id: 'checkout_shared_test' });
       }
       const checkout = JSON.parse(readFileSync(checkoutFile, 'utf8'));
@@ -120,15 +121,32 @@ for (const source of ['individual', 'group', 'trainer']) test(`HTTP confirms and
   assert.equal(catalog.status, 200);
   const buy = shared ? { source, targetKey: catalog.body.destinations[0].targetKey, packId: pack.id } : { packId: pack.id };
   const purchase = () => call(base, { ...owner, method: 'POST', body: buy });
-  const created = await purchase();
-  assert.equal(created.status, 201);
+  const webhook = '/api/billing/asaas/webhook';
+  const signedEvent = body => call(webhook, { method: 'POST', body, headers: { 'asaas-access-token': token } });
+  let created = await purchase();
+  if (shared) assert.equal(created.status, 201);
+  else {
+    assert.equal(created.status, 503);
+    assert.equal((await call(base, owner)).body.checkout.status, 'creating');
+    assert.equal((await purchase()).status, 409);
+    const upstream = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
+    const resumed = { id: 'evt_fixture_checkout_created', event: 'CHECKOUT_CREATED',
+      checkout: { id: 'checkout_shared_test', status: 'ACTIVE', externalReference: upstream.externalReference, chargeTypes: ['DETACHED'] } };
+    assert.equal((await call(webhook, { method: 'POST', body: resumed })).status, 401);
+    assert.deepEqual(await signedEvent(resumed), { status: 200, body: { ok: true } });
+    await eventually(async () => (await call(base, owner)).body.checkout.status === 'ready');
+    await start('1');
+    assert.deepEqual(await signedEvent(resumed), { status: 200, body: { ok: true } });
+    created = await purchase();
+    assert.equal(created.status, 200);
+    assert.equal(created.body.checkout.url, 'https://sandbox.asaas.com/checkoutSession/show?id=checkout_shared_test');
+    assert.equal(fs.readFileSync(providerLog, 'utf8').trim(), 'POST /v3/checkouts');
+  }
   assert.equal(created.body.checkout.status, 'ready');
   assert.equal(created.body.checkout.source, shared ? source : undefined);
   assert.equal(created.body.checkout.scopeId, undefined);
 
   const funding = async (uid = owner.uid) => (await call('/api/buddy', { uid })).body.fundingOptions.find(item => item.source === source);
-  const webhook = '/api/billing/asaas/webhook';
-  const signedEvent = body => call(webhook, { method: 'POST', body, headers: { 'asaas-access-token': token } });
   const retried = id => pendingAsaasEvents(dir, secret).some(row => row.event.id === id && row.attempts > 0);
   const paid = { id: 'evt_fixture_paid', event: 'PAYMENT_CONFIRMED',
     payment: { id: 'pay_shared_test', checkoutSession: 'checkout_shared_test' } };

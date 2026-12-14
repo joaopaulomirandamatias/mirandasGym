@@ -778,7 +778,50 @@ test('a final top-up refund holds through a failed lookup, restart and lagging r
   assert.equal(s.changes, 2);
 });
 
-test('a create timeout is recovered only when a looked-up payment proves the original reference', async t => {
+test('a create timeout resumes only a matching active checkout within the original payment window', async t => {
+  const s = setup(t);
+  s.checkoutHook = () => { throw new Error('simulated network timeout after creation'); };
+  assert.equal((await s.begin()).status, 503);
+  assert.equal((await s.begin()).status, 409);
+
+  for (const [name, overrides] of [['reference', { externalReference: 'different-order' }],
+    ['checkout-type', { chargeTypes: ['RECURRENT'] }], ['state', { status: 'PAID' }]]) {
+    await s.checkoutEvent('CHECKOUT_CREATED', 'evt_invalid_' + name, 1, { status: 'ACTIVE', ...overrides });
+    assert.equal((await s.call()).body.checkout.url, undefined);
+  }
+
+  const notice = () => s.checkoutEvent('CHECKOUT_CREATED', 'evt_verified_active', 2, { status: 'ACTIVE' });
+  assert.equal(await notice(), true);
+  s.reopen();
+  assert.equal(await notice(), true);
+  const resumed = await s.begin();
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(resumed.body.checkout, { packId: fixture.id, packLabel: fixture.label, status: 'ready',
+    url: `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}` });
+  assert.equal(s.calls.filter(call => call.request.pathname === '/v3/checkouts').length, 1);
+  assert.equal(s.grants.size, 0);
+});
+
+test('a late active notice cannot reopen a cancelled or expired checkout after a create timeout', async t => {
+  for (const exit of ['cancelled', 'elapsed']) {
+    await t.test(exit, async t => {
+      const s = setup(t);
+      s.checkoutHook = () => { throw new Error('simulated network timeout after creation'); };
+      assert.equal((await s.begin()).status, 503);
+      if (exit === 'cancelled') await s.checkoutEvent('CHECKOUT_CANCELED', 'evt_cancelled_checkout', 1, { status: 'CANCELED' });
+      else s.now += 23 * 60_000;
+
+      await s.checkoutEvent('CHECKOUT_CREATED', 'evt_late_active', 2, { status: 'ACTIVE' });
+      const { checkout, canStartCheckout } = (await s.call()).body;
+      assert.equal(checkout.status, exit === 'cancelled' ? 'cancelled' : 'reconciling');
+      assert.equal(checkout.url, undefined);
+      assert.equal(canStartCheckout, true);
+      assert.equal(s.grants.size, 0);
+    });
+  }
+});
+
+test('a payment can settle a create timeout only when the lookup proves the original reference', async t => {
   const s = setup(t);
   s.checkoutHook = () => { throw new Error('simulated network timeout after creation'); };
   assert.equal((await s.begin()).status, 503);

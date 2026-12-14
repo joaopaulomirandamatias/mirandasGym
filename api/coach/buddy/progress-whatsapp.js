@@ -1,24 +1,17 @@
 import { createHmac } from 'node:crypto';
 import { createBuddyProgressWhatsAppContacts } from './progress-whatsapp-contacts.js';
 import { createBuddyProgressWhatsAppDelivery } from './progress-whatsapp-delivery.js';
-import { createProgressWhatsAppTransport } from './progress-whatsapp-transport.js';
-import { buddyWhatsAppWebhookConfig, createBuddyProgressWhatsAppWebhook } from './progress-whatsapp-webhook.js';
+import { createProgressWhatsAppTransport, validWhatsAppRecipient, whatsappTransportOptions } from './progress-whatsapp-transport.js';
+import { buddyWhatsAppWebhookConfig, createBuddyProgressWhatsAppWebhook, whatsappWebhookOptions } from './progress-whatsapp-webhook.js';
 import { progressPilotAccounts } from './progress-pilot-accounts.js';
-
-const PHONE = /^\+[1-9]\d{6,14}$/;
 
 export function createBuddyProgressWhatsApp({
   env = process.env, dataDir, secret, origin, json, readBody, readSession, userById,
-  userIds, readState, readSummary, allowMonth, onError = () => {}, onDelivery, onOptOut,
+  readState, readSummary, allowMonth, onError = () => {}, onDelivery, onOptOut,
 }) {
   const requested = /^(1|true|yes|on)$/i.test(env.BUDDY_PROGRESS_WHATSAPP || '');
   const businessNumber = env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER;
-  const config = {
-    wabaId: env.BUDDY_PROGRESS_WHATSAPP_META_WABA_ID,
-    numberId: env.BUDDY_PROGRESS_WHATSAPP_META_NUMBER_ID,
-    appSecret: env.BUDDY_PROGRESS_WHATSAPP_META_APP_SECRET,
-    verifyToken: env.BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN,
-  };
+  const config = whatsappWebhookOptions(env);
   let webhookConfig;
   let transport;
   let pilotAccounts = null;
@@ -31,28 +24,22 @@ export function createBuddyProgressWhatsApp({
     try {
       pilotAccounts = progressPilotAccounts(env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS);
       const site = URL.parse(origin);
-      if (!webhookConfig || !PHONE.test(businessNumber || '') || site?.protocol !== 'https:' ||
+      if (!pilotAccounts?.size || !webhookConfig || !validWhatsAppRecipient(businessNumber) || site?.protocol !== 'https:' ||
           site.username || site.password || site.search || site.hash) throw new Error('WhatsApp configuration incomplete');
-      transport = createProgressWhatsAppTransport({
-        origin: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_ORIGIN,
-        instance: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE,
-        apiKey: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY,
-        templateName: env.BUDDY_PROGRESS_WHATSAPP_TEMPLATE,
-        language: env.BUDDY_PROGRESS_WHATSAPP_LANGUAGE || 'pt_BR',
-      });
+      transport = createProgressWhatsAppTransport(whatsappTransportOptions(env));
     } catch { onError('configuration'); }
   }
 
   const enabled = () => !!transport;
-  const available = uid => enabled() && !!uid && (pilotAccounts === null || pilotAccounts.has(uid));
+  const available = uid => enabled() && !!uid && pilotAccounts.has(uid);
   const digestKey = createHmac('sha256', secret).update('budboost-progress-whatsapp-v1').digest();
   const contacts = createBuddyProgressWhatsAppContacts({
     dataDir, json, readBody, readSession, userById, digestKey, enabled: available, onError, onOptOut,
-    businessNumber: PHONE.test(businessNumber || '') ? businessNumber : '+12025550100',
+    businessNumber: validWhatsAppRecipient(businessNumber) ? businessNumber : '+12025550100',
     onChange: uid => delivery.invalidate(uid),
   });
   const delivery = createBuddyProgressWhatsAppDelivery({
-    dataDir, digestKey, userIds: () => pilotAccounts ?? userIds(), readState, readSummary, enabled, allowMonth, onError, onDelivery,
+    dataDir, digestKey, userIds: () => pilotAccounts, readState, readSummary, enabled, allowMonth, onError, onDelivery,
     destinationFor: contacts.destinationFor,
     deliver: (message, options) => transport(message, options),
   });

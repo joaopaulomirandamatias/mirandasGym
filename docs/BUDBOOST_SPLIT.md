@@ -146,6 +146,8 @@ A6 usa o mesmo checkout e webhook do A2. A checagem de A6 verifica se o catálog
 
 Se a API reiniciar sem credenciais, o titular continua vendo a recarga registrada e as conferências pendentes do destino. A tela suspende novas compras e links de pagamento. Os créditos já confirmados continuam no saldo original e sujeitos às mesmas permissões de uso.
 
+Em A2 e A6, se o Asaas criar o checkout e a resposta se perder, o aviso autenticado `CHECKOUT_CREATED` recupera o link original quando confirma um checkout avulso ativo com a referência exata e dentro do prazo. Atualize **Recargas de teste** e confira se o mesmo pedido pode ser aberto após o reinício e a reentrega do aviso. A liberação de créditos depende da confirmação da cobrança. Antes do primeiro pagamento A2, confirme que aparece a opção de recarga individual na sessão web da conta de teste com acesso ao Buddy. [Eventos de checkout](https://docs.asaas.com/docs/eventos-para-checkout)
+
 1. Entre pelo site como titular e abra **Buddy → Recargas de teste**. Confira o destino e o pacote antes de abrir o checkout. Repita o acesso com a conta de um membro ou aluno sem saldo individual elegível e confira que ele não pode iniciar a compra compartilhada.
 2. Pague no checkout de teste e volte ao BudBoost. Confira que a situação e o destino correspondem ao pedido original. Repita a entrega do aviso e confira que o saldo avulso foi concedido uma vez.
 3. Distribua cotas e conclua respostas do Buddy com duas contas autorizadas. Confira que cada conta consome primeiro a franquia disponível e que o avulso cobre o restante dentro das cotas. Retire um vínculo e verifique que a conta perdeu o acesso àquele saldo.

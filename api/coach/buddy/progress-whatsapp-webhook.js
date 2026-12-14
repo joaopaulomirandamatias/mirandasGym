@@ -13,6 +13,13 @@ const list = value => Array.isArray(value) ? value : [];
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
 const e164 = value => matches(PHONE, value) ? '+' + value : null;
 
+export const whatsappWebhookOptions = env => ({
+  wabaId: env.BUDDY_PROGRESS_WHATSAPP_META_WABA_ID,
+  numberId: env.BUDDY_PROGRESS_WHATSAPP_META_NUMBER_ID,
+  appSecret: env.BUDDY_PROGRESS_WHATSAPP_META_APP_SECRET,
+  verifyToken: env.BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN,
+});
+
 export function buddyWhatsAppWebhookConfig({ wabaId, numberId, appSecret, verifyToken } = {}) {
   if (!matches(META_ID, wabaId) || !matches(META_ID, numberId) ||
       !matches(SECRET, appSecret) || !matches(SECRET, verifyToken) || appSecret === verifyToken) {

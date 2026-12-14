@@ -12,7 +12,7 @@ const matches = (pattern, value) => typeof value === 'string' && pattern.test(va
 export const validWhatsAppRecipient = value => matches(RECIPIENT, value);
 export const validWhatsAppMessageId = value => matches(MESSAGE_ID, value);
 
-async function readConfirmation(response) {
+export async function readWhatsAppProviderJson(response, maxBytes = MAX_RESPONSE_BYTES) {
   const reader = response.body?.getReader();
   if (!reader) return null;
   let bytes = 0;
@@ -22,7 +22,7 @@ async function readConfirmation(response) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > MAX_RESPONSE_BYTES) {
+      if (bytes > maxBytes) {
         void reader.cancel().catch(() => {});
         return null;
       }
@@ -49,7 +49,7 @@ async function classify(response) {
     return response.redirected || status < 400 ? ambiguous('redirect') : providerFailure(status);
   }
 
-  const body = await readConfirmation(response);
+  const body = await readWhatsAppProviderJson(response);
   // Evolution can return the Meta error body from sendTemplate with an HTTP success status.
   if (Number.isInteger(body?.status) && body.status >= 400 && body.status <= 599) return providerFailure(body.status);
   if (body?.error || body?.error_data || typeof body?.message === 'string' ||
@@ -58,15 +58,30 @@ async function classify(response) {
   return validWhatsAppMessageId(messageId) ? { outcome: 'accepted', messageId } : ambiguous('invalid-confirmation');
 }
 
+export const whatsappTransportOptions = env => ({
+  origin: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_ORIGIN,
+  instance: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_INSTANCE,
+  apiKey: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY,
+  templateName: env.BUDDY_PROGRESS_WHATSAPP_TEMPLATE,
+  language: env.BUDDY_PROGRESS_WHATSAPP_LANGUAGE || 'pt_BR',
+});
+
+export function whatsappEvolutionConfig({ origin, instance, apiKey, templateName, language = 'pt_BR' } = {}) {
+  const base = typeof origin === 'string' && origin.trim() === origin ? URL.parse(origin) : null;
+  if (base?.protocol !== 'https:' || base.href !== base.origin + '/' || !matches(INSTANCE, instance) ||
+      !matches(API_KEY, apiKey) || !matches(TEMPLATE, templateName) || !matches(LANGUAGE, language)) {
+    throw new TypeError('Invalid Buddy WhatsApp transport configuration.');
+  }
+  return { base, instance, apiKey, templateName, language };
+}
+
 // Dispatch one approved template per call. The caller owns recipient proof, consent and the
 // durable attempt record. Template variables, if needed later, must match the approved template.
 export function createProgressWhatsAppTransport({
-  origin, instance, apiKey, templateName, language = 'pt_BR', fetchImpl = globalThis.fetch, timeoutMs = 10_000,
+  fetchImpl = globalThis.fetch, timeoutMs = 10_000, ...options
 } = {}) {
-  const base = typeof origin === 'string' && origin.trim() === origin ? URL.parse(origin) : null;
-  if (base?.protocol !== 'https:' || base.href !== base.origin + '/' ||
-      !matches(INSTANCE, instance) || !matches(API_KEY, apiKey) || !matches(TEMPLATE, templateName) ||
-      !matches(LANGUAGE, language) || typeof fetchImpl !== 'function' ||
+  const { base, instance, apiKey, templateName, language } = whatsappEvolutionConfig(options);
+  if (typeof fetchImpl !== 'function' ||
       !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15_000) {
     throw new TypeError('Invalid Buddy WhatsApp transport configuration.');
   }

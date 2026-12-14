@@ -88,7 +88,7 @@ async function start(t, options = {}) {
       await stopped;
     }
   }
-  async function restart({ enabled = true, pilotAccounts, webhookConfigured = true } = {}) {
+  async function restart({ enabled = true, pilotAccounts, webhookConfigured = true } = { pilotAccounts: pilot }) {
     await stop();
     const env = {
       ...process.env, DATA_DIR: dataDir, PORT: '0', ORIGIN: origin,
@@ -129,7 +129,7 @@ async function start(t, options = {}) {
     await stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
-  await restart(options);
+  await restart({ pilotAccounts: pilot, ...options });
   function session(uid) {
     const payload = uid + ':' + ((clock ?? Date.now()) + 3_600_000) + ':0';
     return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
@@ -175,7 +175,7 @@ function metaReceipt(id, status, from = recipient.slice(1)) {
 }
 
 test('authenticates Meta over raw bytes and separates a confirmed number from consent', async t => {
-  const { call, dataDir } = await start(t);
+  const { call, dataDir } = await start(t, { pilotAccounts: `${pilot},${outside}` });
   const uid = 'wa-user-a';
   const other = 'wa-user-b';
   assert.equal((await call('GET', '/api/config')).data.buddyProgressWhatsApp, undefined);
@@ -238,7 +238,8 @@ test('pausing outgoing notices preserves the configured Meta callback for opt-ou
 test('the app revokes subscriptions outside the pilot and with delivery and the webhook offline', { timeout: 15_000 }, async t => {
   const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');
   const deliveryOpens = Date.parse('2026-06-01T21:00:00Z');
-  const { call, restart, notices, tick, at } = await start(t, { clock: enrollmentAt });
+  const approved = `${pilot},${outside}`;
+  const { call, restart, notices, tick, at } = await start(t, { clock: enrollmentAt, pilotAccounts: approved });
   const webhookEvent = body => call('POST', webhook, { body, signature: sign(body) });
   const revoke = uid => call('DELETE', subscription, { uid });
   const config = async uid => (await call('GET', '/api/config', { uid })).data;
@@ -279,7 +280,7 @@ test('the app revokes subscriptions outside the pilot and with delivery and the 
   assert.equal((await config(pilot)).buddyProgressWhatsAppCanRevoke, undefined);
   assert.equal(await tick(), false);
 
-  await restart();
+  await restart({ pilotAccounts: approved });
   assert.equal((await webhookEvent(metaMessage(pendingCode, outsidePhone.slice(1), enrollmentAt))).status, 200);
   for (const uid of [pilot, outside]) {
     const state = (await call('GET', base, { uid })).data;
@@ -340,6 +341,12 @@ test('the scheduled worker sends once across a restart and accepts signed receip
   assert.equal((await webhookEvent(metaReceipt(messageId, 'delivered', '12025550113'))).status, 200);
   assert.equal((await webhookEvent(metaReceipt('wamid.UNKNOWN', 'delivered'))).status, 200);
   assert.equal(readAttempt().attempts[0].status, 'accepted');
+
+  await restart({ pilotAccounts: undefined });
+  assert.equal(await tick(), false);
+  const configWithoutList = (await call('GET', '/api/config', { uid: pilot })).data;
+  assert.equal(configWithoutList.buddyProgressWhatsApp, undefined);
+  assert.equal(configWithoutList.buddyProgressWhatsAppCanRevoke, true);
   assert.equal((await webhookEvent(delivery)).status, 200);
   assert.equal(readAttempt().attempts[0].status, 'delivered');
 
@@ -373,6 +380,8 @@ test('the pilot limits settings and enrollment while signed opt-out still revoke
     return call('POST', webhook, { body, signature: sign(body) });
   };
   const weekly = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
+  assert.equal((await issue(outside, recipient)).status, 404);
+  await restart({ pilotAccounts: `${pilot},${outside}` });
   const issued = await issue(outside, recipient);
   assert.equal(issued.status, 202);
   const code = new URL(issued.data.challenge.url).searchParams.get('text');
@@ -405,19 +414,26 @@ test('the pilot limits settings and enrollment while signed opt-out still revoke
   assert.equal((await call('GET', base, { uid: pilot })).data.verificationPending, true);
 });
 
-test('empty and malformed pilot lists disable WhatsApp scheduling and enrollment', async t => {
+test('absent, empty and malformed pilot lists disable WhatsApp scheduling and enrollment', async t => {
   for (const [label, pilotAccounts] of [
+    ['absent list', undefined],
     ['empty list', ''],
     ['missing segment', pilot + ','],
     ['invalid ID', pilot + ', also invalid'],
   ]) {
     await t.test(label, async sub => {
-      const { call } = await start(sub, { pilotAccounts });
+      const { call, tick, notices } = await start(sub, { pilotAccounts, clock: Date.parse('2026-06-01T21:00:00Z') });
       const config = await call('GET', '/api/config', { uid: pilot });
       assert.equal(config.data.signed_in, true);
       assert.equal(config.data.buddyProgressWhatsApp, undefined);
       assert.equal((await call('GET', base, { uid: pilot })).status, 404);
       assert.equal((await call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } })).status, 404);
+      assert.equal(await tick(), false);
+      assert.deepEqual(notices, []);
+      const challengeQuery = '?' + new URLSearchParams({
+        'hub.mode': 'subscribe', 'hub.verify_token': verifyToken, 'hub.challenge': '629832',
+      });
+      assert.deepEqual(await call('GET', webhook + challengeQuery), { status: 200, data: '629832' });
       const optOut = metaMessage('SAIR');
       assert.deepEqual(await call('POST', webhook, { body: optOut, signature: sign(optOut) }), { status: 200, data: { ok: true } });
     });

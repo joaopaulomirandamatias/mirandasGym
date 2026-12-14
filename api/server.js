@@ -3028,7 +3028,7 @@ if (buddyEmailEnabled()) setInterval(buddyProgressEmailDelivery.tick, 60_000).un
 const buddyProgressWhatsApp = createBuddyProgressWhatsApp({
   dataDir: DATA, secret: SECRET, origin: OAUTH_ORIGIN, json, readBody, readSession, userById,
   ...progressDeliveryObserver('whatsapp'),
-  userIds: () => db.users.map(user => user.id), readState: readStateCached, readSummary: stateSummary,
+  readState: readStateCached, readSummary: stateSummary,
   allowMonth: buddyFullProgressAllowed,
   onError: () => console.error('buddy: progress WhatsApp operation could not finish'),
 });

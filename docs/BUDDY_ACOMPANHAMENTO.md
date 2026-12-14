@@ -147,7 +147,15 @@ O BudBoost recebe o código e os recibos de entrega no webhook assinado da Meta,
 
 Para homologar, vincule um número BudBoost à Cloud API, aprove um modelo em português com link fixo para a Central e configure a Evolution e o callback original da Meta. O envio usa um modelo sem parâmetros. Preencha as chaves listadas em `.env.example` no ambiente da API. Use valores distintos para o segredo do app da Meta e o token de verificação do callback. [Transporte do BudBoost](../api/coach/buddy/progress-whatsapp-transport.js) · [Contrato da Evolution](https://github.com/joaopaulomirandamatias/evolution-api/blob/cd800f2976e1e5b682fbf86a01ee4d85ae61f370/src/validate/message.schema.ts#L28-L39)
 
-Defina `BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS` com os IDs das contas de teste separados por vírgula antes de ativar `BUDDY_PROGRESS_WHATSAPP=1`. O ID aparece em `user.id` na resposta autenticada de `GET /api/me`. A lista controla a opção na Central, a verificação do número e a fila. Um valor vazio ou inválido impede novas confirmações e entregas. Durante a pausa, mantenha as credenciais do callback para processar **SAIR** e atualizar recibos de tentativas já registradas com o número que continua vinculado. O teste com número autorizado deve confirmar a prova do número, a frequência selecionada, a entrega e o cancelamento. Desligue o envio antes de remover a lista de teste. [Política de mensagens da Meta](https://whatsappbusiness.com/policy/)
+Defina `BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS` com os IDs das contas de teste separados por vírgula antes de ativar `BUDDY_PROGRESS_WHATSAPP=1`. O ID aparece em `user.id` na resposta autenticada de `GET /api/me`. A lista controla a opção na Central, a verificação do número e a fila. Uma lista ausente, vazia ou inválida impede novas confirmações e entregas. Durante a pausa, mantenha as credenciais do callback para processar **SAIR** e atualizar recibos de tentativas já registradas com o número que continua vinculado. [Política de mensagens da Meta](https://whatsappbusiness.com/policy/)
+
+Antes de habilitar o piloto, execute a checagem com as variáveis do ambiente da API. No contêiner da API, execute o mesmo caminho a partir de `coach/`, sem o prefixo `api/`.
+
+```sh
+node api/coach/buddy/progress-whatsapp-preflight.js
+```
+
+O comando faz duas consultas de leitura. Confere se a instância da Evolution usa a Cloud API e se os IDs de conta comercial e número correspondem ao callback. Depois procura, na primeira página retornada pela Evolution, o modelo aprovado no idioma configurado, com um link fixo para a Central em `ORIGIN` e `BASE_PATH`, quando houver. O relatório mostra estados e a quantidade de contas da lista. Para concluir o aceite, verifique o cadastro do callback na Meta e confirme, com um número autorizado, a prova do número, a seleção de frequência, a entrega e a saída. [Consulta de instâncias na Evolution](https://github.com/joaopaulomirandamatias/evolution-api/blob/cd800f2976e1e5b682fbf86a01ee4d85ae61f370/src/api/routes/instance.router.ts#L57-L67) · [Consulta de modelos na Evolution](https://github.com/joaopaulomirandamatias/evolution-api/blob/cd800f2976e1e5b682fbf86a01ee4d85ae61f370/src/api/routes/template.router.ts#L72-L90)
 
 ## Consumo e custo do Buddy
 
