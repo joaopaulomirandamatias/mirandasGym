@@ -42,7 +42,8 @@ const preload = `
       const token = decodeURIComponent(parts.at(-1)).replace(/:consume$/, '');
       if (url.pathname.includes('/productsv2/') && options.method === 'GET') {
         state.calls.push('lookup');
-        result = state.receipts[token] ? Response.json(state.receipts[token]) : new Response(null, { status: 404 });
+        result = state.lookupStatus ? new Response(null, { status: state.lookupStatus }) :
+          state.receipts[token] ? Response.json(state.receipts[token]) : new Response(null, { status: 404 });
       } else if (url.pathname === '/androidpublisher/v3/applications/${PACKAGE}/purchases/voidedpurchases' &&
           options.method === 'GET' && !options.body && url.searchParams.get('type') === '0') {
         state.calls.push('voided');
@@ -148,6 +149,7 @@ function fixture(t) {
     current.receipts[token].productLineItem[0].productOfferDetails.refundableQuantity = 0;
     write(current);
   }
+  function lookupStatus(status) { write({ ...state(), lookupStatus: status }); }
   function googleToken(additionalClaims = {}) {
     const now = Math.floor(Date.now() / 1000);
     const json = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -158,7 +160,7 @@ function fixture(t) {
   const journalFile = path.join(dir, 'billing', 'google-play', PACKAGE + '.enc');
   const readJournal = () => createGooglePurchaseJournal({ file: journalFile, secret, packageName: PACKAGE });
   const tokenKey = token => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', PACKAGE, 'purchase-token', token])).digest('base64url');
-  return { start, stop, call, web, bearer, putReceipt, putVoid, markFullyRefunded, state, googleToken, readJournal, tokenKey, logs: () => logs };
+  return { start, stop, call, web, bearer, putReceipt, putVoid, markFullyRefunded, lookupStatus, state, googleToken, readJournal, tokenKey, logs: () => logs };
 }
 
 test('Google Play pilot stays quiescent with the flag off or invalid push identity', async t => {
@@ -243,6 +245,44 @@ test('the live pilot has isolated auth, recovers consumption on restart, and rem
   assert.deepEqual(f.state().calls, before);
   assert.ok(!before.includes('blocked'));
   assert.equal((await f.call('/api/me', { headers: native })).status, 401);
+});
+
+test('a paired Play account recovers its closed purchase over HTTP after restarting with Publisher unavailable', async t => {
+  const f = fixture(t);
+  await f.start('1', { GOOGLE_PLAY_STORE_ACCOUNTS: 'ana,caio' });
+  const headers = f.bearer('ana');
+  assert.equal((await f.call('/api/admin/buddy/access', { headers: f.web('admin'),
+    body: { userId: 'ana', plan: 'buddy', credits: 0 } })).status, 200);
+  const { body: offer } = await f.call(BASE, { headers });
+  const token = 'fixture-closed-response-lost';
+  f.putReceipt(token, offer.obfuscatedAccountId, 'GPA.9999-1111-1111');
+  const submit = (session = headers) => f.call(BASE + '/purchases', { headers: session,
+    body: { productId: PRODUCT, purchaseToken: token } });
+  const balance = () => f.call('/api/buddy', { headers }).then(reply => reply.body.credits);
+  const granted = { status: 200, body: { status: 'granted', credits: 7 } };
+  assert.deepEqual(await submit(), granted);
+  assert.equal(await balance(), 7);
+  const journal = () => f.readJournal().byToken(f.tokenKey(token));
+  const settled = journal();
+  assert.equal(settled.status, 'granted');
+  assert.equal(Object.hasOwn(settled, 'token'), false);
+
+  await f.stop();
+  f.lookupStatus(503);
+  await f.start('1', { GOOGLE_PLAY_STORE_ACCOUNTS: 'ana,caio' });
+  assert.deepEqual(await submit(), granted);
+  assert.equal((await submit(f.web('ana'))).status, 404);
+  assert.equal((await submit(f.bearer('caio'))).status, 400);
+  assert.equal(await balance(), 7);
+  assert.deepEqual(journal(), settled);
+
+  f.lookupStatus(404);
+  assert.equal((await submit()).status, 503);
+  f.lookupStatus(null);
+  f.markFullyRefunded(token);
+  assert.deepEqual((await submit()).body, { status: 'revoked' });
+  assert.equal(await balance(), 0);
+  assert.equal(f.state().calls.filter(call => call === 'consume').length, 1);
 });
 
 test('the paused startup job recovers a missed void with configured credentials and no product lookup', async t => {

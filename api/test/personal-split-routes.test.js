@@ -1129,6 +1129,115 @@ test('the first checkout stops a recurring split explicitly disabled without a r
   assert.ok(entry.issues.includes('subscription-split-mismatch'));
 });
 
+const splitSubscriptionNotice = (f, event, id, dateCreated, subscription = {}) => normalizeAsaasWebhook({
+  event, id, dateCreated, subscription: { id: subscriptionId, externalReference: f.orderId, ...subscription },
+});
+
+test('a temporary split divergence keeps the Personal recurrence available for correction after restart', async t => {
+  const f = fixture(t);
+  const template = { walletId: recipient, percentualValue: 50, status: 'ACTIVE' };
+  f.setTemplate([template]);
+  await f.create();
+  f.pay();
+  await f.confirmCheckout();
+  const getOrder = async () => (await f.call(learner)).body.orders[0];
+  const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries;
+  const [first] = await statement();
+  const deletes = () => f.requests.filter(row => row.method === 'DELETE').length;
+  assert.equal(first.trainerNetCents, 4800);
+
+  const blockedTemplate = { ...template, status: 'DISABLED', disabledReason: 'VALUE_DIVERGENCE' };
+  f.setTemplate([blockedTemplate]);
+  const block = splitSubscriptionNotice(f, 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK', 'temporary_block', '2027-01-20 10:00:00');
+  const inbox = f.openInbox();
+  assert.equal(inbox.accept(block), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal((await getOrder()).status, 'suspended');
+  assert.equal((await getOrder()).canCancel, true);
+  assert.equal(deletes(), 0);
+  assert.deepEqual(await statement(), [first]);
+
+  f.restart([]);
+  assert.equal((await getOrder()).status, 'suspended');
+  f.setTemplate(undefined);
+  await f.send('SUBSCRIPTION_UPDATED', { subscription: { id: subscriptionId } }, '2027-01-20 10:05:00');
+  assert.equal((await getOrder()).status, 'suspended');
+  assert.equal(deletes(), 0);
+
+  const unexpectedPayment = f.pay('pay_next', { dueDate: '2027-02-20', split: [{
+    id: 'split_next', walletId: issuer, percentualValue: 50, totalValue: 48, status: 'DONE',
+  }] });
+  await f.send('PAYMENT_RECEIVED', { payment: unexpectedPayment }, '2027-01-20 10:15:00');
+  assert.equal((await statement())[0].trainerNetCents, null);
+
+  f.setTemplate([template]);
+  const recovered = f.openInbox();
+  const regularized = splitSubscriptionNotice(f, 'SUBSCRIPTION_UPDATED', 'regularized_template', '2027-01-20 11:00:00');
+  assert.equal(recovered.accept(regularized), true);
+  assert.equal(await recovered.run(), 1);
+  assert.equal((await getOrder()).status, 'active');
+  assert.equal(recovered.accept(block), false);
+  const earlier = splitSubscriptionNotice(f, 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK', 'delayed_block', '2027-01-20 10:30:00');
+  assert.equal(recovered.accept(earlier), true);
+  assert.equal(await recovered.run(), 1);
+  assert.equal((await getOrder()).status, 'active');
+
+  const lateFinish = splitSubscriptionNotice(f, 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK_FINISHED', 'late_finish', '2027-01-20 11:30:00');
+  assert.equal(recovered.accept(lateFinish), true);
+  assert.equal(await recovered.run(), 1);
+  assert.equal((await getOrder()).status, 'active');
+  f.setTime('2027-01-20T12:00:05Z');
+  assert.equal(await recovered.run(), 0);
+
+  const renewal = f.pay('pay_next', { ...unexpectedPayment, split: [{ ...unexpectedPayment.split[0], walletId: recipient }] });
+  await f.send('PAYMENT_SPLIT_DONE', { payment: renewal }, '2027-02-20 11:00:00', 'verified_next_split', { splitId: 'split_next' });
+  assert.deepEqual((await statement()).map(row => [row.paymentId, row.trainerNetCents]), [['pay_next', 4800], ['pay_first', 4800]]);
+  assert.equal(deletes(), 0);
+});
+
+test('expiry of a split divergence block stops the recurrence only after a matching disabled split is verified', async t => {
+  const f = fixture(t);
+  const template = { walletId: recipient, percentualValue: 50, status: 'ACTIVE' };
+  f.setTemplate([template]);
+  await f.create();
+  f.pay();
+  await f.confirmCheckout();
+  const getOrder = async () => (await f.call(learner)).body.orders[0];
+  const deletes = () => f.requests.filter(row => row.method === 'DELETE').length;
+
+  const disabled = { ...template, status: 'DISABLED', disabledReason: 'VALUE_DIVERGENCE' };
+  f.setTemplate([disabled]);
+  const inbox = f.openInbox();
+  inbox.accept(splitSubscriptionNotice(f, 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK', 'block_before_expiry', '2027-01-20 10:00:00'));
+  assert.equal(await inbox.run(), 1);
+  assert.equal((await getOrder()).status, 'suspended');
+
+  f.setTemplate(undefined);
+  f.setTime('2027-01-22T12:00:00Z');
+  const expiry = splitSubscriptionNotice(f, 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK_FINISHED', 'temporary_block_expired', '2027-01-22 10:00:00');
+  assert.equal(inbox.accept(expiry), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal((await getOrder()).status, 'suspended');
+  assert.equal(deletes(), 0);
+
+  f.restart([]);
+  f.setTemplate([{ ...disabled, walletId: issuer }]);
+  f.setTime('2027-01-22T12:00:05Z');
+  const recovered = f.openInbox();
+  assert.equal(await recovered.run(), 1);
+  assert.equal((await getOrder()).status, 'suspended');
+  assert.equal(deletes(), 0);
+
+  f.setTemplate([disabled]);
+  f.setTime('2027-01-22T12:00:15Z');
+  assert.equal(await recovered.run(), 1);
+  assert.equal((await getOrder()).status, 'cancelled');
+  assert.equal(deletes(), 1);
+  assert.equal(recovered.accept(expiry), false);
+  const [first] = (await f.call(trainer, 'GET', '/statement')).body.entries;
+  assert.equal(first.trainerNetCents, 4800);
+});
+
 test('a split disablement notice consults the current bound subscription and retries without replacing settled amounts', async t => {
   const f = fixture(t);
   const template = { walletId: recipient, percentualValue: 50, status: 'ACTIVE' };

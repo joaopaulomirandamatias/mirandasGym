@@ -1,7 +1,7 @@
 import { createPrivateKey } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { APIError, AppStoreServerAPIClient, Environment } from '@apple/app-store-server-library';
+import { APIError, AppStoreServerAPIClient, Environment, NotificationTypeV2 } from '@apple/app-store-server-library';
 import { atomicWrite, syncDir } from '../durable.js';
 import { deriveKey, open, seal } from '../integrations/crypto.js';
 
@@ -30,7 +30,7 @@ class SandboxHistoryClient extends AppStoreServerAPIClient {
   }
 }
 
-function createHistoryClient(env, bundleId) {
+export function createAppleHistoryClient(env, bundleId) {
   const issuer = env.APPLE_STORE_ISSUER_ID?.trim();
   const keyId = env.APPLE_STORE_KEY_ID?.trim();
   const key = env.APPLE_STORE_PRIVATE_KEY?.trim().replace(/\\n/g, '\n');
@@ -131,10 +131,19 @@ function parsePage(page, previousToken) {
   return { entries: page.notificationHistory, next };
 }
 
+/** Verify access to one recent page without replaying notices or touching the cursor. */
+export async function checkAppleHistoryAccess(client, now) {
+  const endDate = now() - SETTLE_DELAY;
+  const page = await client.getNotificationHistory(null, { startDate: endDate - DAY, endDate, notificationType: NotificationTypeV2.TEST });
+  try { parsePage(page, null); }
+  catch { return 'resposta-invalida'; }
+  return 'confirmado';
+}
+
 /** `replayNotification` uses the V2 HTTP handler's verification and settlement. An explicit
  * `permanent: true` means the signed payload was rejected definitively. Other errors are retried. */
 export function createAppleHistoryRecovery({ env = {}, dataDir, bundleId, secret, replayNotification, now = Date.now,
-  client = createHistoryClient(env, bundleId), maxPages = MAX_PAGES }) {
+  client = createAppleHistoryClient(env, bundleId), maxPages = MAX_PAGES }) {
   if (!client) return { enabled: false, async run() { return { enabled: false }; } };
   if (typeof bundleId !== 'string' || bundleId.length > 255 || !BUNDLE.test(bundleId) || typeof secret !== 'string' || secret.length < 16 ||
       typeof replayNotification !== 'function' || typeof client.getNotificationHistory !== 'function' ||

@@ -11,13 +11,18 @@ const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PRODUCT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const APPLE_ROOT_FILES = ['AppleIncRootCertificate.cer', 'AppleRootCA-G2.cer', 'AppleRootCA-G3.cer'];
 
-function appleAccounts(env) {
+export function appleStoreBundleId(env) {
+  const id = env.APPLE_STORE_BUNDLE_ID?.trim();
+  return id && id.length <= 255 && BUNDLE_ID.test(id) ? id : null;
+}
+
+export function appleAccounts(env) {
   const accounts = (env.APPLE_STORE_ACCOUNTS || '').split(',').map(id => id.trim()).filter(Boolean);
   if (accounts.length > 50 || accounts.some(id => !ACCOUNT_ID.test(id))) throw new Error('invalid Apple pilot accounts');
   return new Set(accounts);
 }
 
-function appleProducts(env) {
+export function appleProducts(env) {
   const configured = JSON.parse(env.APPLE_STORE_PRODUCTS || '[]');
   if (!Array.isArray(configured) || !configured.length || configured.length > 12) {
     throw new Error('invalid Apple pilot configuration');
@@ -31,7 +36,7 @@ function appleProducts(env) {
   return products;
 }
 
-function createVerifier(bundleId) {
+export function createAppleSandboxVerifier(bundleId) {
   const rootCertificates = APPLE_ROOT_FILES.map(file => {
     const der = fs.readFileSync(new URL(`./apple-certs/${file}`, import.meta.url));
     const cert = new X509Certificate(der);
@@ -63,17 +68,16 @@ export function createAppleStoreRuntime({ env, dataDir, origin, secret, wallet, 
   let activeBundle;
   let invalid = false;
   try {
-    const bundleId = env.APPLE_STORE_BUNDLE_ID?.trim();
-    const validBundle = bundleId && bundleId.length <= 255 && BUNDLE_ID.test(bundleId);
-    const hasJournal = validBundle && fs.existsSync(fileOf(bundleId));
+    const bundleId = appleStoreBundleId(env);
+    const hasJournal = bundleId && fs.existsSync(fileOf(bundleId));
     const wantsPurchases = env.APPLE_STORE_PILOT === '1';
     if (wantsPurchases || hasJournal) {
       const site = new URL(origin);
-      if (!validBundle || site.protocol !== 'https:' || site.username || site.password || typeof readSession !== 'function' ||
+      if (!bundleId || site.protocol !== 'https:' || site.username || site.password || typeof readSession !== 'function' ||
           typeof accountExists !== 'function' || typeof wallet?.setGrant !== 'function' || typeof wallet.eligible !== 'function') {
         throw new Error('Apple pilot requires HTTPS and paired device authorization');
       }
-      const verifier = createVerifier(bundleId);
+      const verifier = createAppleSandboxVerifier(bundleId);
       let accounts = new Set();
       let products = [];
       try {

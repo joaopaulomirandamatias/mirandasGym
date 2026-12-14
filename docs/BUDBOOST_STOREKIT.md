@@ -22,6 +22,18 @@ Para pausar compras novas, use `APPLE_STORE_PILOT=0` e preserve o bundle configu
 
 Com as credenciais da App Store Server API, a recuperação roda na inicialização e a cada cinco minutos. Ela consulta as notificações V2 já enviadas no Sandbox, valida novamente os avisos assinados e retoma páginas interrompidas pelo cursor criptografado `DATA_DIR/billing/apple-history/<bundle>.enc`. O cursor guarda as janelas ainda pendentes e os totais de falhas. Recibos e chaves ficam fora do cursor e dos logs. A Apple mantém o histórico do Sandbox por 30 dias. Lacunas fora desse prazo e casos que exigem revisão devem ser tratados antes de considerar a conciliação completa. [Histórico de notificações](https://developer.apple.com/documentation/appstoreserverapi/get-notification-history)
 
+### Conferir a configuração antes de habilitar o piloto
+
+Execute no contêiner da API no Railway, com as variáveis do ambiente de testes. A consulta também funciona com `APPLE_STORE_PILOT=0`.
+
+```sh
+node billing/store-apple-preflight.js https://budboost.com.br
+```
+
+No repositório, o caminho é `api/billing/store-apple-preflight.js`. O relatório verifica o formato do bundle, da lista de testadores, dos produtos, dos certificados raiz e das credenciais. Com um bundle e credenciais válidos, consulta apenas a primeira página de avisos `TEST` de uma janela recente no Sandbox, sem reprocessar avisos nem escrever no diário. Uma página vazia também confirma o acesso. O relatório exibe a quantidade de contas e os IDs dos produtos configurados. Chaves, IDs dos testadores e dados retornados pela Apple ficam fora da saída. [Consulta de histórico no SDK](https://apple.github.io/app-store-server-library-node/classes/AppStoreServerAPIClient.html#getNotificationHistory)
+
+O código de saída 1 indica que falta comprovar um dos itens do servidor. Após a checagem, valide o catálogo no aparelho, a conta de teste, a entrega V2 e o ciclo de compra e estorno. [Disponibilidade dos produtos no Sandbox](https://developer.apple.com/documentation/technotes/tn3186-troubleshooting-in-app-purchases-availability-in-the-sandbox)
+
 ## Contrato do aplicativo
 
 | Chamada | Entrada e resultado |

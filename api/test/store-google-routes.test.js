@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { randomUUID } from 'node:crypto';
-import { createGooglePlayPublisher } from '../billing/store-google-provider.js';
+import { createGooglePlayPublisher, PlayProviderError } from '../billing/store-google-provider.js';
 import { createGooglePlayBilling } from '../billing/store-google-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
 import { deriveKey, open, seal } from '../integrations/crypto.js';
@@ -36,7 +36,11 @@ function fixture(t, options = {}) {
   let nextNotice = 0;
   const provider = {
     packageName: PACKAGE,
-    async lookupPurchase(token) { lookupCalls.push(token); return verified.get(token); },
+    async lookupPurchase(token) {
+      lookupCalls.push(token);
+      const receipt = verified.get(token);
+      return options.lookup ? options.lookup(token, receipt) : receipt;
+    },
     async consumePurchase(product, token) {
       consumeCalls.push([product, token]);
       if (options.consume) await options.consume({ token, calls: consumeCalls.length, markConsumed });
@@ -64,7 +68,8 @@ function fixture(t, options = {}) {
   const construct = (sales = cfg) => createGooglePlayBilling({ cfg: sales, recoveryPackageName: PACKAGE,
     file, secret: SECRET, provider: options.provider ?? provider,
     now: () => time, wallet: options.wallet || wallet,
-    readSession: req => users.has(req.uid) ? { id: req.uid } : null, readBody: async req => req.body,
+    readSession: req => users.has(req.uid) && (!options.sessionAllowed || options.sessionAllowed(req.uid)) ? { id: req.uid } : null,
+    readBody: async req => req.body,
     accountExists: uid => users.has(uid), pushSubscription: PACKAGE_SUBSCRIPTION, verifyPushToken: async token => token === 'fake.google.jwt',
     json: (res, status, body) => Object.assign(res, { status, body }) });
   let current = construct();
@@ -579,6 +584,118 @@ test('durable intent repairs lost consume confirmation after restart without add
   assert.equal(f.consumeCalls.length, 1);
   assert.equal(f.effects.length, 1);
 });
+
+test('a settled Play replay accepts only transient lookup failures and exact prior attribution', async t => {
+  let lookupFailure;
+  const f = fixture(t, { lookup(_token, receipt) {
+    if (lookupFailure) throw lookupFailure;
+    return receipt;
+  } });
+  const token = 'receipt-closed-then-publisher-unavailable';
+  const canonical = await f.receipt(token);
+  assert.deepEqual((await f.submit(token)).body, { status: 'granted', credits: 10 });
+  const settled = f.saved();
+  assert.equal(settled.purchases[0].status, 'granted');
+  assert.equal(Object.hasOwn(settled.purchases[0], 'token'), false);
+
+  f.restart();
+  lookupFailure = new PlayProviderError('store-provider-unavailable', 503);
+  assert.deepEqual((await f.submit(token)).body, { status: 'granted', credits: 10 });
+  assert.equal((await f.submit(token, 'caio')).status, 400);
+  assert.equal((await f.submit(token, 'dora')).status, 404);
+  assert.equal((await f.submit(token, 'ana', 'wrong_pack')).status, 400);
+  assert.equal((await f.submit('different-unbound-receipt')).status, 503);
+  for (const status of [401, 403, 404, 410]) {
+    lookupFailure = new PlayProviderError('store-provider-rejected', status);
+    assert.equal((await f.submit(token)).status, 503);
+  }
+  lookupFailure = new PlayProviderError('store-provider-auth-unavailable', 503);
+  assert.equal((await f.submit(token)).status, 503);
+  lookupFailure = new PlayProviderError('store-provider-invalid-response', 502);
+  assert.equal((await f.submit(token)).status, 503);
+
+  lookupFailure = null;
+  f.verified.set(token, null);
+  assert.equal((await f.submit(token)).status, 503, 'a gone receipt is not treated as a transient error');
+  f.verified.set(token, { ...canonical, testPurchaseContext: undefined });
+  assert.equal((await f.submit(token)).status, 400);
+  f.verified.set(token, { ...canonical, orderId: 'GPA.another-order' });
+  assert.equal((await f.submit(token)).status, 400);
+  assert.deepEqual(f.saved(), settled);
+  assert.equal(f.total(), 10);
+  assert.equal(f.consumeCalls.length, 1);
+  assert.equal(f.effects.length, 1);
+});
+
+test('an unfinished Play payment cannot recover a grant solely from a lookup outage', async t => {
+  let unavailable;
+  const f = fixture(t, { lookup(_token, receipt) {
+    if (unavailable) throw new PlayProviderError('store-provider-rejected', 503);
+    return receipt;
+  } });
+  const token = 'receipt-not-settled-wallet-failed';
+  await f.receipt(token);
+  f.setWalletFailure(true);
+  assert.equal((await f.submit(token)).status, 503);
+  f.restart();
+  unavailable = true;
+  assert.equal((await f.submit(token)).status, 503);
+  assert.equal(f.saved().purchases[0].status, 'settling');
+  assert.equal(f.total(), 0);
+  assert.equal(f.consumeCalls.length, 0);
+});
+
+for (const change of ['cancellation', 'refund', 'account deletion', 'session revocation']) {
+  test(`a delayed settled Play replay respects concurrent ${change}`, async t => {
+    let beginLookup, releaseLookup;
+    const lookupStarted = new Promise(resolve => { beginLookup = resolve; });
+    const continueLookup = new Promise(resolve => { releaseLookup = resolve; });
+    let delayLookup = false;
+    let unavailable = false;
+    let sessionActive = true;
+    const f = fixture(t, { sessionAllowed: () => sessionActive, async lookup(_token, receipt) {
+      if (delayLookup) {
+        delayLookup = false;
+        beginLookup();
+        await continueLookup;
+      }
+      if (unavailable) throw new PlayProviderError('store-provider-rejected', 503);
+      return receipt;
+    } });
+    const token = 'receipt-finalized-before-concurrent-alert';
+    const { orderId } = await f.receipt(token);
+    assert.equal((await f.submit(token)).status, 200);
+
+    delayLookup = true;
+    unavailable = true;
+    const replay = f.submit(token);
+    await lookupStarted;
+    try {
+      assert.equal((await f.submit(token)).status, 409);
+      if (change === 'cancellation') {
+        const result = await f.rtdn({ oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } });
+        assert.equal(result.status, 503);
+        assert.equal(f.saved().purchases[0].cancellationPending, true);
+      } else if (change === 'refund') {
+        assert.equal((await f.voided(token, orderId)).status, 200);
+        assert.equal(f.saved().purchases[0].status, 'revoked');
+      } else if (change === 'account deletion') {
+        f.users.delete('ana');
+        f.remove('ana');
+        assert.equal(f.saved().purchases[0].userId, undefined);
+      } else sessionActive = false;
+    } finally { releaseLookup(); }
+    const response = await replay;
+    if (change === 'refund') {
+      assert.deepEqual(response.body, { status: 'revoked' });
+      assert.equal(f.total(), 0);
+    } else {
+      assert.equal(response.status, change === 'cancellation' ? 503 : 404);
+    }
+    assert.equal(f.effects.filter(row => row.active).length, 1);
+    assert.equal(f.consumeCalls.length, 1);
+  });
+}
 
 test('only authenticated notifications for this subscription and package can permanently revoke a single purchase', async t => {
   const f = fixture(t);

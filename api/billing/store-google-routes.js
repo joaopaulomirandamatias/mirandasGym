@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { createWindow } from '../rate-limit.js';
 import { PLAY_ORDER, PLAY_PRODUCT, PLAY_TOKEN } from './store-google-config.js';
 import { createGooglePurchaseJournal } from './store-google-journal.js';
+import { PlayProviderError } from './store-google-provider.js';
 import { createGoogleVoidedRecovery } from './store-google-voided.js';
 
 const YET = 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED';
@@ -12,6 +13,7 @@ const ACK = new Set(['ACKNOWLEDGEMENT_STATE_PENDING', 'ACKNOWLEDGEMENT_STATE_ACK
 const PUBSUB_RESOURCE = /^projects\/[A-Za-z0-9_-]{1,80}\/subscriptions\/[A-Za-z0-9_.~+%-]{3,255}$/;
 const MAX_FUTURE_MS = 5 * 60_000;
 const RFC3339 = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const RETRYABLE_LOOKUP_STATUS = new Set([408, 429, 500, 502, 503, 504]);
 
 class StoreError extends Error {
   constructor(code, status) { super(code); this.code = code; this.status = status; }
@@ -19,8 +21,17 @@ class StoreError extends Error {
 
 const badPurchase = () => new StoreError('store-purchase-invalid', 400);
 const unavailable = () => new StoreError('store-provider-unavailable', 503);
+const inProgress = () => new StoreError('store-purchase-in-progress', 409);
 const holderMatches = (expected, received) => typeof received === 'string' && received.length === expected.length &&
   /^[A-Za-z0-9_-]+$/.test(received) && timingSafeEqual(Buffer.from(expected), Buffer.from(received));
+
+const settledGrant = (row, uid, productId) => row?.status === 'granted' && row.userId === uid && row.productId === productId &&
+  Number.isSafeInteger(row.credits) && row.credits > 0 && row.credits <= 100_000 &&
+  !Object.hasOwn(row, 'token') && !row.cancellationPending && !row.revocationPending;
+
+const retryableLookupFailure = error => error instanceof PlayProviderError && (
+  (error.code === 'store-provider-unavailable' && error.status === 503) ||
+  (error.code === 'store-provider-rejected' && RETRYABLE_LOOKUP_STATUS.has(error.status)));
 
 function purchaseTime(value) {
   const date = typeof value === 'string' && RFC3339.exec(value)?.[1];
@@ -74,6 +85,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
   const journal = createGooglePurchaseJournal({ file, secret, packageName });
   const budgets = createWindow({ max: 20, now });
   const locks = new Set();
+  const grantReplays = new Set();
   const digest = (kind, value) => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', packageName, kind, value])).digest('base64url');
   const accountId = uid => digest('account', uid);
   const tokenHash = token => digest('purchase-token', token);
@@ -92,7 +104,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
   const reply = (res, result) => json(res, result.status === 'pending' ? 202 : 200, result);
 
   async function locked(tokenKey, action) {
-    if (locks.has(tokenKey)) throw new StoreError('store-purchase-in-progress', 409);
+    if (locks.has(tokenKey)) throw inProgress();
     locks.add(tokenKey);
     try { return await action(); }
     finally { locks.delete(tokenKey); }
@@ -190,6 +202,34 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
     return { status: 'granted', credits: settled.credits };
   }
 
+  async function replaySettledGrant(tokenKey, token, uid, productId, callerIsCurrent) {
+    if (locks.has(tokenKey) || grantReplays.has(tokenKey)) throw inProgress();
+    grantReplays.add(tokenKey);
+    try {
+      let data, lookupFailure;
+      // Waiting for a read about a completed purchase must leave the revocation path free to record an alert.
+      try { data = await provider.lookupPurchase(token); }
+      catch (error) {
+        if (!retryableLookupFailure(error)) throw error;
+        lookupFailure = error;
+      }
+      return await locked(tokenKey, () => {
+        if (!callerIsCurrent()) throw new StoreError('store-unavailable', 404);
+        const current = journal.byToken(tokenKey);
+        if (current?.userId !== uid || current.productId !== productId) throw badPurchase();
+        if (current.status === 'revoked') {
+          if (current.revocationPending) throw unavailable();
+          return { status: 'revoked' };
+        }
+        if (current.status !== 'granted') throw unavailable();
+        if (data) return process(tokenKey, token, uid, { productId, credits: current.credits }, { canonical: data });
+        // A durable grant already confirms both the credit and the consumption; a lookup outage cannot grant it again.
+        if (lookupFailure && settledGrant(current, uid, productId)) return { status: 'granted', credits: current.credits };
+        throw lookupFailure || unavailable();
+      });
+    } finally { grantReplays.delete(tokenKey); }
+  }
+
   async function handleNotice({ id, notice }) {
     if (notice.packageName !== packageName || journal.noticeSeen(id)) return;
     const { voidedPurchaseNotification: voided, oneTimeProductNotification: item } = notice;
@@ -261,8 +301,12 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
       if (wait) return json(res, 429, { code: 'rate-limited', error: 'rate-limited', retryAfter: wait }, { 'Retry-After': String(wait) });
       const tokenKey = tokenHash(purchaseToken);
       try {
+        const existing = journal.byToken(tokenKey);
+        if (settledGrant(existing, uid, productId)) {
+          const result = await replaySettledGrant(tokenKey, purchaseToken, uid, productId, () => signedIn(req) === uid);
+          return signedIn(req) === uid ? reply(res, result) : fail(res, 404, 'store-unavailable');
+        }
         const result = await locked(tokenKey, () => {
-          const existing = journal.byToken(tokenKey);
           const product = existing?.userId === uid && existing.productId === productId && existing.credits
             ? { productId, credits: existing.credits } : productOf(productId);
           if (!product) throw badPurchase();

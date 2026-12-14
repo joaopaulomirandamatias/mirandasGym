@@ -25,6 +25,8 @@ const CONFIRMATIONS = new Set(['CHECKOUT_PAID', ...RECEIPTS]);
 const CHARGEBACK_STATES = new Set(['CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const SPLIT_AWAITING_SETTLEMENT = new Set(['PENDING', 'PROCESSING', 'AWAITING_CREDIT']);
 const SETTLED_SPLIT = new Set(['DONE', 'REFUNDED']);
+const SPLIT_DIVERGENCE_BLOCK = 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK';
+const SPLIT_DIVERGENCE_FINISHED = 'SUBSCRIPTION_SPLIT_DIVERGENCE_BLOCK_FINISHED';
 const INCOMPLETE_SPLIT_REFUND = new Set([
   'missing-split-refund-details', 'pending-split-refund', 'incomplete-split-refund', 'unmatched-refund-split',
 ]);
@@ -55,6 +57,13 @@ function splitMayBeStale(payment, charge, splitId) {
   if (!charge.issues.every(issue => issue === 'missing-personal-split')) return false;
   return !payment.split?.length ||
     (payment.split.length === 1 && charge.splitId === splitId && SPLIT_AWAITING_SETTLEMENT.has(charge.splitStatus));
+}
+
+function splitDisabledByDivergence(template, rule) {
+  if (!Array.isArray(template) || template.length !== 1) return false;
+  const [split] = template;
+  return split?.status === 'DISABLED' && split.disabledReason === 'VALUE_DIVERGENCE' &&
+    matchesPersonalSplitRule([{ ...split, disabled: false, disabledReason: null }], rule);
 }
 
 function reversalConfirmed(event, charge, payment) {
@@ -155,7 +164,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     if (order.closed) return 'expired';
     if (order.cancelRequested) return 'cancelling';
     if (order.review || Object.keys(order.pendingChecks || {}).length) return 'review';
-    if (order.inactive) return 'suspended';
+    if (order.inactive || order.splitBlocked) return 'suspended';
     if (order.subscriptionId) {
       const charges = ledger.chargesOf(order.id).sort((a, b) => b.dueDate.localeCompare(a.dueDate));
       const effective = charges.find(charge => charge.dueDate <= billingDay(now())) || charges.at(-1);
@@ -320,6 +329,36 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       order.templateMismatch = true;
       order.cancelRequested = true;
     }
+  }
+
+  function observeSubscriptionSplitBlock(order, subscription, { type, at }) {
+    const blockNotice = type === SPLIT_DIVERGENCE_BLOCK;
+    const expiredBlock = type === SPLIT_DIVERGENCE_FINISHED;
+    const rule = personalSplitRule(order);
+    const disabled = splitDisabledByDivergence(subscription.split, rule);
+    if (!blockNotice && !expiredBlock && !order.splitBlocked && !disabled) return;
+    if (at && order.splitStateAt && at < order.splitStateAt) return true;
+    if (!sameReference(subscription, order.id) || (subscription.customer && subscription.customer !== order.customerId)) return true;
+    if (!subscription.customer) return false;
+
+    const activeWithOriginalTerms = subscription.status === 'ACTIVE' && matchingSubscription(order, subscription);
+    const configured = activeWithOriginalTerms && matchesPersonalSubscriptionSplit(subscription.split, rule);
+    // A block-finished notice can arrive after the original split was explicitly reactivated.
+    if (configured && (type === 'SUBSCRIPTION_UPDATED' || (expiredBlock && subscription.split[0].status === 'ACTIVE'))) {
+      delete order.splitBlocked;
+      order.inactive = false;
+    } else if (expiredBlock) {
+      if (!at || at === order.splitStateAt || !activeWithOriginalTerms || !disabled) {
+        order.splitBlocked = true;
+        return false;
+      }
+      delete order.splitBlocked;
+      checkSubscription(order, subscription);
+    } else if (blockNotice || disabled) {
+      order.splitBlocked = true;
+    } else return true;
+    if (at) order.splitStateAt = at;
+    return true;
   }
 
   async function settledSplit(scope, payment, projected, prior, event, older, pendingCheck) {
@@ -603,6 +642,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       if (checkout) await handleCheckout(order, event);
       else if (payment) await reconcilePayment(order, event, payment.id);
       else if (!order.cancelled && subscription?.id === order.subscriptionId) {
+        if (subscription.invalidReference || (subscription.reference != null && subscription.reference !== order.id)) return true;
         const result = await asaas.lookupPersonalSplitSubscription(subscription.id);
         const current = orderBy(order.id);
         if (current?.cancelled || current?.subscriptionId !== subscription.id) return true;
@@ -610,14 +650,19 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         if (!result && !deletion) throw retry();
         if (result && (result.id !== subscription.id || (deletion &&
             (result.deleted !== true || !sameReference(result, order.id))))) throw retry();
-        edit(order.id, draft => {
-          if (deletion) cancelled(draft);
-          else if (matchingSubscription(draft, result)) checkSubscription(draft, result);
+        const observation = edit(order.id, draft => {
+          if (deletion) return cancelled(draft);
+          if (!result.deleted && result.status !== 'EXPIRED') {
+            const block = observeSubscriptionSplitBlock(draft, result, event);
+            if (block !== undefined) return block;
+          }
+          if (matchingSubscription(draft, result)) checkSubscription(draft, result);
           else {
             draft.review = true;
             draft.cancelRequested = true;
           }
         });
+        if (observation === false) throw retry();
         if (orderBy(order.id)?.cancelRequested) await finishCancellation(order.id);
       }
       return true;
