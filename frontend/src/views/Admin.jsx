@@ -11,7 +11,7 @@ import { pathBefore } from '../lib/nav.js'
 import { confirmSheet } from '../sheets.jsx'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
-import { dateLocale, useLang } from '../lib/i18n.js'
+import { dateLocale, t, useLang } from '../lib/i18n.js'
 import { adminT } from '../lib/admin-i18n.js'
 import AdminCoach from './AdminCoach.jsx'
 import AdminCommunity from './AdminCommunity.jsx'
@@ -100,8 +100,16 @@ function UserDetail({ id, viewerOwner, buddyUsers, onChanged, close }) {
   }
   const doDelete = () => {
     api('/api/admin/user/delete', { method: 'POST', body: JSON.stringify({ id: u.id }) })
-      .then(() => { toast(adminT('Account deleted')); onChanged(); close() })
-      .catch(e => toast(e.message))
+      .then(result => {
+        toast(result?.cleanupPending === true
+          ? t('Account deletion accepted. Cleanup is still in progress.')
+          : adminT('Account deleted'))
+        onChanged()
+        close()
+      })
+      .catch(e => toast(e?.data?.code === 'account-deletion-unavailable'
+        ? t('The server couldn’t accept the deletion right now. Try again.')
+        : e.message))
   }
   const setDisabled = disabled => {
     api('/api/admin/user/disable', { method: 'POST', body: JSON.stringify({ id: u.id, disabled }) })

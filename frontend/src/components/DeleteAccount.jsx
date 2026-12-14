@@ -28,10 +28,11 @@ export function deleteAccountError(e) {
   switch (e?.data?.code) {
     case 'confirm-name': return t('That is not your account name.')
     case 'last-admin': return t('You’re the only admin here, and other profiles still use this server. Make someone else an admin first.')
+    case 'account-deletion-unavailable': return t('The server couldn’t accept the deletion right now. Try again.')
   }
   if (e?.data?.code || e?.status === 429) return passwordError(e)
   if (e?.status == null && e?.name && e.name !== 'TypeError' && e.name !== 'Error') return t('Your passkey could not be confirmed.')
-  return t('Couldn’t delete the account. Nothing was removed.')
+  return t('Couldn’t confirm the account deletion.')
 }
 
 export function DeleteAccountSheet({ close, exportBackup, exportBackupZip, hasMedia, done }) {
@@ -52,9 +53,11 @@ export function DeleteAccountSheet({ close, exportBackup, exportBackupZip, hasMe
     setStep('confirm')
   }
   const remove = async proof => {
-    await useStore.getState().deleteAccount(typed.trim(), proof)
+    const result = await useStore.getState().deleteAccount(typed.trim(), proof)
     close()
-    useUI.getState().toast(t('Your account is gone. Thanks for every rep.'))
+    useUI.getState().toast(result?.cleanupPending === true
+      ? t('Account deletion accepted. Cleanup is still in progress.')
+      : t('Your account is gone. Thanks for every rep.'))
     done?.()
   }
   // The phone app cannot hold a passkey for your server (its own origin is not the server's), so
@@ -67,7 +70,7 @@ export function DeleteAccountSheet({ close, exportBackup, exportBackupZip, hasMe
   return <>
     <h3>{t('Delete your account?')}</h3>
     <div className="muted small" style={{ marginBottom: 14, lineHeight: 1.5 }}>
-      {t('Your profile, workouts, body weight, photos and videos are deleted from this server for good. There is no undo, and not even your admin can bring them back.')}
+      {t('Deleting your account permanently removes your profile, workouts, body weight, photos and videos from this server. Your access ends once the server accepts your request.')}
     </div>
     {step === 'name' ? <>
       <div className="small" style={{ marginBottom: 8 }}>{t('Want a copy first? Export a backup. You can import it into openGym anytime.')}</div>

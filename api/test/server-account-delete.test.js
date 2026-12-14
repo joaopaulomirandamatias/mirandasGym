@@ -13,9 +13,11 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { hashPassword } from '../password.js';
-import { boundPort } from './helpers.mjs';
+import { createIntegrations } from '../integrations/index.js';
+import { boundPort, eventually } from './helpers.mjs';
 
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
@@ -28,7 +30,7 @@ let pwHash;
 before(async () => { pwHash ??= await hashPassword(GOOD); });
 const ADMIN = 'u_adm_1', ADMIN2 = 'u_adm_2', USER = 'u_usr_1';
 const as = uid => ({ Cookie: `gymsid=${mintSession(uid)}`, 'Content-Type': 'application/json', Origin: 'http://localhost:8080' });
-async function startServer(t, { users: which = ['admin', 'user'], env = {} } = {}) {
+async function startServer(t, { users: which = ['admin', 'user'], env = {}, fault = '', saveBackup = false } = {}) {
   pwHash ??= await hashPassword(GOOD);
   const pw = { h: pwHash, set: new Date().toISOString() };
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-selfdel-'));
@@ -46,6 +48,7 @@ async function startServer(t, { users: which = ['admin', 'user'], env = {} } = {
     subs: [{ endpoint: 'https://push/user', userId: USER }, { endpoint: 'https://push/admin', userId: ADMIN }],
     invites: [{ code: 'CODE1', usedBy: USER, usedAt: new Date().toISOString() }],
   }));
+  if (saveBackup) fs.copyFileSync(path.join(dataDir, 'db.json'), path.join(dataDir, 'db.json.bak'));
   for (const uid of [USER, ADMIN]) fs.writeFileSync(path.join(dataDir, `state-${uid}.json`), JSON.stringify({ unit: 'kg', workouts: [], _rev: 3 }));
   // The Coach's record of each: a plan waiting for a yes, and today's count.
   fs.mkdirSync(path.join(dataDir, 'coach'));
@@ -55,25 +58,217 @@ async function startServer(t, { users: which = ['admin', 'user'], env = {} } = {
       pending: { id: 'j1', plan: { routines: [{ name: 'Secret plan' }] } },
     }));
   }
-  const child = spawn(process.execPath, ['server.js'], {
-    cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', PASSWORD_LOGIN: '1', AUDIT_LOG: '1', ...env },
-  });
+  let child;
   const h = { api: '', log: '', dataDir };
-  child.stdout.on('data', d => h.log += d);
-  child.stderr.on('data', d => h.log += d);
-  t.after(() => { child.kill('SIGKILL'); fs.rmSync(dataDir, { recursive: true, force: true }); });
-  h.port = await boundPort(child, () => h.log);
-  h.api = `http://127.0.0.1:${h.port}`;
-  h.del = async (uid, body) => {
-    const r = await fetch(`${h.api}/api/account/delete`, { method: 'POST', headers: as(uid), body: JSON.stringify(body) });
+  function exited() {
+    if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve([child.exitCode, child.signalCode]);
+    return once(child, 'exit');
+  }
+  async function stop() {
+    const done = exited();
+    child.kill('SIGKILL');
+    await done;
+  }
+  async function launch(nextFault) {
+    const preload = nextFault ? ['--import', './test/account-delete-fault.mjs'] : [];
+    child = spawn(process.execPath, [...preload, 'server.js'], {
+      cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', PASSWORD_LOGIN: '1', AUDIT_LOG: '1',
+        ...env, ACCOUNT_DELETE_TEST_FAULT: nextFault, ACCOUNT_DELETE_TEST_UID: USER },
+    });
+    child.stdout.on('data', d => h.log += d);
+    child.stderr.on('data', d => h.log += d);
+    h.port = await boundPort(child, () => h.log);
+    h.api = `http://127.0.0.1:${h.port}`;
+  }
+  t.after(async () => { await stop(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  h.exited = exited;
+  h.restart = async (nextFault = '', stopped = () => {}) => {
+    await stop();
+    stopped();
+    await launch(nextFault);
+  };
+  await launch(fault);
+  h.post = async (route, uid, body) => {
+    const r = await fetch(`${h.api}${route}`, { method: 'POST', headers: as(uid), body: JSON.stringify(body) });
     return { status: r.status, body: await r.json(), cookie: r.headers.get('set-cookie') || '' };
   };
+  h.del = (uid, body) => h.post('/api/account/delete', uid, body);
+  h.me = uid => fetch(`${h.api}/api/me`, { headers: as(uid) });
   h.db = () => JSON.parse(fs.readFileSync(path.join(h.dataDir, 'db.json'), 'utf8'));
   h.audit = () => fs.readFileSync(path.join(h.dataDir, 'audit.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
   h.stackFrames = () => h.log.split('\n').filter(l => /^\s+at /.test(l)).length;
   return h;
 }
+
+const removeOwnAccount = h => h.del(USER, { name: 'Mallory', current: GOOD });
+const stateFile = (h, uid) => path.join(h.dataDir, `state-${uid}.json`);
+const deletionJournal = h => path.join(h.dataDir, 'account-deletions.json');
+const cleanupPending = h => fs.existsSync(deletionJournal(h)) &&
+  JSON.parse(fs.readFileSync(deletionJournal(h), 'utf8')).pending.includes(USER);
+const waitForCleanup = h => eventually(() => !cleanupPending(h) && !fs.existsSync(stateFile(h, USER)))
+  .catch(error => { throw new Error(`Account cleanup did not finish after restart.\n${h.log}`, { cause: error }); });
+
+async function seedSummaryActivity(h) {
+  for (const uid of [USER, ADMIN]) {
+    assert.equal((await h.post('/api/buddy/summary-activity', uid, { event: 'weekly-report' })).status, 200);
+  }
+  // The metrics normally flush on a timer. Persist them through an ordinary server write.
+  assert.equal((await h.post('/api/admin/user/disable', ADMIN, { id: USER, disabled: false })).status, 200);
+  const activity = h.db().buddySummaryActivity;
+  assert.equal(Object.keys(activity.ledgers['weekly-report']).length, 2);
+  return activity;
+}
+
+test('a failed deletion intent keeps the session, files and metrics intact and accepts a later retry', async t => {
+  const h = await startServer(t, { fault: 'intent-once' });
+  const metrics = await seedSummaryActivity(h);
+  const db = h.db();
+  const state = fs.readFileSync(stateFile(h, USER), 'utf8');
+  const coach = path.join(h.dataDir, 'coach', `${USER}.json`);
+  const coachRecord = fs.readFileSync(coach, 'utf8');
+
+  const blocked = await removeOwnAccount(h);
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.body.code, 'account-deletion-unavailable');
+  assert.equal(blocked.cookie, '');
+  assert.equal(cleanupPending(h), false);
+  assert.equal((await h.me(USER)).status, 200);
+  assert.deepEqual(h.db(), db);
+  assert.equal(fs.readFileSync(stateFile(h, USER), 'utf8'), state);
+  assert.equal(fs.readFileSync(coach, 'utf8'), coachRecord);
+  assert.ok(!h.audit().some(row => row.ev === 'auth.account.delete'));
+
+  // Prove the first request also kept the metrics in memory, where they could be lost on a later save.
+  assert.equal((await h.post('/api/admin/user/disable', ADMIN, { id: USER, disabled: false })).status, 200);
+  assert.deepEqual(h.db().buddySummaryActivity, metrics);
+  const retried = await removeOwnAccount(h);
+  assert.deepEqual({ status: retried.status, body: retried.body }, { status: 200, body: { ok: true } });
+  assert.match(retried.cookie, /gymsid=;.*Max-Age=0/);
+  assert.equal((await h.me(USER)).status, 401);
+  assert.equal(cleanupPending(h), false);
+  assert.equal(Object.keys(h.db().buddySummaryActivity.ledgers['weekly-report']).length, 1);
+});
+
+test('a committed deletion survives an outdated backup and primary corruption while other accounts stay usable', async t => {
+  const h = await startServer(t, { fault: 'backup-and-state', saveBackup: true });
+  const metrics = await seedSummaryActivity(h);
+  const backup = path.join(h.dataDir, 'db.json.bak');
+  const previousBackup = fs.readFileSync(backup, 'utf8');
+  const otherState = fs.readFileSync(stateFile(h, ADMIN), 'utf8');
+
+  const deleted = await removeOwnAccount(h);
+  assert.equal(deleted.status, 202);
+  assert.deepEqual(deleted.body, { ok: true, cleanupPending: true });
+  assert.match(deleted.cookie, /gymsid=;.*Max-Age=0/);
+  assert.equal((await h.me(USER)).status, 401);
+  assert.deepEqual(JSON.parse(fs.readFileSync(deletionJournal(h), 'utf8')), { pending: [USER] });
+  assert.equal(fs.statSync(deletionJournal(h)).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(backup, 'utf8'), previousBackup);
+  assert.ok(JSON.parse(previousBackup).users.some(user => user.id === USER));
+  assert.ok(fs.existsSync(stateFile(h, USER)), 'the intentionally failed cleanup still needs to run');
+
+  await h.restart('state', () => fs.writeFileSync(path.join(h.dataDir, 'db.json'), '{interrupted'));
+  assert.match(h.log, /using db\.json\.bak/);
+  assert.equal((await h.me(USER)).status, 401);
+  assert.equal((await h.me(ADMIN)).status, 200);
+  assert.equal((await h.post('/api/login/password', USER, { name: 'Mallory', password: GOOD })).status, 401);
+  assert.equal((await h.post('/api/login/password', ADMIN, { name: 'Adminna', password: GOOD })).status, 200);
+  assert.equal(fs.readFileSync(stateFile(h, ADMIN), 'utf8'), otherState);
+  assert.equal(cleanupPending(h), true);
+  assert.ok(fs.existsSync(stateFile(h, USER)));
+
+  await h.restart();
+  await waitForCleanup(h);
+  assert.equal((await h.me(USER)).status, 401);
+  assert.equal((await h.me(ADMIN)).status, 200);
+  assert.deepEqual(h.db().users.map(user => user.id), [ADMIN]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(backup, 'utf8')).users.map(user => user.id), [ADMIN]);
+  assert.equal(fs.readFileSync(stateFile(h, ADMIN), 'utf8'), otherState);
+  const otherMetric = crypto.createHmac('sha256', SECRET).update('budboost-summary-activity:v1\0weekly-report\0').update(ADMIN).digest('base64url');
+  assert.deepEqual(h.db().buddySummaryActivity.ledgers['weekly-report'], { [otherMetric]: metrics.ledgers['weekly-report'][otherMetric] });
+});
+
+test('a hard stop after the deletion intent and before cleanup still revokes the account after restart', async t => {
+  const h = await startServer(t, { fault: 'crash-after-intent' });
+  const oldDb = fs.readFileSync(path.join(h.dataDir, 'db.json'), 'utf8');
+  const oldState = fs.readFileSync(stateFile(h, USER), 'utf8');
+  const coach = path.join(h.dataDir, 'coach', `${USER}.json`);
+  await assert.rejects(removeOwnAccount(h), TypeError);
+  assert.deepEqual(await h.exited(), [null, 'SIGKILL']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(deletionJournal(h), 'utf8')), { pending: [USER] });
+  assert.equal(fs.readFileSync(path.join(h.dataDir, 'db.json'), 'utf8'), oldDb);
+  assert.equal(fs.readFileSync(stateFile(h, USER), 'utf8'), oldState);
+  assert.ok(fs.existsSync(coach));
+
+  await h.restart();
+  assert.equal((await h.me(USER)).status, 401);
+  assert.equal((await h.me(ADMIN)).status, 200);
+  await waitForCleanup(h);
+  assert.equal(fs.existsSync(coach), false);
+});
+
+test('administrator deletion commits and revokes the target even when the main account database cannot be written', async t => {
+  const h = await startServer(t, { fault: 'db' });
+  const deleted = await h.post('/api/admin/user/delete', ADMIN, { id: USER });
+  assert.equal(deleted.status, 202);
+  assert.deepEqual(deleted.body, { ok: true, id: USER, cleanupPending: true });
+  assert.equal(deleted.cookie, '');
+  assert.equal((await h.me(ADMIN)).status, 200);
+  assert.equal((await h.me(USER)).status, 401);
+  assert.ok(h.db().users.some(user => user.id === USER));
+  assert.equal(cleanupPending(h), true);
+
+  await h.restart();
+  assert.equal((await h.me(USER)).status, 401);
+  assert.equal((await h.me(ADMIN)).status, 200);
+  await waitForCleanup(h);
+  assert.deepEqual(h.db().users.map(user => user.id), [ADMIN]);
+});
+
+test('integration cleanup retries the credential and outbox writes in the same process', t => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-del-integrations-'));
+  t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+  const hub = createIntegrations({ dataDir, secret: SECRET, env: { INTEGRATIONS: 'webhook' },
+    transport: () => assert.fail('Account cleanup must not send a delivery') });
+  const outbox = hub._outbox();
+  for (const uid of [USER, ADMIN]) {
+    const { connection } = hub.connect(uid, 'webhook', { url: 'https://hooks.example.com/fixture' });
+    assert.equal(outbox.enqueue({ id: `job-${uid}`, key: `webhook:${uid}:${connection.id}:fixture`, uid,
+      conn: connection.id, provider: 'webhook', ev: 'workout.finished', payload: {} }), 'queued');
+  }
+
+  const credential = path.join(dataDir, 'integrations', `u-${USER}.json`);
+  const otherCredential = path.join(dataDir, 'integrations', `u-${ADMIN}.json`);
+  const queue = path.join(dataDir, 'integrations', 'outbox.json');
+  const originalQueue = fs.readFileSync(queue, 'utf8');
+  const unlink = fs.unlinkSync;
+  const rename = fs.renameSync;
+  let credentialAttempts = 0;
+  let queueAttempts = 0;
+  const diskError = () => Object.assign(new Error('Fixture simulated I/O failure'), { code: 'EIO' });
+  t.mock.method(fs, 'unlinkSync', file => {
+    if (file === credential && ++credentialAttempts === 1) throw diskError();
+    unlink(file);
+  });
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (target === queue && ++queueAttempts === 1) throw diskError();
+    rename(source, target);
+  });
+  t.mock.method(console, 'error', () => {});
+
+  assert.equal(hub.removeUser(USER), false);
+  assert.deepEqual([credentialAttempts, queueAttempts], [1, 1]);
+  assert.ok(fs.existsSync(credential));
+  assert.equal(fs.readFileSync(queue, 'utf8'), originalQueue);
+  assert.deepEqual(outbox.snapshot().jobs.map(job => job.uid), [ADMIN]);
+
+  assert.equal(hub.removeUser(USER), undefined);
+  assert.deepEqual([credentialAttempts, queueAttempts], [2, 2]);
+  assert.equal(fs.existsSync(credential), false);
+  assert.ok(fs.existsSync(otherCredential));
+  assert.deepEqual(JSON.parse(fs.readFileSync(queue, 'utf8')).jobs.map(job => job.uid), [ADMIN]);
+});
 
 test('removes the account and everything attached to it, and ends the session', async t => {
   const h = await startServer(t);

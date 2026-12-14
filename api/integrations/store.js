@@ -16,7 +16,7 @@
  *   } */
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWrite } from '../durable.js';
+import { atomicWrite, syncDir } from '../durable.js';
 import { seal, open } from './crypto.js';
 
 export const LOG_MAX = 50;
@@ -125,7 +125,17 @@ export function createStore({ dir, key, now = Date.now }) {
       save(uid, list.filter(x => x.id !== id));
       return true;
     },
-    removeUser(uid) { cache.delete(uid); try { fs.unlinkSync(fileOf(uid)); } catch { /* none */ } },
+    removeUser(uid) {
+      cache.delete(uid);
+      const file = fileOf(uid);
+      let failed = false;
+      for (const candidate of [file, file + '.tmp']) {
+        try { fs.unlinkSync(candidate); }
+        catch (error) { if (error.code !== 'ENOENT') failed = true; }
+      }
+      syncDir(dir);
+      if (failed) return false;
+    },
     /** One more line in the connection's log, the oldest dropping out past LOG_MAX. */
     log(uid, id, entry) {
       return api.update(uid, id, r => { r.log = [...r.log, logEntry(entry, now())].slice(-LOG_MAX); });

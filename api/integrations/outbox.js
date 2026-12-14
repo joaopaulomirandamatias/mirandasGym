@@ -89,7 +89,7 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
   function persist() {
     prune();
     try { atomicWrite(file, JSON.stringify(st), 0o600); }
-    catch (e) { console.error('integrations: could not save the outbox', e.message); }
+    catch (e) { console.error('integrations: could not save the outbox', e.message); return false; }
   }
   const soon = () => {
     if (kick || !timer) return;
@@ -200,7 +200,7 @@ export function createOutbox({ file, deliver, rateOf = () => [], onSettled = () 
       st.jobs = st.jobs.filter(j => j.uid !== uid);
       st.failed = st.failed.filter(j => j.uid !== uid);
       for (const k of Object.keys(st.done)) if (k.includes(':' + uid + ':')) delete st.done[k];
-      persist();
+      return persist();
     },
     counts(uid, conn) {
       const mine = j => j.uid === uid && j.conn === conn;

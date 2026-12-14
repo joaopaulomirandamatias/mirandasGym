@@ -117,6 +117,8 @@ Em 14/12/2026, o painel marcava **0 de 12 itens da ficha** e **0 de 3 etapas do 
 
 Use o endereço público **Excluir conta do BudBoost** no campo de exclusão de conta do Play Console. O botão **Abrir minha conta** leva à página **Conta** no navegador. Se for preciso entrar, faça login e depois selecione **Excluir minha conta**. O fluxo usa a sessão e a confirmação que o BudBoost já exige para essa operação. Para verificar o endereço antes de enviar, abra-o em uma janela privada e faça o percurso com uma conta de teste. [Página pública de exclusão](https://budboost.com.br/excluir-conta.html) · [Requisitos do Google Play](https://support.google.com/googleplay/android-developer/answer/13327111?hl=pt-BR)
 
+O acesso termina após o servidor registrar a solicitação de exclusão. Se o processamento ainda estiver em curso, a tela informa a pendência. Ao reiniciar, o servidor retoma a limpeza, inclusive se precisar usar a cópia local da base de contas. Para restaurar uma cópia completa do volume, preserve e reaplique as exclusões aceitas após a data da cópia antes de reabrir o serviço. [Orientações da Apple sobre exclusão de conta](https://developer.apple.com/help/app-review/guideline-reference/5-1-1-account-deletion) · [Restauração de volumes no Railway](https://docs.railway.com/volumes/backups)
+
 Se a pessoa já tem um código de redefinição, **Perdeu o acesso? → Usar código de redefinição** abre o formulário no navegador e no app BudBoost. Ao começar por **Abrir minha conta** no site de exclusão, a página **Conta** continua sendo o destino após entrar. O código da senha é separado do código para adicionar um dispositivo com chave de acesso.
 
 ### Política de privacidade, saúde e Desafios

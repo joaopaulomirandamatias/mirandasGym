@@ -740,15 +740,19 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
   function removeUser(userId) {
     // Account removal clears the user table before this is called. Include their old
     // score when recognizing a legacy milestone, then revoke the notice snapshot.
-    for (const group of store.read()) {
+    const options = { cleanPhotos: false };
+    for (const group of store.read(options)) {
       if (group.organizerId === userId || !joined(group, userId)) continue;
       const tracked = trackCollectiveMilestone(group, group, userId);
       if (tracked !== group) store.save(tracked);
     }
-    for (const { id, challengeRemoved: removed } of store.removeUser(userId)) {
+    for (const { id, challengeRemoved: removed } of store.removeUser(userId, options)) {
       if (removed) challengeRemoved(id, userId);
       else membershipRemoved(id, userId);
     }
+    // The committed groups are the source of truth on retries. Emit membership changes from
+    // that commit once, then retry a failed orphan unlink without replaying their events.
+    store.cleanRemovedPhotos();
   }
 
   const metrics = newsMutes => summarizeChallengeMetrics(store.read(), {

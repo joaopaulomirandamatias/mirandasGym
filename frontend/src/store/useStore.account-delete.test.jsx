@@ -64,4 +64,26 @@ describe('deleteAccount', () => {
     expect(stopRest).not.toHaveBeenCalled()
     expect(JSON.parse(localStorage.getItem('gym_stash'))).toEqual(stash())
   })
+
+  it('signs out on an accepted deletion and returns the pending cleanup status', async () => {
+    api.mockResolvedValue({ ok: true, cleanupPending: true })
+    await expect(useStore.getState().deleteAccount('One')).resolves.toEqual({ ok: true, cleanupPending: true })
+    expect(useStore.getState().user).toBeNull()
+    expect(useStore.getState().S.workouts).toEqual([])
+    expect(Object.keys(JSON.parse(localStorage.getItem('gym_stash')))).toEqual([ORIGIN() + '|user-2'])
+  })
+
+  it('preserves a different session that opened while the deletion request was in flight', async () => {
+    let finish
+    api.mockImplementation(() => new Promise(resolve => { finish = resolve }))
+    const deleting = useStore.getState().deleteAccount('One')
+    const another = { id: 'user-2', name: 'Two' }
+    useStore.setState({ user: another, S: { ...S0(), workouts: [workout('other-workout')] } })
+    finish({ ok: true, cleanupPending: true })
+    await deleting
+    expect(useStore.getState().user).toEqual(another)
+    expect(useStore.getState().S.workouts.map(w => w.id)).toEqual(['other-workout'])
+    expect(stopRest).not.toHaveBeenCalled()
+    expect(Object.keys(JSON.parse(localStorage.getItem('gym_stash')))).toEqual([ORIGIN() + '|user-2'])
+  })
 })

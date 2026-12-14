@@ -17,13 +17,26 @@ export function createShareLog({ dir, maxEntries = 5000, keepDays = 365, undoDay
   const file = uid => path.join(dir, safe(uid) + '.json');
   const cache = new Map();
 
-  function read(uid) {
-    if (cache.has(uid)) return cache.get(uid);
+  function load(uid, strict = false) {
     let doc;
-    try { doc = JSON.parse(fs.readFileSync(file(uid), 'utf8')); } catch { doc = null; }
+    try {
+      doc = JSON.parse(fs.readFileSync(file(uid), 'utf8'));
+      if (strict && (!Array.isArray(doc?.log) ||
+          ['inbox', 'undo'].some(key => Object.hasOwn(doc, key) && !Array.isArray(doc[key])))) {
+        throw new Error('Invalid sharing log');
+      }
+    } catch (error) {
+      if (strict && error.code !== 'ENOENT') throw error;
+      doc = null;
+    }
     if (!doc || !Array.isArray(doc.log)) doc = { v: 1, log: [] };
     if (!Array.isArray(doc.inbox)) doc.inbox = [];
     if (!Array.isArray(doc.undo)) doc.undo = [];
+    return doc;
+  }
+  function read(uid) {
+    if (cache.has(uid)) return cache.get(uid);
+    const doc = load(uid);
     cache.set(uid, doc);
     return doc;
   }
@@ -108,12 +121,15 @@ export function createShareLog({ dir, maxEntries = 5000, keepDays = 365, undoDay
     /** Account deleted: the member's own log goes with them. */
     remove(uid) {
       cache.delete(uid);
-      try { fs.unlinkSync(file(uid)); } catch { /* never had one */ }
+      try { fs.unlinkSync(file(uid)); }
+      catch (error) { if (error.code !== 'ENOENT') throw error; }
     },
     /** A trainer or lead deleted their account: their name leaves every log it is in (design 10.4.4). */
     anonymize(memberIds, actorId) {
       for (const uid of memberIds) {
-        const doc = read(uid);
+        // Retry from disk. A failed write must not leave an anonymized cache standing in for a
+        // log that still holds the identity, and a bad read must not count as an empty log.
+        const doc = load(uid, true);
         let changed = false;
         for (const e of [...doc.log, ...doc.inbox, ...doc.undo]) {
           for (const k of ['actor', 'peer', 'from', 'by']) {

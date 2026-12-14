@@ -76,6 +76,7 @@ import { createMediaStore, mediaLimits, mediaConfig, MediaError, HASH_RE } from 
 import { effectiveRoutineId } from './queue.js';
 import { stampPut, highestStamp } from './sync-stamps.js';
 import { atomicWrite as durableWrite } from './durable.js';
+import { createAccountDeletions } from './account-deletions.js';
 import { ipv6Groups, guardedLookup, pushEndpointError, MAX_PUSH_ENDPOINT, outboundLookup } from './net-guard.js';
 import { createIntegrations } from './integrations/index.js';
 import { integrationRoutes } from './integrations/routes.js';
@@ -199,6 +200,7 @@ if (process.env.REQUIRE_RAILWAY_VOLUME === '1') {
   }
 }
 fs.mkdirSync(DATA, { recursive: true });
+const accountDeletions = createAccountDeletions(path.join(DATA, 'account-deletions.json'));
 /* The secrets are locked down file by file rather than by sealing the whole directory.
  *
  * A blanket `chmod 0700` on DATA looks stronger and is worse: ./data is a host bind mount and
@@ -211,18 +213,12 @@ fs.mkdirSync(DATA, { recursive: true });
  * reason to refuse to boot. The privilege drop in adapters/spawn.js is the control that does
  * fail closed. */
 const lock = f => { try { fs.chmodSync(path.join(DATA, f), 0o600); } catch { /* not present yet, or host says no */ } };
-['secret', 'db.json', 'coach.json'].forEach(lock);
+['secret', 'db.json', 'coach.json', 'account-deletions.json'].forEach(lock);
 
 /* ---------- secret + db ---------- */
 const secretFile = path.join(DATA, 'secret');
 if (!fs.existsSync(secretFile)) fs.writeFileSync(secretFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
 const SECRET = fs.readFileSync(secretFile, 'utf8').trim();
-const syncMetrics = createSyncMetrics({ file: path.join(DATA, 'sync-metrics.json'), secret: SECRET,
-  onError: () => console.error('Sync metrics storage is unavailable') });
-// Integrations (integrations/, docs/INTEGRATIONS.md): off unless INTEGRATIONS names some. Their
-// connections live in DATA_DIR/integrations/, sealed with a key derived from SECRET.
-const integrations = createIntegrations({ dataDir: DATA, secret: SECRET, version: '1' });
-
 const dbFile = path.join(DATA, 'db.json');
 // Every account, passkey and invite. Only a missing file starts empty: an unreadable one (a write
 // cut short by a power loss, a damaged restore) used to boot with no users at all, and the first
@@ -231,14 +227,8 @@ const dbFile = path.join(DATA, 'db.json');
 // saveDb keeps of each version it writes (db.json.bak) is used; with neither readable the server
 // refuses to start, saying why, rather than start as a new instance.
 function loadDb() {
-  let raw;
-  try { raw = fs.readFileSync(dbFile, 'utf8'); }
-  catch (e) { if (e.code === 'ENOENT') return { users: [], creds: [], subs: [], invites: [] }; throw e; }
   const parse = text => { const v = JSON.parse(text); if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('not an object'); return v; };
-  try { return parse(raw); } catch (err) {
-    const aside = `${dbFile}.unreadable-${Date.now()}`;
-    try { fs.copyFileSync(dbFile, aside); } catch { /* the original stays where it is anyway */ }
-    console.error(`db.json cannot be read (${err.message}); kept a copy as ${path.basename(aside)}`);
+  function loadCopy() {
     try {
       const bak = parse(fs.readFileSync(dbFile + '.bak', 'utf8'));
       console.error('db.json: using db.json.bak, the copy of the last save');
@@ -248,6 +238,19 @@ function loadDb() {
       process.exit(1);
     }
   }
+  let raw;
+  try { raw = fs.readFileSync(dbFile, 'utf8'); }
+  catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    if (accountDeletions.list().length) return loadCopy();
+    return { users: [], creds: [], subs: [], invites: [] };
+  }
+  try { return parse(raw); } catch (err) {
+    const aside = `${dbFile}.unreadable-${Date.now()}`;
+    try { fs.copyFileSync(dbFile, aside); } catch { /* the original stays where it is anyway */ }
+    console.error(`db.json cannot be read (${err.message}); kept a copy as ${path.basename(aside)}`);
+    return loadCopy();
+  }
 }
 let db = loadDb();
 db.users = db.users || [];
@@ -255,6 +258,11 @@ db.creds = db.creds || [];
 db.subs = db.subs || [];
 db.invites = db.invites || [];
 db.deviceLinks = db.deviceLinks || [];   // unused one-time device links, hashed (device-link.js)
+for (const uid of accountDeletions.list()) detachAccountFromDb(uid);
+const syncMetrics = createSyncMetrics({ file: path.join(DATA, 'sync-metrics.json'), secret: SECRET,
+  onError: () => console.error('Sync metrics storage is unavailable') });
+// Off unless INTEGRATIONS names some. Connections live in DATA_DIR/integrations/, sealed with SECRET.
+const integrations = createIntegrations({ dataDir: DATA, secret: SECRET, version: '1' });
 const registrationMetrics = createRegistrationMetrics({ database: () => db, persist: saveDb,
   onError: () => console.error('Registration counters could not be saved') });
 const buddySummaryActivity = createBuddySummaryActivity({ database: () => db, secret: SECRET, persist: saveDb,
@@ -296,7 +304,7 @@ const codeGuard = createCodeGuard();
 // way: loadDb falls back to it. A copy of the version being replaced, as it used to be, lost
 // whatever the last save wrote (a profile just created) when db.json was later found unreadable.
 // A write cut short leaves the previous db.json.bak whole (temporary file and rename).
-function saveDb() {
+function saveDb({ requireCopy = false } = {}) {
   registrationMetrics.beforeSave();
   buddySummaryActivity.beforeSave();
   const text = JSON.stringify(db, null, 2);
@@ -304,7 +312,10 @@ function saveDb() {
   registrationMetrics.saved();
   buddySummaryActivity.saved();
   try { atomicWrite(dbFile + '.bak', text, 0o600); }
-  catch (e) { console.error('db.json.bak could not be written', e.message); }
+  catch (e) {
+    if (requireCopy) throw e;
+    console.error('db.json.bak could not be written', e.message);
+  }
 }
 
 function commitLocalRegistration(req, user, { attempt, invite, credential }) {
@@ -1794,7 +1805,7 @@ function setPassword(user, h) {
 // it may be a cookie someone walked off with, and a password would turn it into a way in that
 // outlives "sign out everywhere". Same ceremony as /api/login/verify, and the credential has
 // to belong to this account.
-async function passkeyStepUp(user, body) {
+async function passkeyStepUp(user, body, { recordUse = true } = {}) {
   const c = takeChallenge(body.cid);
   const cred = c?.kind === 'login' && db.creds.find(x => x.id === body.credential?.id && x.userId === user.id);
   if (!cred) return false;
@@ -1805,8 +1816,10 @@ async function passkeyStepUp(user, body) {
       credential: { id: cred.id, publicKey: b64uToBuf(cred.publicKey), counter: cred.counter, transports: cred.transports }
     });
     if (!v.verified) return false;
-    cred.counter = v.authenticationInfo.newCounter;
-    cred.lastUsed = new Date().toISOString();
+    if (recordUse) {
+      cred.counter = v.authenticationInfo.newCounter;
+      cred.lastUsed = new Date().toISOString();
+    }
     return true;
   } catch { return false; }
 }
@@ -1871,7 +1884,9 @@ async function proveOwner(req, res, user, body, act) {
     return null;
   }
   if (body.credential) {
-    if (await passkeyStepUp(user, body)) return 'passkey';
+    // A deletion has its own durable commit. Its one-use challenge still applies, but an
+    // unavailable deletion journal must leave the account's credentials unchanged.
+    if (await passkeyStepUp(user, body, { recordUse: act !== 'account-delete' })) return 'passkey';
     audit(req, 'auth.proof.fail', { ok: false, user, msg: 'step-up-failed', act });
     json(res, 403, { error: 'the passkey could not be verified', code: 'passkey' });
     return null;
@@ -1926,53 +1941,86 @@ function invalidateBuddyEmailDestination(uid, res) {
   }
 }
 
-// Everything of an account, gone for good: the user record, their passkeys, push subscriptions,
-// device links and live presence, and outside db.json their training history, any Coach
-// credential and their photos and videos. The admin's delete and the account's own both end here.
-function removeAccount(u) {
-  pushLockTests.stopUser(u.id);
-  db.users = db.users.filter(x => x.id !== u.id);
-  db.creds = (db.creds || []).filter(c => c.userId !== u.id);
-  db.subs = (db.subs || []).filter(x => x.userId !== u.id);
-  dropDeviceLinks(db, u.id);
-  dropWatchLinks(db, u.id);
-  dropWatchCodes(watchCodes, u.id);
-  revokeTokens(db, u.id);
-  presence.delete(u.id);
-  // The training history and any Coach credential of theirs, both outside db.json.
-  try { fs.unlinkSync(stateFile(u.id)); } catch { /* already gone */ }
-  try { fs.unlinkSync(watchFile(u.id)); } catch { /* never had a watch */ }
-  try { coachConfig.clearProfileAuth(u.id); } catch { /* nothing stored */ }
-  // The Coach's own record of them: plans waiting for a yes, the job history, the cohort switch.
-  try { coachJobs.removeUser(u.id); } catch (e) { console.error('coach: could not remove the record of', u.id, e.message); }
-  try { buddyApi.removeUser(u.id); } catch (e) { console.error('buddy: could not remove the account data', e.message); }
-  buddySummaryActivity.removeUser(u.id);
-  buddyProgressDeliveryMetrics.removeUser(u.id);
-  try { buddyProgressNotices.removeUser(u.id); } catch { console.error('buddy: could not remove progress notifications'); }
-  try { buddyProgressEmailContacts.removeUser(u.id); } catch { console.error('buddy: could not remove progress email contact'); }
-  try { buddyProgressEmailDelivery.removeUser(u.id); } catch { console.error('buddy: could not remove progress email deliveries'); }
-  buddyProgressWhatsApp.removeUser(u.id);
-  try { personalBilling.removeUser(u.id); } catch { console.error('billing: could not remove sandbox account data'); }
-  try { buddyTopups.removeUser(u.id); } catch { console.error('billing: could not remove sandbox top-up data'); }
-  try { buddySubscriptions.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Buddy subscription data'); }
-  try { googlePlayStore.removeUser(u.id); } catch { console.error('billing: could not remove Google Play pilot account data'); }
-  try { appleStore.removeUser(u.id); } catch { console.error('billing: could not remove Apple store pilot account data'); }
-  try { personalSplit.removeUser(u.id); } catch { console.error('billing: could not remove sandbox Personal split data'); }
-  try { groupChallenges.removeUser(u.id); } catch (e) { console.error('challenges: could not remove the account data', e.message); }
-  try { challengeAlerts.removeUser(u.id); } catch { console.error('challenges: could not remove account alerts'); }
-  // Their photos and videos — the one place a profile's folder under uploads/ is removed.
-  try { MEDIA.removeUser(u.id); } catch (e) { console.error('media: could not remove uploads of', u.id, e.message); }
-  // Their integrations: connections, sealed secrets and anything still waiting to be sent.
-  try { integrations.removeUser(u.id); } catch (e) { console.error('integrations: could not remove', u.id, e.message); }
-  // Their grants, consents, roles and sharing log; as a trainer their name leaves members' logs.
-  try {
-    const members = org.removeUser(u.id);
-    shareLog.remove(u.id);
-    shareLog.anonymize(members, u.id);
-  } catch (e) { console.error('org: could not remove', u.id, e.message); }
-  // What they shared with the server stops being shared; copies others took stay theirs.
-  try { library.removeUser(u.id); } catch (e) { console.error('library: could not withdraw items of', u.id, e.message); }
-  saveDb();
+function detachAccountFromDb(uid) {
+  db.users = db.users.filter(user => user.id !== uid);
+  db.creds = db.creds.filter(credential => credential.userId !== uid);
+  db.subs = db.subs.filter(subscription => subscription.userId !== uid);
+  dropDeviceLinks(db, uid);
+  dropWatchLinks(db, uid);
+  revokeTokens(db, uid);
+}
+
+function unlinkAccountFile(file) {
+  try { fs.unlinkSync(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+// All steps below can run again with only the UID. Keep the intent until the local data is
+// removed and both database copies omit the account, even when ordinary saves tolerate a bad copy.
+function finishAccountDeletion(uid) {
+  let complete = true;
+  const steps = [
+    ['account access', () => {
+      detachAccountFromDb(uid);
+      pushLockTests.stopUser(uid);
+      dropWatchCodes(watchCodes, uid);
+      presence.delete(uid);
+    }],
+    ['training history', () => unlinkAccountFile(stateFile(uid))],
+    ['watch data', () => unlinkAccountFile(watchFile(uid))],
+    ['Coach credentials', () => unlinkAccountFile(coachConfig.profileAuthFile(uid))],
+    ['Coach jobs', () => coachJobs.removeUser(uid)],
+    ['Buddy data', () => buddyApi.removeUser(uid)],
+    ['Buddy activity', () => buddySummaryActivity.removeUser(uid)],
+    ['Buddy delivery metrics', () => buddyProgressDeliveryMetrics.removeUser(uid)],
+    ['Buddy notifications', () => buddyProgressNotices.removeUser(uid)],
+    ['Buddy email contact', () => buddyProgressEmailContacts.removeUser(uid)],
+    ['Buddy email deliveries', () => buddyProgressEmailDelivery.removeUser(uid)],
+    ['Buddy WhatsApp', () => buddyProgressWhatsApp.removeUser(uid)],
+    ['Personal billing', () => personalBilling.removeUser(uid)],
+    ['Buddy top-ups', () => buddyTopups.removeUser(uid)],
+    ['Buddy subscriptions', () => buddySubscriptions.removeUser(uid)],
+    ['Google Play orders', () => googlePlayStore.removeUser(uid)],
+    ['Apple Store orders', () => appleStore.removeUser(uid)],
+    ['Personal split billing', () => personalSplit.removeUser(uid)],
+    ['challenges', () => groupChallenges.removeUser(uid)],
+    ['challenge alerts', () => challengeAlerts.removeUser(uid, undefined, { strict: true })],
+    ['uploads', () => MEDIA.removeUser(uid)],
+    ['integrations', () => integrations.removeUser(uid)],
+    ['sharing log', () => shareLog.remove(uid)],
+    ['trainer links', () => org.removeUser(uid, members => shareLog.anonymize(members, uid))],
+    ['library', () => library.removeUser(uid)],
+    ['account database', () => saveDb({ requireCopy: true })],
+  ];
+  for (const [step, run] of steps) {
+    try { if (run() !== false) continue; }
+    catch { /* Retry this step with the rest of the local cleanup. */ }
+    console.error('Account deletion cleanup is pending:', step);
+    complete = false;
+  }
+  if (!complete) return false;
+  try { accountDeletions.finish(uid); return true; }
+  catch { console.error('Could not clear the completed account deletion intent'); return false; }
+}
+
+let accountDeletionRetry;
+function retryAccountDeletions() {
+  accountDeletionRetry = undefined;
+  for (const uid of accountDeletions.list()) finishAccountDeletion(uid);
+  scheduleAccountDeletionRetry();
+}
+
+function scheduleAccountDeletionRetry() {
+  if (accountDeletionRetry || !accountDeletions.list().length) return;
+  accountDeletionRetry = setTimeout(retryAccountDeletions, 60_000).unref();
+}
+
+function removeAccount(uid) {
+  try { accountDeletions.add(uid); }
+  catch { console.error('Could not record account deletion intent'); return null; }
+  const complete = finishAccountDeletion(uid);
+  if (!complete) scheduleAccountDeletionRetry();
+  return complete;
 }
 
 const passwordRoutes = {
@@ -3106,8 +3154,6 @@ const personalSplit = createPersonalSplitRoutes({
   },
   onError: message => console.error(message)
 });
-void personalSplit.retryCancellations();
-void personalSplit.retryPaymentChecks();
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, pilotAccounts: billingConfig?.accounts || personalBillingAccounts(process.env),
   file: personalBillingFile, readBody, json,
@@ -3126,7 +3172,6 @@ const personalBilling = createPersonalBilling({
     return TRAINERS && !!user && !user.disabled && org.isFreeTrainer(uid);
   }
 });
-void personalBilling.retryPendingCheckouts();
 let buddyPricing;
 try { buddyPricing = createBuddyPricing(process.env.BUDDY_COST_RATES_JSON); }
 catch {
@@ -3162,7 +3207,6 @@ const buddyTopups = createBuddyTopups({
   readSession: readBillingBrowserSession,
   readBody, json, wallet: buddyApi.wallet
 });
-void buddyTopups.retryPendingCheckouts();
 const buddySubscriptions = createBuddySubscriptions({
   cfg: subscriptionConfig, recoveryCfg: subscriptionRecoveryConfig,
   file: subscriptionConfig ? subscriptionFile : existingSubscriptionJournal, readBody, json,
@@ -3172,8 +3216,6 @@ const buddySubscriptions = createBuddySubscriptions({
     plan.kind === 'individual' && isEssencialPlanId(plan.id) && plan.credits === 0),
   onError: message => console.error(message)
 });
-void buddySubscriptions.retryCancellations();
-
 function readStoreSession(req) {
   const session = sessionOf(req);
   return session?.bearer && session.kind === 'b' ? session.user : null;
@@ -3189,38 +3231,44 @@ const googlePlayStore = createGooglePlayStoreRuntime({
   readSession: readStoreSession, accountExists: storeAccountExists,
   readBody, json, onConfigurationError: () => console.warn('Google Play pilot configuration is invalid')
 });
-if (googlePlayStore.enabled) {
-  const reconcilePlayPurchases = () => {
-    void googlePlayStore.retryUnfinished().catch(() => console.error('billing: Google Play pilot reconciliation unavailable'));
-  };
-  reconcilePlayPurchases();
-  setInterval(reconcilePlayPurchases, 60_000).unref();
-}
-
 const appleStore = createAppleStoreRuntime({
   env: process.env, dataDir: DATA, origin: ORIGIN, secret: SECRET, wallet: buddyApi.wallet,
   readSession: readStoreSession, accountExists: storeAccountExists,
   readBody, json, onConfigurationError: () => console.warn('Apple store pilot configuration is invalid')
 });
-if (appleStore.enabled) {
-  const reconcileApplePurchases = () => {
-    try {
-      if (!appleStore.retryUnfinished().failed) return;
-    } catch { /* The pending journal entries are retried on the next run. */ }
-    console.error('billing: Apple store pilot reconciliation unavailable');
-  };
-  reconcileApplePurchases();
-  setInterval(reconcileApplePurchases, 60_000).unref();
-  if (appleStore.history.enabled) {
-    const recoverAppleNotices = async () => {
-      try {
-        const result = await appleStore.history.run();
-        if (!result.providerUnavailable && !result.retries && !result.retentionGap && !result.invalid) return;
-      } catch { /* Retry on the next history scan. */ }
-      console.error('billing: Apple store pilot notification history needs attention');
+function startBillingReconciliation() {
+  void personalSplit.retryCancellations();
+  void personalSplit.retryPaymentChecks();
+  void personalBilling.retryPendingCheckouts();
+  void buddyTopups.retryPendingCheckouts();
+  void buddySubscriptions.retryCancellations();
+  if (googlePlayStore.enabled) {
+    const reconcilePlayPurchases = () => {
+      void googlePlayStore.retryUnfinished().catch(() => console.error('billing: Google Play pilot reconciliation unavailable'));
     };
-    void recoverAppleNotices();
-    setInterval(recoverAppleNotices, 5 * 60_000).unref();
+    reconcilePlayPurchases();
+    setInterval(reconcilePlayPurchases, 60_000).unref();
+  }
+  if (appleStore.enabled) {
+    const reconcileApplePurchases = () => {
+      try {
+        if (!appleStore.retryUnfinished().failed) return;
+      } catch { /* The pending journal entries are retried on the next run. */ }
+      console.error('billing: Apple store pilot reconciliation unavailable');
+    };
+    reconcileApplePurchases();
+    setInterval(reconcileApplePurchases, 60_000).unref();
+    if (appleStore.history.enabled) {
+      const recoverAppleNotices = async () => {
+        try {
+          const result = await appleStore.history.run();
+          if (!result.providerUnavailable && !result.retries && !result.retentionGap && !result.invalid) return;
+        } catch { /* Retry on the next history scan. */ }
+        console.error('billing: Apple store pilot notification history needs attention');
+      };
+      void recoverAppleNotices();
+      setInterval(recoverAppleNotices, 5 * 60_000).unref();
+    }
   }
 }
 
@@ -3555,9 +3603,10 @@ const routes = {
     // Everything above awaited: the session may have ended, and another admin may have left.
     if (readSession(req) !== user) return json(res, 401, { error: 'not signed in' });
     if (lastAdmin()) return refuseLastAdmin();
-    removeAccount(user);
+    const complete = removeAccount(user.id);
+    if (complete === null) return json(res, 503, { error: 'account deletion unavailable', code: 'account-deletion-unavailable' });
     audit(req, 'auth.account.delete', { user, msg: proof });
-    json(res, 200, { ok: true }, { 'Set-Cookie': clearCookie });
+    json(res, complete ? 200 : 202, { ok: true, ...(!complete ? { cleanupPending: true } : {}) }, { 'Set-Cookie': clearCookie });
   },
 
   // Mobile app pairing: called from an already signed-in browser tab (Settings → "Pair the
@@ -4388,8 +4437,9 @@ const routes = {
   // widen an invite-only instance. `GET /api/admin/user` is the export: the dashboard offers it
   // before the confirm, so the training history can be kept if anyone wants it.
   'POST /api/admin/user/delete': async (req, res) => {
-    const admin = requireAdmin(req, res); if (!admin) return;
+    if (!requireAdmin(req, res)) return;
     const body = await readBody(req);
+    const admin = requireAdmin(req, res); if (!admin) return;
     const u = db.users.find(x => x.id === body.id);
     if (!u) return json(res, 404, { error: 'no such user' });
     if (u.id === admin.id) return json(res, 400, { error: 'you cannot delete your own account' });
@@ -4397,10 +4447,11 @@ const routes = {
     if (isOwner(u)) return json(res, 400, { error: 'the owner cannot be deleted; hand the role to another admin first' });
     if (isAdmin(u) && !isOwner(admin)) { audit(req, 'admin.denied', { ok: false, user: admin, target: u }); return json(res, 403, { error: 'only the owner can delete an admin' }); }
     const name = u.name;
-    removeAccount(u);
+    const complete = removeAccount(u.id);
+    if (complete === null) return json(res, 503, { error: 'account deletion unavailable', code: 'account-deletion-unavailable' });
     // Logged with the name, because the id is about to mean nothing to anyone reading this back.
     audit(req, 'admin.user.delete', { user: admin, msg: name });
-    json(res, 200, { ok: true, id: u.id });
+    json(res, complete ? 200 : 202, { ok: true, id: u.id, ...(!complete ? { cleanupPending: true } : {}) });
   },
 
   // Appoint or remove an admin. Owner only, never on themselves, and not for an admin named in
@@ -4559,6 +4610,10 @@ const routes = {
 };
 
 /* ---------- Coach: boot recovery, notifications, scheduled reviews ---------- */
+// The profile is already detached from the loaded database. Finish local cleanup now, before the
+// endpoint or eager provider reconciliation can use records left by an interrupted deletion.
+retryAccountDeletions();
+startBillingReconciliation();
 // A job that was running when the process died is not coming back; say so rather than leaving
 // a spinner that never resolves.
 coachJobs.recoverOnBoot();

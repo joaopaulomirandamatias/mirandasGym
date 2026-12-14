@@ -90,14 +90,14 @@ export function createBuddyStore({ dir, secret, now = Date.now }) {
   }
 
   function removeUser(uid) {
-    try {
-      const file = fileOf(uid);
-      fs.rmSync(file, { force: true });
-      fs.rmSync(file + '.tmp', { force: true });
-      syncDir(dir);
-    } catch (cause) {
-      throw new BuddyStorageError(cause);
+    const file = fileOf(uid);
+    let failure;
+    for (const candidate of [file, file + '.tmp']) {
+      try { fs.rmSync(candidate, { force: true }); }
+      catch (cause) { failure ??= cause; }
     }
+    syncDir(dir);
+    if (failure) throw new BuddyStorageError(failure);
   }
 
   return { read, readPersisted, readSnapshot, readActivity, write, removeUser };

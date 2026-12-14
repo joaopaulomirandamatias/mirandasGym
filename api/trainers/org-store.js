@@ -520,9 +520,12 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
     /** An account is deleted. As a member: every row about them goes (Art. 17). As a trainer or
      *  lead: their grants end and their roles stop; the members' logs are anonymized by the caller.
      *  Returns the members whose logs mention them. */
-    removeUser(uid) {
+    removeUser(uid, anonymize = () => {}) {
       return mutate(o => {
         const touched = new Set(o.grants.filter(g => g.kind === 'trainer' && g.granteeId === uid).map(g => g.memberId));
+        touched.delete(uid);
+        // If anonymization fails, leave the grants in place so a retry finds the same logs.
+        anonymize([...touched]);
         for (const g of o.grants) if (g.kind === 'trainer' && g.granteeId === uid) endGrant(o, g, 'deleted');
         for (const g of o.grants) if (g.memberId === uid) removeFromClasses(o, g);
         o.grants = o.grants.filter(g => g.memberId !== uid);
@@ -535,7 +538,6 @@ export function createOrgStore({ file, now = Date.now, leadMode = 'row', billing
         o.trainerClasses = o.trainerClasses.filter(c => c.ownerId !== uid);
         for (const plan of o.trainerSeats) plan.heldMemberIds = plan.heldMemberIds.filter(memberId => memberId !== uid);
         o.codes = o.codes.filter(c => c.ownerId !== uid);
-        touched.delete(uid);
         return [...touched];
       });
     },

@@ -163,14 +163,26 @@ export function createChallengeStore(dataDir, now = Date.now) {
   }
   let groups;
 
-  function removeFile(file) {
+  function removeFile(file, strict = false) {
     try { fs.unlinkSync(file); }
     catch (error) {
-      if (error.code !== 'ENOENT') console.error('challenge photo could not be removed:', error.code);
+      if (error.code === 'ENOENT') return;
+      if (strict) throw error;
+      console.error('challenge photo could not be removed:', error.code);
     }
   }
 
-  function read() {
+  function removeOrphanPhotos(used, strict = false) {
+    let names;
+    try { names = fs.readdirSync(photos); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    for (const name of names) {
+      const match = PHOTO_NAME.exec(name);
+      if (match && (name.endsWith('.tmp') || !used.has(match[1]))) removeFile(path.join(photos, name), strict);
+    }
+  }
+
+  function read({ cleanPhotos = true } = {}) {
     if (groups) return groups;
     let state;
     try { state = JSON.parse(fs.readFileSync(statePath, 'utf8')); }
@@ -190,22 +202,17 @@ export function createChallengeStore(dataDir, now = Date.now) {
     }
     // A crash after moving an upload into place but before committing its reference leaves an
     // orphan. A crash after withdrawal can leave one too. A photo is never served without the ref.
-    const used = retainedIds(state.groups);
-    if (fs.existsSync(photos)) {
-      for (const name of fs.readdirSync(photos)) {
-        const match = PHOTO_NAME.exec(name);
-        if (match && (name.endsWith('.tmp') || !used.has(match[1]))) removeFile(path.join(photos, name));
-      }
-    }
+    if (cleanPhotos) removeOrphanPhotos(retainedIds(state.groups));
     groups = state.groups.map(group => migrateOrganizerReports(trimModeration(seedDebuts(group))));
     return groups;
   }
 
-  function commit(next) {
+  function commit(next, { cleanPhotos = true } = {}) {
     const previous = read();
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     atomicWrite(statePath, JSON.stringify({ version: 1, groups: next }), 0o600);
     groups = next;
+    if (!cleanPhotos) return;
     const retained = retainedIds(next);
     for (const { checkins } of previous) {
       for (const old of checkins) if (!retained.has(old.id)) removeFile(photoPath(old.id));
@@ -245,19 +252,20 @@ export function createChallengeStore(dataDir, now = Date.now) {
     }
   }
 
-  function removeUser(userId) {
-    const all = read();
+  function removeUser(userId, { cleanPhotos = true } = {}) {
+    const all = read({ cleanPhotos });
     const affected = new Set(all.filter(group => group.organizerId === userId || group.members.some(member => member.userId === userId) ||
       group.firstSharedBy.some(row => row.userId === userId)));
     if (!affected.size) return [];
     commit(all.filter(group => group.organizerId !== userId).map(group => affected.has(group)
       ? { ...withoutMember(group, userId), firstSharedBy: group.firstSharedBy.filter(row => row.userId !== userId) }
-      : group));
+      : group), { cleanPhotos });
     return [...affected].map(({ id, organizerId }) => ({ id, challengeRemoved: organizerId === userId }));
   }
 
   return {
     read, save, savePhoto, removeUser,
+    cleanRemovedPhotos: () => removeOrphanPhotos(retainedIds(read({ cleanPhotos: false })), true),
     remove: id => commit(read().filter(group => group.id !== id)),
     readPhoto: id => {
       try { return fs.readFileSync(photoPath(id)); }

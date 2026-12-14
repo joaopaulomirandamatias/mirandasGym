@@ -2586,12 +2586,13 @@ export const useStore = create((set, get) => {
     // running workout to come back to. The request is not swallowed: refused (the name, the
     // proof, the last admin) or not answered, nothing here changes and the caller says why.
     async deleteAccount(name, proof = {}) {
-      const uid = get().user?.id
-      await api('/api/account/delete', { method: 'POST', body: JSON.stringify({ name, ...proof }) })
-      await stopTimers()
+      const session = currentSession()
+      const key = stashKey(session.server, session.uid)
+      const result = await api('/api/account/delete', { method: 'POST', body: JSON.stringify({ name, ...proof }) })
+      if (isCurrent(session)) await stopTimers()
       const all = await readStashes()
-      const key = stashKey(serverBase(), uid)
       if (all[key]) { delete all[key]; await writeStashes(all) }
+      if (!isCurrent(session)) return result
       await clearLocalSession()
       if (MOBILE && !BUDBOOST_SERVER) {
         await forgetRemote()
@@ -2600,6 +2601,7 @@ export const useStore = create((set, get) => {
         get().setGuest(true)
         set({ ready: true })
       }
+      return result
     },
 
     // Demo build only: drop the seeded example profile back in (Settings → "Reset demo data").

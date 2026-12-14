@@ -149,6 +149,17 @@ describe('DeleteAccountSheet', () => {
     expect(mocks.deleteAccount).toHaveBeenCalledWith('Mallory', { current: 'correct horse battery staple' })
   })
 
+  it('closes the sheet and distinguishes a pending cleanup from a completed deletion', async () => {
+    mocks.deleteAccount.mockResolvedValue({ ok: true, cleanupPending: true })
+    const { host, p } = sheet()
+    await toProof(host)
+    type(password(host), 'correct horse battery staple')
+    await submit(host)
+    expect(p.close).toHaveBeenCalledOnce()
+    expect(p.done).toHaveBeenCalledOnce()
+    expect(mocks.toast).toHaveBeenCalledWith('Account deletion accepted. Cleanup is still in progress.')
+  })
+
   it('a wrong password is said, and nothing is gone', async () => {
     mocks.deleteAccount.mockRejectedValue(fail(403, { error: 'your current password is not right', code: 'current-wrong' }))
     const { p, host } = sheet()
@@ -246,13 +257,15 @@ describe('DeleteAccountSheet', () => {
 })
 
 describe('deleteAccountError', () => {
-  it('words each refusal, and anything else as nothing removed', () => {
+  it('distinguishes a refusal to accept deletion from an answer whose outcome is uncertain', () => {
     expect(deleteAccountError(fail(400, { code: 'confirm-name' }))).toBe('That is not your account name.')
     expect(deleteAccountError(fail(409, { code: 'last-admin' }))).toMatch(/only admin/)
     expect(deleteAccountError(fail(403, { code: 'passkey' }))).toBe('Your passkey could not be confirmed.')
     expect(deleteAccountError(Object.assign(new Error('x'), { name: 'SecurityError' }))).toBe('Your passkey could not be confirmed.')
-    expect(deleteAccountError(fail(500, {}))).toBe('Couldn’t delete the account. Nothing was removed.')
-    expect(deleteAccountError(new TypeError('Failed to fetch'))).toBe('Couldn’t delete the account. Nothing was removed.')
+    expect(deleteAccountError(fail(503, { code: 'account-deletion-unavailable' })))
+      .toBe('The server couldn’t accept the deletion right now. Try again.')
+    expect(deleteAccountError(fail(500, {}))).toBe('Couldn’t confirm the account deletion.')
+    expect(deleteAccountError(new TypeError('Failed to fetch'))).toBe('Couldn’t confirm the account deletion.')
   })
 })
 

@@ -849,8 +849,12 @@ export function createBuddyRoutes({
     removeUser(uid) {
       inFlight.get(uid)?.abort();
       // Preserve a completed billing debit even when the student deletes their chat and account.
+      let profileRead = false;
+      let keepProfile = false;
+      let failed = false;
       try {
         const state = store.readPersisted(uid);
+        profileRead = true;
         try { settleReceipt(uid, state); }
         catch (error) {
           const receipt = state.sponsorReceipt;
@@ -860,17 +864,20 @@ export function createBuddyRoutes({
         for (const { sponsor, id } of state.requests.filter(isPending)) {
           if (sponsor?.extra) sharedTopups.settle(sponsor, uid, id, false);
         }
-      }
-      catch (error) {
-        if (!(error instanceof BuddyStorageError)) throw error;
+      } catch (error) {
+        // Retain a recoverable receipt until the deletion worker can retry the debit. A corrupt
+        // profile that cannot be decoded can still be purged, as can the other local records.
+        keepProfile = error instanceof BuddyStorageError && (profileRead || !!error.cause?.code);
+        failed = keepProfile || !(error instanceof BuddyStorageError);
         console.error('Buddy receipt unavailable during account removal');
       }
-      finally {
-        store.removeUser(uid);
-        sponsors.removeOwner(uid);
-        sharedTopups.removeOwner(uid);
-        friends.removeUser(uid);
+      const cleanup = [sponsors.removeOwner, sharedTopups.removeOwner, friends.removeUser];
+      if (!keepProfile) cleanup.unshift(store.removeUser);
+      for (const remove of cleanup) {
+        try { remove(uid); }
+        catch { failed = true; }
       }
+      if (failed) return false;
     }
   };
 }

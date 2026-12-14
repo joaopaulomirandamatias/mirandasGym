@@ -280,8 +280,9 @@ export function createIntegrations({ dataDir, secret, env = process.env, now = D
 
     removeUser(uid) {
       if (!store) return;
-      store.removeUser(uid);
-      outbox.dropUser(uid);
+      const credentials = store.removeUser(uid);
+      const deliveries = outbox.dropUser(uid);
+      if (credentials === false || deliveries === false) return false;
     },
 
     start(everyMs) { if (active) outbox.start(everyMs); },

@@ -58,8 +58,10 @@ export function createBuddyProgressWhatsApp({
     tick: delivery.tick,
     routes: { ...contacts.routes, ...webhook },
     removeUser(uid) {
-      try { contacts.removeUser(uid); } catch { onError('contact-removal'); }
-      try { delivery.removeUser(uid); } catch { onError('delivery-removal'); }
+      let failed = false;
+      try { contacts.removeUser(uid); } catch { failed = true; onError('contact-removal'); }
+      try { delivery.removeUser(uid); } catch { failed = true; onError('delivery-removal'); }
+      if (failed) return false;
     },
   };
 }

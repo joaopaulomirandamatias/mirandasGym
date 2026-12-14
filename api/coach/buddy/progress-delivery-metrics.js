@@ -158,12 +158,13 @@ export function createProgressDeliveryMetrics({ dataDir, secret, now = Date.now,
   }
 
   function save() {
-    if (!dirty) return;
+    if (!dirty) return true;
     try {
       atomicWrite(file, JSON.stringify({ version: 1, channels: state() }), 0o600);
       dirty = false;
       fault = false;
-    } catch { failed(); }
+      return true;
+    } catch { failed(); return false; }
   }
 
   function prune(day) {
@@ -191,8 +192,8 @@ export function createProgressDeliveryMetrics({ dataDir, secret, now = Date.now,
       const day = dayOf(now());
       prune(day);
       if (update(day)) dirty = true;
-      save();
-    } catch { failed(); }
+      return save();
+    } catch { failed(); return false; }
   }
 
   function record(channel, uid, event) {
@@ -254,13 +255,12 @@ export function createProgressDeliveryMetrics({ dataDir, secret, now = Date.now,
       // account deletion scrub the relevant pseudonyms without rebuilding the ledger.
       try {
         const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
-        if (stored?.version === 1 && object(stored.channels) && forget(stored.channels)) {
-          atomicWrite(file, JSON.stringify(stored), 0o600);
-        }
-      } catch { /* The unreadable ledger remains unavailable for reporting. */ }
-      return;
+        if (stored?.version !== 1 || !object(stored.channels)) return false;
+        if (forget(stored.channels)) atomicWrite(file, JSON.stringify(stored), 0o600);
+        return true;
+      } catch (error) { return error.code === 'ENOENT'; }
     }
-    mutate(() => forget(state()));
+    return mutate(() => forget(state()));
   }
 
   function report(at = now()) {

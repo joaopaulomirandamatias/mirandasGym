@@ -899,7 +899,9 @@ paths:
         before the proof is asked. The last admin is refused while any other profile remains (the
         instance would be left with nobody to run it); the only profile on an instance
         may delete itself. Clears the caller's cookie; every other session and Bearer
-        token of the account stops working with it. Audited as `auth.account.delete`,
+        token of the account stops working once the deletion request is stored durably.
+        Accepted cleanup resumes after a restart, including when the server uses the
+        local account database backup. Audited as `auth.account.delete`,
         with the name and the proof it was made with (`passkey`, `password`, `device`); a refused proof as
         `auth.proof.fail` with `act: account-delete`.
       requestBody:
@@ -924,6 +926,20 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Ok' }
+        '202':
+          description: The deletion was accepted and account access has ended. Cleanup is still in progress.
+          headers:
+            Set-Cookie:
+              description: Expires the caller's session cookie(s).
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, cleanupPending]
+                properties:
+                  ok: { type: boolean, const: true }
+                  cleanupPending: { type: boolean, const: true }
         '400':
           description: '`confirm-name`: the name is missing or is not this account''s.'
           content:
@@ -939,6 +955,12 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "the last admin cannot leave while other profiles remain", code: "last-admin" }
         '429': { $ref: '#/components/responses/TooManyRequests' }
+        '503':
+          description: The server could not record the deletion request. The account remains active and the request can be retried.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "account deletion unavailable", code: "account-deletion-unavailable" }
 
   /api/pair/create:
     post:
@@ -4304,7 +4326,8 @@ paths:
         subscriptions, their live presence, their training history file, their uploaded
         photos and videos (`DATA_DIR/uploads/<uid>/`) and any Coach credential stored for
         them. Not reversible; `/api/admin/user/disable` is the
-        reversible one. An admin cannot delete their own account, the last admin and
+        reversible one. The server records the deletion before ending the account's
+        access and retries outstanding cleanup after a restart. An admin cannot delete their own account, the last admin and
         the owner cannot be deleted, and only the owner deletes another admin. Audited
         by name, since the id stops meaning anything.
       requestBody:
@@ -4326,6 +4349,17 @@ paths:
                 properties:
                   ok: { type: boolean, const: true }
                   id: { type: string }
+        '202':
+          description: The deletion was accepted and account access has ended. Cleanup is still in progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, id, cleanupPending]
+                properties:
+                  ok: { type: boolean, const: true }
+                  id: { type: string }
+                  cleanupPending: { type: boolean, const: true }
         '400':
           description: Your own account, the last admin, or the owner.
           content:
@@ -4340,6 +4374,12 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
               example: { error: "no such user" }
+        '503':
+          description: The server could not record the deletion request. The account remains active and the request can be retried.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: "account deletion unavailable", code: "account-deletion-unavailable" }
 
   /api/admin/user/role:
     post:

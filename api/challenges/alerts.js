@@ -733,8 +733,9 @@ export function createChallengeAlerts({
     finally { dispatching = false; }
   }
 
-  function removeUser(userId, challengeId) {
-    trackNotice(() => noticeReturns.purge({ challengeId, userId }));
+  function removeUser(userId, challengeId, { strict = false } = {}) {
+    if (strict) noticeReturns?.purge({ challengeId, userId });
+    else trackNotice(() => noticeReturns.purge({ challengeId, userId }));
     const store = state();
     const inScope = row => !challengeId || challengeId === row.challengeId;
     const policies = store.policies.filter(row => !inScope(row) || row.userId !== userId)

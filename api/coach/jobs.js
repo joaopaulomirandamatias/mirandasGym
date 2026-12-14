@@ -78,6 +78,10 @@ export function clearUser(uid) {
   const { daily } = readUser(uid);
   try { fs.unlinkSync(userFile(uid)); } catch { /* nothing to clear */ }
   if (daily?.date === todayISO()) writeUser(uid, { ...EMPTY, daily });
+  stopUserJobs(uid);
+}
+
+function stopUserJobs(uid) {
   const queued = queue.findIndex(j => j.uid === uid);
   if (queued >= 0) { queue.splice(queued, 1); inflight.delete(uid); }
   aborts.get(uid)?.abort();
@@ -88,8 +92,9 @@ export function clearUser(uid) {
 /** The account is deleted: its Coach record (plans waiting for a yes, the history, the
  *  compare-with-others switch) goes with it, today's count too, and any job of its stops. */
 export function removeUser(uid) {
-  clearUser(uid);
-  try { fs.unlinkSync(userFile(uid)); } catch { /* nothing kept */ }
+  stopUserJobs(uid);
+  try { fs.unlinkSync(userFile(uid)); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
 /** Every profile with a state file — the population a cohort is drawn from. */
