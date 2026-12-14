@@ -38,7 +38,9 @@ function setup(t, clientImpl = () => page()) {
 
 test('the API credentials are optional as a group and the SDK transport stays in Sandbox', async t => {
   const f = setup(t);
-  assert.deepEqual(await createAppleHistoryRecovery(f.options).run(), { enabled: false });
+  const disabled = createAppleHistoryRecovery(f.options);
+  assert.deepEqual(await disabled.run(), { enabled: false });
+  assert.equal(disabled.lookupTransaction, undefined);
   const keyId = 'SYNTHETIC1';
   const issuer = '9280e87a-ae91-4880-897b-f8aa89535139';
   const env = { APPLE_STORE_KEY_ID: keyId, APPLE_STORE_ISSUER_ID: issuer };
@@ -47,23 +49,33 @@ test('the API credentials are optional as a group and the SDK transport stays in
   assert.throws(() => createAppleHistoryRecovery({ ...f.options, env }), /^Error: Apple history credentials are invalid$/);
   const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   env.APPLE_STORE_PRIVATE_KEY = privateKey.export({ type: 'pkcs8', format: 'pem' }).replaceAll('\n', '\\n');
-  let requests = 0;
+  let historyRequests = 0;
+  let transactionRequests = 0;
   t.mock.method(globalThis, 'fetch', async (url, args) => {
-    requests++;
     assert.equal(url.origin, 'https://api.storekit-sandbox.apple.com');
-    assert.equal(url.pathname, '/inApps/v1/notifications/history');
     assert.equal(url.search, '');
-    assert.equal(args.method, 'POST');
     assert.equal(args.redirect, 'error');
     assert.ok(args.signal instanceof AbortSignal);
     assert.ok(args.headers.Authorization.startsWith('Bearer '));
+    if (url.pathname === '/inApps/v1/transactions/2000000200000001') {
+      transactionRequests++;
+      assert.equal(args.method, 'GET');
+      assert.equal(args.body, undefined);
+      return Response.json({ signedTransactionInfo: 'fixture.payload.signature' });
+    }
+    historyRequests++;
+    assert.equal(url.pathname, '/inApps/v1/notifications/history');
+    assert.equal(args.method, 'POST');
     assert.deepEqual(Object.keys(JSON.parse(args.body)), ['startDate', 'endDate']);
     return Response.json(page());
   });
-  const result = await createAppleHistoryRecovery({ ...f.options, env }).run();
+  const sdk = createAppleHistoryRecovery({ ...f.options, env });
+  assert.deepEqual(await sdk.lookupTransaction('2000000200000001'), { signedTransactionInfo: 'fixture.payload.signature' });
+  const result = await sdk.run();
   assert.equal(result.enabled, true);
   assert.equal(result.providerUnavailable, false);
-  assert.equal(requests, 6);
+  assert.equal(historyRequests, 6);
+  assert.equal(transactionRequests, 1);
 });
 
 test('pagination resumes the exact bounds and token after restart and later windows overlap', async t => {

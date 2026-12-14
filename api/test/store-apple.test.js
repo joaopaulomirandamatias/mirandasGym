@@ -260,6 +260,120 @@ test('a refund before the purchase leaves a durable tombstone even after restart
   assert.equal(f.writes(), 0);
 });
 
+test('the first grant uses the signed refund in the configured transaction lookup before the notice arrives', async t => {
+  for (const percentage of [25_000, 100_000]) await t.test(percentage === 100_000 ? 'full refund' : 'partial refund', async t => {
+    const f = setup(t);
+    const purchase = f.receipt('alice');
+    const current = f.receipt('alice', { signedDate: NOW - 500, revocationDate: NOW - 2000,
+      revocationType: percentage === 100_000 ? 'REFUND_FULL' : 'REFUND_PRORATED', revocationPercentage: percentage });
+    let lookups = 0;
+    f.restart({ async lookupTransaction(id) {
+      assert.equal(id, ID);
+      lookups++;
+      return { signedTransactionInfo: current };
+    } });
+    const expected = percentage === 100_000 ? 'revoked' : 'granted';
+    assert.deepEqual(await f.buy('alice', purchase), { status: 200, body: { status: expected } });
+    assert.equal(lookups, 1);
+    const journal = createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
+    const row = journal.byKey(journal.purchaseKey(ID));
+    assert.equal(row.decision.percentage, percentage);
+    assert.deepEqual(f.lots(), percentage === 100_000 ? [] : [{ userId: 'alice', credits: 24, spent: 0, active: true, refundedCredits: 6 }]);
+
+    f.restart({ async lookupTransaction() { lookups++; throw new Error('fixture unavailable'); } });
+    assert.equal((await f.buy('alice', purchase)).body.status, expected);
+    assert.equal(lookups, 1);
+    assert.equal(f.writes(), percentage === 100_000 ? 0 : 1);
+  });
+});
+
+test('an unavailable, unverifiable or mismatched lookup leaves a first StoreKit grant retryable', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  let response;
+  f.restart({ async lookupTransaction() {
+    if (!response) throw new Error('fixture transaction not found yet');
+    return response;
+  } });
+  const deferred = { status: 503, body: { code: 'apple-store-temporarily-unavailable' } };
+  assert.deepEqual(await f.buy('alice', purchase), deferred);
+  for (const signedTransactionInfo of [null, 'malformed', purchase.replace(/\.[^.]+$/, '.invalid'),
+    ...[
+      { transactionId: '2000000200000002', originalTransactionId: '2000000200000002' }, { productId: 'other.product' },
+      { appAccountToken: f.token('bob') }, { environment: 'Production' }, { bundleId: 'com.example.other' },
+      { type: 'Non-Consumable' }, { quantity: 2 },
+    ].map(fields => f.receipt('alice', fields)),
+  ]) {
+    response = { signedTransactionInfo };
+    assert.deepEqual(await f.buy('alice', purchase), deferred);
+  }
+  assert.deepEqual(f.lots(), []);
+  assert.equal(f.writes(), 0);
+  const journal = createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
+  assert.equal(journal.byKey(journal.purchaseKey(ID)), undefined);
+
+  response = { signedTransactionInfo: purchase };
+  assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+});
+
+test('a positive transaction lookup cannot overwrite the refund recorded while it was in flight', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000 });
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  f.restart({ async lookupTransaction() { entered.resolve(); return finish.promise; } });
+  const pending = f.buy('alice', purchase);
+  await entered.promise;
+  assert.equal((await f.notify(f.notification('REFUND', refund))).status, 200);
+  finish.resolve({ signedTransactionInfo: purchase });
+  assert.deepEqual(await pending, { status: 200, body: { status: 'revoked' } });
+  assert.deepEqual(f.lots(), []);
+  assert.equal(f.writes(), 0);
+});
+
+test('the first lookup rechecks account and pilot access before authorizing credits', async t => {
+  for (const access of ['erased', 'no longer eligible']) await t.test(access, async t => {
+    const f = setup(t);
+    const purchase = f.receipt('alice');
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    f.restart({ async lookupTransaction() { entered.resolve(); return finish.promise; } });
+    const pending = f.buy('alice', purchase);
+    await entered.promise;
+    if (access === 'erased') {
+      f.accounts.delete('alice');
+      f.removeUser('alice');
+    } else f.pilot.delete('alice');
+    finish.resolve({ signedTransactionInfo: purchase });
+    assert.equal((await pending).status, 404);
+    assert.equal(f.writes(), 0);
+  });
+});
+
+test('a concurrent StoreKit confirmation reuses the grant already committed by the same owner', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const bothStarted = Promise.withResolvers();
+  const completed = [Promise.withResolvers(), Promise.withResolvers()];
+  let entered = 0;
+  f.restart({ async lookupTransaction() {
+    const request = completed[entered++];
+    if (entered === 2) bothStarted.resolve();
+    return request.promise;
+  } });
+  const first = f.buy('alice', purchase);
+  const second = f.buy('alice', purchase);
+  await bothStarted.promise;
+  completed[1].resolve({ signedTransactionInfo: purchase });
+  assert.equal((await second).body.status, 'granted');
+  completed[0].reject(new Error('fixture timeout'));
+  assert.equal((await first).body.status, 'granted');
+  assert.equal(f.writes(), 1);
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+});
+
 test('the history recovers a missed V2 partial refund once during a pause after removal from the pilot', async t => {
   const f = setup(t);
   assert.equal((await f.buy('alice', f.receipt('alice'))).body.status, 'granted');
@@ -664,10 +778,15 @@ test('a confirmed purchase can finish its interrupted grant when sales pause and
     const f = setup(t);
     const purchase = f.receipt('alice');
     const partial = f.receipt('alice', { revocationDate: NOW - 20_000, revocationType: 'REFUND_PRORATED', revocationPercentage: percentage });
+    let lookups = 0;
+    f.restart({ async lookupTransaction() { lookups++; return { signedTransactionInfo: purchase }; } });
     f.failWallet('before');
     assert.equal((await f.buy('alice', purchase)).status, 503);
     f.failWallet(null);
-    const paused = f.restart({ cfg: { ...f.cfg, products: [] } });
+    const paused = f.restart({ cfg: { ...f.cfg, products: [] }, async lookupTransaction() {
+      lookups++;
+      throw new Error('transaction lookup unavailable after restart');
+    } });
     assert.equal(paused.available('alice'), false);
     assert.deepEqual(f.products('alice').body.products, []);
     if (percentage) assert.equal((await f.notify(f.notification('REFUND', partial))).status, 200);
@@ -677,6 +796,7 @@ test('a confirmed purchase can finish its interrupted grant when sales pause and
     assert.equal(lot.active, true);
     assert.equal(lot.credits - (lot.refundedCredits ?? 0), percentage ? 18 : 24);
     assert.equal(f.lots().length, 1);
+    assert.equal(lookups, 1);
   });
 });
 

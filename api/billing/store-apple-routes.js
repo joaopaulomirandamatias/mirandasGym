@@ -49,7 +49,8 @@ function canonicalTransaction(data, bundleId, time) {
 }
 
 /** `readSession` must accept only an authenticated native bearer session. Wallet writes are synchronous. */
-export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, readSession, accountExists, readBody, json, now = Date.now }) {
+export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, readSession, accountExists, readBody, json,
+  lookupTransaction, now = Date.now }) {
   if (!cfg) return { routes: {}, available: () => false, canRecover: () => false, removeUser() {}, retryUnfinished() {} };
   if (typeof secret !== 'string' || secret.length < 16) throw new Error('Apple store requires a server secret');
   const journal = createApplePurchaseJournal({ file, secret, bundleId: cfg.bundleId });
@@ -108,12 +109,24 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     return next;
   }
 
-  function confirm(uid, data) {
+  async function lookupRefund(transactionId, purchase) {
+    try {
+      const result = await lookupTransaction(transactionId);
+      if (!compactJws(result?.signedTransactionInfo)) throw invalid();
+      const signed = await verifier.verifyAndDecodeTransaction(result.signedTransactionInfo);
+      const current = canonicalTransaction(signed, cfg.bundleId, now());
+      if (signed.transactionId !== transactionId || current.productId !== purchase.productId || current.token !== purchase.token) throw invalid();
+      return current.refund;
+    } catch {
+      throw new StoreError(503, 'apple-store-temporarily-unavailable');
+    }
+  }
+
+  async function confirm(uid, data, req) {
     const id = idOf(data);
     const prior = id && journal.byKey(id);
     if (!prior && !available(uid)) throw unavailable();
-    const product = productOf(data?.productId, prior);
-    if (!product) throw invalid();
+    if (!productOf(data?.productId, prior)) throw invalid();
     const purchase = canonicalTransaction(data, cfg.bundleId, now());
     if (journal.accountByToken(purchase.token)?.userId !== uid) throw invalid();
     let row = attributed(id, prior, uid, purchase);
@@ -123,9 +136,24 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
       settle(row);
       return { status: 'revoked' };
     }
-    if (!row.credits) {
-      if (!product.credits) throw invalid();
+    if (!row.credits && lookupTransaction) {
       if (!available(uid)) throw unavailable();
+      let refund, lookupError;
+      try { refund = await lookupRefund(data.transactionId, purchase); }
+      catch (error) { lookupError = error; }
+      if (signedIn(req) !== uid || journal.accountByToken(purchase.token)?.userId !== uid) throw unavailable();
+      row = attributed(id, journal.byKey(id), uid, purchase);
+      if (refund) row = decide(row, refund);
+      if (fullyRefunded(row)) {
+        settle(row);
+        return { status: 'revoked' };
+      }
+      if (lookupError && !row.credits) throw lookupError;
+    }
+    if (!row.credits) {
+      if (!available(uid)) throw unavailable();
+      const product = productOf(purchase.productId, row);
+      if (!product?.credits) throw invalid();
       row = { ...row, credits: product.credits, pending: true };
       journal.save(row);
     }
@@ -202,7 +230,7 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
       try {
         const data = await verifier.verifyAndDecodeTransaction(signedValue(body, 'signedTransactionInfo'));
         if (signedIn(req) !== uid) throw unavailable();
-        return json(res, 200, confirm(uid, data));
+        return json(res, 200, await confirm(uid, data, req));
       } catch (error) { return respondError(res, error); }
     },
     'POST /api/billing/store/apple/notifications': async (req, res) => {

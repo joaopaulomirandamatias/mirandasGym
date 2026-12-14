@@ -92,7 +92,7 @@ export function createAppleStoreRuntime({ env, dataDir, origin, secret, wallet, 
       }
       if (products.length || hasJournal) {
         billing = createAppleStoreBilling({ cfg: { bundleId, accounts, products }, file: fileOf(bundleId), secret, wallet,
-          readSession, accountExists, readBody, json, verifier });
+          readSession, accountExists, readBody, json, verifier, lookupTransaction: history.lookupTransaction });
         activeBundle = bundleId;
       }
     }

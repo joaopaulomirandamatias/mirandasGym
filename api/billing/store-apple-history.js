@@ -226,5 +226,6 @@ export function createAppleHistoryRecovery({ env = {}, dataDir, bundleId, secret
     return running ||= runOnce().finally(() => { running = null; });
   }
 
-  return { enabled: true, run };
+  const lookupTransaction = typeof client.getTransactionInfo === 'function' ? client.getTransactionInfo.bind(client) : undefined;
+  return { enabled: true, run, lookupTransaction };
 }
