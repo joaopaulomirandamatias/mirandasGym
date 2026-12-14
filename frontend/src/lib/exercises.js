@@ -124,7 +124,7 @@ export const isBuiltinEx = ex => BUILTIN.has(ex)
 export const isCustomEx = ex => !!ex && typeof ex === 'object' && !BUILTIN.has(ex) &&
   (ex.custom === true || customIds.has(ex.id))
 // The name of your own exercise is shown as typed (lib/i18n-core.js exerciseNameClass).
-bindOwnExercise(isCustomEx)
+bindOwnExercise(ex => ex?.recordedName === true || isCustomEx(ex))
 
 // The stored list with the flag put back on every entry that lost it — the same array when
 // nothing is missing, so a copy that is already right is never rewritten. The entry keeps its own
@@ -353,6 +353,15 @@ export const beatsWeight = (idOrEx, w, prev) =>
 // down on the first `ex.n`.
 export const exOr = id => EXIDX[id] ||
   { id, n: t('Unknown exercise'), bp: '', tg: '', eq: '', sm: [], st: [], missing: true }
+
+// A workout can still display a removed exercise using the name saved with its sets.
+export function workoutExercise(entry) {
+  const ex = exOr(entry?.id)
+  if (!ex.missing) return ex
+  const snapshot = entry?.muscleSnapshot
+  const name = [entry?.n, snapshot?.n].find(value => typeof value === 'string' && value.trim())
+  return name ? { ...ex, n: name, bp: snapshot?.bp || '', recordedName: true } : ex
+}
 
 // Normalizes text by lowercasing and stripping diacritics/accents (e.g. "elevação" -> "elevacao")
 export const normalizeStr = s => (s || '')

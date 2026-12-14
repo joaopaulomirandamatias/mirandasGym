@@ -8,7 +8,7 @@ import { exView, exUnitPin, exUnitOf, exUnitTag, withExUnit, profileUnit, viewTa
 import { useUI } from './store/useUI.js'
 import { weighInOff } from './lib/weigh-in-check.js'
 import { searchWithBrands } from './lib/brand-search.js'
-import { EXDB, EXIDX, BODYPARTS, isCardio, isBodyweightEq, allExercises, byCategories, byEquipment, togglePick, smOf, warmSearch, similarExercises, exOr, isAssisted, betterWeight, beatsWeight, isCustomEx } from './lib/exercises.js'
+import { EXDB, EXIDX, BODYPARTS, isCardio, isBodyweightEq, allExercises, byCategories, byEquipment, togglePick, smOf, warmSearch, similarExercises, exOr, workoutExercise, isAssisted, betterWeight, beatsWeight, isCustomEx } from './lib/exercises.js'
 import { basicCatalogueMessage, currentAppAccess, exerciseSelectionAllowed, pickableExercises, pickableExerciseById } from './lib/plan-exercise-access.js'
 import { historyDayVisible, planHistoryState, planHistoryWindow, workoutsWithAccessIssue } from './lib/plan-history-access.js'
 import { activeProfile, exAvailable, ALL_EQUIPMENT, newProfile, profileEquipment, ACC_V, kitOf, knownKit } from './lib/equipment.js'
@@ -1698,7 +1698,7 @@ export const exerciseDetailSheet = ex => ui().openSheet(close => <ExerciseDetail
 // without leaving the workout for Stats. Derived once per log change — the sheet re-renders on
 // every store tick while a session runs, and LineChart drops its hover whenever `points`
 // changes identity, so a series rebuilt per render would lose the tooltip under your finger.
-function ExerciseHistory({ exId }) {
+function ExerciseHistory({ exId, entry }) {
   // The exercise's sets, chart, best and 1RM in its own weight unit (#657); the volume line of a
   // session is this exercise's own, so it follows the same unit.
   const state = useStore(s => s.S)
@@ -1710,7 +1710,7 @@ function ExerciseHistory({ exId }) {
   const [place, setPlace] = useState('')
   const placeOn = places.some(p => p.key === place) ? place : ''
   const st = useMemo(() => onlyPlace(full, exId, placeOn), [full, exId, placeOn])
-  const ex = exOr(exId)
+  const ex = workoutExercise(entry ?? { id: exId })
   const h = useMemo(() => exerciseHistory(st, exId), [st.workouts, exId, st.volumeWarmups])
   const [curve, setCurve] = useState('top')
   // Against body weight, as in Stats: the estimated 1RM (body weight included for bodyweight and
@@ -1815,7 +1815,10 @@ function RepRecords({ rows, unit, assisted }) {
     {!assisted && shown.some(r => r.possible) && <div className="small dim" style={{ marginTop: 4 }}>{t('Possible: what your best estimated 1RM says you could do for that many reps.')}</div>}
   </>
 }
-export const exerciseHistorySheet = exId => ui().openSheet(close => <ExerciseHistory exId={exId} close={close} />)
+export const exerciseHistorySheet = idOrEntry => {
+  const entry = typeof idOrEntry === 'object' ? idOrEntry : null
+  return ui().openSheet(close => <ExerciseHistory exId={entry?.id ?? idOrEntry} entry={entry} close={close} />)
+}
 
 /* ============================ add to routine ============================ */
 // One routine or several (#1466, thanks @devcoons, whose #1134 had the idea of copying an
@@ -3801,7 +3804,7 @@ function WorkoutDetail({ w, close, again, syncRepair }) {
       stampWorkout(rec)
     })
   }, [])
-  const nameOf = e => (EXIDX[e.id] ? exerciseNameFor(EXIDX[e.id]) : (e.n || e.id))
+  const nameOf = (entry, ex = workoutExercise(entry)) => (ex.missing && !ex.recordedName ? entry.id : exerciseNameFor(ex))
   // How long each exercise took, from its ticks (lib/exercise-time.js); none for imported history.
   const times = entryTimes(w)
   // Tapping an exercise opens its history (Discord 'Improvement ideas'): from one session to the
@@ -3832,12 +3835,12 @@ function WorkoutDetail({ w, close, again, syncRepair }) {
     return { i, label: warm ? t('Warm-up') + ' ' + n : t('Set {0}', s.side ? Math.ceil(n / 2) : n), note: setNoteOf(s) }
   })
   const entryRow = (e, i) => {
-    const ex = EXIDX[e.id]
+    const ex = workoutExercise(e)
     // The row is not a button (card dismiss pass): the text opens the history, stretched over the row
     // (.tap-main), and the picture is its own button above it for the exercise's details.
     return <div key={i} className="row wd-ex tap-host" style={{ alignItems: 'flex-start' }}>
-      {ex && <button type="button" className="wd-thumb" aria-label={nameIn(exerciseNameText(ex), t('Details'))} aria-haspopup="dialog" onClick={() => exerciseDetailSheet(ex)}><Thumb ex={ex} /></button>}
-      <button type="button" className="grow item-open tap-main" aria-haspopup="dialog" onClick={() => exerciseHistorySheet(e.id)}><span className={`tt ${exerciseNameClass(ex)}`} style={{ fontWeight: 600 }}>{nameOf(e)} {w.prs && w.prs.includes(e.id) && <span className="pr"><Icon name="trophy" />PR</span>}</span>
+      {!ex.missing && <button type="button" className="wd-thumb" aria-label={nameIn(exerciseNameText(ex), t('Details'))} aria-haspopup="dialog" onClick={() => exerciseDetailSheet(ex)}><Thumb ex={ex} /></button>}
+      <button type="button" className="grow item-open tap-main" aria-haspopup="dialog" onClick={() => exerciseHistorySheet(e)}><span className={`tt ${exerciseNameClass(ex)}`} style={{ fontWeight: 600 }}>{nameOf(e, ex)} {w.prs && w.prs.includes(e.id) && <span className="pr"><Icon name="trophy" />PR</span>}</span>
         {/* An exercise in a unit of its own (#657) reads in it, and says which. */}
         <span className="ss">{detailSets(e)}{exUnitTag(st, e.id)}</span>
         {times[i] > 0 && <span className="small dim" style={{ marginTop: 3 }}>
@@ -4491,7 +4494,7 @@ function ExerciseNote({ entryIdx, close }) {
   const A = st.active
   const editing = !!A?.editingWorkoutId
   const entry = A ? A.entries[entryIdx] : null
-  const ex = entry ? exOr(entry.id) : null
+  const ex = entry ? workoutExercise(entry) : null
   const [note, setNote] = useState(entry?.note || '')
   const [pin, setPin] = useState(!!entry?.notePin)
   const [standing, setStanding] = useState(entry ? (st.exNotes?.[entry.id] || '') : '')
@@ -4829,11 +4832,11 @@ function LastAndNext({ st, w }) {
   return <div style={{ textAlign: 'start', marginBottom: 14 }}>
     <h4 className="sec">{t('Last time and next time')}</h4>
     <div className="list">{rows.map(row => {
-      const ex = EXIDX[row.id]
+      const ex = workoutExercise(row)
       const tr = row.trend == null ? null : TREND[row.trend]
       return <div key={row.id} className="item" style={{ display: 'block' }}>
         <div className="row between" style={{ gap: 8 }}>
-          <span className={'tt ' + exerciseNameClass(ex)} style={{ fontWeight: 600 }}>{ex ? exerciseNameFor(ex) : row.id}</span>
+          <span className={'tt ' + exerciseNameClass(ex)} style={{ fontWeight: 600 }}>{ex.missing && !ex.recordedName ? row.id : exerciseNameFor(ex)}</span>
           {tr ? <span style={{ color: tr[1], display: 'inline-flex' }} aria-label={row.trend > 0 ? t('Up on last time') : row.trend < 0 ? t('Down on last time') : t('Same as last time')}><Icon name={tr[0]} /></span>
             : <span className="tag nocap">{t('First time')}</span>}
         </div>
@@ -4854,9 +4857,9 @@ function CardioDone({ st, w }) {
   return <div style={{ textAlign: 'start', marginBottom: 14 }}>
     <h4 className="sec">{t('Cardio')}</h4>
     <div className="list">{rows.map((row, i) => {
-      const ex = EXIDX[row.id]
+      const ex = workoutExercise(row)
       return <div key={i} className="item" style={{ display: 'block' }}>
-        <span className={'tt ' + exerciseNameClass(ex)} style={{ fontWeight: 600 }}>{ex ? exerciseNameFor(ex) : row.id}</span>
+        <span className={'tt ' + exerciseNameClass(ex)} style={{ fontWeight: 600 }}>{ex.missing && !ex.recordedName ? row.id : exerciseNameFor(ex)}</span>
         <div className="small">{row.sets.map(x => setLabel(row.id, x, row.target, speedUnitOf(st)) + hrLabel(x)).join('  ·  ')}</div>
       </div>
     })}</div>

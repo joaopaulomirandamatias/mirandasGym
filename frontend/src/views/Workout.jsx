@@ -8,7 +8,7 @@ import { askLayout, shouldAskLayout } from '../components/LayoutPick.jsx'
 import { workoutControls } from '../lib/workout-controls.js'
 import { useUI } from '../store/useUI.js'
 import { autoHoldsFor, forecastHolds, nextAutoHold } from '../lib/auto-holds.js'
-import { EXIDX, exOr, betterWeight, isAssisted } from '../lib/exercises.js'
+import { EXIDX, workoutExercise, betterWeight, isAssisted } from '../lib/exercises.js'
 import { currentAppAccess, exerciseAllowedInCatalogue } from '../lib/plan-exercise-access.js'
 import { bestsFor, lastRowFor, oddValues } from '../lib/typo-check.js'
 import { usesBar } from '../lib/bar.js'
@@ -232,7 +232,7 @@ function BuddyExerciseSummary({ state, entry, last, showExercise = false }) {
   if (metres) details.push(fmtMetres(metres))
   return <span className="buddy-exercise-summary">
     <b>{getLang().startsWith('pt') ? 'Resumo do Buddy' : 'Buddy exercise summary'}</b>
-    {showExercise && <span>{exerciseNameText(exOr(entry.id))}</span>}
+    {showExercise && <span>{exerciseNameText(workoutExercise(entry))}</span>}
     <span>{details.join(' · ')}</span>
     {trend && <span className="buddy-exercise-summary-comparison">{t('Set {0}', 1)} · {trendLabel(trend, state.unit)}</span>}
   </span>
@@ -369,7 +369,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, showBuddyFee
     const delta = (Number(v) || 0) - (clustersOf(row)[ci]?.r || 0)
     return { ...setClusterAt(row, ci, { r: v }), r: Math.max(0, (row.r || 0) + delta) }
   })
-  const ex = exOr(entry.id)
+  const ex = workoutExercise(entry)
   // The compact layout gets the small still too (Discord 11-02), unless animations are off: a
   // glance at which machine it is, with How to do it a tap away.
   const thumb = (dense ? S.gifSize !== 'off' : S.gifSize === 'mini') && hasWorkoutMedia(ex)
@@ -670,7 +670,7 @@ function ExerciseBlock({ entryIdx, compact, listed, dense, editing, showBuddyFee
         // Today's warm-ups as the routine's own from now on (#525, lib/warmup-ramp.js).
         onKeepWarmups && { icon: 'sunrise', label: t('Keep these warm-ups'), sub: t('Saved in the routine, scaled to your work weight'), onClick: onKeepWarmups },
         onRest && { icon: 'timer', label: t('Rest timer'), sub: restSub, onClick: onRest },
-        { icon: 'history', label: t('History'), sub: last ? t('Last time') + ' ' + fmtDate(last.d) : undefined, onClick: () => exerciseHistorySheet(entry.id) },
+        { icon: 'history', label: t('History'), sub: last ? t('Last time') + ' ' + fmtDate(last.d) : undefined, onClick: () => exerciseHistorySheet(ex.recordedName ? entry : entry.id) },
         // The Coach on this exercise, for the rest of this workout (components/WorkoutCoachSheet.jsx).
         onAskCoach && { icon: 'sparkles', label: t('Ask the Coach'), sub: t('It hurts, it’s taken, no time, feeling great'), onClick: onAskCoach },
       ] },
@@ -2155,7 +2155,7 @@ function ActiveWorkout() {
     // The sheet opens at the plan's sets and reps rather than today's prescription (see
     // plannedConfigOf), so saving it unchanged rebuilds the rows the entry already has.
     const opened = plannedConfigOf(entry)
-    exConfigSheet(exOr(entryId), opened, cfg => {
+    exConfigSheet(workoutExercise(entry), opened, cfg => {
       // Store updates clone the state tree. If this exact object is no longer at the captured
       // index, the list changed while the sheet was open; an id check alone cannot distinguish
       // duplicate occurrences of the same exercise, so fail closed before cloning again.
@@ -2212,7 +2212,7 @@ function ActiveWorkout() {
     if (!e) return
     const hasDone = (e.sets || []).some(s => s.done)
     confirmSheet({
-      title: t('Remove {0}?', exerciseNameText(exOr(e.id))),
+      title: t('Remove {0}?', exerciseNameText(workoutExercise(e))),
       message: hasDone
         ? t('The sets you logged for this exercise in this session will be lost.')
         : t('This removes the exercise from your current session.'),
@@ -2226,10 +2226,13 @@ function ActiveWorkout() {
           <h3>{t('Remove exercise')}</h3>
           <div className="muted small" style={{ marginBottom: 12 }}>{t('Which exercise in this superset do you want to remove?')}</div>
           <div className="list">
-            {unit.map(idx => <div key={idx} className="item" onClick={() => { close(); confirmRemoveExercise(idx) }}>
-              <div className="grow"><div className={`tt ${exerciseNameClass(exOr(A.entries[idx]?.id))}`}>{exerciseNameFor(exOr(A.entries[idx]?.id))}</div></div>
-              <Icon name="chevronRight" />
-            </div>)}
+            {unit.map(idx => {
+              const ex = workoutExercise(A.entries[idx])
+              return <div key={idx} className="item" onClick={() => { close(); confirmRemoveExercise(idx) }}>
+                <div className="grow"><div className={`tt ${exerciseNameClass(ex)}`}>{exerciseNameFor(ex)}</div></div>
+                <Icon name="chevronRight" />
+              </div>
+            })}
           </div>
         </div>
       ))
@@ -2258,7 +2261,7 @@ function ActiveWorkout() {
     // A hold of an exercise whose holds run themselves gets the chain's controls on its bar, also
     // when it was started by hand: after it the chain carries on by itself.
     const auto = autoHoldsFor(useStore.getState().S, e.target)
-    useUI.getState().startWork(plan, exerciseNameText(exOr(e.id)), holdDone(owner, plan, onFocusProgress), { idx, i, id: e.id }, { startedAt, auto })
+    useUI.getState().startWork(plan, exerciseNameText(workoutExercise(e)), holdDone(owner, plan, onFocusProgress), { idx, i, id: e.id }, { startedAt, auto })
     // After startWork: a hold it displaced has already written its seconds to its own row.
     holdAt = { owner, idx, i }
   }
@@ -2314,7 +2317,7 @@ function ActiveWorkout() {
     peek: () => {
       const live = useStore.getState().S
       const next = nextAutoHold(live, timedAt)
-      return next && { ...next, label: exerciseNameText(exOr(next.id)) }
+      return next && { ...next, label: exerciseNameText(workoutExercise(live.active.entries[next.idx])) }
     },
     focus: owner => { if (!owner.current) update(s => { if (s.active && s.active.entries?.[owner.idx]?.id === owner.id) s.active.cur = owner.idx }) },
     startHold: (owner, startedAt) => autoStartRef.current?.(owner, startedAt),
@@ -2900,7 +2903,7 @@ function ActiveWorkout() {
       <div className="workout-list" data-testid="workout-list" ref={el => { listRef.current = el; unitReorder.listRef.current = el }}>
         {units.map((u, ui) => {
           const multi = u.length > 1
-          const unitName = u.map(idx => exerciseNameText(exOr(A.entries[idx].id))).join(' + ')
+          const unitName = u.map(idx => exerciseNameText(workoutExercise(A.entries[idx]))).join(' + ')
           const isCur = u.includes(cur)
           const isCollapsed = collapsed.has(u.join('-'))
           // Finished and tapped open again: it says it can fold back, and does on a tap.
@@ -2931,13 +2934,17 @@ function ActiveWorkout() {
                 to fix a number, without making it the current exercise. */}
             {isCollapsed ? <button type="button" className="wl-summary" aria-expanded="false" title={t('Show the sets')}
               onClick={() => setUnitOpen(u.join('-'), true)}>
-              {u.map(idx => <span key={idx}>
-                <span className="row between" style={{ gap: 8 }}>
-                  <span className={exerciseNameClass(exOr(A.entries[idx].id))} style={{ fontWeight: 600 }}>{exerciseNameFor(exOr(A.entries[idx].id))}</span>
-                  <span className="tag acc nocap"><Icon name="check" />{!buddyFeedbackOn && t('{0} sets', A.entries[idx].sets.length)}</span>
+              {u.map(idx => {
+                const entry = A.entries[idx]
+                const ex = workoutExercise(entry)
+                return <span key={idx}>
+                  <span className="row between" style={{ gap: 8 }}>
+                    <span className={exerciseNameClass(ex)} style={{ fontWeight: 600 }}>{exerciseNameFor(ex)}</span>
+                    <span className="tag acc nocap"><Icon name="check" />{!buddyFeedbackOn && t('{0} sets', entry.sets.length)}</span>
+                  </span>
+                  {buddyFeedbackOn && <BuddyExerciseSummaryFor state={S} index={idx} />}
                 </span>
-                {buddyFeedbackOn && <BuddyExerciseSummaryFor state={S} index={idx} />}
-              </span>)}
+              })}
             </button> : multi ? (
               <div className="ss-card">
                 <div className="ss-hd" style={{ justifyContent: 'space-between' }}>

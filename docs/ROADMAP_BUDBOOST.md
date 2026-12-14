@@ -195,6 +195,8 @@ Em **Minha semana com Buddy → Treino que cabe no dia**, escolha a rotina, o te
 
 Na web, se o navegador recusar a gravação do perfil, o BudBoost tenta guardar uma cópia de emergência do treino em andamento e das alterações no histórico, incluindo exclusões e restaurações. Quando o aviso confirma a cópia, é possível fechar e reabrir o app offline no mesmo navegador e na mesma conta. Quando a gravação alternativa falha, o aviso orienta a manter a aba aberta e tentar salvar de novo. Na volta da conexão, o treino concluído entra no histórico uma única vez e as exclusões pendentes chegam à conta.
 
+Um treino em andamento guarda o nome e a forma de registrar os exercícios personalizados. Se a rotina do Personal e o exercício forem retirados em outro dispositivo, o treino que já começou mantém as séries e as notas. A instalação offline da versão web guarda também os textos, nomes e instruções de exercícios em português do Brasil. No teste com o Chromium, uma série de cardio foi marcada sem rede. A aba reabriu offline em português com a série registrada. Depois de reconectar, o BudBoost salvou uma única cópia no histórico. A retirada do exercício continuou valendo no catálogo.
+
 Na recuperação de um backup completo do Railway, a API exige o volume aprovado quando o nome está configurado. A conferência fora do ar usa a relação autenticada de contas do volume anterior para preparar a limpeza no volume restaurado. [Roteiro de recuperação do volume](BUDBOOST_RECUPERACAO.md)
 
 ## Como medir

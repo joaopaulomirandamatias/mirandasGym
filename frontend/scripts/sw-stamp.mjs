@@ -12,15 +12,18 @@ const PACK = /[\\/]src[\\/](?:locales|instr|exercise-names)[\\/]/
 // opened one with a network showed no steps at all offline. exercise-desc/ is not a PACK and
 // stays in the list, English descriptions included.
 const KEEP = /[\\/]src[\\/]instr[\\/]en\.js$/
+// BudBoost opens in Brazilian Portuguese. Its UI pack inherits from pt.js, and the boot
+// loads names and instructions alongside the dictionary. Cache the whole group for offline use.
+const BUDBOOST_PACK = /[\\/]src[\\/](?:locales[\\/]pt(?:-BR)?|(?:instr|exercise-names)[\\/]pt-BR)\.js$/
 
 /** The built files the worker fetches at install besides what index.html names: every chunk and
- *  stylesheet but the packs, as './assets/…' the way index.html writes them. */
-export function lazyAssets(bundle) {
+ *  stylesheet except language packs that are not needed offline, as './assets/…'. */
+export function lazyAssets(bundle, { budBoost = false } = {}) {
   const out = []
   for (const [file, item] of Object.entries(bundle)) {
     if (!/\.(?:js|css)$/.test(file)) continue
     const ids = item.type === 'chunk' ? (item.moduleIds?.length ? item.moduleIds : Object.keys(item.modules || {})) : []
-    if (ids.length && ids.every(id => PACK.test(id) && !KEEP.test(id))) continue
+    if (ids.length && ids.every(id => PACK.test(id) && !KEEP.test(id) && !(budBoost && BUDBOOST_PACK.test(id)))) continue
     out.push('./' + file)
   }
   return out.sort()

@@ -19,6 +19,8 @@ describe('safe active exercise swap', () => {
     const selected = entry('bench', { sg: 'pair' })
     selected.occurrenceId = 'bench#2'
     selected.provenance = { routineIndex: 4 }
+    selected.n = 'My bench'
+    selected.muscleSnapshot = { n: 'My bench' }
     const unrelated = entry('row')
     const active = { cur: 1, entries: [first, selected, unrelated] }
     const next = replacement()
@@ -47,6 +49,8 @@ describe('safe active exercise swap', () => {
 
   it('preserves a confirmed logged occurrence and inserts the replacement after it', () => {
     const logged = entry('bench', { sets: [{ w: 42.5, r: 7, done: true, rir: 1 }] })
+    logged.n = 'My bench'
+    logged.muscleSnapshot = { n: 'My bench' }
     const unrelated = entry('row')
     const active = { cur: 0, entries: [logged, unrelated] }
 
@@ -54,6 +58,7 @@ describe('safe active exercise swap', () => {
     expect(active.entries[0]).toBe(logged)
     expect(active.entries[0].sets[0]).toEqual({ w: 42.5, r: 7, done: true, rir: 1 })
     expect(active.entries[1].id).toBe('incline')
+    expect(active.entries[1]).not.toHaveProperty('muscleSnapshot')
     expect(active.entries[2]).toBe(unrelated)
     expect(active.cur).toBe(1)
   })

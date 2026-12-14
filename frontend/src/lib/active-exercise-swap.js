@@ -19,9 +19,9 @@ export function swapActiveExercise(active, index, replacement, {
 
   const current = active.entries[index]
   if (!hasLoggedSet(current)) {
-    const metadata = Object.fromEntries(Object.entries(current).filter(([key]) => (
-      !['id', 'target', 'plan', 'planned', 'carried', 'sets', 'sg'].includes(key)
-    )))
+    const replaced = ['id', 'target', 'plan', 'planned', 'carried', 'sets', 'sg']
+    if (current.id !== replacement.id) replaced.push('n', 'muscleSnapshot')
+    const metadata = Object.fromEntries(Object.entries(current).filter(([key]) => !replaced.includes(key)))
     active.entries[index] = { ...metadata, ...replacement, ...(current.sg ? { sg: current.sg } : {}) }
     active.cur = index
     return { inserted: false, index }

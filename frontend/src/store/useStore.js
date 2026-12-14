@@ -24,6 +24,7 @@ import { countChanges, syncFingerprint } from '../lib/sync-changes.js'
 import { changedRecoveryWorkouts, createSyncRecovery, earlierServerCopy, pendingRecoveryWorkouts, recoveryRequestBody, recoveryWorkoutIds } from '../lib/sync-recovery.js'
 import { createWebWorkoutRecovery, webRecoveryWorkout } from '../lib/web-workout-recovery.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
+import { captureSessionExerciseDetails } from '../lib/session-exercise-details.js'
 import { planWorkoutQuotaConflicts, workoutAccessIssue, workoutAccessSnapshot, workoutLimitMessage } from '../lib/plan-workout-access.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import { appBase } from '../lib/app-base.js'
@@ -1001,6 +1002,8 @@ export const useStore = create((set, get) => {
     // custom exercises marked as such (#378): one stored without the flag by an older plan import
     // goes out with it on the next push, without a stamp of its own (healCustomEx).
     S.customEx = healCustomEx(S.customEx)
+    const active = captureSessionExerciseDetails(S.active, S.customEx)
+    if (active !== S.active) S.active = active
     registerCustom(S.customEx)
     registerExerciseAliases(S.exAliases, S.exShownName)
     // A refused write used to take the change with it — Finish looked like it simply did
@@ -1153,7 +1156,7 @@ export const useStore = create((set, get) => {
   // left in kg would then log kg numbers under an lb label. A switch that only changed the label
   // (`unitSet.convert === false`) relabels the session as it relabels the history (inUnitOf).
   const carryActive = (from, to) => {
-    const a = from?.active || null
+    const a = captureSessionExerciseDetails(from?.active || null, from?.customEx)
     const fu = from?.unit || 'kg', tu = to?.unit || 'kg'
     return !a || fu === tu ? a : inUnitOf({ unit: fu, active: a }, to).active
   }

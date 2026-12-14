@@ -35,7 +35,7 @@
 // No animations, ever (Gym visual licence). Phone apps only, apart from the in-app card.
 import { stripBidi } from './bidi.js'
 import { MOBILE, nativePlatform } from './mobile.js'
-import { EXIDX, imgSrc, figureOf } from './exercises.js'
+import { EXIDX, imgSrc, figureOf, workoutExercise } from './exercises.js'
 import { CATALOGUE_MEDIA_ENABLED } from './catalogue-media.js'
 import { t } from './i18n.js'
 import { exerciseNameText, fmtNum } from './format.js'
@@ -130,6 +130,7 @@ export function liveNeeds (S) {
 const secText = sec => { const n = Math.max(0, Math.round(num(Number(sec)) || 0)); return n < 60 ? `${n} s` : fmtSec(n) }
 function setView (S, A, { entryIdx, setIdx, restAfter, unit }, needs = null, withAdj = false) {
   const e = A.entries[entryIdx]
+  const ex = workoutExercise(e)
   const s = e.sets[setIdx]
   const target = e.target || {}
   const work = (e.sets || []).filter(x => !isWarmupRow(x))
@@ -144,7 +145,7 @@ function setView (S, A, { entryIdx, setIdx, restAfter, unit }, needs = null, wit
     setIdx,
     // Cased as the workout screen shows it: the stored names are lower-case and only CSS title-cases
     // them in the app, which the Lock Screen never sees (Discord).
-    exName: clip(EXIDX[e.id] ? exerciseNameText(EXIDX[e.id]) : String(target.name || e.name || e.id), 60),
+    exName: clip(ex.missing && !ex.recordedName ? String(target.name || e.name || e.id) : exerciseNameText(ex), 60),
     setLine: clip(warmup ? t('Warm-up') + ' ' + n : t('Set {0} of {1}', n, work.length), 40),
     target: clip(label, 60),
     restAfter: Math.max(0, Math.min(3600, Math.round(num(restAfter) || 0))),

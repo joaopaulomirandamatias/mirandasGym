@@ -52,6 +52,14 @@ describe('buildLiveActivity', () => {
     expect(L.buildLiveActivity(S(A), { endsAt: 5000, total: 90, left: 40, paused: true }).state).toMatchObject({ restEndsAt: null, restLeft: 40 })
     expect(L.buildLiveActivity(S(A), { endsAt: 5000, total: 90, left: 0, ready: true }).state.restEndsAt).toBeNull()
   })
+  it('shows the recorded name of a removed exercise on the Lock Screen', () => {
+    const active = { ...A, entries: [entry('c_rampa_removed', [{ min: 20, speed: 8 }], {
+      n: 'Marcha em rampa', target: { mode: 'cardio' },
+    })] }
+    const current = L.buildLiveActivity(S(active)).state.cur
+    expect(current.exName).toBe('Marcha em rampa')
+    expect(current.target).toMatch(/20\s*min/)
+  })
   it('has no current set once everything is ticked', () => {
     const all = { ...A, entries: A.entries.map(e => ({ ...e, sets: e.sets.map(s => ({ ...s, done: true })) })) }
     expect(L.buildLiveActivity(S(all)).state).toMatchObject({ cur: null, ahead: [], done: 4, total: 4 })

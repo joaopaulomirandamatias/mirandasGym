@@ -3,6 +3,8 @@ import { buildCompletedWorkout, sessionEnd, FORGOTTEN_GAP_MS } from './finish-wo
 import { cascadeWeight } from './history.js'
 import { buildSessionEntries } from './session-start.js'
 import { makeSideSet, setSideField, toggleSide, WEIGHT_ORIGIN_MANUAL } from './workout-model.js'
+import { isCustomEx, workoutExercise } from './exercises.js'
+import { exerciseNameText } from './format.js'
 
 describe('completed workout boundary', () => {
   it('builds the same legacy-shaped record doFinishWorkout stores and keeps it visible', () => {
@@ -186,7 +188,7 @@ describe('completed workout boundary', () => {
       .not.toHaveProperty('excludeFromProgression')
   })
 
-  it('persists a muscle snapshot only when the caller supplies one', () => {
+  it('can still obtain a muscle snapshot from the caller for a legacy draft', () => {
     const active = {
       id: 'active-1', d: '2026-08-08', start: 1000,
       entries: [
@@ -205,6 +207,22 @@ describe('completed workout boundary', () => {
     expect(completed.entries[1].muscleSnapshot).toEqual({
       n: 'Custom lift', muscleWeights: { chest: 1 },
     })
+  })
+
+  it('keeps the name and cardio data of an exercise removed from the catalogue', () => {
+    const entry = {
+      id: 'c_rampa_removed', n: 'Marcha em rampa', target: { mode: 'cardio' },
+      muscleSnapshot: { n: 'Marcha em rampa', bp: 'cardio' },
+      sets: [{ done: true, min: 20, speed: 8 }], note: 'Rampa curta',
+    }
+    const active = { id: 'w', d: '2026-12-14', start: 1000, entries: [entry] }
+    const completed = buildCompletedWorkout(active, { end: 2000, snapshotFor: () => null }).entries[0]
+    expect(completed).toMatchObject(entry)
+    expect(completed.muscleSnapshot).not.toBe(entry.muscleSnapshot)
+    const exercise = workoutExercise(completed)
+    expect(exerciseNameText(exercise)).toBe('Marcha em rampa')
+    expect(exercise).toMatchObject({ missing: true, bp: 'cardio' })
+    expect(isCustomEx(exercise)).toBe(false)
   })
 })
 

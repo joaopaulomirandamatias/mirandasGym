@@ -53,6 +53,11 @@ describe('the snapshot', () => {
     const S = state({ workouts: [{ id: 'old', d: '2026-10-01', entries: [{ id: '0025', target: { sets: 2, reps: 8 }, sets: [{ w: 55, r: 8, done: true }, { w: 55, r: 7, done: true }] }] }] })
     expect(buildSnapshot(S).active.entries[0].last).toMatch(/55/)
   })
+  it('keeps a removed exercise readable during a synced session', () => {
+    const S = state()
+    S.active.entries = [{ id: 'c_rampa_removed', n: 'Marcha em rampa', target: { mode: 'cardio' }, sets: [{ min: 20, speed: 8 }] }]
+    expect(buildSnapshot(S).active.entries[0]).toMatchObject({ name: 'Marcha em rampa', mode: 'cardio' })
+  })
 })
 
 describe('the events from the watch', () => {

@@ -125,7 +125,7 @@ export function finishCompare(st, w) {
     }
     // Lifted and held in one session: the lift decides the arrow where it has a last time.
     const trend = today.length && (last || !holds.length) ? trendOf(today, last) : holdTrendOf(holds, lastHolds)
-    rows.push({ id: entry.id, today, last, trend, next, ...(holds.length ? { holds, lastHolds, nextHold } : {}) })
+    rows.push({ id: entry.id, ...(entry.n ? { n: entry.n } : {}), today, last, trend, next, ...(holds.length ? { holds, lastHolds, nextHold } : {}) })
   }
   return rows
 }
@@ -140,7 +140,7 @@ export function finishCardio(w) {
   for (const entry of w?.entries || []) {
     if (!entry?.id || modeOf({ ...(entry.target || {}), id: entry.id }) !== 'cardio') continue
     const sets = (Array.isArray(entry.sets) ? entry.sets : []).filter(s => s && s.done && (Number(s.min) > 0 || Number(s.speed) > 0))
-    if (sets.length) rows.push({ id: entry.id, target: entry.target, sets })
+    if (sets.length) rows.push({ id: entry.id, ...(entry.n ? { n: entry.n } : {}), target: entry.target, sets })
   }
   return rows
 }

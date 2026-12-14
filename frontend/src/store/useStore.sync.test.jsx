@@ -11,6 +11,7 @@ const { toast } = vi.hoisted(() => ({ toast: vi.fn() }))
 vi.mock('./useUI.js', () => ({ useUI: { getState: () => ({ toast }) } }))
 
 import { api } from '../lib/api.js'
+import { allExercises, EXIDX, registerCustom } from '../lib/exercises.js'
 import { DEF, useStore } from './useStore.js'
 import { editCompletedSession } from '../lib/session-edit.js'
 
@@ -30,6 +31,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   vi.useRealTimers()
+  registerCustom([])
   localStorage.clear()
   useStore.setState({ S: clone(DEF), user: null, ready: false })
 })
@@ -48,6 +50,81 @@ describe('pull against a revisioned server', () => {
     expect(useStore.getState().S._ts).toBe(200)
     expect(useStore.getState().S.active).toEqual({ id: 'running' })
     expect(sync()).toEqual({ rev: 2, ts: 200 })
+  })
+
+  it.each([false, true])('keeps an offline workout readable after the server removes its exercise (local changes: %s)', async dirty => {
+    const id = 'qa-trainer-cardio'
+    const exercise = { id, n: 'Marcha em rampa', bp: 'cardio', eq: 'body weight', custom: true, _ts: 90 }
+    const entry = { id, sets: [{ min: 20, speed: 8, done: true }], note: 'Ritmo leve', target: { id } }
+    const active = { id: 'ongoing', d: '2026-12-10', name: 'Treino da turma', note: 'Aquecimento gradual', entries: [entry] }
+    const local = { ...clone(DEF), _ts: dirty ? 150 : 100, active, customEx: [exercise] }
+    signedIn(local)
+    // The capture belongs to this document, even if a registry entry for the same ID says otherwise.
+    registerCustom([{ ...exercise, n: 'Other profile exercise', bp: 'back' }])
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 1, ts: 100 }))
+    if (dirty) localStorage.setItem('gym_dirty', '1')
+    api.mockRejectedValueOnce(new TypeError('offline'))
+    await useStore.getState().pullState()
+    expect(useStore.getState().S.active).toBe(active)
+
+    const deleted = { customEx: { [id]: 200 } }
+    api.mockResolvedValueOnce({ state: { ...clone(DEF), _ts: 200, _rev: 2, deleted }, rev: 2 })
+    if (dirty) api.mockResolvedValueOnce({ ok: true, rev: 3 })
+    await useStore.getState().pullState()
+
+    const saved = useStore.getState().S
+    expect(saved.active).toMatchObject({ ...active, entries: [{ ...entry, n: exercise.n,
+      target: { ...entry.target, mode: 'cardio', bodyweight: true }, muscleSnapshot: { n: exercise.n, bp: 'cardio' },
+    }] })
+    expect(entry.target.mode).toBeUndefined()
+    expect(saved.deleted).toMatchObject(deleted)
+    expect(saved.customEx).toEqual([])
+    expect(EXIDX[id]).toBeUndefined()
+    expect(allExercises(saved).some(exercise => exercise.id === id)).toBe(false)
+    expect(JSON.parse(localStorage.getItem('gym_state_v1')).active).toEqual(saved.active)
+    expect(puts()).toHaveLength(dirty ? 1 : 0)
+    if (dirty) expect(puts()[0].state).toMatchObject({ customEx: [], deleted })
+  })
+
+  it('converts a carried custom exercise to the new weight unit without discarding its captured details', async () => {
+    const id = 'qa-trainer-assisted'
+    const exercise = { id, n: 'Costas na máquina assistida', bp: 'back', eq: 'leverage machine', assisted: true, custom: true, _ts: 90 }
+    const active = { id: 'ongoing', note: 'Apoio leve', entries: [{ id, target: { id }, sets: [{ w: 20, r: 7, done: true }] }] }
+    signedIn({ ...clone(DEF), _ts: 100, unit: 'kg', active, customEx: [exercise] })
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 1, ts: 100 }))
+    api.mockResolvedValueOnce({ state: { ...clone(DEF), _ts: 200, _rev: 2, unit: 'lb',
+      deleted: { customEx: { [id]: 200 } } }, rev: 2 })
+
+    await useStore.getState().pullState()
+
+    const saved = useStore.getState().S
+    const [entry] = saved.active.entries
+    expect(saved.unit).toBe('lb')
+    expect(saved.active.note).toBe(active.note)
+    expect(entry).toMatchObject({ id, n: exercise.n, target: { id, mode: 'reps', assisted: true },
+      muscleSnapshot: { n: exercise.n, bp: 'back' }, sets: [{ r: 7, done: true }],
+    })
+    expect(entry.sets[0].w).toBe(44)
+    expect(active.entries[0].sets[0].w).toBe(20)
+  })
+
+  it('ignores a pull from an account that the device switched away from while waiting', async () => {
+    const id = 'qa-reused-id'
+    const exercise = { id, n: 'Private first profile exercise', custom: true, bp: 'back', _ts: 80 }
+    const entry = { id, sets: [{ r: 7, done: true }], target: { id } }
+    signedIn({ ...clone(DEF), _ts: 100, customEx: [exercise], active: { id: 'first-workout', entries: [entry] } })
+    localStorage.setItem('gym_sync', JSON.stringify({ rev: 1, ts: 100 }))
+    let complete
+    api.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    const pull = useStore.getState().pullState()
+    const current = { ...clone(DEF), _ts: 110, active: { id: 'other-workout', entries: [entry] } }
+    useStore.setState({ user: { id: 'another' }, S: current })
+    complete({ state: { ...clone(DEF), _ts: 200, _rev: 2, deleted: { customEx: { [id]: 200 } } }, rev: 2 })
+    await pull
+
+    expect(useStore.getState().S).toBe(current)
+    expect(useStore.getState().S.active.entries[0]).not.toHaveProperty('n')
+    expect(localStorage.getItem('gym_state_v1')).toBeNull()
   })
 
   it('does nothing when neither side moved', async () => {
@@ -132,6 +209,25 @@ describe('pull against a revisioned server', () => {
     expect(localStorage.getItem('gym_dirty')).toBeNull()
     expect(useStore.getState().sync).toMatchObject({ status: 'auth', auth: true, lastError: { status: 401 } })
   })
+})
+
+it('captures the exercise details when a new workout is written locally and keeps explicit overrides', () => {
+  const id = 'qa-custom-hold'
+  const exercise = { id, n: 'Sustentação na polia', eq: 'body weight', bp: 'back', assisted: true,
+    media: [{ hash: 'private-photo' }], note: 'Private catalogue notes' }
+  useStore.setState({ S: { ...clone(DEF), customEx: [exercise] }, user: null })
+  const sets = [{ sec: 15, done: true }]
+  const target = { id, mode: 'time', bodyweight: false, assisted: false }
+  useStore.getState().update(s => { s.active = { id: 'new-workout', entries: [{ id, sets, target }] } }, false)
+
+  const active = useStore.getState().S.active
+  expect(active.entries[0]).toMatchObject({ id, n: exercise.n, sets, target, muscleSnapshot: { n: exercise.n } })
+  expect(JSON.stringify(active)).not.toContain('private-photo')
+  expect(JSON.stringify(active)).not.toContain('Private catalogue notes')
+  expect(JSON.parse(localStorage.getItem('gym_state_v1')).active).toEqual(active)
+  useStore.getState().update(s => { s.restSec = 87 }, false)
+  expect(useStore.getState().S.active).toBe(active)
+  expect(api).not.toHaveBeenCalled()
 })
 
 describe('push against a revisioned server', () => {

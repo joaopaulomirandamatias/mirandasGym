@@ -102,7 +102,7 @@ const swStamp = {
   name: 'opengym-sw-stamp',
   apply: 'build',
   configResolved(config) { outDir = resolve(config.root, config.build.outDir) },
-  generateBundle(_, bundle) { lazy = lazyAssets(bundle) },
+  generateBundle(_, bundle) { lazy = lazyAssets(bundle, { budBoost: process.env.VITE_BUDBOOST_BRAND === '1' }) },
   closeBundle() {
     const html = join(outDir, 'index.html'), sw = join(outDir, 'sw.js')
     if (!existsSync(html) || !existsSync(sw)) return

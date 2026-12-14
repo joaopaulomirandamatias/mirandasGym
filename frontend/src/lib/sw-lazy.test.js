@@ -77,9 +77,33 @@ describe('the worker keeps the on-demand code too', () => {
     expect(lazyAssets(bundle)).toEqual(['./assets/de-i.js', './assets/en-g.js', './assets/en-h.js', './assets/index-a.js', './assets/index-f.css', './assets/media-ingest-b.js'])
   })
 
+  it('caches the Brazilian Portuguese dictionaries, names and instructions for a fresh BudBoost install', async () => {
+    const bundle = {
+      'assets/pt-BR-locale.js': { type: 'chunk', moduleIds: ['/app/src/locales/pt-BR.js'] },
+      'assets/pt-base.js': { type: 'chunk', modules: { '/app/src/locales/pt.js': {} } },
+      'assets/pt-BR-instructions.js': { type: 'chunk', moduleIds: ['C:\\app\\src\\instr\\pt-BR.js'] },
+      'assets/pt-BR-names.js': { type: 'chunk', moduleIds: ['/app/src/exercise-names/pt-BR.js'] },
+      'assets/pt-names.js': { type: 'chunk', moduleIds: ['/app/src/exercise-names/pt.js'] },
+      'assets/en-desc.js': { type: 'chunk', moduleIds: ['/app/src/exercise-desc/en.js'] },
+      'assets/pt-BR-desc.js': { type: 'chunk', moduleIds: ['/app/src/exercise-desc/pt-BR.js'] },
+      'assets/es-locale.js': { type: 'chunk', moduleIds: ['/app/src/locales/es.js'] },
+    }
+    const descriptions = ['./assets/en-desc.js', './assets/pt-BR-desc.js']
+    expect(lazyAssets(bundle)).toEqual(descriptions)
+    const locale = ['./assets/pt-BR-instructions.js', './assets/pt-BR-locale.js', './assets/pt-BR-names.js', './assets/pt-base.js']
+    const lazy = lazyAssets(bundle, { budBoost: true })
+    expect(lazy).toEqual([...descriptions, ...locale].sort())
+
+    const sw = stampSw(source, { stamp: 'bud', lazy })
+    const cache = await install(sw, async u => String(u) === 'index.html' ? ok(shell) : ok(''))
+    expect([...cache.keys()]).toEqual(expect.arrayContaining(locale))
+    expect(cache.has('./assets/pt-names.js')).toBe(false)
+    expect(cache.has('./assets/es-locale.js')).toBe(false)
+  })
+
   it('the build stamps the worker with both', () => {
     const vite = readFileSync(fileURLToPath(new URL('../../vite.config.js', import.meta.url)), 'utf8')
-    expect(vite).toMatch(/generateBundle\(_, bundle\) \{ lazy = lazyAssets\(bundle\) \}/)
+    expect(vite).toMatch(/generateBundle\(_, bundle\) \{ lazy = lazyAssets\(bundle, \{ budBoost: process\.env\.VITE_BUDBOOST_BRAND === '1' \}\) \}/)
     expect(vite).toMatch(/stampSw\(readFileSync\(sw, 'utf8'\), \{ stamp, lazy, catalogueMedia: catalogueMediaEnabled \}\)/)
     const sw = stampSw(source, { stamp: 'abc', lazy: ["./assets/it's.js"] })
     expect(sw).toContain("const CACHE = 'opengym-rt-abc'")

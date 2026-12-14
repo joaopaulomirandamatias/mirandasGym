@@ -142,10 +142,12 @@ export function buildCompletedWorkout(active, { end = Date.now(), prs = [], snap
     // next session at another gym with the same brand that these numbers are its numbers too.
     const brand = cleanBrand(entry.brand) || (typeof brandFor === 'function' ? cleanBrand(brandFor(entry.id)) : '')
     if (brand) completed.brand = brand
-    const snapshot = typeof snapshotFor === 'function' ? snapshotFor(entry) : null
+    const snapshot = entry.muscleSnapshot ?? (typeof snapshotFor === 'function' ? snapshotFor(entry) : null)
     if (snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) && Object.keys(snapshot).length) {
       completed.muscleSnapshot = { ...snapshot }
     }
+    const name = entry.n || completed.muscleSnapshot?.n
+    if (typeof name === 'string' && name.trim()) completed.n = name
     // What you typed about this exercise today, and whether you asked to see it again next
     // time. Written only when there is something to keep, so an untouched entry is byte-for-byte
     // the shape it always was.

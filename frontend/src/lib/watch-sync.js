@@ -36,7 +36,7 @@ import { groupRoutines, folderOf, isArchive } from './routine-folders.js'
 import { setBandsOf, bandText } from './bands.js'
 import { isOn } from './modules.js'
 import { MOBILE, nativePlatform } from './mobile.js'
-import { EXIDX, gifSrc, imgSrc, figureOf, isAssisted } from './exercises.js'
+import { EXIDX, gifSrc, imgSrc, figureOf, isAssisted, workoutExercise } from './exercises.js'
 import { CATALOGUE_MEDIA_ENABLED } from './catalogue-media.js'
 import { packId, packDrawingId, BUILTIN_PX } from './anim-quality.js'
 import { getState as animPacks } from './anim-packs.js'
@@ -346,7 +346,7 @@ function watchSet (s) {
 // (the workout screen's mutEntry and patchSetIn store them in the profile's unit).
 function watchEntry (stored, H, S) {
   const e = S ? viewEntry(S, stored) : stored
-  const ex = EXIDX[e.id]
+  const ex = workoutExercise(e)
   const target = e.target || {}
   const cfg = { ...target, id: e.id }
   const mode = modeOf(cfg)
@@ -364,7 +364,7 @@ function watchEntry (stored, H, S) {
     // one id that came in as a number (an import) would leave it with nothing at all.
     id: String(e.id),
     // Title-cased as on the phone; the watch has no CSS to do it (lib/format.js exerciseNameText).
-    name: ex ? exerciseNameText(ex) : String(target.name || e.name || e.id),
+    name: ex.missing && !ex.recordedName ? String(target.name || e.name || e.id) : exerciseNameText(ex),
     // A carry or a sled in metres (Reddit, #1011) goes to the watches as one logged on the phone,
     // the way cardio does: no watch app knows metres yet, and none may log it as reps.
     mode: mode === 'distance' ? 'cardio' : mode,
