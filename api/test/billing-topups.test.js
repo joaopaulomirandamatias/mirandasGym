@@ -30,6 +30,7 @@ function setup(t, packs = [fixture]) {
   const file = path.join(directory, 'orders.json');
   const s = { calls: [], grants: new Map(), changes: 0, sharedGrants: new Map(), sharedChanges: 0, targets: new Map(),
     eligible: new Set(['ana', 'caio']), lookup: new Map(), list: [], checkoutHook: null, failAfterGrant: false, failAfterSharedGrant: false,
+    failBeforeGrant: false, confirmedCheckoutIds: new Set(),
     lookupUnavailable: false, cancelHook: null, listHook: null,
     now: Date.parse('2026-12-05T12:00:00Z') };
   const provider = createAsaasSandbox({ ...cfg, fetchImpl: async (url, options) => {
@@ -39,15 +40,17 @@ function setup(t, packs = [fixture]) {
     const body = options.body ? JSON.parse(options.body) : null;
     s.calls.push({ request, method: options.method, body });
     if (request.pathname === '/v3/checkouts') {
-      if (s.checkoutHook) return s.checkoutHook(body);
-      return Response.json({ id: checkoutId, link: 'https://www.asaas.com/invalid' });
+      const response = s.checkoutHook ? await s.checkoutHook(body) : Response.json({ id: checkoutId, link: 'https://www.asaas.com/invalid' });
+      if (response.ok) s.confirmedCheckoutIds.add((await response.clone().json()).id);
+      return response;
     }
     if (request.pathname.startsWith('/v3/checkouts/') && request.pathname.endsWith('/cancel')) {
       assert.equal(options.method, 'POST');
       return s.cancelHook?.(request.pathname.split('/')[3]) ?? new Response(null, { status: 404 });
     }
     if (request.pathname === '/v3/payments') {
-      assert.equal(request.searchParams.get('checkoutSession'), checkoutId);
+      const checkout = request.searchParams.get('checkoutSession');
+      assert.ok(s.confirmedCheckoutIds.has(checkout) || s.orders().some(order => order.checkoutId === checkout));
       if (s.listHook) return s.listHook();
       return Response.json({ hasMore: false, data: s.list });
     }
@@ -64,12 +67,14 @@ function setup(t, packs = [fixture]) {
       eligible: uid => s.eligible.has(uid),
       sharedTopupTargets: uid => s.targets.get(uid) ?? [],
       setGrant(grant) {
+        if (s.failBeforeGrant) { s.failBeforeGrant = false; throw new Error('simulated interruption before wallet write'); }
         const key = grant.userId + ':' + grant.orderId;
         if (s.grants.get(key)?.active !== grant.active) s.changes++;
         s.grants.set(key, grant);
         if (s.failAfterGrant) { s.failAfterGrant = false; throw new Error('simulated interruption after wallet write'); }
       },
       setSharedGrant(grant) {
+        if (s.failBeforeGrant) { s.failBeforeGrant = false; throw new Error('simulated interruption before wallet write'); }
         const target = s.targets.get(grant.userId)?.find(row => row.source === grant.target.source && row.scopeId === grant.target.scopeId);
         if (grant.active && !target) return false;
         const key = grant.userId + ':' + grant.orderId;
@@ -592,8 +597,8 @@ test('does not arbitrarily select between two payments with the same checkout', 
   const s = setup(t);
   await s.begin();
   s.list = [s.payment(), s.payment({ id: 'pay_sandbox_two' })];
+  for (const candidate of s.list) s.lookup.set(candidate.id, candidate);
   await s.checkoutEvent('CHECKOUT_PAID', 'evt_charge_conflict', 1);
-  s.lookup.set(id, s.payment());
   // A single later payment event cannot settle an already known ambiguity.
   await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_one_of_two', 2);
   s.now += 30 * 60_000;
@@ -603,24 +608,25 @@ test('does not arbitrarily select between two payments with the same checkout', 
   assert.equal((await s.begin()).body.code, 'billing-checkout-pending');
 });
 
-test('checkout reconciliation ignores incompatible list entries and duplicate rows before verifying one payment', async t => {
+test('checkout reconciliation excludes incompatible details after checking every distinct listed payment', async t => {
   const s = setup(t, [sharedPack]);
   s.targets.set('ana', [groupTarget]);
   assert.equal((await s.begin(purchase())).status, 201);
   const confirmed = s.payment({ externalReference: s.reference() });
-  s.list = [confirmed, { ...confirmed },
-    s.payment({ id: 'pay_other_value', value: 7.60, status: 'REFUNDED' }),
+  const details = [confirmed,
+    s.payment({ id: 'pay_other_value', value: 7.60 }),
     s.payment({ id: 'pay_other_order', externalReference: 'unrelated-order' }),
     s.payment({ id: 'pay_other_method', billingType: 'PIX' }),
     s.payment({ id: 'pay_other_mode', subscription: 'another_subscription' })];
-  s.lookup.set(id, confirmed);
+  s.list = [confirmed, { ...confirmed }, ...details.slice(1).map(row => s.payment({ id: row.id }))];
+  for (const candidate of details) s.lookup.set(candidate.id, candidate);
   const notice = () => s.checkoutEvent('CHECKOUT_PAID', 'evt_one_real_charge', 1);
   assert.equal(await notice(), true);
   assert.equal(await s.status(), 'paid');
   assert.equal(s.orders()[0].paymentId, id);
   assert.equal(s.orders()[0].paymentConflict, undefined);
   assert.deepEqual(s.calls.filter(call => call.request.pathname.startsWith('/v3/payments/')).map(call => call.request.pathname),
-    ['/v3/payments/' + id]);
+    details.map(({ id }) => '/v3/payments/' + id));
   assert.deepEqual([...s.sharedGrants.values()].map(grant => [grant.target.scopeId, grant.credits]), [[groupTarget.scopeId, sharedPack.credits]]);
 
   s.reopen({ cfg: null });
@@ -641,8 +647,11 @@ test('an additional incomplete payment keeps the original notice retryable until
   assert.equal(s.orders()[0].paymentConflict, undefined);
   assert.equal(s.grants.size, 0);
 
-  s.list = [confirmed, { ...incomplete, value: 7.60, billingType: 'CREDIT_CARD' }];
+  s.list = [confirmed];
   s.reopen({ cfg: null });
+  await assert.rejects(notice(), /confirmation pending/);
+  assert.equal(s.grants.size, 0);
+  s.lookup.set(incomplete.id, { ...incomplete, value: 7.60, billingType: 'CREDIT_CARD' });
   assert.equal(await notice(), true);
   assert.equal(await s.status(), 'paid');
   assert.equal(s.changes, 1);
@@ -652,6 +661,7 @@ test('a list with only contradictory charges can be reviewed without blocking a 
   const s = setup(t);
   assert.equal((await s.begin()).status, 201);
   s.list = [s.payment({ id: 'pay_wrong_amount', value: 7.60 }), s.payment({ id: 'pay_other_order', externalReference: 'not-this-order' })];
+  for (const candidate of s.list) s.lookup.set(candidate.id, candidate);
   await s.checkoutEvent('CHECKOUT_PAID', 'evt_wrong_charges', 1);
   assert.equal(await s.status(), 'review');
   assert.equal(s.orders()[0].paymentConflict, undefined);
@@ -662,6 +672,202 @@ test('a list with only contradictory charges can be reviewed without blocking a 
   assert.equal(await s.status(), 'paid');
   assert.equal(s.changes, 1);
 });
+
+for (const target of [null, groupTarget, trainerTarget]) {
+  test(`the first ${target?.source ?? 'individual'} credit checks stale summary rows in either notification order`, async t => {
+    for (const first of ['checkout', 'payment']) await t.test(first, async t => {
+      const s = setup(t, [fixture, sharedPack]);
+      if (target) s.targets.set('ana', [target]);
+      assert.equal((await s.begin(target ? purchase(target) : undefined)).status, 201);
+      const paid = s.payment({ externalReference: s.reference() });
+      const second = { ...paid, id: 'pay_second_confirmed' };
+      s.list = first === 'checkout' ? [paid, { ...second, status: 'PENDING' }] : [{ ...second, status: 'PENDING' }];
+      s.lookup.set(id, paid);
+      s.lookup.set(second.id, second);
+      const checkout = () => s.checkoutEvent('CHECKOUT_PAID', 'evt_checkout_conflict', 2);
+      const receipt = () => s.paymentEvent('PAYMENT_RECEIVED', 'evt_receipt_conflict', 1, { externalReference: s.reference() });
+      await (first === 'checkout' ? checkout() : receipt());
+      assert.ok(s.calls.some(call => call.request.pathname === '/v3/payments/' + second.id));
+      assert.equal(s.orders()[0].paymentConflict, true);
+      assert.equal(s.orders()[0].paymentId, undefined);
+      assert.equal(s.grants.size + s.sharedGrants.size, 0);
+
+      s.reopen({ cfg: null });
+      s.list = [paid];
+      s.lookup.delete(second.id);
+      await (first === 'checkout' ? receipt() : checkout());
+      assert.equal(await s.status(), 'review');
+      assert.equal(s.orders()[0].paymentConflict, true);
+      assert.equal(s.grants.size + s.sharedGrants.size, 0);
+    });
+  });
+}
+
+test('a direct receipt survives listing unavailability and still participates in the first decision after restart', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  const paid = s.payment({ externalReference: s.reference() });
+  s.lookup.set(id, paid);
+  s.listHook = () => new Response(null, { status: 503 });
+  await assert.rejects(s.paymentEvent('PAYMENT_RECEIVED', 'evt_wait_for_the_list', 1), /Asaas/);
+  assert.equal(s.grants.size, 0);
+  assert.equal(await s.status(), 'pending');
+
+  const second = { ...paid, id: 'pay_listed_later' };
+  s.listHook = null;
+  s.list = [second];
+  s.lookup.set(second.id, second);
+  s.reopen({ cfg: null });
+  await s.api.retryPendingCheckouts();
+  assert.equal(await s.status(), 'review');
+  assert.equal(s.orders()[0].paymentConflict, true);
+  assert.equal(s.grants.size, 0);
+});
+
+test('changing lists cannot keep adding unverified candidates to the same order', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  const notice = () => s.checkoutEvent('CHECKOUT_PAID', 'evt_check_varied_list', 1);
+  s.list = Array.from({ length: 10 }, (_, i) => s.payment({ id: 'pay_first_' + i, status: 'PENDING' }));
+  await assert.rejects(notice(), /confirmation pending/);
+  s.list = Array.from({ length: 10 }, (_, i) => s.payment({ id: 'pay_later_' + i, status: 'PENDING' }));
+  await assert.rejects(notice(), /confirmation pending/);
+  assert.equal(s.orders()[0].firstPaymentCandidates.length, 10);
+  assert.equal(s.orders()[0].firstPaymentCandidatesBlocked, true);
+  assert.equal(s.orders()[0].paymentConflict, undefined);
+
+  s.reopen({ cfg: null });
+  const paid = s.payment();
+  s.list = [paid];
+  s.lookup.set(id, paid);
+  await assert.rejects(s.paymentEvent('PAYMENT_RECEIVED', 'evt_narrowed_list', 2), /confirmation pending/);
+  assert.equal((await s.call()).body.canStartCheckout, false);
+  assert.equal(s.grants.size, 0);
+});
+
+test('a chargeback before any credit binds the charge without approving first activation after restart', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [trainerTarget]);
+  assert.equal((await s.begin(purchase(trainerTarget))).status, 201);
+  const paid = s.payment();
+  s.lookup.set(id, { ...paid, status: 'CHARGEBACK_REQUESTED' });
+  await s.paymentEvent('PAYMENT_CHARGEBACK_REQUESTED', 'evt_hold_before_credit', 4);
+  assert.equal(s.orders()[0].paymentId, id);
+  assert.equal(s.orders()[0].needsFirstCreditProof, true);
+  assert.equal([...s.sharedGrants.values()][0].active, false);
+
+  const second = { ...paid, id: 'pay_competing_after_hold' };
+  s.lookup.set(id, paid);
+  s.lookup.set(second.id, second);
+  s.list = [paid, second];
+  s.reopen({ cfg: null });
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_before_hold', 3);
+  assert.equal(await s.status(), 'suspended');
+  await s.paymentEvent('PAYMENT_RESTORED', 'evt_after_hold', 5);
+  assert.equal(await s.status(), 'review');
+  assert.equal(s.orders()[0].paymentConflict, true);
+  assert.equal([...s.sharedGrants.values()][0].active, false);
+});
+
+test('the selected first credit is recovered after restart without re-evaluating a changing checkout list', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  const paid = s.payment();
+  s.lookup.set(id, paid);
+  s.failBeforeGrant = true;
+  await assert.rejects(s.paymentEvent('PAYMENT_RECEIVED', 'evt_interrupted_before_wallet', 1), /before wallet write/);
+  assert.equal(s.orders()[0].paymentId, id);
+  assert.ok(s.orders()[0].firstCreditPending);
+  assert.equal(s.grants.size, 0);
+
+  s.reopen({ cfg: null });
+  const second = { ...paid, id: 'pay_after_first_decision' };
+  s.list = [paid, second];
+  s.lookup.set(second.id, second);
+  const prior = s.calls.length;
+  await s.api.retryPendingCheckouts();
+  assert.deepEqual(s.calls.slice(prior).map(call => call.request.pathname), ['/v3/payments/' + id]);
+  assert.equal(s.orders()[0].firstCreditPending, undefined);
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.changes, 1);
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_interrupted_before_wallet', 1);
+  assert.equal(s.changes, 1);
+});
+
+test('retries the verified first restoration after a chargeback interrupted before credit', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [trainerTarget]);
+  assert.equal((await s.begin(purchase(trainerTarget))).status, 201);
+  const paid = s.payment();
+  s.lookup.set(id, { ...paid, status: 'CHARGEBACK_REQUESTED' });
+  await s.paymentEvent('PAYMENT_CHARGEBACK_REQUESTED', 'evt_first_hold', 4);
+  s.lookup.set(id, paid);
+  s.failBeforeGrant = true;
+  await assert.rejects(s.paymentEvent('PAYMENT_RESTORED', 'evt_verified_restoration', 5), /before wallet write/);
+  assert.equal(s.orders()[0].needsFirstCreditProof, undefined);
+  assert.equal(await s.status(), 'suspended');
+  assert.equal([...s.sharedGrants.values()][0].active, false);
+
+  s.reopen({ cfg: null });
+  await s.api.retryPendingCheckouts();
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.orders()[0].firstCreditPending, undefined);
+  assert.equal([...s.sharedGrants.values()][0].active, true);
+  assert.equal(s.sharedChanges, 2);
+});
+
+for (const [type, canonical, lagging, expected] of [
+  ['PAYMENT_REFUNDED', 'REFUNDED', false, 'refunded'],
+  ['PAYMENT_REFUNDED', 'REFUNDED', true, 'suspended'],
+  ['PAYMENT_CHARGEBACK_REQUESTED', 'CHARGEBACK_REQUESTED', false, 'suspended'],
+  ['PAYMENT_CHARGEBACK_REQUESTED', 'CHARGEBACK_REQUESTED', true, 'suspended'],
+]) {
+  test(`${type} supersedes a pending first credit with ${lagging ? 'lagging' : 'confirmed'} provider state`, async t => {
+    const s = setup(t);
+    assert.equal((await s.begin()).status, 201);
+    const paid = s.payment();
+    s.lookup.set(id, paid);
+    s.failAfterGrant = true;
+    await assert.rejects(s.paymentEvent('PAYMENT_RECEIVED', 'evt_credited_interrupted', 1), /after wallet write/);
+    assert.ok(s.orders()[0].firstCreditPending);
+    assert.equal([...s.grants.values()][0].active, true);
+
+    const negative = () => s.paymentEvent(type, 'evt_negative_interrupt', 3);
+    s.lookup.set(id, { ...paid, status: lagging ? 'CONFIRMED' : canonical });
+    s.failBeforeGrant = true;
+    await assert.rejects(negative(), /before wallet write/);
+    assert.equal(s.orders()[0].firstCreditPending, undefined);
+    assert.equal(s.orders()[0].firstDebitPending, true);
+    assert.equal(await s.status(), expected);
+
+    s.reopen({ cfg: null, recoveryCfg: null, provider: undefined });
+    const prior = s.calls.length;
+    await s.api.retryPendingCheckouts();
+    assert.equal(s.calls.length, prior);
+    assert.equal(s.orders()[0].firstDebitPending, undefined);
+    assert.equal([...s.grants.values()][0].active, false);
+    s.reopen({ cfg: null });
+    s.lookup.set(id, paid);
+    await s.paymentEvent('PAYMENT_RECEIVED', 'evt_credited_interrupted', 1);
+    await s.paymentEvent('PAYMENT_RECEIVED', 'evt_equal_adverse_time', 3);
+    assert.equal(await s.status(), expected);
+    assert.equal(s.changes, 2);
+
+    if (lagging) {
+      await assert.rejects(negative(), /confirmation pending/);
+      s.lookup.set(id, { ...paid, status: canonical });
+      assert.equal(await negative(), true);
+      assert.equal(await s.status(), canonical === 'REFUNDED' ? 'refunded' : 'suspended');
+      assert.equal(s.changes, 2);
+    }
+    if (canonical === 'CHARGEBACK_REQUESTED') {
+      s.lookup.set(id, paid);
+      await s.paymentEvent('PAYMENT_RESTORED', 'evt_new_restoration', 5);
+      assert.equal(await s.status(), 'paid');
+      assert.equal(s.changes, 3);
+    }
+  });
+}
 
 test('a malformed checkout in the detailed payment cannot restore a suspended shared lot', async t => {
   const s = setup(t, [sharedPack]);

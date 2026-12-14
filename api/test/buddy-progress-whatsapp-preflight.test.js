@@ -26,20 +26,23 @@ const template = { name: 'budboost_resumo', language: 'pt_BR', status: 'APPROVED
 ] };
 const metaNumber = { id: '654321', display_phone_number: '+1 (202) 555-0100' };
 const metaEndpoint = 'https://graph.facebook.com/v25.0/654321?fields=id%2Cdisplay_phone_number';
+const templateEndpoint = 'https://graph.facebook.com/v25.0/123456/message_templates';
 
-function fixture({ instances = [instance], templates = [template], meta = metaNumber } = {}) {
+function fixture({ instances = [instance], templates = [template], meta = metaNumber, templatePages = [] } = {}) {
   const calls = [];
+  let templateIndex = 0;
   const fetchImpl = async (url, options) => {
     calls.push(url);
     assert.equal(options.method, 'GET');
     assert.equal(options.body, undefined);
     assert.ok(options.signal instanceof AbortSignal);
-    const graph = url === metaEndpoint;
+    const templateLookup = url.startsWith(templateEndpoint + '?');
+    const graph = url === metaEndpoint || templateLookup;
     assert.equal(options.redirect, graph ? 'error' : 'manual');
     assert.deepEqual(options.headers, graph ? {
       authorization: 'Bearer ' + env.BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN, accept: 'application/json',
     } : { apikey: env.BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY, accept: 'application/json' });
-    const payload = graph ? meta : calls.length === 1 ? instances : templates;
+    const payload = templateLookup ? templatePages[templateIndex++] : graph ? meta : calls.length === 1 ? instances : templates;
     if (payload instanceof Error) throw payload;
     return payload instanceof Response ? payload : Response.json(payload);
   };
@@ -166,11 +169,69 @@ test('requires an approved template with a static Central link and no runtime pa
     [{ components: [{ type: 'BODY', text: 'Abra https://elsewhere.example/#/central' }] }, 'link-da-central-ausente'],
     [{ components: [{ type: 'BODY', text: `Abra ${central}.` }] }, 'conferido'],
   ]) {
-    const { fetchImpl } = fixture({ templates: [{ ...template, ...change }] });
+    const { fetchImpl } = fixture({ templates: [{ ...template, ...change }], templatePages: [{ data: [] }] });
     const result = await runWhatsAppPreflight({ env, fetchImpl });
     assert.equal(result.template, expected);
     assert.equal(result.ready, expected === 'conferido');
   }
+});
+
+test('looks up the named template on Meta when the Evolution page omits it', async () => {
+  const { calls, fetchImpl } = fixture({ templates: [{ ...template, name: 'another_template' }], templatePages: [
+    { data: [{ ...template, language: 'en_US' }], paging: { next: 'https://unrelated.example/page', cursors: { after: 'page_2' } } },
+    { data: [template] },
+  ] });
+  const report = await runWhatsAppPreflight({ env, fetchImpl });
+  assert.equal(report.ready, true);
+  assert.equal(report.template, 'conferido');
+  const lookups = calls.slice(2, -1).map(value => new URL(value));
+  assert.equal(lookups.length, 2);
+  for (const lookup of lookups) {
+    assert.equal(lookup.origin + lookup.pathname, templateEndpoint);
+    assert.equal(lookup.searchParams.get('name'), template.name);
+    assert.equal(lookup.searchParams.get('fields'), 'name,language,status,components');
+  }
+  assert.equal(lookups[0].searchParams.has('after'), false);
+  assert.equal(lookups[1].searchParams.get('after'), 'page_2');
+  assert.equal(calls.at(-1), metaEndpoint);
+});
+
+test('keeps template approval pending when Meta returns duplicates or cannot finish pagination', async () => {
+  const next = { next: 'https://unrelated.example/page', cursors: { after: 'page_2' } };
+  for (const [templatePages, expected] of [
+    [[{ data: [template], paging: next }, { data: [template] }], 'modelo-ambiguo'],
+    [[{ data: [template], paging: next }, { data: [], paging: next }], 'busca-de-modelo-incompleta'],
+    [[{ data: [template], paging: { next: next.next } }], 'busca-de-modelo-incompleta'],
+    [[Response.json({ error: 'private-template-error' }, { status: 403 })], 'acesso-recusado'],
+  ]) {
+    const { calls, fetchImpl } = fixture({ templates: [], templatePages });
+    const report = await runWhatsAppPreflight({ env, fetchImpl });
+    assert.equal(report.ready, false);
+    assert.equal(report.template, expected);
+    assert.equal(report.metaNumber, 'nao-verificado');
+    assert.ok(calls.slice(2).every(url => url.startsWith(templateEndpoint + '?')));
+    assert.doesNotMatch(JSON.stringify(report), /unrelated\.example|private-template-error/);
+  }
+});
+
+test('requires a valid Meta token before looking outside the Evolution template page', async () => {
+  for (const token of [undefined, 'invalid\nmeta-token']) {
+    const { calls, fetchImpl } = fixture({ templates: [] });
+    const report = await runWhatsAppPreflight({ env: { ...env, BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN: token }, fetchImpl });
+    assert.equal(report.ready, false);
+    assert.equal(report.template, 'modelo-nao-localizado');
+    assert.equal(calls.length, 2);
+  }
+});
+
+test('bounds the fallback lookup and cannot confirm a match while more pages remain', async () => {
+  const templatePages = Array.from({ length: 5 }, (_, index) => ({ data: index === 0 ? [template] : [],
+    paging: { next: 'https://unrelated.example/page', cursors: { after: 'cursor_' + index } } }));
+  const { calls, fetchImpl } = fixture({ templates: [], templatePages });
+  const report = await runWhatsAppPreflight({ env, fetchImpl });
+  assert.equal(report.ready, false);
+  assert.equal(report.template, 'busca-de-modelo-incompleta');
+  assert.equal(calls.filter(url => url.startsWith(templateEndpoint + '?')).length, 4);
 });
 
 test('accepts the Central link under the configured site path', async () => {

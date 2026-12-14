@@ -32,10 +32,16 @@ for (const source of ['group', 'trainer']) {
     let checkout;
     let state = 'CONFIRMED';
     let lookupUnavailable = false;
+    let listCalls = 0;
     const provider = {
       async createCheckout(order) {
         checkout = order;
         return { id: 'sandbox-checkout', url: 'https://sandbox.asaas.com/checkoutSession/show?id=sandbox-checkout' };
+      },
+      async listCheckoutPayments(id) {
+        assert.equal(id, 'sandbox-checkout');
+        listCalls++;
+        return [{ id: 'pay_sandbox', checkoutId: id }];
       },
       async lookupPayment(id) {
         assert.equal(id, 'pay_sandbox');
@@ -138,5 +144,7 @@ for (const source of ['group', 'trainer']) {
     assert.equal(await paymentEvent('refund', 'PAYMENT_REFUNDED', 4), true);
     assert.equal((await funding()).credits, 0);
     assert.equal((await call(buddy, 'GET /api/buddy', 'member')).body.history.length, 2);
+    // The confirmed v1 link still owns this lot, including its spent credit, after restarts and sales pause.
+    assert.equal(listCalls, 1);
   });
 }

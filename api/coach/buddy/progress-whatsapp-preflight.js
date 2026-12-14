@@ -3,10 +3,11 @@ import { progressPilotAccounts } from './progress-pilot-accounts.js';
 import { readWhatsAppProviderJson, validWhatsAppRecipient, whatsappEvolutionConfig, whatsappTransportOptions } from './progress-whatsapp-transport.js';
 import { buddyWhatsAppWebhookConfig, whatsappWebhookOptions } from './progress-whatsapp-webhook.js';
 
-const EVOLUTION_RESPONSE_LIMIT = 256 * 1024;
+const PROVIDER_LIST_RESPONSE_LIMIT = 256 * 1024;
 const META_RESPONSE_LIMIT = 8 * 1024;
 const META_GRAPH = 'https://graph.facebook.com/v25.0/';
 const META_TOKEN = /^[A-Za-z0-9._-]{1,4096}$/;
+const MAX_META_TEMPLATE_PAGES = 4;
 const META_PHONE_CHARS = /^[+0-9 ()\u00a0-]{1,64}$/u;
 const META_PHONE_DISPLAY = /^\+?\d+(?:[ -]\d+)*(?: ?\(\d{1,5}\) ?\d+(?:[ -]\d+)*)?$/;
 const VERIFIED = 'conferido';
@@ -44,9 +45,11 @@ function instanceStatus(records, instance, webhook) {
   return 'estado-da-instancia-desconhecido';
 }
 
-function templateStatus(records, { templateName, language }, central) {
+const matchesTemplate = (entry, { templateName, language }) => entry?.name === templateName && entry?.language === language;
+
+function templateStatus(records, evolution, central) {
   if (!Array.isArray(records)) return 'resposta-invalida';
-  const candidates = records.filter(entry => entry?.name === templateName && entry?.language === language);
+  const candidates = records.filter(entry => matchesTemplate(entry, evolution));
   if (candidates.length !== 1) return candidates.length ? 'modelo-ambiguo' : 'modelo-nao-localizado';
   const [template] = candidates;
   if (template.status !== 'APPROVED') return 'modelo-sem-aprovacao';
@@ -67,6 +70,29 @@ function templateStatus(records, { templateName, language }, central) {
     }
   }
   return links.some(value => URL.parse(value)?.href === central.href) ? VERIFIED : 'link-da-central-ausente';
+}
+
+async function checkMetaTemplate({ token, wabaId, evolution, central }, fetchImpl) {
+  const url = new URL(`${wabaId}/message_templates`, META_GRAPH);
+  url.search = new URLSearchParams({ name: evolution.templateName, fields: 'name,language,status,components', limit: '100' });
+  const options = { headers: { authorization: `Bearer ${token}` }, redirect: 'error', limit: PROVIDER_LIST_RESPONSE_LIMIT };
+  const matches = [];
+  const cursors = new Set();
+  for (let page = 0; page < MAX_META_TEMPLATE_PAGES; page++) {
+    const { status, data } = await getProviderJson(url, options, fetchImpl);
+    if (status) return status;
+    if (!Array.isArray(data?.data)) return 'resposta-invalida';
+    matches.push(...data.data.filter(entry => matchesTemplate(entry, evolution)));
+    if (matches.length > 1) return 'modelo-ambiguo';
+    if (data.paging?.next == null) return templateStatus(matches, evolution, central);
+
+    // Keep requests on the configured Graph endpoint. The next URL can contain credentials.
+    const cursor = data.paging.cursors?.after;
+    if (typeof cursor !== 'string' || !cursor || cursor.length > 4096 || cursors.has(cursor)) break;
+    cursors.add(cursor);
+    url.searchParams.set('after', cursor);
+  }
+  return 'busca-de-modelo-incompleta';
 }
 
 async function checkMetaNumber({ token, numberId, businessNumber }, fetchImpl) {
@@ -106,7 +132,7 @@ export async function runWhatsAppPreflight({ env = process.env, fetchImpl = glob
   } catch { return report; }
 
   report.config = VERIFIED;
-  const evolutionRequest = { headers: { apikey: evolution.apiKey }, redirect: 'manual', limit: EVOLUTION_RESPONSE_LIMIT };
+  const evolutionRequest = { headers: { apikey: evolution.apiKey }, redirect: 'manual', limit: PROVIDER_LIST_RESPONSE_LIMIT };
   const query = new URLSearchParams({ instanceName: evolution.instance });
   const instances = await getProviderJson(new URL(`/instance/fetchInstances?${query}`, evolution.base), evolutionRequest, fetchImpl);
   report.instance = instances.status ?? instanceStatus(instances.data, evolution.instance, webhook);
@@ -116,10 +142,14 @@ export async function runWhatsAppPreflight({ env = process.env, fetchImpl = glob
   site.pathname = `${site.pathname.replace(/\/+$/, '')}${(env.BASE_PATH || '').replace(/\/+$/, '')}/`;
   site.hash = '/central';
   report.template = templates.status ?? templateStatus(templates.data, evolution, site);
+  const token = env.BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN;
+  if (report.template === 'modelo-nao-localizado' && typeof token === 'string' && META_TOKEN.test(token)) {
+    report.template = await checkMetaTemplate({ token, wabaId: webhook.wabaId, evolution, central: site }, fetchImpl);
+  }
   if (report.template !== VERIFIED) return report;
 
   report.metaNumber = await checkMetaNumber({
-    token: env.BUDDY_PROGRESS_WHATSAPP_PREFLIGHT_META_ACCESS_TOKEN,
+    token,
     numberId: webhook.numberId,
     businessNumber: env.BUDDY_PROGRESS_WHATSAPP_BUSINESS_NUMBER,
   }, fetchImpl);

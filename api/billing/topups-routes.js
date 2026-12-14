@@ -8,6 +8,7 @@ const CHECKOUT_MINUTES = 20;
 const CHECKOUT_MS = CHECKOUT_MINUTES * 60_000;
 const MAX_EVENTS = 3000;
 const PAYMENT_RETRY_BATCH = 8;
+const MAX_FIRST_PAYMENT_CANDIDATES = 16;
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const CARD_ONLY = ['CREDIT_CARD'];
 const HOLD = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
@@ -21,10 +22,23 @@ const CHECKOUT_STATES = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID
   ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
 const SHARED_SOURCES = new Set(['group', 'trainer']);
 const VERIFY_AGAIN = Symbol('verify again');
+const ACTIVATE = Symbol('activate verified payment');
+const DEACTIVATE = Symbol('deactivate interrupted credit');
 const tagged = item => item?.reference?.startsWith(PREFIX);
 const needsTargetReview = order => order.targetUnavailable && SHARED_SOURCES.has(order.target?.source);
 const awaitsReview = order => !order.targetUnavailable && !!order.checkoutId && (order.status === 'pending' || order.status === 'review');
-const awaitsPayment = order => order?.status === 'pending' && !order.removed && !!order.checkoutId && !order.paymentId;
+const needsFirstCreditProof = order => !order.paymentId || order.needsFirstCreditProof === true;
+const awaitsPayment = order => order && !order.removed && !order.paymentConflict && !!order.checkoutId &&
+  !order.firstPaymentCandidatesBlocked && (order.firstDebitPending || order.firstCreditPending || (order.status === 'pending' && !order.paymentId));
+const olderNotice = (order, event) => event.at &&
+  (event.at < (order.observedAt ?? '') || event.at < (order.firstCreditPending?.at ?? ''));
+const blocksRestore = (order, event) => order.status === 'suspended' && (!RECEIPTS.has(event.type) || olderNotice(order, event) ||
+  (order.reversalPending && (!event.at || !order.observedAt || event.at <= order.observedAt)));
+function abortPendingFirstCredit(order) {
+  if (!order.firstCreditPending) return;
+  delete order.firstCreditPending;
+  order.firstDebitPending = true;
+}
 const validTargetKey = key => typeof key === 'string' && key.length > 0 && key.length <= 128;
 const sameTarget = (order, target) => order.target
   ? order.target.source === target.source && order.target.scopeId === target.scopeId : target.source === 'individual';
@@ -58,10 +72,11 @@ function awaitingCheckoutLink(order, payment, knownCheckoutId) {
     (payment.reference ? payment.reference === order.id : !!knownCheckoutId && knownCheckoutId === order.checkoutId);
 }
 
-function compatibleCheckoutPayment(order, payment) {
-  return !payment.invalidReference && !payment.invalidLink && sameCheckout(order, payment.checkoutId, payment.reference) &&
-    payment.detached !== false && (!payment.billingType || acceptsMethod(order, payment.billingType)) &&
-    (payment.amountCents == null || payment.amountCents === amountOf(order));
+function incompatibleFirstPayment(order, payment) {
+  return (payment.checkoutId && payment.checkoutId !== order.checkoutId) ||
+    (payment.reference && payment.reference !== order.id) || payment.detached === false ||
+    (payment.billingType && !acceptsMethod(order, payment.billingType)) ||
+    (payment.amountCents != null && payment.amountCents !== amountOf(order));
 }
 
 const retry = () => new Error('Buddy top-up confirmation pending');
@@ -151,7 +166,9 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       const order = state.orders.find(item => item.id === id);
       if (!order) return;
       const result = update(order, state.orders);
-      if (event?.id && result !== VERIFY_AGAIN) state.events = [...state.events, event.id].slice(-MAX_EVENTS);
+      if (event?.id && result !== VERIFY_AGAIN && result !== ACTIVATE && result !== DEACTIVATE) {
+        state.events = [...state.events, event.id].slice(-MAX_EVENTS);
+      }
       return result;
     });
   }
@@ -198,7 +215,17 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     if (event.at && (!order.observedAt || event.at > order.observedAt)) order.observedAt = event.at;
   }
 
-  function observe(orderId, event, payment, checkoutId, { lookupUnconfirmed = false } = {}) {
+  function finishFirstDebit(orderId, event) {
+    if (!orderBy(orderId)?.firstDebitPending) return;
+    updateOrder(orderId, draft => {
+      if (!draft.firstDebitPending || draft.removed) return;
+      grant(draft, false);
+      delete draft.firstDebitPending;
+    }, event);
+  }
+
+  function observe(orderId, event, payment, checkoutId, { lookupUnconfirmed = false, firstCreditVerified = false } = {}) {
+    finishFirstDebit(orderId);
     const retryNeeded = updateOrder(orderId, (order, orders) => {
       if (order.paymentId && order.paymentId !== payment.id) return;
       if (order.paymentConflict) return;
@@ -232,9 +259,11 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       if (order.status === 'refunded' && status !== 'refunded') return;
       if (finalNotice && status !== 'refunded') {
         order.checkoutId ||= checkoutId;
+        if (!order.paymentId) order.needsFirstCreditProof = true;
         order.paymentId ||= payment.id;
         order.status = 'suspended';
         order.finalRefundPending = true;
+        abortPendingFirstCredit(order);
         recordTime(order, event);
         return VERIFY_AGAIN;
       }
@@ -243,8 +272,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         grant(order, false);
         return;
       }
-      const older = event.at && order.observedAt && event.at < order.observedAt;
-      if (status === 'suspended' && !payment.deleted && validPack && order.paymentId === payment.id &&
+      if (!order.firstCreditPending && status === 'suspended' && !payment.deleted && validPack && order.paymentId === payment.id &&
           (order.status === 'paid' || order.status === 'suspended') && RECEIPTS.has(event.type)) {
         const notice = event.payment;
         if (notice?.id !== payment.id || notice.invalidReference || notice.invalidLink || notice.detached === false ||
@@ -260,11 +288,13 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       // An authenticated adverse notice for a verified charge can get ahead of the lookup.
       // Hold the grant until a retry sees the provider's state, unless a later receipt is known.
       if (ADVERSE.has(event.type) && (status === 'paid' || lookupUnconfirmed || chargeStateUnconfirmed)) {
-        if (older) return;
+        if (olderNotice(order, event)) return;
         order.checkoutId ||= checkoutId;
+        if (!order.paymentId) order.needsFirstCreditProof = true;
         order.paymentId ||= payment.id;
         order.status = 'suspended';
         order.reversalPending = true;
+        abortPendingFirstCredit(order);
         recordTime(order, event);
         return VERIFY_AGAIN;
       }
@@ -273,13 +303,36 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
         return;
       }
       if (status === 'paid') {
-        const unresolved = order.reversalPending && (!event.at || !order.observedAt || event.at <= order.observedAt);
-        if (order.status === 'suspended' && (older || unresolved || !RECEIPTS.has(event.type))) return;
+        if (blocksRestore(order, event)) return;
+        if (needsFirstCreditProof(order)) {
+          if (!firstCreditVerified) throw retry();
+          // Record the chosen charge before changing the balance. A restart must finish
+          // the same decision even if a later checkout list has changed.
+          order.checkoutId ||= checkoutId;
+          order.paymentId = payment.id;
+          delete order.needsFirstCreditProof;
+          delete order.firstPaymentCandidates;
+          order.firstCreditPending = { at: event.at ?? null, receipt: RECEIPTS.has(event.type) };
+          if (order.status !== 'suspended') order.status = 'pending';
+          return ACTIVATE;
+        }
+      }
+      if (order.firstCreditPending && status !== 'paid') {
+        // Commit the adverse decision before disabling the balance. A restart can
+        // finish the debit without resurrecting credits from a lagging lookup.
+        order.status = status;
+        abortPendingFirstCredit(order);
+        if (status === 'suspended') order.reversalPending = true;
+        else delete order.reversalPending;
+        delete order.finalRefundPending;
+        recordTime(order, event);
+        return DEACTIVATE;
       }
       // The wallet has its own durable idempotency key. If this file fails to save, a retry
       // reapplies the same desired state instead of incrementing or decrementing a balance.
       const granted = grant(order, status === 'paid');
       order.checkoutId ||= checkoutId;
+      if (!order.paymentId) order.needsFirstCreditProof = true;
       order.paymentId = payment.id;
       if (order.target && status === 'paid' && granted === false) {
         order.targetUnavailable = true;
@@ -290,13 +343,18 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
       }
       delete order.reversalPending;
       delete order.finalRefundPending;
+      delete order.firstCreditPending;
+      if (status === 'refunded') delete order.firstPaymentCandidates;
       recordTime(order, event);
     }, event);
+    if (retryNeeded === ACTIVATE) return observe(orderId, event, payment, checkoutId);
+    if (retryNeeded === DEACTIVATE) return finishFirstDebit(orderId, event);
     if (retryNeeded === VERIFY_AGAIN) {
       // Persist the hold before changing the wallet. A crash after either write leaves the
       // event retryable and the hold prevents an earlier receipt from undoing the suspension.
-      const pending = store.read().orders.find(order => order.id === orderId);
-      if (pending) grant(pending, false);
+      const pending = orderBy(orderId);
+      if (pending?.firstDebitPending) finishFirstDebit(orderId);
+      else if (pending) grant(pending, false);
       throw retry();
     }
   }
@@ -342,24 +400,24 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     await verifyCheckoutPayment(current, event);
   }
 
-  async function verifyCheckoutPayment(order, event) {
-    let paymentId = order.paymentId;
+  async function verifyCheckoutPayment(order, event, preloaded = null) {
+    if (order.paymentConflict) return;
+    if (order.firstDebitPending) return finishFirstDebit(order.id);
+    if (!order.removed && needsFirstCreditProof(order)) {
+      if (order.paymentId && order.status === 'suspended') return;
+      return verifyFirstCredit(order, event);
+    }
+    let { paymentId } = order;
     if (!paymentId) {
-      const linked = await asaas.listCheckoutPayments(order.checkoutId);
-      const observed = linked.filter(item => item.checkoutId === order.checkoutId &&
-        (paymentState(item) || (!order.removed && PAID.has(item.status))));
-      if (!observed.length) throw retry();
-      const compatible = order.removed ? [] : observed.filter(item => compatibleCheckoutPayment(order, item));
-      const candidates = new Set((compatible.length ? compatible : observed).map(item => item.id));
+      // A removed order has no wallet to activate. Keep its closure and review rules.
+      const linked = preloaded ?? await asaas.listCheckoutPayments(order.checkoutId);
+      const candidates = new Set(linked.filter(item => item.checkoutId === order.checkoutId && paymentState(item)).map(item => item.id));
+      if (!candidates.size) throw retry();
       if (candidates.size > 1) {
-        if (compatible.length) {
-          const complete = new Set(compatible.filter(item => matchesPack(order, item) && paymentState(item)).map(item => item.id));
-          if (complete.size < 2) throw retry();
-        }
         updateOrder(order.id, draft => {
           if (draft.paymentId) return;
-          draft.status = draft.removed ? 'payment-conflict' : 'review';
-          if (draft.removed || compatible.length) draft.paymentConflict = true;
+          draft.status = 'payment-conflict';
+          draft.paymentConflict = true;
         }, event);
         return;
       }
@@ -371,6 +429,70 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     if (payment.checkoutId === order.checkoutId || (!payment.checkoutId && payment.id === order.paymentId)) {
       observe(order.id, event, payment, order.checkoutId);
     } else if (awaitingCheckoutLink(order, payment, order.checkoutId)) throw retry();
+  }
+
+  function rememberFirstCandidates(order, ids) {
+    const existing = orderBy(order.id);
+    if (!existing || existing.removed || existing.paymentConflict || !needsFirstCreditProof(existing)) return;
+    if (existing.firstPaymentCandidatesBlocked || ids.every(id => existing.firstPaymentCandidates?.includes(id))) return existing;
+    return updateOrder(order.id, draft => {
+      const candidates = new Set([...(draft.firstPaymentCandidates ?? []), ...ids]);
+      if (candidates.size > MAX_FIRST_PAYMENT_CANDIDATES) {
+        draft.firstPaymentCandidatesBlocked = true;
+        draft.status = 'review';
+      } else if (candidates.size !== (draft.firstPaymentCandidates?.length ?? 0)) {
+        draft.firstPaymentCandidates = [...candidates];
+      }
+      return draft;
+    });
+  }
+
+  async function verifyFirstCredit(order, event, direct) {
+    const witness = rememberFirstCandidates(order, direct ? [direct.id] : []);
+    if (!witness) return;
+    if (witness.firstPaymentCandidatesBlocked) throw retry();
+    const linked = await asaas.listCheckoutPayments(order.checkoutId);
+    // The listing can lag both a payment notice and the details of its other payments.
+    const current = rememberFirstCandidates(order, linked.filter(item => item.checkoutId === order.checkoutId).map(item => item.id));
+    if (!current) {
+      const removed = orderBy(order.id);
+      if (removed?.removed) return verifyCheckoutPayment(removed, event, linked);
+      return;
+    }
+    if (current.firstPaymentCandidatesBlocked) throw retry();
+    const ids = current.firstPaymentCandidates ?? [];
+    const confirmed = [];
+    const stillPlausible = [];
+    let uncertain = !ids.length;
+    for (const id of ids) {
+      const payment = direct?.id === id ? direct : await asaas.lookupPayment(id);
+      if (payment?.id === id && incompatibleFirstPayment(order, payment)) continue;
+      stillPlausible.push(id);
+      if (payment?.id !== id || payment.invalidLink || payment.invalidReference || payment.checkoutId !== order.checkoutId ||
+          !matchesPack(order, payment) || !paymentState(payment)) {
+        uncertain = true;
+        continue;
+      }
+      confirmed.push(payment);
+    }
+    if (confirmed.length > 1 || (!confirmed.length && !uncertain)) {
+      updateOrder(order.id, draft => {
+        if (draft.removed || !needsFirstCreditProof(draft)) return;
+        if (confirmed.length > 1) draft.paymentConflict = true;
+        delete draft.firstPaymentCandidates;
+        draft.status = 'review';
+      }, event);
+      return;
+    }
+    if (uncertain) {
+      if (stillPlausible.length < ids.length) updateOrder(order.id, draft => {
+        if (!draft.removed) draft.firstPaymentCandidates = stillPlausible;
+      });
+      throw retry();
+    }
+    const [payment] = confirmed;
+    if ((direct && direct.id !== payment.id) || (order.paymentId && order.paymentId !== payment.id)) throw retry();
+    observe(order.id, event, payment, order.checkoutId, { firstCreditVerified: true });
   }
 
   function markRemovedCheckout(id, checkout, event) {
@@ -414,6 +536,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     const target = event.payment;
     if (!RECEIPTS.has(event.type) && !ADVERSE.has(event.type)) return;
     if (order.paymentId && order.paymentId !== target.id) return;
+    if (order.paymentConflict) return;
     let current, lookupError;
     try { current = await asaas.lookupPayment(target.id); }
     catch (error) { lookupError = error; }
@@ -438,7 +561,24 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     }
     if (current.id !== target.id) return;
     const checkoutId = current.checkoutId || (order.paymentId === current.id ? order.checkoutId : null);
-    if (checkoutId) observe(order.id, event, current, checkoutId);
+    if (checkoutId && !order.removed && !order.finalRefundPending && order.status !== 'refunded' &&
+        RECEIPTS.has(event.type) && !blocksRestore(order, event) && needsFirstCreditProof(order) && paymentState(current) === 'paid' &&
+        matchesPack(order, current) && !current.invalidReference && !current.invalidLink) {
+      if (target.invalidReference || target.invalidLink || target.detached === false ||
+          !sameCheckout(order, checkoutId, current.reference) ||
+          !sameCheckout({ ...order, checkoutId }, target.checkoutId || checkoutId, target.reference)) return;
+      const pending = updateOrder(order.id, (draft, orders) => {
+        if (draft.removed || orders.some(item => item.id !== draft.id && item.checkoutId === checkoutId)) return;
+        draft.checkoutId ||= checkoutId;
+        if (!draft.paymentId && !draft.firstPaymentCandidatesBlocked) {
+          draft.status = 'pending';
+          recordTime(draft, event);
+        }
+        return draft;
+      });
+      if (pending) await verifyFirstCredit(pending, event, current);
+      else if (orderBy(order.id)?.removed) observe(order.id, event, current, checkoutId);
+    } else if (checkoutId) observe(order.id, event, current, checkoutId);
     else if (awaitingCheckoutLink(order, current, target.checkoutId)) throw retry();
   }
 
@@ -580,7 +720,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
   let pendingOffset = 0;
   async function sweepPendingCheckouts() {
     try {
-      const pending = store.read().orders.filter(awaitsPayment);
+      const pending = store.read().orders.filter(order => awaitsPayment(order) && (asaas || order.firstDebitPending));
       if (!pending.length) return;
       const start = pendingOffset % pending.length;
       for (let offset = 0; offset < Math.min(pending.length, PAYMENT_RETRY_BATCH); offset++) {
@@ -593,7 +733,11 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
 
         // Share the webhook and deletion locks while retrying an already witnessed checkout.
         processing = true;
-        const operation = verifyCheckoutPayment(order, { type: 'CHECKOUT_PAID', at: order.observedAt });
+        const proof = order.firstCreditPending;
+        const event = proof?.receipt
+          ? { type: 'PAYMENT_RECEIVED', at: proof.at, payment: { id: order.paymentId, checkoutId: order.checkoutId } }
+          : { type: 'CHECKOUT_PAID', at: proof?.at ?? order.observedAt };
+        const operation = verifyCheckoutPayment(order, event);
         checkoutTasks.set(id, operation);
         try { await operation; }
         catch { onError('Could not verify a pending Sandbox Buddy top-up payment'); }
@@ -605,14 +749,13 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     } catch { onError('Could not read pending Sandbox Buddy top-up payments'); }
   }
   async function retryPendingCheckouts() {
-    if (!asaas) return;
     return (pendingSweep ||= sweepPendingCheckouts().finally(() => { pendingSweep = null; }));
   }
-  const sweep = asaas && setInterval(() => {
+  const sweep = setInterval(() => {
     void retryRemovedCheckouts();
     void retryPendingCheckouts();
   }, 5 * 60_000);
-  sweep?.unref();
+  sweep.unref();
   return { routes, available, sources, groupLocked, hasTargetReview, canViewOrder, knowsWebhookOrder, handleWebhook, removeUser,
     retryRemovedCheckouts, retryPendingCheckouts,
     stop() { clearInterval(sweep); budgets?.stop(); } };
