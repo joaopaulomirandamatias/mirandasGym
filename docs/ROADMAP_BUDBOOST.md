@@ -184,6 +184,8 @@ A demonstração de 16 segundos traz narração em português do Brasil com a vo
 | Média | **Turmas para academias e personal trainers** | Convidar alunos, distribuir rotinas e acompanhar adesão mediante compartilhamento autorizado pelo aluno. |
 | Média | **Retomada de treino com conexão instável** | Permitir registro durante a sessão e mostrar claramente quando alterações locais chegaram ao servidor. Validar recuperação de sessão após fechar o app ou ficar sem rede. |
 
+Em **Minha semana com Buddy → Treino que cabe no dia**, escolha a rotina, o tempo e os equipamentos de hoje. Na prévia, escolha uma alternativa disponível para cada exercício e confira as séries, as pausas, a nova duração e o que ficou de fora. O catálogo do seu plano limita as alternativas novas. Se o plano ou a rotina mudar antes de iniciar, o BudBoost pede que você confira a prévia atualizada. A sessão é salva no histórico como treino avulso e preserva a rotina original, inclusive quando foi atribuída pelo Personal.
+
 ## Como medir
 
 - **Ativação** · proporção de contas criadas que concluem o primeiro treino em até sete dias.

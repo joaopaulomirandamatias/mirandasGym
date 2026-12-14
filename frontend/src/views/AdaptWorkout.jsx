@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import Icon from '../components/Icon.jsx'
@@ -14,6 +14,7 @@ import { exerciseNameFor, t } from '../lib/i18n.js'
 import { todayISO } from '../lib/format.js'
 import { speedUnitOf } from '../lib/speed.js'
 import { isWarmupRow } from '../lib/workout-model.js'
+import { currentAppAccess } from '../lib/plan-exercise-access.js'
 
 const BODYWEIGHT = { accV: ACC_V, equipment: [] }
 const exerciseName = id => id ? exerciseNameFor(exOr(id)) : 'Exercício desconhecido'
@@ -21,6 +22,16 @@ const omission = {
   equipment: 'Equipamento indisponível e sem uma alternativa compatível.',
   missing: 'Exercício indisponível no catálogo desta conta.',
   time: 'Ficou de fora para caber no tempo.'
+}
+const changed = 'Sua rotina ou suas configurações mudaram. Revise a prévia atualizada antes de começar.'
+
+function canAdapt(store) {
+  return store.ready !== false && !store.sync?.held && !store.sync?.auth &&
+    store.sync?.status !== 'held' && store.sync?.status !== 'auth'
+}
+
+function scopeOf(store) {
+  return JSON.stringify([store.user?.id ?? null, store.sync?.server ?? null, !!store.tourSandbox, canAdapt(store)])
 }
 
 function preferredRoutine(S, iso) {
@@ -33,6 +44,19 @@ function selectProfile(S, mode, selected) {
   if (mode === 'custom') return { ...BODYWEIGHT, equipment: selected }
   if (mode.startsWith('profile:')) return S.equipProfiles?.find(profile => profile.id === mode.slice(8)) || BODYWEIGHT
   return null
+}
+
+function equipmentModeOf(S, selected) {
+  const active = activeProfile(S)?.id
+  return selected ?? (active ? `profile:${active}` : 'routine')
+}
+
+function buildReview(S, access, request, iso = todayISO()) {
+  const routine = S.routines?.find(item => item.id === request.routineId)
+  const mode = equipmentModeOf(S, request.equipmentMode)
+  const profile = selectProfile(S, mode, request.custom)
+  const result = adaptWorkout(S, routine, { minutes: request.minutes, profile, iso, appAccess: access, choices: request.choices })
+  return { request, routine, result, signature: JSON.stringify([iso, mode, routine?.name, S.unit, S.exUnit, speedUnitOf(S), result]) }
 }
 
 function toggleEquipment(selected, eq, checked) {
@@ -52,22 +76,42 @@ function lineOf(S, item) {
   return [label, warm > 0 ? `${warm} ${warm === 1 ? 'série de aquecimento' : 'séries de aquecimento'}` : '', pause].filter(Boolean).join(' · ')
 }
 
-function Review({ result, S, titleId, start, nav, routine }) {
+function ExerciseChoice({ id, item, selected, onChoose }) {
+  if ((item.alternatives?.length ?? 0) < 2) return null
+  return <div style={{ marginBlockStart: 12 }}>
+    <label className="lrow-s" htmlFor={id}>Opções para {exerciseName(item.from ?? item.id)}</label>
+    <select className="field" id={id} value={selected} style={{ display: 'block', width: '100%', minWidth: 0 }}
+      onChange={event => onChoose(item.index, event.target.value)}>
+      {item.alternatives.map(option => <option key={option.id} value={option.id}>
+        {exerciseName(option.id)}{option.swap === 'backup' ? ' · alternativa cadastrada'
+          : option.swap ? ' · variação revisada' : ' · original'}
+      </option>)}
+    </select>
+  </div>
+}
+
+function Review({ result, S, titleId, start, nav, routine, onChoose, needsReview }) {
   if (result.status === 'invalid-time') return <p className="card" role="alert">Escolha entre {ADAPT_MINUTES.min} e {ADAPT_MINUTES.max} minutos inteiros.</p>
   if (result.status === 'protected-routine') return <section className="card" aria-label="Prévia indisponível">
     <p>Esta rotina segue uma prescrição ou contém uma estrutura que precisa ser mantida. Abra a rotina original para seguir o plano.</p>
     <Button type="button" icon="calendar" onClick={() => nav('/plan/r/' + encodeURIComponent(routine.id))}>Ver rotina original</Button>
   </section>
 
+  const items = [...result.rows, ...result.omitted].sort((a, b) => a.index - b.index)
   return <section className="card" aria-labelledby={titleId}>
     <h2 id={titleId}>Prévia da sessão</h2>
     {result.rows.length ? <>
       <p><strong>{Math.ceil(result.seconds / 60)} min estimados</strong> de {result.minutes} min disponíveis</p>
       <p className="small muted">Confira exercícios, cargas e pausas antes de começar. A sessão avulsa registra o treino e preserva a próxima progressão da rotina.</p>
-      <ol className="list preview-list" style={{ marginBlock: 12 }}>
-        {result.rows.map(item => <li key={item.index} className="lrow">
-          <div className="lrow-m">
-            <div className="lrow-t">{exerciseName(item.cfg.id)}</div>
+    </> : <p>Nenhum exercício coube na combinação de tempo e equipamentos. Você pode testar outra opção ou ajustar o tempo.</p>}
+    {result.omitted.length > 0 && <p className="small muted">
+      {result.omitted.length === 1 ? '1 exercício ficou de fora da sessão.' : `${result.omitted.length} exercícios ficaram de fora da sessão.`}
+    </p>}
+    {items.length > 0 && <ol className="list preview-list" style={{ marginBlock: 12 }}>
+      {items.map(item => <li key={item.index} className="lrow">
+        <div className="lrow-m" style={{ minWidth: 0 }}>
+          <div className="lrow-t">{exerciseName(item.cfg?.id ?? item.selectedId ?? item.id)}</div>
+          {item.reason ? <div className="lrow-s">{omission[item.reason]}</div> : <>
             <div className="lrow-s">{lineOf(S, item)}</div>
             {item.swap && <div className="lrow-s">
               {item.swap === 'backup' ? 'Alternativa cadastrada para' : 'Variação revisada para'} {exerciseName(item.from)}
@@ -76,26 +120,24 @@ function Review({ result, S, titleId, start, nav, routine }) {
             {item.initialMinutes !== null && item.cfg.min < item.initialMinutes && <div className="lrow-s">
               Tempo por bloco reduzido de {item.initialMinutes} para {item.cfg.min} min
             </div>}
-          </div>
-        </li>)}
-      </ol>
-    </> : <p>Nenhum exercício coube na combinação de tempo e equipamentos. Ajuste suas escolhas e gere outra prévia.</p>}
-    {result.omitted.length > 0 && <div style={{ marginBlock: 16 }}>
-      <strong>Ficaram de fora</strong>
-      <ul className="small muted">
-        {result.omitted.map(item => <li key={item.index}>{exerciseName(item.id)}. {omission[item.reason]}</li>)}
-      </ul>
-    </div>}
+          </>}
+          <ExerciseChoice id={`${titleId}-choice-${item.index}`} item={item} selected={item.cfg?.id ?? item.selectedId} onChoose={onChoose} />
+        </div>
+      </li>)}
+    </ol>}
     {result.rows.length > 0 && (S.active
       ? <Button type="button" variant="primary" icon="play" onClick={() => nav('/workout')}>Voltar ao treino em andamento</Button>
-      : <Button type="button" variant="primary" icon="play" onClick={start}>Iniciar sessão adaptada</Button>)}
+      : <Button type="button" variant="primary" icon={needsReview ? 'check' : 'play'} onClick={start}>
+        {needsReview ? 'Confirmar prévia atualizada' : 'Iniciar sessão adaptada'}
+      </Button>)}
   </section>
 }
 
-export default function AdaptWorkout() {
+function AdaptWorkoutView({ scope }) {
   const nav = useNavigate()
   const [query] = useSearchParams()
   const S = useStore(store => store.S)
+  const access = useStore(currentAppAccess)
   const id = useId()
   const iso = todayISO()
   const routines = (S.routines || []).filter(routine => routine.ex?.length)
@@ -107,30 +149,82 @@ export default function AdaptWorkout() {
   const [review, setReview] = useState(null)
   const [notice, setNotice] = useState('')
   const previewRef = useRef(null)
+  const focusPreview = useRef(false)
+  const reviewRef = useRef(null)
+  const mounted = useRef(false)
 
-  useEffect(() => { if (review) previewRef.current?.focus() }, [review])
+  useEffect(() => {
+    mounted.current = true
+    const unsubscribe = useStore.subscribe(store => {
+      if (scopeOf(store) !== scope && reviewRef.current) {
+        reviewRef.current = null
+        setReview(null)
+        setNotice('')
+      }
+    })
+    return () => { mounted.current = false; unsubscribe() }
+  }, [scope])
+  useEffect(() => {
+    if (!review || !focusPreview.current) return
+    focusPreview.current = false
+    previewRef.current?.focus()
+  }, [review])
 
-  const activeEquipment = activeProfile(S)?.id
-  const mode = equipmentMode ?? (activeEquipment ? `profile:${activeEquipment}` : 'routine')
+  const mode = equipmentModeOf(S, equipmentMode)
   const routine = routines.find(item => item.id === selectedRoutine) || routines[0]
-  const change = (set, value) => { set(value); setReview(null); setNotice('') }
-  const preview = (state, source) => adaptWorkout(state, source, { minutes: Number(minutes), profile: selectProfile(state, mode, custom), iso: todayISO() })
+  const currentReview = useMemo(() => review && buildReview(S, access, review.request, iso), [S, access, review, iso])
+  const needsReview = currentReview && currentReview.signature !== review.signature
+  function replaceReview(next) {
+    reviewRef.current = next
+    setReview(next)
+  }
+  const change = (set, value) => { set(value); replaceReview(null); setNotice('') }
+  function localStore() {
+    const store = useStore.getState()
+    return mounted.current && scopeOf(store) === scope ? store : null
+  }
   const generate = event => {
     event.preventDefault()
+    const store = localStore()
+    if (!store || !routine) return
     setNotice('')
-    setReview(preview(S, routine))
+    focusPreview.current = true
+    replaceReview(buildReview(store.S, currentAppAccess(store), {
+      routineId: routine.id, minutes: Number(minutes), equipmentMode, custom, choices: {},
+    }))
+  }
+  function verify(expected) {
+    const store = localStore()
+    if (!store || !expected || reviewRef.current !== expected || store.S.active) return null
+    const latest = buildReview(store.S, currentAppAccess(store), expected.request)
+    if (latest.signature !== expected.signature) {
+      replaceReview(latest)
+      setNotice(changed)
+      return null
+    }
+    return { latest, store }
+  }
+  function choose(index, nextId) {
+    const verified = verify(review)
+    if (!verified) return
+    const { latest, store } = verified
+    const item = latest.result.rows.find(row => row.index === index) ?? latest.result.omitted.find(row => row.index === index)
+    if (!item?.alternatives?.some(option => option.id === nextId)) return
+    const request = { ...review.request, choices: { ...review.request.choices, [index]: nextId } }
+    const next = buildReview(store.S, currentAppAccess(store), request)
+    replaceReview(next)
+    const before = latest.result.omitted.map(row => row.index)
+    const newlyOmitted = next.result.omitted.filter(row => !before.includes(row.index)).length
+    setNotice(newlyOmitted ? 'Prévia recalculada. Confira os exercícios que ficaram de fora.' : 'Prévia recalculada.')
   }
   const start = () => {
-    const latest = useStore.getState().S
-    if (latest.active) { nav('/workout'); return }
-    const source = latest.routines?.find(item => item.id === routine.id)
-    const current = preview(latest, source)
-    if (JSON.stringify(current) !== JSON.stringify(review)) {
-      setReview(current)
-      setNotice('Sua rotina ou suas configurações mudaram. Revise a prévia atualizada antes de começar.')
-      return
-    }
-    if (current.status === 'ready') startBuiltSession(current.rows.map(row => row.cfg), `${source.name} · sessão adaptada`, undefined, { fixed: true })
+    if (localStore()?.S.active) { nav('/workout'); return }
+    const computed = verify(review)?.latest
+    if (computed?.result.status !== 'ready') return
+    startBuiltSession(computed.result.rows.map(row => row.cfg), `${computed.routine.name} · sessão adaptada`, undefined, {
+      fixed: true,
+      validate: () => verify(review)?.latest.result.status === 'ready',
+    })
   }
 
   return <div className="narrow">
@@ -171,10 +265,25 @@ export default function AdaptWorkout() {
         </fieldset>}
         <Button type="submit" icon="clock" variant={review ? 'tinted' : 'primary'}>Gerar prévia</Button>
       </form>
-      {notice && <p className="card" role="status">{notice}</p>}
-      {review && <div ref={previewRef} tabIndex={-1}>
-        <Review result={review} S={S} titleId={`${id}-preview`} routine={routine} start={start} nav={nav} />
+      {(needsReview || notice) && <p className="card" role="status">{needsReview ? changed : notice}</p>}
+      {currentReview && <div ref={previewRef} tabIndex={-1}>
+        <Review result={currentReview.result} S={S} titleId={`${id}-preview`} routine={currentReview.routine}
+          start={start} nav={nav} onChoose={choose} needsReview={needsReview} />
       </div>}
     </>}
   </div>
+}
+
+export default function AdaptWorkout() {
+  const scope = useStore(scopeOf)
+  const available = useStore(canAdapt)
+  const nav = useNavigate()
+  if (!available) return <div className="narrow">
+    <header className="hdr"><h1>Treino que cabe no dia</h1></header>
+    <section className="card">
+      <p>Confira o acesso a este perfil antes de adaptar o treino.</p>
+      <Button type="button" onClick={() => nav('/settings/account')}>Abrir minha conta</Button>
+    </section>
+  </div>
+  return <AdaptWorkoutView key={scope} scope={scope} />
 }

@@ -413,7 +413,7 @@ function WeightInput({ value, setValue, unit }) {
 // A weigh-in has a time (#859): a day can hold several, and the profile's daily value
 // (Settings → Units, lib/weigh-ins.js) picks the one the charts and the trend use. `edit` opens
 // one weigh-in ({ d, id }) to change; `initial` is a weight an assistant heard (lib/voice.js).
-function BwSheet({ required, onDone, close, initial, edit }) {
+function BwSheet({ required, onDone, close, initial, edit, deferSave }) {
   const st = useStore(s => s.S)
   const unit = st.unit
   const bw = lastBW(st)
@@ -433,9 +433,16 @@ function BwSheet({ required, onDone, close, initial, edit }) {
     // The check-in before a workout is now; a weigh-in at the same time of a day corrects it.
     const at = required ? timeOf(Date.now()) : cleanTime(time) || (date === todayISO() ? timeOf(Date.now()) : DEFAULT_TIME)
     const commit = () => {
+      const reading = { d: date, at, w: n }
+      // A guarded workout saves this reading only if it can start on the current profile.
+      if (deferSave) {
+        close()
+        onDone(n, reading)
+        return
+      }
       update(s => {
-        if (editing) editWeighIn(s, edit.d, edit.id, { d: date, at, w: n })
-        else addWeighIn(s, { d: date, at, w: n })
+        if (editing) editWeighIn(s, edit.d, edit.id, reading)
+        else addWeighIn(s, reading)
       })
       close()
       if (onDone) onDone(n); else toast(editing ? t('Weigh-in updated') : t('Weight saved'))
@@ -4267,29 +4274,33 @@ export function repeatWorkout(w, close) {
 // A built session (components/SessionBuilder.jsx, lib/session-builder.js) as a freestyle workout
 // dated today: each exercise built the way one added to a running session is (buildSessionEntry),
 // so it opens at last time's numbers, or the pick's own sets and reps for an exercise new to you.
-export function startBuiltSession(cfgs, name, close, { fixed = false } = {}) {
+export function startBuiltSession(cfgs, name, close, { fixed = false, validate } = {}) {
   const st = S()
   if (st.active) { toast(t('Finish the current workout first.')); return }
-  const go = bw => {
+  const go = (bw, reading) => {
     if (S().active) { toast(t('Finish the current workout first.')); return }
+    if (validate && validate() !== true) return
     const now = S()
     const entries = cfgs.map(c => fixed
       ? { id: c.id, ...buildPlannedEntry(now, c, null, { noProg: true }), noProg: true }
       : { id: c.id, ...buildSessionEntry(now, c.id, c, null) })
+    const workoutId = uid()
     update(s => {
+      if (reading) addWeighIn(s, reading)
       s.active = {
-        id: uid(), d: todayISO(), start: Date.now(), routineIds: [],
+        id: workoutId, d: todayISO(), start: Date.now(), routineIds: [],
         name: name || t('Freestyle'), bw: bw || null, cur: 0, entries,
         workoutView: s.workoutView || 'cards',
       }
     })
+    if (fixed && S().active?.id !== workoutId) return
     useUI.getState().stopRest()
     if (close) closeThenNav(close, '/workout'); else navToWorkout()
-    autoGymHere()
+    if (!fixed) autoGymHere()
   }
   if (st.weighIn === false || !isOn(st, 'body')) { go(null); return }
   if (close) close()
-  bwSheet({ required: true, onDone: go })
+  bwSheet({ required: true, onDone: go, deferSave: !!validate })
 }
 
 /* ============================ log a past workout ============================ */
