@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { createGooglePlayPublisher } from '../billing/store-google-provider.js';
 import { createGooglePlayBilling } from '../billing/store-google-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
-import { deriveKey, open } from '../integrations/crypto.js';
+import { deriveKey, open, seal } from '../integrations/crypto.js';
 
 const BASE = '/api/billing/store/google-play';
 const PACKAGE = 'com.example.playtest';
@@ -341,6 +341,90 @@ for (const confirmedState of ['CANCELLED', 'PURCHASED with no refundable units']
   });
 }
 
+test('a granted cancellation settles after a paused restart without another notification', async t => {
+  const f = fixture(t);
+  const token = 'receipt-cancelled-reconciled-in-pause';
+  await f.receipt(token);
+  assert.equal((await f.submit(token)).body.status, 'granted');
+  assert.equal(f.saved().purchases[0].token, undefined);
+  const paid = f.verified.get(token);
+  const cancellation = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } };
+  const delivery = { id: 'cancel-confirmation-delayed' };
+  assert.equal((await f.rtdn(cancellation, { authorization: 'Bearer rejected.notice' })).status, 401);
+  assert.equal(f.saved().purchases[0].token, undefined);
+
+  f.verified.delete(token);
+  assert.equal((await f.rtdn(cancellation, delivery)).status, 503);
+  assert.equal(f.saved().purchases[0].cancellationPending, true);
+  assert.equal(f.saved().purchases[0].token, token);
+  assert.equal(fs.readFileSync(f.file, 'utf8').includes(token), false);
+  assert.equal(f.saved().notices.includes(delivery.id), false);
+
+  f.restart(null);
+  assert.equal((await f.submit(token)).status, 404);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 }, 'a missing purchase is not confirmation');
+  assert.equal(f.total(), 10);
+  f.verified.set(token, paid);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 }, 'a stale paid purchase is not confirmation');
+  assert.equal(f.total(), 10);
+  const cancelled = { ...paid, purchaseStateContext: { purchaseState: 'CANCELLED' } };
+  for (const mismatch of [
+    { obfuscatedExternalAccountId: 'wrong-owner-on-cancelled-purchase' },
+    { orderId: 'GPA.1-2-3-9' },
+    { packageName: 'com.example.foreign' },
+    { testPurchaseContext: undefined },
+    { productLineItem: [{ productId: 'other_fixture_pack' }] },
+  ]) {
+    f.verified.set(token, { ...cancelled, ...mismatch });
+    assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 });
+    assert.equal(f.total(), 10);
+  }
+
+  f.verified.set(token, cancelled);
+  f.setWalletFailure(true);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 });
+  const [confirmed] = f.saved().purchases;
+  assert.equal(confirmed.revocationPending, true);
+  assert.equal(confirmed.token, undefined);
+  assert.equal(confirmed.cancellationPending, undefined);
+  f.setWalletFailure(false);
+  f.restart(null);
+  const lookups = f.lookupCalls.length;
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 0 });
+  assert.equal(f.total(), 0);
+  assert.deepEqual(await f.retry(), { attempted: 0, failed: 0 });
+  assert.equal((await f.rtdn(cancellation, delivery)).status, 200);
+  assert.equal((await f.rtdn(cancellation, delivery)).status, 200);
+  assert.equal(f.lookupCalls.length, lookups);
+  assert.equal(f.consumeCalls.length, 1);
+  assert.deepEqual(f.effects.map(effect => effect.active), [true, false]);
+});
+
+test('a legacy granted cancellation recovers its missing lookup token from the retried notice', async t => {
+  const f = fixture(t);
+  const token = 'receipt-legacy-cancelled-on-retry';
+  await f.receipt(token);
+  await f.submit(token);
+  const legacy = f.saved();
+  legacy.purchases[0].cancellationPending = true;
+  assert.equal(legacy.purchases[0].token, undefined);
+  fs.writeFileSync(f.file, seal(deriveKey(`budboost-play-checkout:${SECRET}`), JSON.stringify(legacy),
+    `budboost-play-checkout:v1:${PACKAGE}`));
+
+  f.restart(null);
+  assert.deepEqual(await f.retry(), { attempted: 0, failed: 0 });
+  assert.equal(f.total(), 10);
+  const notice = { oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } };
+  assert.equal((await f.rtdn(notice)).status, 503);
+  assert.equal(f.saved().purchases[0].token, token);
+  f.verified.get(token).productLineItem[0].productOfferDetails.refundableQuantity = 0;
+  f.restart(null);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 0 });
+  assert.equal(f.total(), 0);
+  assert.equal(f.saved().purchases[0].token, undefined);
+  assert.equal(f.consumeCalls.length, 1);
+});
+
 test('a one-time cancellation waits for a pending or unprocessed payment to become revoked without delivering it', async t => {
   const f = fixture(t);
   const token = 'receipt-cancelled-before-delivery';
@@ -351,7 +435,7 @@ test('a one-time cancellation waits for a pending or unprocessed payment to beco
   assert.equal((await f.rtdn(cancelled, delivery)).status, 503);
   const [awaiting] = f.saved().purchases;
   assert.equal(awaiting.cancellationPending, true);
-  assert.equal(awaiting.token, undefined);
+  assert.equal(awaiting.token, token);
   assert.equal(awaiting.credits, undefined);
   assert.deepEqual(await f.submit(token), { status: 202, body: { status: 'pending' } });
   const paid = { ...pending, purchaseStateContext: { purchaseState: 'PURCHASED' }, purchaseCompletionTime: '2026-02-28T12:30:00Z' };
@@ -365,8 +449,14 @@ test('a one-time cancellation waits for a pending or unprocessed payment to beco
   assert.equal(f.total(), 0);
   assert.equal(f.consumeCalls.length, 0);
 
+  f.restart(null);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 1 });
+  assert.equal(f.saved().purchases[0].status, 'cancelling');
   f.verified.set(token, { ...pending, purchaseStateContext: { purchaseState: 'CANCELLED' } });
-  assert.equal((await f.rtdn(cancelled, delivery)).status, 200);
+  assert.deepEqual(await f.retry(), { attempted: 1, failed: 0 });
+  assert.equal(f.saved().purchases[0].status, 'revoked');
+  assert.equal(f.saved().purchases[0].token, undefined);
+  assert.equal(f.saved().notices.includes(delivery.id), false);
   f.restart();
   f.verified.set(token, paid);
   assert.equal((await f.rtdn(purchased)).status, 200);
@@ -670,9 +760,13 @@ test('deleting a BudBoost account removes the associated journal identity and ke
   const token = 'receipt-account-deleted';
   await f.receipt(token);
   await f.submit(token);
+  assert.equal((await f.rtdn({ oneTimeProductNotification: { sku: PRODUCT, notificationType: 2, purchaseToken: token } })).status, 503);
+  assert.equal(f.saved().purchases[0].token, token);
   f.users.delete('ana');
   f.remove('ana');
   f.restart();
+  assert.deepEqual(Object.keys(f.saved().purchases[0]).sort(), ['orderKey', 'status', 'tokenKey']);
+  assert.deepEqual(await f.retry(), { attempted: 0, failed: 0 });
   assert.equal((await f.submit(token)).status, 404);
   f.users.add('ana');
   assert.equal((await f.submit(token)).body.code, 'store-purchase-invalid');

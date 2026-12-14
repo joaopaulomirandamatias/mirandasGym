@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
 import { asaasSandboxCheckoutUrl, createAsaasSandbox, createAsaasWebhookVerifier, normalizeAsaasWebhook } from './asaas.js';
 import { createAsaasInbox } from './asaas-inbox.js';
-import { billingCycle, billingDay, createBillingStore, seatCycle } from './store.js';
+import { billingDay, billingPaymentCycle, createBillingStore, seatCycle } from './store.js';
 
 const CHECKOUT_MINUTES = 20;
 const CHECKOUT_MS = CHECKOUT_MINUTES * 60_000;
@@ -54,7 +54,10 @@ function observeCycle(prior, payment, { matchesPlan, ...cycle }, event) {
 
   const observedAt = event.at && (!prior?.observedAt || event.at > prior.observedAt) ? event.at : prior?.observedAt;
   // Keep the existing paid flag for seat and Buddy entitlement readers and for older journals.
-  return { retry, cycle: { ...cycle, status, paid: status === 'paid',
+  const { anchorDay, ...dates } = cycle;
+  const paidAnchor = status === 'paid' ? anchorDay : prior?.anchorDay;
+  return { retry, cycle: { ...dates, status, paid: status === 'paid',
+    ...(paidAnchor ? { anchorDay: paidAnchor } : {}),
     ...(observedAt ? { observedAt } : {}), ...(retry ? { awaitingReversal: true } : {}),
     ...(waitingForRefund ? { waitingForRefund: true } : {}) } };
 }
@@ -283,13 +286,17 @@ export function createPersonalBilling({
     (payment.reference == null || payment.reference === order.id) &&
     (order.checkoutId ? payment.checkoutId === order.checkoutId : payment.reference === order.id);
 
-  async function verifiedSubscription(order, payment, amountCents) {
-    if (!sameCheckoutPayment(order, payment) || !payment.subscriptionId) return null;
-    const subscription = await asaas.lookupSubscription(payment.subscriptionId);
+  async function subscriptionForOrder(order, subscriptionId, amountCents) {
+    const subscription = await asaas.lookupSubscription(subscriptionId);
     if (!subscription) throw new Error('sandbox subscription has not been reconciled');
-    return subscription.id === payment.subscriptionId && subscription.amountCents === amountCents &&
+    return subscription.id === subscriptionId && subscription.amountCents === amountCents &&
       subscription.cycle === 'MONTHLY' && subscription.billingType === 'CREDIT_CARD' &&
       (subscription.reference == null || subscription.reference === order.id) ? subscription : null;
+  }
+
+  async function verifiedSubscription(order, payment, amountCents) {
+    if (!sameCheckoutPayment(order, payment) || !payment.subscriptionId) return null;
+    return subscriptionForOrder(order, payment.subscriptionId, amountCents);
   }
 
   async function cancelRemovedAccountPayment(order, payment) {
@@ -311,29 +318,40 @@ export function createPersonalBilling({
     if (accepted) await cancelWithProvider(order.id);
   }
 
-  async function verifiedCycle(order, payment) {
-    if (order.subscriptionId && payment.subscriptionId !== order.subscriptionId) return null;
+  async function verifiedCycle(order, event, payment) {
+    if (order.subscriptionId && (payment.subscriptionId !== order.subscriptionId || !paymentLinkAgrees(order, payment))) return null;
     const recorded = order.payments.find(item => item.id === payment.id);
     const matchesPlan = payment.amountCents === order.plan.amountCents && payment.billingType === 'CREDIT_CARD';
+    const recordedCycle = recorded && { id: recorded.id, startsAt: recorded.startsAt, expiresAt: recorded.expiresAt,
+      anchorDay: recorded.anchorDay, matchesPlan };
+    const restoresUnanchored = recorded && !recorded.paid && !recorded.anchorDay && matchesPlan &&
+      RECEIPTS.has(event.type) && paymentStatus(payment) === 'paid';
     // Keep the accepted cycle when a late event reports a changed due date for the same charge.
-    if (recorded) {
-      return { id: recorded.id, startsAt: recorded.startsAt, expiresAt: recorded.expiresAt, matchesPlan };
-    }
+    if (recordedCycle && !restoresUnanchored) return recordedCycle;
     if (!matchesPlan || !payment.subscriptionId) return null;
+    const datedPayment = recorded ? { ...payment, originalDueDate: billingDay(recorded.startsAt) } : payment;
+    let cycle = billingPaymentCycle(order, datedPayment, { allowFirstShift: true });
+    if (!cycle) return null;
     let subscription;
     if (!order.subscriptionId) {
       subscription = await verifiedSubscription(order, payment, order.plan.amountCents);
       if (!subscription) return null;
+    } else if (!order.cancelledAt && (cycle.changedAnchor || cycle.ambiguousAnchor)) {
+      subscription = await subscriptionForOrder(order, payment.subscriptionId, order.plan.amountCents);
+      if (!subscription || subscription.deleted || subscription.status === 'EXPIRED') return null;
+      if (subscription.status === 'ACTIVE' && cycle.ambiguousAnchor) {
+        cycle = billingPaymentCycle(order, datedPayment, { nextDueDate: subscription.nextDueDate, allowFirstShift: true });
+      } else if (cycle.changedAnchor && subscription.status !== 'ACTIVE' && paymentStatus(payment) === 'paid' &&
+          !ADVERSE.has(event.type)) {
+        throw new Error('sandbox subscription reactivation pending');
+      }
     }
-    const due = payment.originalDueDate || payment.dueDate;
-    const anchor = Number(order.day.slice(-2));
-    const anchored = billingCycle(due, anchor);
-    if (!anchored || anchored.startsAt < billingCycle(order.day).startsAt) return null;
-    const [year, month, day] = due.split('-').map(Number);
-    const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    // Normal short months use the original anchor. A moved due date starts its own month.
-    const cycle = day === Math.min(anchor, lastDay) ? anchored : billingCycle(due);
-    return { id: payment.id, ...cycle, subscription, matchesPlan };
+    const { changedAnchor, ambiguousAnchor, ...period } = cycle;
+    if (recordedCycle) {
+      const samePeriod = period.startsAt === recordedCycle.startsAt && period.expiresAt === recordedCycle.expiresAt;
+      return { ...recordedCycle, anchorDay: samePeriod ? period.anchorDay : recordedCycle.anchorDay, subscription };
+    }
+    return { id: payment.id, ...period, subscription, matchesPlan };
   }
 
   function savePayment(order, eventId, payment, cycle) {
@@ -371,7 +389,7 @@ export function createPersonalBilling({
   async function reconcileCycle(order, event, payment) {
     if (!payment) return;
     if (!order.userId) return cancelRemovedAccountPayment(order, payment);
-    const cycle = await verifiedCycle(order, payment);
+    const cycle = await verifiedCycle(order, event, payment);
     if (!cycle) return;
     const current = orderBy(order.id);
     if (!current?.userId) return cancelRemovedAccountPayment(current, payment);

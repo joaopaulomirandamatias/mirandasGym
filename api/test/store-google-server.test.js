@@ -309,8 +309,10 @@ for (const [configuration, flag, extra] of [
     });
     const messageId = 'fixture-cancel-delayed-1';
     const cancel = () => notify(messageId, token, 2);
+    const purchase = () => f.readJournal().byToken(f.tokenKey(token));
     assert.equal((await cancel()).status, 503);
     assert.equal(f.readJournal().noticeSeen(messageId), false);
+    assert.equal(purchase().token, token);
 
     await f.stop();
     await f.start(flag, extra);
@@ -323,10 +325,22 @@ for (const [configuration, flag, extra] of [
     assert.equal(f.readJournal().noticeSeen(messageId), false);
     assert.equal(await balance(), 14);
 
-    f.markFullyRefunded(token);
+    if (flag === '0') {
+      await f.stop();
+      f.markFullyRefunded(token);
+      await f.start(flag, extra);
+      for (let attempt = 0; attempt < 50 && (purchase().status !== 'revoked' || purchase().revocationPending); attempt++) await delay(20);
+      assert.equal(purchase().status, 'revoked');
+      assert.equal(purchase().revocationPending, false);
+      assert.equal(purchase().token, undefined);
+      assert.equal(await balance(), 7);
+      assert.equal(f.readJournal().noticeSeen(messageId), false);
+    } else {
+      f.markFullyRefunded(token);
+    }
     assert.equal((await cancel()).status, 200);
     assert.equal(f.readJournal().noticeSeen(messageId), true);
-    assert.equal(f.readJournal().byToken(f.tokenKey(token)).status, 'revoked');
+    assert.equal(purchase().status, 'revoked');
     assert.equal(f.readJournal().byToken(f.tokenKey(otherToken)).status, 'granted');
     assert.equal(await balance(), 7);
     const lookups = f.state().calls.filter(call => call === 'lookup').length;

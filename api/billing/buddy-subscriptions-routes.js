@@ -3,9 +3,9 @@ import { createBudgets } from '../budgets.js';
 import { asaasSandboxCheckoutUrl, createAsaasSandbox } from './asaas.js';
 import { appAccessForCycle } from './app-access.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
-import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, datesForPayment, FINAL_REFUNDS, observePayment,
+import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, FINAL_REFUNDS, observePayment,
   SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
-import { billingDay, createBillingStore } from './store.js';
+import { billingDay, billingPaymentCycle, createBillingStore } from './store.js';
 
 const PREFIX = 'buddy_subscription_';
 const CHECKOUT_MINUTES = 20;
@@ -245,7 +245,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     }
     const recheckPending = known?.status === 'pending' && (payment.originalDueDate || payment.dueDate);
     let cycle = known && !recheckPending ? { startsAt: known.startsAt, expiresAt: known.expiresAt, anchorDay: known.anchorDay }
-      : datesForPayment(order, payment);
+      : billingPaymentCycle(order, payment);
     if (!cycle) { markReview(); return; }
     let observedSubscription;
     if (!order.subscriptionId || ((cycle.changedAnchor || cycle.ambiguousAnchor) && !order.cancelledAt) ||
@@ -257,7 +257,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
           (subscription.reference && subscription.reference !== order.id)) { markReview(); return; }
       observedSubscription = subscription;
       if (cycle.ambiguousAnchor && subscription.status === 'ACTIVE') {
-        cycle = datesForPayment(order, payment, subscription.nextDueDate);
+        cycle = billingPaymentCycle(order, payment, { nextDueDate: subscription.nextDueDate });
       }
     }
     const { changedAnchor, ambiguousAnchor, ...period } = cycle;
@@ -313,7 +313,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
 
   async function reconcileCheckoutPayments(order, event = { type: 'CHECKOUT_PAID' }) {
     const linked = await asaas.listCheckoutPayments(order.checkoutId);
-    const candidates = linked.filter(item => item.checkoutId === order.checkoutId && item.subscriptionId && datesForPayment(order, item))
+    const candidates = linked.filter(item => item.checkoutId === order.checkoutId && item.subscriptionId && billingPaymentCycle(order, item))
       .sort((a, b) => (a.originalDueDate || a.dueDate).localeCompare(b.originalDueDate || b.dueDate));
     if (!candidates.length) throw retry();
     const bound = store.read().orders.find(item => item.id === order.id);

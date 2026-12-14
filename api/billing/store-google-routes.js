@@ -157,8 +157,8 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
     // Record that intent so the app, another notice or a restart cannot deliver on stale data.
     if (requireRevocation || existing?.cancellationPending) {
       const row = existing || { tokenKey, status: 'cancelling', userId: uid, productId: product.productId };
-      if (!row.cancellationPending || (!row.orderKey && orderKey)) {
-        journal.save({ ...row, orderKey: row.orderKey || orderKey, cancellationPending: true });
+      if (!row.cancellationPending || row.token !== token || (!row.orderKey && orderKey)) {
+        journal.save({ ...row, orderKey: row.orderKey || orderKey, cancellationPending: true, token });
       }
       if (!requireRevocation && purchase.status === 'pending' && (row.status === 'pending' || !row.credits)) return { status: 'pending' };
       throw unavailable();
@@ -226,8 +226,8 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
         const requireRevocation = item.notificationType === ONE_TIME_PRODUCT_CANCELED;
         // A previously verified token and SKU can hold this cancellation even if Publisher
         // is unavailable. New tokens still need a canonical lookup before recording anything.
-        if (requireRevocation && existing?.userId && !existing.cancellationPending) {
-          journal.save({ ...existing, cancellationPending: true });
+        if (requireRevocation && existing?.userId && (!existing.cancellationPending || existing.token !== token)) {
+          journal.save({ ...existing, cancellationPending: true, token });
         }
         const data = await provider.lookupPurchase(token);
         if (!data) throw unavailable();
@@ -302,8 +302,10 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
         await locked(item.tokenKey, () => {
           const row = journal.byToken(item.tokenKey);
           if (row?.revocationPending) revoke(row.tokenKey, row.orderKey, row);
-          else if ((row?.status === 'settling' || row?.status === 'pending') && row.userId) {
-            return process(row.tokenKey, row.token, row.userId, { productId: row.productId, credits: row.credits });
+          else if (row?.userId && (row.cancellationPending || row.status === 'settling' || row.status === 'pending')) {
+            const { token, tokenKey, userId, productId, credits, cancellationPending } = row;
+            if (typeof token !== 'string' || !PLAY_TOKEN.test(token) || tokenHash(token) !== tokenKey) return;
+            return process(tokenKey, token, userId, { productId, credits }, { requireRevocation: !!cancellationPending });
           }
         });
       } catch { failed++; }

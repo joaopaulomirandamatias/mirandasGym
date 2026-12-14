@@ -6,6 +6,7 @@ const calendar = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo
 const offset = new Intl.DateTimeFormat('en', { timeZone: 'America/Sao_Paulo', timeZoneName: 'longOffset' });
 const dateKey = /^20\d\d-\d\d-\d\d$/;
 const cycleDate = ms => new Date(ms).toISOString().slice(0, 10);
+const lastDayOfMonth = (year, month) => new Date(Date.UTC(year, month, 0)).getUTCDate();
 export const billingDay = ms => calendar.format(ms);
 
 function midnight(key) {
@@ -19,9 +20,47 @@ export function billingCycle(dueDate, anchorDay) {
   const due = Date.parse(dueDate + 'T12:00:00Z');
   if (!Number.isFinite(due) || cycleDate(due) !== dueDate) return null;
   const [year, month, day] = dueDate.split('-').map(Number);
-  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const lastDay = lastDayOfMonth(year, month + 1);
   const next = cycleDate(Date.UTC(year, month, Math.min(anchorDay ?? day, lastDay)));
   return { startsAt: midnight(dueDate), expiresAt: midnight(next) };
+}
+
+function recordedAnchorDay(previous, firstDay) {
+  if (previous?.anchorDay) return previous.anchorDay;
+  if (!previous?.paid) return firstDay;
+  // Older Personal records can prove a moved cycle without an explicit anchor.
+  const due = billingDay(previous.startsAt);
+  const [year, month, day] = due.split('-').map(Number);
+  const recorded = billingCycle(due);
+  return day !== Math.min(firstDay, lastDayOfMonth(year, month)) &&
+    recorded?.startsAt === previous.startsAt && recorded.expiresAt === previous.expiresAt ? day : firstDay;
+}
+
+export function billingPaymentCycle(order, payment, { nextDueDate, allowFirstShift = false } = {}) {
+  const due = payment.originalDueDate || payment.dueDate;
+  const period = billingCycle(due);
+  if (!period || period.startsAt < billingCycle(order.day).startsAt) return null;
+  let previous;
+  for (const recorded of order.payments) {
+    if ((recorded.anchorDay || (allowFirstShift && recorded.paid)) && recorded.startsAt < period.startsAt &&
+        (!previous || recorded.startsAt > previous.startsAt)) previous = recorded;
+  }
+  const [year, month, day] = due.split('-').map(Number);
+  const anchorDay = recordedAnchorDay(previous, Number(order.day.slice(-2)));
+  const linkedRenewal = !!order.subscriptionId && payment.subscriptionId === order.subscriptionId;
+  if (day === Math.min(anchorDay, lastDayOfMonth(year, month))) {
+    const anchored = { ...billingCycle(due, anchorDay), anchorDay };
+    if (!linkedRenewal || day === anchorDay) return anchored;
+    // The verified next due date can distinguish schedules that agree in a short month.
+    const nextDay = Number(nextDueDate?.slice(-2));
+    if (nextDay >= day && nextDay < anchorDay) {
+      const adjusted = billingCycle(due, nextDay);
+      if (nextDueDate === billingDay(adjusted.expiresAt)) return { ...adjusted, anchorDay: nextDay };
+    }
+    return { ...anchored, ambiguousAnchor: true };
+  }
+  if (linkedRenewal) return { ...period, anchorDay: day, changedAnchor: true };
+  return allowFirstShift ? { ...period, anchorDay: day } : null;
 }
 
 export function createBillingStore(file) {

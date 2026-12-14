@@ -25,11 +25,15 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   const createCalls = [];
   const cancelCalls = [];
   const checkoutCancelCalls = [];
+  const subscriptionLookups = [];
   const mock = {
     verifyWebhookToken: token => token === 'test-webhook',
     listCheckoutPayments: async id => [...payments.values()].filter(payment => payment.checkoutId === id),
     lookupPayment: async id => payments.get(id) || null,
-    lookupSubscription: async id => subs.get(id) || null,
+    lookupSubscription: async id => {
+      subscriptionLookups.push(id);
+      return subs.get(id) || null;
+    },
     cancelSubscription: async id => {
       cancelCalls.push(id);
       if (cancelWait) await cancelWait();
@@ -88,7 +92,7 @@ function fixture(t, catalog = plans, accounts = [uid]) {
   const pay = (type, id, paymentId, fields = {}, dateCreated) =>
     event(type, id, 'payment', { id: paymentId, subscription: 'sub_test', ...fields }, undefined, dateCreated);
   return { start, status, cancel, cancelCheckout, pay, event, payment, subscription, org, mock, boot, file,
-    createCalls, cancelCalls, checkoutCancelCalls,
+    createCalls, cancelCalls, checkoutCancelCalls, subscriptionLookups,
     seatPlan: id => current.seatPlan(id), testAccount: id => current.testAccount(id),
     ownsRenewal: id => current.ownsRenewal(id), ownsCheckout: id => current.ownsCheckout(id), removeUser: id => current.removeUser(id),
     retryPendingCheckouts: () => current.retryPendingCheckouts(),
@@ -640,6 +644,132 @@ test('an inactive renewal preserves paid seats and can be reactivated by the pro
   assert.deepEqual((await f.status()).body.renewal, { orderId, status: 'inactive', canCancel: true });
   assert.equal((await f.status()).body.canStartCheckout, true);
   assert.equal(f.ownsRenewal(uid), true);
+});
+
+async function reactivationFixture(t) {
+  const f = fixture(t);
+  assert.equal((await f.start()).status, 201);
+  const checkout = f.checkout();
+  const reference = checkout.externalReference;
+  f.subscription({ reference });
+  f.payment('pay_initial', { checkoutId: checkout.id, reference });
+  await f.event('CHECKOUT_PAID', 'evt_initial_paid', 'checkout', checkout);
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-02-28T03:00:00Z'));
+  f.subscription({ reference, status: 'INACTIVE' });
+  await f.event('SUBSCRIPTION_UPDATED', 'evt_inactive', 'subscription', { id: 'sub_test', externalReference: reference });
+  f.setTime('2026-03-30T13:00:00Z');
+  assert.equal(f.seatPlan(uid).limit, 0);
+  const pay = (date, eventId = 'evt_' + date) => {
+    const id = 'payment_' + date;
+    f.payment(id, { dueDate: date, originalDueDate: date, paymentDate: date, reference });
+    return f.pay('PAYMENT_CONFIRMED', eventId, id, { externalReference: reference }, date + ' 13:00:00');
+  };
+  return { f, reference, pay };
+}
+
+test('reactivation keeps the new verified day across shorter months and restarts', async t => {
+  const { f, reference, pay } = await reactivationFixture(t);
+  assert.equal((await pay('2026-03-30')).status, 503);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  f.subscription({ reference, nextDueDate: '2026-03-30' });
+  assert.equal((await pay('2026-03-30')).status, 200);
+  assert.equal((await f.status()).body.renewal.status, 'active');
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-04-30T03:00:00Z'));
+
+  const verificationCount = f.subscriptionLookups.length;
+  for (const [date, next] of [['2026-04-30', '2026-05-30'], ['2026-05-30', '2026-06-30']]) {
+    f.boot();
+    f.setTime(date + 'T13:00:00Z');
+    assert.equal((await pay(date)).status, 200);
+    assert.equal(f.org.trainerSeats(uid).available, 2);
+    assert.equal(f.seatPlan(uid).expiresAt, when(next + 'T03:00:00Z'));
+  }
+  assert.equal(f.subscriptionLookups.length, verificationCount);
+
+  f.setTime('2026-06-29T13:00:00Z');
+  assert.equal((await pay('2026-06-29')).status, 200);
+  assert.equal((await f.status()).body.checkout.status, 'review');
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-06-30T03:00:00Z'));
+  assert.equal((await f.cancel(reference)).status, 200);
+  assert.equal(f.org.trainerSeats(uid).available, 2);
+  f.boot();
+  f.setTime('2026-06-30T13:00:00Z');
+  assert.equal((await pay('2026-06-30')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.equal((await f.status()).body.renewal.status, 'cancelled');
+  assert.deepEqual(f.cancelCalls, ['sub_test']);
+  assert.equal(f.createCalls.length, 1);
+});
+
+test('a new billing day requires a canonical subscription with the original Personal terms', async t => {
+  const { f, reference, pay } = await reactivationFixture(t);
+  for (const [field, value] of [['id', 'sub_other'], ['reference', 'another-order'], ['amountCents', 1990],
+    ['cycle', 'YEARLY'], ['billingType', 'PIX'], ['deleted', true]]) {
+    f.subscription({ reference, nextDueDate: '2026-03-30', [field]: value });
+    await pay('2026-03-30', 'evt_mismatched_' + field);
+    assert.equal(f.seatPlan(uid).limit, 0);
+  }
+  f.subscription({ reference, nextDueDate: '2026-03-30' });
+  assert.equal((await pay('2026-03-30')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 2);
+});
+
+test('restoring a provisionally recorded moved payment still requires the verified subscription', async t => {
+  const { f, reference, pay } = await reactivationFixture(t);
+  f.payment('payment_2026-03-30', { reference, dueDate: '2026-03-30', status: 'CHARGEBACK_REQUESTED' });
+  assert.equal((await f.pay('PAYMENT_CHARGEBACK_REQUESTED', 'evt_hold', 'payment_2026-03-30',
+    { externalReference: reference }, '2026-03-30 12:00:00')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  f.boot();
+  f.subscription({ reference, nextDueDate: '2026-03-30', cycle: 'YEARLY' });
+  assert.equal((await pay('2026-03-30', 'evt_incompatible_restoration')).status, 200);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  f.subscription({ reference, nextDueDate: '2026-03-30' });
+  assert.equal((await pay('2026-03-30', 'evt_verified_restoration')).status, 200);
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-04-30T03:00:00Z'));
+});
+
+test('the verified first Personal charge can retain a moved due date', async t => {
+  const f = fixture(t);
+  await f.start();
+  f.setTime('2026-02-01T13:00:00Z');
+  const checkout = f.checkout();
+  f.subscription();
+  f.payment('pay_initial', { checkoutId: checkout.id, dueDate: '2026-02-01' });
+  assert.equal((await f.event('CHECKOUT_PAID', 'evt_moved_first', 'checkout', checkout)).status, 200);
+  assert.equal(f.seatPlan(uid).startsAt, when('2026-02-01T03:00:00Z'));
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-03-01T03:00:00Z'));
+});
+
+test('the short month uses the verified next day when the first moved receipt arrives out of order', async t => {
+  const { f, reference, pay } = await reactivationFixture(t);
+  f.subscription({ reference, nextDueDate: '2026-05-30' });
+  f.setTime('2026-04-30T13:00:00Z');
+  assert.equal((await pay('2026-04-30')).status, 200);
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-05-30T03:00:00Z'));
+  assert.equal((await pay('2026-03-30')).status, 200);
+  f.boot();
+  f.setTime('2026-05-30T13:00:00Z');
+  assert.equal((await pay('2026-05-30')).status, 200);
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-06-30T03:00:00Z'));
+});
+
+test('a legacy paid moved cycle supplies the next anchor without rewriting its dates', async t => {
+  const { f, reference, pay } = await reactivationFixture(t);
+  f.subscription({ reference, nextDueDate: '2026-03-30' });
+  assert.equal((await pay('2026-03-30')).status, 200);
+  const legacy = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  const moved = legacy.orders[0].payments.find(payment => payment.id === 'payment_2026-03-30');
+  delete moved.anchorDay;
+  fs.writeFileSync(f.file, JSON.stringify(legacy));
+  const verificationCount = f.subscriptionLookups.length;
+  f.boot();
+  f.setTime('2026-04-30T13:00:00Z');
+  assert.equal((await pay('2026-04-30')).status, 200);
+  assert.equal(f.seatPlan(uid).expiresAt, when('2026-05-30T03:00:00Z'));
+  assert.equal(f.subscriptionLookups.length, verificationCount);
+  const saved = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+  assert.deepEqual(saved.orders[0].payments.find(payment => payment.id === moved.id), moved);
 });
 
 test('only the owner can stop renewal, concurrent attempts coalesce, and the paid period remains', async t => {

@@ -1,4 +1,4 @@
-import { billingCycle, billingDay } from './store.js';
+import { billingDay } from './store.js';
 
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const SUSPENDED = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
@@ -17,34 +17,6 @@ function paymentStatus(payment) {
   if (payment.deleted || payment.refundPending || SUSPENDED.has(payment.status)) return 'suspended';
   if (PAID.has(payment.status) && payment.refundedAmountCents === 0 && payment.refundsValid !== false) return 'paid';
   return 'pending';
-}
-
-export function datesForPayment(order, payment, nextDueDate) {
-  const due = payment.originalDueDate || payment.dueDate;
-  const period = billingCycle(due);
-  if (!period || period.startsAt < billingCycle(order.day).startsAt) return null;
-  let previous;
-  for (const recorded of order.payments) {
-    if (recorded.anchorDay && recorded.startsAt < period.startsAt &&
-        (!previous || recorded.startsAt > previous.startsAt)) previous = recorded;
-  }
-  const [year, month, day] = due.split('-').map(Number);
-  const anchorDay = previous?.anchorDay ?? Number(order.day.slice(-2));
-  const monthEnd = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const linkedRenewal = !!order.subscriptionId && payment.subscriptionId === order.subscriptionId;
-  if (day === Math.min(anchorDay, monthEnd)) {
-    const anchored = { ...billingCycle(due, anchorDay), anchorDay };
-    if (!linkedRenewal || day === anchorDay) return anchored;
-    // A short month can hide a schedule change if its charge arrives before the previous month's notice.
-    const nextDay = Number(nextDueDate?.slice(-2));
-    if (nextDay >= day && nextDay < anchorDay) {
-      const adjusted = billingCycle(due, nextDay);
-      if (nextDueDate === billingDay(adjusted.expiresAt)) return { ...adjusted, anchorDay: nextDay };
-    }
-    return { ...anchored, ambiguousAnchor: true };
-  }
-  // The original schedule still applies when linking the first charge to the checkout.
-  return linkedRenewal ? { ...period, anchorDay: day, changedAnchor: true } : null;
 }
 
 export function currentPaidCycle(orders, at) {
