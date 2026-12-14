@@ -102,6 +102,16 @@ Cadastre o webhook em um time de envio dedicado ao BudBoost. A API de webhooks s
 
 Use o webhook em uma equipe dedicada ao BudBoost quando o provedor oferecer seleção apenas por tipo de evento. Em uma equipe compartilhada, confira os recibos do piloto diretamente no painel do Resend para manter os eventos dos outros projetos no provedor. [Cadastro de webhooks no Resend](https://resend.com/docs/api-reference/webhooks/create-webhook)
 
+Antes do primeiro envio, confira a configuração local e o DNS do domínio exato do remetente. Use `--domain` para inspecionar o domínio pretendido quando `BUDDY_PROGRESS_EMAIL_FROM` ainda estiver ausente. No contêiner da API, o caminho começa em `coach/`. [Registros DNS no Hostinger](https://resend.com/docs/guides/dns/hostinger)
+
+```sh
+node api/coach/buddy/progress-email-preflight.js --domain notifica.budboost.com.br
+```
+
+Por padrão, a checagem consulta os nomes padrão do DKIM e do retorno SPF/MX. Os resultados são indícios. Uma configuração com retorno personalizado ou Forge pode usar outros nomes e tipos de registro. Para comparar os valores exatos sem consultar o Resend, passe `--dns-records <arquivo JSON>` com `name` e `records` do mesmo domínio, conforme exibidos pelo provedor. A saída informa o resultado de cada consulta sem mostrar valores dos registros. [Retorno personalizado](https://resend.com/changelog/custom-return-path) · [Registros do Forge](https://resend.com/changelog/activate-forge-api)
+
+Opcionalmente, `--domain-id <ID Resend>` consulta a verificação desse domínio com a chave já disponível. Para uma chave com permissão só de envio, consulte o painel do Resend. O estado do domínio, a capacidade de envio, o formato local do webhook e a entrega a um destinatário autorizado são checagens distintas. O comando apenas consulta e retorna código zero ao gerar o relatório, mesmo quando há pendências. [Consulta do domínio no Resend](https://resend.com/docs/api-reference/domains/get-domain) · [Permissões das chaves](https://resend.com/docs/api-reference/api-keys/create-api-key)
+
 1. No piloto de e-mail, cadastre uma conta de teste com uma caixa controlada e confira que outra conta fica sem a opção e recebe 404 nas rotas do canal.
 2. Em **Central → Avisos de resumo**, peça o código, confirme a chegada na caixa de teste e registre no painel do Resend o estado de entrega. Recarregue a Central antes de digitar o código e confira que a opção de cancelar continua disponível enquanto a confirmação estiver vigente. Informe o código no BudBoost e confirme que a frequência continua desligada. Escolha a frequência explicitamente.
 3. Registre treinos fictícios em um período elegível e aguarde a primeira janela após o fechamento. Confira a chegada de um único aviso, o estado de entrega no Resend e o link para o período exato após login. Na conta que autorizou incluir totais, dois treinos na mesma data devem aparecer como um dia ativo e duas sessões. Na conta que escolheu só o aviso, confira o texto padrão com o link. Se o semanal e o mensal coincidirem, confira os totais do período aberto pelo link.

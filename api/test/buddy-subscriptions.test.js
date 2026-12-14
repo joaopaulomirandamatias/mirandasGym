@@ -665,6 +665,91 @@ test('an Essencial renewal can retry the same notice after cancellation until th
   assert.equal((await s.get()).subscriptions.individual.status, 'cancelled');
 });
 
+test('the shared inbox resumes an Essencial renewal after the payment detail confirms the bound subscription', async t => {
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, { catalog: [plan] });
+  assert.equal((await s.start(plan.id)).status, 201);
+  s.canonical();
+  await s.checkoutHook();
+  assert.equal(s.appAccess('ana').tier, 'essential');
+
+  const day = '2026-02-28';
+  s.advanceTo(day);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  const renewal = s.canonical({ first: false, date: day, status: 'RECEIVED' });
+  const conflicting = s.canonical({ first: false, date: day, status: 'RECEIVED', subscriptionId: 'another-subscription' });
+  s.payments.set(renewal.id, { ...renewal, subscriptionId: null });
+  const receipt = { id: 'evt_essential_renewal_missing_link', type: 'PAYMENT_RECEIVED', at: day + 'T11:00:00', payment: renewal };
+  const inbox = s.openInbox();
+  assert.equal(inbox.accept({ ...receipt, id: 'evt_wrong_subscription', payment: { ...renewal, id: conflicting.id } }), true);
+  assert.equal(inbox.accept(receipt), true);
+  assert.equal(await inbox.run(), 2);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  assert.equal(inbox.accept(receipt), false);
+
+  s.initialize(new Set(['caio']));
+  const recovered = s.openInbox();
+  s.payments.set(renewal.id, { ...renewal, amountCents: null });
+  s.advance(5_000);
+  assert.equal(await recovered.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'free');
+
+  s.payments.set(renewal.id, renewal);
+  s.advance(10_000);
+  assert.equal(await recovered.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  assert.equal(s.appAccess('ana').expiresAt, Date.parse('2026-03-31T03:00:00Z'));
+  assert.equal(s.appAccess('caio').tier, 'free');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 0);
+  assert.equal((await s.account()).credits, 0);
+  assert.deepEqual((await s.get()).plans, []);
+  assert.equal(s.created.length, 1);
+  assert.equal(recovered.accept(receipt), false);
+  assert.equal(await recovered.run(), 0);
+});
+
+test('a final Essencial refund with an incomplete link suspends only the known cycle and finishes after restart', async t => {
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, { catalog: [plan] });
+  assert.equal((await s.start(plan.id)).status, 201);
+  const paid = s.canonical();
+  await s.checkoutHook();
+  assert.equal(s.appAccess('ana').tier, 'essential');
+
+  const refunded = { ...paid, status: 'REFUNDED', refundedAmountCents: paid.amountCents };
+  const notice = { id: 'evt_essential_refund_missing_link', type: 'PAYMENT_REFUNDED', at: '2026-01-31T12:10:00', payment: refunded };
+  const inbox = s.openInbox();
+  s.payments.set(paid.id, { ...refunded, subscriptionId: 'wrong-subscription' });
+  assert.equal(inbox.accept({ ...notice, id: 'evt_refund_wrong_link' }), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+
+  s.payments.set(paid.id, { ...refunded, subscriptionId: null });
+  const unrelated = s.canonical({ first: false, status: 'REFUNDED', subscriptionId: null, refundedAmountCents: paid.amountCents });
+  assert.equal(inbox.accept({ ...notice, id: 'evt_refund_unknown_charge', payment: { ...refunded, id: unrelated.id } }), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'essential');
+
+  assert.equal(inbox.accept(notice), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  assert.equal(s.cycle('ana', 'individual'), null);
+  s.initialize();
+  assert.equal(s.appAccess('ana').tier, 'free');
+
+  s.payments.set(paid.id, refunded);
+  s.advance(5_000);
+  const recovered = s.openInbox();
+  assert.equal(await recovered.run(), 1);
+  assert.equal(s.appAccess('ana').tier, 'free');
+  assert.equal((await s.get()).subscriptions.individual.status, 'reversed');
+  assert.equal(recovered.accept(notice), false);
+  assert.equal(await recovered.run(), 0);
+  s.payments.set(paid.id, paid);
+  await s.paymentHook('PAYMENT_RECEIVED', paid, '2026-01-31T12:30:00');
+  assert.equal(s.appAccess('ana').tier, 'free');
+});
+
 test('a known payment day after cancellation does not restore Essencial for an earlier cycle', async t => {
   const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
   const s = setup(t, { catalog: [plan] });

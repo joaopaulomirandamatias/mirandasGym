@@ -7,10 +7,14 @@ const IDEMPOTENCY_KEY = /^[!-~]{1,256}$/;
 const RECEIPT_KEY = /^[0-9a-f]{64}$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
-function validSender(from) {
-  if (typeof from !== 'string' || from.length > 320 || CONTROL.test(from)) return false;
+function senderMailbox(from) {
+  if (typeof from !== 'string' || from.length > 320 || CONTROL.test(from)) return null;
   const mailbox = /^[^<>]+ <([^<>]+)>$/.exec(from)?.[1] ?? from;
-  return mailbox.trim() === mailbox && !!normalizeEmail(mailbox);
+  return mailbox.trim() === mailbox ? normalizeEmail(mailbox) : null;
+}
+
+export function progressEmailSenderDomain(from) {
+  return senderMailbox(from)?.split('@')[1] ?? null;
 }
 
 async function responseJson(response) {
@@ -84,7 +88,7 @@ async function classify(response) {
 // Send one plain-text message. The caller owns recipient verification, consent and retries.
 // Resend keeps an idempotency key for 24 hours. Retry the same key with an unchanged message.
 export function createProgressEmailTransport({ apiKey, from, fetchImpl = globalThis.fetch, timeoutMs = 10_000 } = {}) {
-  if (typeof apiKey !== 'string' || !/^[!-~]{1,512}$/.test(apiKey) || !validSender(from) ||
+  if (typeof apiKey !== 'string' || !/^[!-~]{1,512}$/.test(apiKey) || !senderMailbox(from) ||
       typeof fetchImpl !== 'function' || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15_000) {
     throw new TypeError('Invalid Buddy email transport configuration.');
   }

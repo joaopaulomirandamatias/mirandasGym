@@ -29,6 +29,9 @@ const candidateMatches = (order, payment) => !payment.invalidReference && !payme
   (payment.checkoutId == null || !order.checkoutId || payment.checkoutId === order.checkoutId) &&
   (payment.billingType == null || payment.billingType === 'CREDIT_CARD') &&
   (payment.amountCents == null || payment.amountCents === order.plan.amountCents);
+const matchesBoundPaymentNotice = (order, paymentId, notice) => notice?.id === paymentId &&
+  candidateMatches(order, notice) && (notice.subscriptionId == null || notice.subscriptionId === order.subscriptionId) &&
+  (notice.subscriptionId === order.subscriptionId || notice.reference === order.id);
 const subscriptionMatches = (order, subscription, id) => subscription.id === id && !subscription.invalidReference &&
   subscription.amountCents === order.plan.amountCents && subscription.cycle === 'MONTHLY' && subscription.billingType === 'CREDIT_CARD' &&
   (subscription.reference == null || subscription.reference === order.id);
@@ -252,8 +255,19 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
           (receipt.checkoutId && receipt.checkoutId !== (order.checkoutId || payment.checkoutId)) ||
           (receipt.subscriptionId && receipt.subscriptionId !== order.subscriptionId)) return;
     }
-    const initialTermsMissing = !order.subscriptionId &&
-      (payment.amountCents == null || payment.billingType == null || (!payment.originalDueDate && !payment.dueDate));
+    const termsMissing = payment.amountCents == null || payment.billingType == null;
+    const dueDateMissing = !payment.originalDueDate && !payment.dueDate;
+    const subscriptionMissing = !payment.subscriptionId;
+    if (order.subscriptionId && known?.status !== 'refunded' &&
+        (subscriptionMissing || termsMissing || (!known && dueDateMissing)) &&
+        candidateMatches(order, payment) && matchesBoundPaymentNotice(order, paymentId, event.payment)) {
+      if (CONFIRM_PAYMENT.has(event.type)) throw retry();
+      if (subscriptionMissing && known && FINAL_REFUNDS.has(event.type)) {
+        // Hold the existing cycle while waiting for the refund detail to carry its verified link.
+        payment = { id: paymentId, subscriptionId: order.subscriptionId };
+      }
+    }
+    const initialTermsMissing = !order.subscriptionId && (termsMissing || dueDateMissing);
     if (initialTermsMissing || !payment.subscriptionId || (!payment.checkoutId && (!order.subscriptionId || checkoutId))) {
       const matchesOrder = payment.reference === order.id || (order.checkoutId && payment.checkoutId === order.checkoutId);
       // A confirmation can arrive before the first payment's linkage or terms are present.
