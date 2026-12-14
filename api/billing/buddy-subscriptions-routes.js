@@ -27,16 +27,17 @@ const checkoutMatches = (order, id, resource) => !!id && !resource.invalidRefere
 /** The shared Asaas webhook authenticates and normalizes events before dispatching here. */
 export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, groupTarget = () => null,
   ownsGroup = () => false, canCheckout = () => true, now = Date.now, provider, onError = () => {} }) {
-  if (!recoveryCfg) return { routes: {}, canManage: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
+  if (!file) return { routes: {}, canManage: () => false, cycle: () => null, appAccess: () => appAccessForCycle(null), groupLocked: () => false,
     async handleWebhook() { return false; }, async retryCancellations() {}, removeUser() {}, stop() {} };
 
-  const asaas = provider || createAsaasSandbox(recoveryCfg);
+  // The journal is also the source of confirmed entitlements during a provider configuration pause.
+  const asaas = recoveryCfg && (provider || createAsaasSandbox(recoveryCfg));
   const store = createBillingStore(file);
-  const budgets = createBudgets({ budgets: { edit: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
+  const budgets = asaas && cfg && createBudgets({ budgets: { edit: { max: 8, windowMs: 2 * 60 * 60_000 } }, now });
   const cancellations = new Map();
   const checkoutCancellations = new Map();
   let processingEvent = false;
-  const available = uid => cfg?.accounts.has(uid) ?? false;
+  const available = uid => !!asaas && cfg?.accounts.has(uid) === true;
   function canManage(uid) {
     if (!uid) return false;
     if (available(uid)) return true;
@@ -62,7 +63,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
 
   function appAccess(uid) {
     const at = now();
-    const paid = canManage(uid) ? currentPaidCycle(ordersOf(uid, 'individual'), at) : null;
+    const paid = uid ? currentPaidCycle(ordersOf(uid, 'individual'), at) : null;
     return appAccessForCycle(paid, at);
   }
 
@@ -91,8 +92,8 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     else if (open(order) && order.checkoutUntil <= at) status = 'reconciling';
     else if (order.checkoutStatus === 'failed') status = 'expired';
     else if (order.checkoutStatus === 'cancelled') status = 'checkout-cancelled';
-    return { status, canStartCheckout, canCancel: subscriptionOpen(order), revision: order.revision, planId: order.plan.id,
-      ...(canCancelCheckout(order) ? { canCancelCheckout: true } : {}),
+    return { status, canStartCheckout, canCancel: !!asaas && subscriptionOpen(order), revision: order.revision, planId: order.plan.id,
+      ...(asaas && canCancelCheckout(order) ? { canCancelCheckout: true } : {}),
       ...(paid || lastExpiry ? { expiresAt: paid?.payment.expiresAt || lastExpiry } : {}),
       ...(offered && status === 'ready' && visibleCheckout(order) && groupMatches ? { checkoutUrl: order.checkoutUrl } : {}) };
   }
@@ -102,7 +103,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     const plans = available(uid) ? cfg.catalog.filter(plan => plan.kind === 'individual' || !!target) : [];
     const subscriptions = Object.fromEntries(BUDDY_SUBSCRIPTION_KINDS.map(kind =>
       [kind, publicPlan(uid, kind, target, plans.some(plan => plan.kind === kind))]));
-    return { mode: 'sandbox', plans, subscriptions };
+    return { mode: 'sandbox', providerAvailable: !!asaas, plans, subscriptions };
   }
 
   function update(id, mutate, event) {
@@ -310,7 +311,10 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
 
   async function handleWebhook(event) {
     const order = findOrder(event);
-    if (!order) return tagged(event.checkout || event.payment || event.subscription);
+    const matchesSubscription = tagged(event.checkout || event.payment || event.subscription);
+    // A queued A3 event must stay retryable when only the local journal is available.
+    if (!asaas && (order || matchesSubscription)) throw retry();
+    if (!order) return matchesSubscription;
     if (store.read().events.includes(event.id)) {
       if (order.cancelRequested && order.rejectGrants) await cancelWithProvider(order.id);
       return true;
@@ -406,6 +410,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         if (!canCancelCheckout(order)) {
           return order.checkoutCancelRevision === revision ? json(res, 200, snapshot(user.id)) : fail(res, 409, 'billing-subscription-changed');
         }
+        if (!asaas) return fail(res, 503, 'billing-provider-unavailable');
         if (!order.checkoutCancelRequested) update(order.id, draft => {
           draft.checkoutCancelRequested = true;
           draft.checkoutCancelRevision = revision;
@@ -418,6 +423,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       if (!order || (order.revision !== revision && order.cancelRevision !== revision)) return fail(res, 409, 'billing-subscription-changed');
       if (order.cancelledAt) return json(res, 200, snapshot(user.id));
       if (!order.subscriptionId) return fail(res, 409, 'billing-subscription-changed');
+      if (!asaas) return fail(res, 503, 'billing-provider-unavailable');
       if (!order.cancelRequested) update(order.id, draft => {
         draft.cancelRequested = true;
         draft.cancelRevision = revision;
@@ -449,7 +455,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
 
   let retrying = false;
   async function retryCancellations() {
-    if (retrying) return;
+    if (!asaas || retrying) return;
     retrying = true;
     try {
       const pending = store.read().orders.filter(order => order.cancelRequested && subscriptionOpen(order));
@@ -474,9 +480,8 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     } catch { onError('Could not read pending Sandbox Buddy cancellations.'); }
     finally { retrying = false; }
   }
-  const sweep = setInterval(() => { void retryCancellations(); }, 5 * 60_000);
-  sweep.unref?.();
+  const sweep = asaas && setInterval(() => { void retryCancellations(); }, 5 * 60_000).unref();
 
   return { routes, canManage, cycle, appAccess, groupLocked, handleWebhook, removeUser, retryCancellations,
-    stop() { clearInterval(sweep); budgets.stop(); } };
+    stop() { clearInterval(sweep); budgets?.stop(); } };
 }

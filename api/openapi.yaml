@@ -365,7 +365,7 @@ paths:
                       personalRenewal: { type: boolean, const: true, description: Present for a signed-in browser account with a renewable Personal subscription it owns. }
                       personalCheckout: { type: boolean, const: true, description: Present for a signed-in browser account with a pending Personal checkout it owns. }
                       personalActiveCycle: { type: boolean, const: true, description: Present for a signed-in browser account with a confirmed and active Personal seat cycle. }
-                      buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for browser accounts that can start a Sandbox checkout or manage their own existing orders. }
+                      buddySubscriptionsSandbox: { type: boolean, const: true, description: Present for browser accounts that can start a Sandbox checkout or view their own existing orders. }
                       personalSplitSandbox: { type: boolean, const: true, description: Present to browser accounts named in offers or linked to their own existing Personal split orders. }
                       googlePlayStorePilot: { type: boolean, const: true, description: Present for eligible accounts using a paired app Bearer session in the Google Play test pilot. }
                       appleStorePilot: { type: boolean, const: true, description: Present for a paired app Bearer session eligible to buy or to reconcile an existing App Store Sandbox purchase. }
@@ -9397,11 +9397,11 @@ paths:
       security: [{ cookieAuth: [] }]
       responses:
         '200':
-          description: Sandbox offers and the account's own checkout and subscription states. Group offers require a group owned by this account. Existing orders remain visible after new checkouts are paused while Sandbox recovery is configured.
+          description: Sandbox offers and the account's own checkout and subscription states. Group offers require a group owned by this account. Existing orders remain visible when new checkouts are paused or when the provider credentials are unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddySubscriptionBilling' }
-        '404': { description: Sandbox billing and recovery are unavailable or the web account lacks access (`billing-unavailable`). }
+        '404': { description: The request lacks an eligible browser session or the account has neither offers nor an existing order (`billing-unavailable`). }
     post:
       tags: [coach]
       operationId: sandboxStartBuddySubscription
@@ -9460,7 +9460,7 @@ paths:
         '400': { description: Invalid request (`billing-cancel-invalid`). }
         '404': { description: Sandbox billing and recovery are unavailable or the web account lacks access (`billing-unavailable`). }
         '409': { description: The subscription changed since the account status was loaded (`billing-subscription-changed`). }
-        '503': { description: Provider cancellation is unconfirmed (`billing-provider-unavailable`). }
+        '503': { description: Provider credentials are unavailable or the provider cancellation is unconfirmed (`billing-provider-unavailable`). }
 
   /api/billing/personal-split:
     get:
@@ -10322,12 +10322,13 @@ components:
 
     BuddySubscriptionBilling:
       type: object
-      required: [mode, plans, subscriptions]
+      required: [mode, providerAvailable, plans, subscriptions]
       properties:
         mode: { type: string, const: sandbox }
+        providerAvailable: { type: boolean, description: Whether the Sandbox provider is configured. When false, existing orders are read from the local journal and provider actions are unavailable. }
         plans:
           type: array
-          description: New offers for this web account. Empty when the account can only manage its existing orders.
+          description: New offers for this web account. Empty when the account can only view or manage its existing orders.
           items:
             type: object
             required: [id, label, kind, credits, amountCents]

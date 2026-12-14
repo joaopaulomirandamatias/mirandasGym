@@ -333,7 +333,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <p class="api-facts">
     <span>OpenAPI 3.1.0</span>
     <span>openGym v1.4.6</span>
-    <span>277 endpoints</span>
+    <span>291 endpoints</span>
     <span>AGPL-3.0-or-later</span>
   </p>
 
@@ -431,7 +431,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Instance flags, plus the Coach block for a signed-in caller.<span class="r-sig">{ invite_only: boolean, allow_guest: boolean, signed_in: boolean, gzip_body: boolean, buddyProgressPush: always true, buddyProgressEmail: always true, buddyProgressWhatsApp: always true, buddyProgressAnalysis: always true, appAccessSync: always true, appAccess: <a href="#schema-BudBoostAppAccess">BudBoostAppAccess</a>, billing: object, coach: object | null, password_login: always true, oidc: object, default_lang: string, media: <a href="#schema-MediaConfig">MediaConfig</a>, integrations: object }</span></span>
+    <span class="p-desc">Instance flags, plus the Coach block for a signed-in caller.<span class="r-sig">{ invite_only: boolean, allow_guest: boolean, signed_in: boolean, gzip_body: boolean, buddyProgressPush: always true, buddyProgressEmail: always true, buddyProgressWhatsApp: always true, buddyProgressEmailCanRevoke: always true, buddyProgressWhatsAppCanRevoke: always true, buddyProgressAnalysis: always true, buddySummaryActivity: always true, pushLockScreenTest: always true, appAccessSync: always true, appAccess: <a href="#schema-BudBoostAppAccess">BudBoostAppAccess</a>, billing: object, coach: object | null, password_login: always true, sync_timing: always true, sync_recovery: always true, oidc: object, default_lang: string, media: <a href="#schema-MediaConfig">MediaConfig</a>, integrations: object }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
@@ -827,12 +827,18 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </summary>
   <div class="ep-body">
 <p>A browser navigation, not a fetch. Answers 302 to the provider's authorization endpoint with the authorization code flow, PKCE (S256), a fresh <code>state</code> and <code>nonce</code>, and sets a 10-minute <code>gymoidc</code> cookie (<code>__Host-gymoidc</code> over https) that ties the callback to this browser. <code>mode</code>: <code>web</code> (default), <code>app</code> (the phone app, see below), <code>link</code> (Settings, with the <code>ticket</code> from POST /api/oidc/link, in the browser signed in as that profile), or <code>reauth</code> (sign in at the provider again, <code>prompt=login</code>, so the next change to a way in may use <code>provider: true</code> as its proof).</p>
+<p><code>intent=register</code> records an explicit signup attempt for <code>web</code> or <code>app</code> when the provider can create profiles. Identity and access checks are the same for both intents.</p>
 <p>For <code>mode=app</code>, <code>return</code> must be exactly <code>opengym://oidc</code>, <code>challenge</code> the base64url SHA-256 of a verifier only the app holds (43 characters), and <code>astate</code> the app's own state, which comes back unchanged. Anything else is a 400, never a redirect.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Public: no authentication required.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
     <span class="p-name">mode</span>
     <span class="p-type">&quot;web&quot; | &quot;app&quot; | &quot;link&quot; | &quot;reauth&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">intent</span>
+    <span class="p-type">&quot;register&quot;</span>
     <span class="p-desc"></span>
   </div>
   <div class="prow">
@@ -2118,13 +2124,19 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="ep-body">
 <p>Returns the caller's entire app state as one JSON blob, or <code>{&quot;state&quot;: null}</code> if nothing has been synced yet, together with <code>rev</code>, the server's revision of that document (0 when there is none). A client keeps the <code>rev</code> it last read or wrote and sends it back as <code>baseRev</code> on the next push, which lets the server refuse a write over a document the client never saw (see the 409 on PUT).</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
-
+<p class="ep-h">Query parameters</p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">X-BudBoost-Sync-Timing <span class="p-hint">(header)</span></span>
+    <span class="p-type">always &quot;1&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
 
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">The stored state, or null, and its revision.<span class="r-sig">{ state: <a href="#schema-State">State</a> | null, rev: integer }</span></span>
+    <span class="p-desc">The stored state, or null, and its revision.<span class="r-sig">{ state: <a href="#schema-State">State</a> | null, rev: integer } &middot; sets <code>X-BudBoost-Sync-Receipt</code></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -2150,6 +2162,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
 <p>The body may be gzipped, sent with <code>Content-Encoding: gzip</code> (<code>GET /api/config</code> says so with <code>gzip_body</code>; since v1.4.6). The 5 MiB limit then applies to the unzipped body as well. A plain body works as it always did. Only this route unzips: anywhere else a gzipped body is <code>invalid json</code>.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">X-BudBoost-Sync-Timing <span class="p-hint">(header)</span></span>
+    <span class="p-type">always &quot;1&quot;</span>
+    <span class="p-desc"></span>
+  </div>
   <div class="prow">
     <span class="p-name">Content-Encoding <span class="p-hint">(header)</span></span>
     <span class="p-type">&quot;gzip&quot; | &quot;identity&quot;</span>
@@ -2177,12 +2194,17 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">boolean</span>
     <span class="p-desc">True when the client stamps its own changes in <code>deleted</code>, <code>edited</code> and each entry's <code>_ts</code>/<code>_f</code>, as the app does. Omit it to have the server stamp what changed against the stored document.</span>
   </div>
+  <div class="prow">
+    <span class="p-name">recovery</span>
+    <span class="p-type"><a href="#schema-RecoveryAttribution">RecoveryAttribution</a></span>
+    <span class="p-desc"></span>
+  </div>
 </div>
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Saved.<span class="r-sig">{ ok: always true, ts: number | null, rev: integer, wid: string }</span></span>
+    <span class="p-desc">Saved.<span class="r-sig">{ ok: always true, ts: number | null, rev: integer, wid: string } &middot; sets <code>X-BudBoost-Sync-Receipt</code></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
@@ -2220,6 +2242,51 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-recordSyncTiming">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/data/sync-metrics</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Report the device timing of a confirmed sync</span>
+  </summary>
+  <div class="ep-body">
+<p>A signed-in client can submit the receipt from a successful GET or PUT to /api/data once and within 120 seconds. The receipt is bound to the same account and operation. The client measures elapsed time through parsing the response. The service keeps aggregate counters only. This route never changes the training document.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">receipt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">ms<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;60000)</span></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Whether the measurement was accepted. Invalid, expired or used receipts return false.<span class="r-sig">{ ok: boolean }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid measurement.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">413</span>
+    <span class="p-desc">Request larger than 1 KiB.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-undefined">
   <summary>
     <span class="m get">GET</span>
@@ -2248,6 +2315,50 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-undefined">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/workouts/daily-quota</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Recorded exercise quota on a date for the signed-in account</span>
+  </summary>
+  <div class="ep-body">
+<p>Counts distinct exercises with completed work sets in the synchronized history for the requested workout date. Legacy exercise aliases count together. The response contains no workouts or exercise identifiers. Saved history can remain above the limit after a plan change.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+<p class="ep-h">Query parameters</p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">date<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(date)</span></span>
+    <span class="p-desc">The civil date recorded on the workouts. Supply it once.</span>
+  </div>
+</div>
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Account quota and revision of its saved history.<span class="r-sig">{ date: string <span class="p-hint">(date)</span>, used: integer <span class="p-hint">(0&ndash;)</span>, limit: integer <span class="p-hint">(0&ndash;)</span>, remaining: integer <span class="p-hint">(0&ndash;)</span>, rev: integer <span class="p-hint">(0&ndash;)</span> }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid or repeated date.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">The caller's current plan has no daily exercise quota.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">The plan or synchronized history could not be read.</span>
   </div>
     </div>
   </div>
@@ -2517,6 +2628,115 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s5">502</span>
     <span class="p-desc">The push service did not accept the notification.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-scheduleLockedPushTest">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/push/test-device/locked</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Schedule a one-time browser push 20 seconds later</span>
+  </summary>
+  <div class="ep-body">
+<p>Requires a browser cookie and the latest subscription endpoint for the caller's browser device ID. Only that subscription is checked again before delivery. The scheduled notification does not change reminder settings or measure delivery. The test status is kept in memory for about five minutes.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">deviceId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string <span class="p-hint">(&le; 64 chars)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">endpoint<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">This browser's existing PushSubscription endpoint.</span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">202</span>
+    <span class="p-desc">The test is scheduled, or the current session already has a test in progress on this browser.<span class="r-sig"><a href="#schema-LockedPushTest">LockedPushTest</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid browser or subscription.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">409</span>
+    <span class="p-desc">No matching subscription or another test already occupies the scheduler.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">The test notification rate limit was reached.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-getLockedPushTest">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/push/test-device/locked</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Read the test status for the browser session that scheduled it</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Current test status. An accepted subscription request does not prove display on the device.<span class="r-sig"><a href="#schema-LockedPushTest">LockedPushTest</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">The test does not exist</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-cancelLockedPushTest">
+  <summary>
+    <span class="m delete">DELETE</span>
+    <span class="ep-path"><code>/api/push/test-device/locked</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Cancel an unsent test for the browser session that scheduled it</span>
+  </summary>
+  <div class="ep-body">
+
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Current state. If the send already started, the test keeps its actual status.<span class="r-sig"><a href="#schema-LockedPushTest">LockedPushTest</a></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">The test does not exist</span>
   </div>
     </div>
   </div>
@@ -3418,6 +3638,54 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-recordBuddySummaryActivity">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/buddy/summary-activity</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Record the signed-in account's in-app summary activity</span>
+  </summary>
+  <div class="ep-body">
+<p>Records the event category only, once per authenticated account and UTC day. A view is reported when the totals are visible in the app. The next-workout event is reported after a new workout begins through the Buddy shortcut. The event is independent of AI access and credit usage.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">event<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;weekly-report&quot; | &quot;monthly-report&quot; | &quot;next-workout-start&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Activity accepted, including repeated submissions on the same UTC day.<span class="r-sig">{ ok: always true }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid event or unexpected request fields.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Cross-origin request or monthly summary unavailable on the current plan.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">413</span>
+    <span class="p-desc">Request exceeds 512 bytes.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Activity recording is unavailable.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-getBuddy">
   <summary>
     <span class="m get">GET</span>
@@ -3629,6 +3897,40 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Progress email is unavailable on this server.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Settings storage is unavailable.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-withdrawBuddyProgressEmailSubscription">
+  <summary>
+    <span class="m delete">DELETE</span>
+    <span class="ep-path"><code>/api/buddy/progress/email/subscription</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Withdraw email consent and clear the account's contact verification</span>
+  </summary>
+  <div class="ep-body">
+<p>Available to the signed-in owner even when progress email or the pilot is paused. A later subscription requires confirmation and explicit opt-in.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Consent and pending verification cleared, or no existing subscription.<span class="r-sig">{ ok: always true }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Request not made from the account's permitted origin.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
@@ -3906,6 +4208,40 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Progress WhatsApp is unavailable.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Settings storage is unavailable.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-withdrawBuddyProgressWhatsAppSubscription">
+  <summary>
+    <span class="m delete">DELETE</span>
+    <span class="ep-path"><code>/api/buddy/progress/whatsapp/subscription</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Withdraw WhatsApp consent and unlink the account's number</span>
+  </summary>
+  <div class="ep-body">
+<p>Available to the signed-in owner even when progress WhatsApp or the pilot is paused. A later subscription requires confirmation and explicit opt-in.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Consent and pending verification cleared, or no existing subscription.<span class="r-sig">{ ok: always true }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Request not made from the account's permitted origin.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
@@ -4502,11 +4838,60 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Updated account status and empty history. Pending messages are cancelled.<span class="r-sig"><a href="#schema-BuddyAccount">BuddyAccount</a></span></span>
+    <span class="p-desc">Updated account status and empty history. Pending messages are cancelled and the account’s chat activity and feedback are cleared.<span class="r-sig"><a href="#schema-BuddyAccount">BuddyAccount</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
     <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-setBuddyReplyFeedback">
+  <summary>
+    <span class="m put">PUT</span>
+    <span class="ep-path"><code>/api/buddy/feedback</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Set or remove the current account's rating of a Buddy reply</span>
+  </summary>
+  <div class="ep-body">
+<p>A rating is optional and can be changed. Only a completed reply eligible for measurement and still present in the signed-in account's history can be rated. A null rating removes a previous choice. Repeating the same operation is safe. No provider call or credit debit is made.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">requestId<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Request identifier of the reply as returned by the account or chat endpoint.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">rating<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;useful&quot; | &quot;not-useful&quot; | null</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Current rating for the reply in this account.<span class="r-sig">{ requestId: string, rating: &quot;useful&quot; | &quot;not-useful&quot; | null }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">The request identifier or rating is invalid.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">No reply eligible for feedback in the current account's history.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Buddy storage is temporarily unavailable.</span>
   </div>
     </div>
   </div>
@@ -4725,11 +5110,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">Sandbox offers and the account's own checkout and subscription states. Group offers require a group owned by this account. Existing orders remain visible after new checkouts are paused while Sandbox recovery is configured.<span class="r-sig"><a href="#schema-BuddySubscriptionBilling">BuddySubscriptionBilling</a></span></span>
+    <span class="p-desc">Sandbox offers and the account's own checkout and subscription states. Group offers require a group owned by this account. Existing orders remain visible when new checkouts are paused or when the provider credentials are unavailable.<span class="r-sig"><a href="#schema-BuddySubscriptionBilling">BuddySubscriptionBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox billing and recovery are unavailable or the web account lacks access (<code>billing-unavailable</code>).</span>
+    <span class="p-desc">The request lacks an eligible browser session or the account has neither offers nor an existing order (<code>billing-unavailable</code>).</span>
   </div>
     </div>
   </div>
@@ -4835,7 +5220,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">Provider cancellation is unconfirmed (<code>billing-provider-unavailable</code>).</span>
+    <span class="p-desc">Provider credentials are unavailable or the provider cancellation is unconfirmed (<code>billing-provider-unavailable</code>).</span>
   </div>
     </div>
   </div>
@@ -6757,13 +7142,13 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">The trainer: the member list</span>
   </summary>
   <div class="ep-body">
-<p>Every member connected to this trainer, with what each shares and, where key numbers are shared, the last workout, the streak (weeks), this week's sessions against the plan and flags: <code>missed</code> (planned days without a workout in the last 7), <code>pr</code> (records in the last 7 days), <code>inactive</code> (no workout for <code>inactive</code> days, default 7), <code>weight</code> (a change of 1 or more over two weeks, needs body weight), <code>pending</code> (suggestions not answered yet). A flag only appears when its category is shared. Each listed member's sharing log notes the look.</p>
+<p>Every member connected to this trainer, with what each shares and, where key numbers are shared, the last workout, the streak (weeks), this week's sessions against the plan and flags: <code>missed</code> (planned days without a workout in the last 7), <code>pr</code> (records in the last 7 days), <code>inactive</code> (no workout for <code>inactive</code> days, default 7), <code>weight</code> (a change of 1 or more over two weeks, needs body weight), <code>pending</code> (suggestions not answered yet). A flag only appears when its category is shared. Each listed member's sharing log notes the look. Shared metrics use the member's civil date when the member has a valid saved reminder time zone. When that date differs from the viewer's reference date, it is returned in <code>summary.today</code>.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
     <span class="p-name">today</span>
     <span class="p-type">string</span>
-    <span class="p-desc">Client date (YYYY-MM-DD), used when within a day of the server</span>
+    <span class="p-desc">Fallback client date (YYYY-MM-DD), used when within a day of the server</span>
   </div>
   <div class="prow">
     <span class="p-name">inactive</span>
@@ -6806,7 +7191,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">The trainer or gym lead: one member</span>
   </summary>
   <div class="ep-body">
-<p>The projection of one member: only the categories they share with this person (<code>shared</code>), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by <code>before</code>. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 <code>not-shared</code> once a connection ended.</p>
+<p>The projection of one member: only the categories they share with this person (<code>shared</code>), never the document. Workouts come without media and, unless notes are shared, without notes; paged newest first by <code>before</code>. Plus this person's own comments, suggestions and changes. 404 for a member this person was never connected to, 403 <code>not-shared</code> once a connection ended. With metrics shared, <code>metrics.weeklyReview</code> includes the inclusive <code>from</code> and <code>to</code> dates in <code>recentPeriod</code> and <code>previousPeriod</code>. The two seven-day periods end before the reference day. With both metrics and plans shared, a valid calendar-week goal adds <code>metrics.trainingGoal</code> with inclusive <code>from</code> and <code>to</code> dates, <code>target</code> sessions and <code>done</code> sessions through the reference day. For shared metrics, <code>today</code> follows the member's civil date when a valid reminder time zone is saved.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -6827,7 +7212,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow">
     <span class="p-name">today</span>
     <span class="p-type">string</span>
-    <span class="p-desc">Client date (YYYY-MM-DD)</span>
+    <span class="p-desc">Fallback client date (YYYY-MM-DD)</span>
   </div>
 </div>
 
@@ -7934,7 +8319,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">The member: see what a connection sees</span>
   </summary>
   <div class="ep-body">
-<p>The same projection the trainer or gym lead of that grant gets, so the preview cannot drift from the truth.</p>
+<p>The projection for the scopes of this grant, including the same review dates and calendar-week goal fields as the trainer detail when authorized.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -10351,7 +10736,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Read the visible highlights for a week in one challenge</span>
   </summary>
   <div class="ep-body">
-<p>Weeks run Monday through Sunday in the challenge time zone. Only approved and shared check-ins visible to the caller count toward the summary. A visible collective milestone is reported without personal contributions.</p>
+<p>Weeks run Monday through Sunday in the challenge time zone. Each request checks which approved and shared check-ins the caller can see before returning up to ten entries in publication order, newest first. The total covers the whole visible week. A visible collective milestone is reported without personal contributions.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 <p class="ep-h">Query parameters</p><div class="ptab">
   <div class="prow">
@@ -10364,17 +10749,22 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-type">string <span class="p-hint">(date)</span></span>
     <span class="p-desc">The Monday of the requested week. Defaults to the current week in the challenge time zone.</span>
   </div>
+  <div class="prow">
+    <span class="p-name">cursor</span>
+    <span class="p-type">string <span class="p-hint">(&le; 160 chars)</span></span>
+    <span class="p-desc">Use the previous or next cursor returned for the same challenge and week. Omit it to start with the newest entries.</span>
+  </div>
 </div>
 
     <p class="ep-h">Responses</p>
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">The week and its visible highlights.<span class="r-sig">{ weekStart: string <span class="p-hint">(date)</span>, weekEnd: string <span class="p-hint">(date)</span>, timeZone: string, previousWeekStart: string | null <span class="p-hint">(date)</span>, nextWeekStart: string | null <span class="p-hint">(date)</span>, totalCheckins: integer <span class="p-hint">(0&ndash;)</span>, hasCollectiveMilestone: boolean, checkins: object[] }</span></span>
+    <span class="p-desc">The week and its visible highlights.<span class="r-sig">{ weekStart: string <span class="p-hint">(date)</span>, weekEnd: string <span class="p-hint">(date)</span>, timeZone: string, previousWeekStart: string | null <span class="p-hint">(date)</span>, nextWeekStart: string | null <span class="p-hint">(date)</span>, previousCursor: string | null, nextCursor: string | null, totalCheckins: integer <span class="p-hint">(0&ndash;)</span>, hasCollectiveMilestone: boolean, checkins: object[] }</span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">400</span>
-    <span class="p-desc">Invalid or unavailable week selection.</span>
+    <span class="p-desc">Invalid or unavailable week selection or invalid pagination cursor.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">401</span>
@@ -10516,7 +10906,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Mark one or all challenge alerts read</span>
   </summary>
   <div class="ep-body">
-
+<p>An individual alert opening can start one return measurement window. A bulk read does not start a window.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 <p class="ep-h">Request body <span class="p-hint">(JSON)</span></p>
@@ -10533,6 +10923,55 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">404</span>
     <span class="p-desc">Challenge or alert unavailable.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-openGroupChallengePushAlert">
+  <summary>
+    <span class="m post">POST</span>
+    <span class="ep-path"><code>/api/challenges/alerts/open</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Confirm that the signed-in recipient opened a challenge browser notification</span>
+  </summary>
+  <div class="ep-body">
+<p>Accepts a short-lived opaque receipt from a notification click. The server checks current membership, visibility and the receipt's intended recipient. A well-formed receipt that is invalid, expired or already used yields the same successful response without recording a new opening. The response does not disclose any receipt state.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
+
+<p class="ep-h">Request body <span class="p-hint">(JSON)</span></p><div class="ptab">
+  <div class="prow">
+    <span class="p-name">id<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">receipt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Receipt processed. The response does not indicate whether it qualified.<span class="r-sig">{ ok: always true }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">400</span>
+    <span class="p-desc">Invalid receipt format or request.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Challenges are disabled or unavailable to this account.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">429</span>
+    <span class="p-desc">Over a per-account budget (<code>rate-limited</code>); <code>Retry-After</code> says when to try again.<span class="r-sig"><code>{&quot;error&quot;:&quot;slow down a little&quot;}</code></span></span>
   </div>
     </div>
   </div>
@@ -10848,6 +11287,74 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow rrow">
     <span class="r-code s4">403</span>
     <span class="p-desc">Signed in, but not an admin. The attempt is recorded in the audit log.<span class="r-sig"><code>{&quot;error&quot;:&quot;forbidden&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-adminTrainingMetrics">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/admin/training-metrics</code><span class="ep-chip admin">admin</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Owner: aggregate training, registration, synchronization, recovery and reminder metrics</span>
+  </summary>
+  <div class="ep-body">
+<p>Reports activation during the first seven days after registration, return during days 28 through 34 among activated accounts, and active account-days across four completed Monday-to-Sunday UTC weeks. Activation and return consider registrations in the previous 90 days whose observation windows have closed. A report uses saved workouts with completed work sets and never returns individual records. Groups smaller than three eligible accounts are shown as null in the activation and return metrics. Weekly counts are null for weeks with fewer than three active accounts. Registration measures attempts started in the last 30 days of complete UTC hours with a full 15-minute completion window. Provider attempts require explicit registration intent and exclude existing accounts. Synchronization measures confirmed full-document uploads and downloads, using 30 days of complete UTC hours with the device receipt window closed. Recovery measures workouts actually added or updated by an upload that carries recovery attribution. Reminder reliability counts scheduled workout, nudge and check-in occurrences accepted by browser push services, accepted sends beyond the first per occurrence, additional accepts for a single known browser, and browser subscriptions skipped when the selected browser's push was accepted. Provider acceptance does not confirm that the notification appeared on a device. The server can reuse a snapshot for up to five minutes.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin only: a signed-in session whose user is an admin (<code>ADMIN_UIDS</code> or <code>admin:true</code>), as the session cookie or a Bearer token.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Aggregate snapshot for the current instance.<span class="r-sig">{ generatedAt: integer <span class="p-hint">(0&ndash;)</span>, partial: boolean, activation: object | null, retention: object | null, weeklyActivity: object[], registration: object, sync: object, recovery: object, reminderReliability: object }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">Signed in, but not an admin. The attempt is recorded in the audit log.<span class="r-sig"><code>{&quot;error&quot;:&quot;forbidden&quot;}</code></span></span>
+  </div>
+    </div>
+  </div>
+</details>
+
+<details class="ep" id="op-adminChallengeMetrics">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/admin/challenge-metrics</code><span class="ep-chip admin">admin</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Owner: aggregate activity in group challenges</span>
+  </summary>
+  <div class="ep-body">
+<p>Reports current records across the instance. There are no group, account, or date filters. Memberships count one account per challenge, so an account can appear in multiple challenges. The organizer does not count as an invite acceptance. Each membership counts at most once as having an approved check-in, including private approvals. Completion measures ended challenges with a collective goal, using the challenge time zone and current approved points. Rejections, visible replies and reactions reflect the current records. A member with at least one current person muted counts once across the instance. Metrics never return individuals or media. Participation requires at least three distinct accounts. Completion requires three eligible challenges and three distinct accounts. Rejection and engagement counts require three distinct accounts in the base. A nonzero activity count is hidden when fewer than three distinct accounts performed that activity. Return after notice is measured in complete seven-day windows after an individual inbox opening or an authenticated browser notification click. It counts a new check-in in the same challenge only while that check-in is approved. The count uses currently eligible memberships in groups with at least three active accounts. The whole result is hidden if the base or a nonempty outcome has fewer than three distinct accounts. Opening a list, marking all as read, and sending a notification do not start a window.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin only: a signed-in session whose user is an admin (<code>ADMIN_UIDS</code> or <code>admin:true</code>), as the session cookie or a Bearer token.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Aggregate challenge snapshot. Null denotes an insufficient sample.<span class="r-sig">{ generatedAt: integer <span class="p-hint">(0&ndash;)</span>, participation: object | null, completion: object | null, rejectedPhotos: integer | null <span class="p-hint">(0&ndash;)</span>, engagement: object, returnAfterNotice: object | null }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">The session does not belong to the instance owner.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">404</span>
+    <span class="p-desc">Group challenges are disabled.</span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s5">503</span>
+    <span class="p-desc">Challenge metrics storage is unavailable (<code>challenge-storage</code>).</span>
   </div>
     </div>
   </div>
@@ -12048,6 +12555,36 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
 </details>
 
+<details class="ep" id="op-adminBuddyMetrics">
+  <summary>
+    <span class="m get">GET</span>
+    <span class="ep-path"><code>/api/admin/buddy-metrics</code><span class="ep-chip admin">admin</span></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">Owner: Buddy activity, reply ratings, provider cost, credit reconciliation and progress engagement</span>
+  </summary>
+  <div class="ep-body">
+<p>Reports a fixed 30-day window across existing accounts, with no account or date filters. A conversation starts when the first regular question is accepted, or when a regular question is accepted after at least 30 minutes without another. Completed replies count regular chat. The usefulness block counts current optional ratings of replies completed in the window, including progress analyses. Only aggregates are returned. Each block requires three distinct accounts in its base and for each nonzero count. Provider attempts include chat and analyses, including failures dispatched to the provider. Only observed usage covered by an applicable tariff contributes to the USD estimate. The conversation average includes only fully priced chat sessions closed after 30 minutes of inactivity. Clearing chat history removes that account's activity and ratings from future reports. Credit reconciliation compares the decision to charge with recorded movements in the selected wallet for instrumented requests accepted in the window. It reads records without settling holds and returns aggregate counts without balances. Progress engagement uses 30 complete UTC days and counts distinct accounts in each event independently. A count below three is null. Its window is separate from chat and does not identify a report period, a notification channel, or a workout. Follow-through uses the preceding 30 UTC opening days with a complete seven-day observation. Each account enters once at the first eligible weekly or monthly opening. A saved workout with completed work in days one through seven after the opening day counts. Late syncs can update the result. Delivery metrics cover 30 complete UTC days by first recorded attempt. A push acceptance acknowledges the push service only. Email and WhatsApp delivery counts use correlated provider receipts. Cost is an estimate under a verified per-message tariff and remains unavailable without sufficient evidence.</p>
+    <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Admin only: a signed-in session whose user is an admin (<code>ADMIN_UIDS</code> or <code>admin:true</code>), as the session cookie or a Bearer token.</span></p>
+
+
+    <p class="ep-h">Responses</p>
+    <div class="ptab">
+  <div class="prow rrow">
+    <span class="r-code s2">200</span>
+    <span class="p-desc">Aggregate Buddy snapshot. Null denotes an insufficient sample or unavailable information.<span class="r-sig">{ generatedAt: integer <span class="p-hint">(0&ndash;)</span>, from: integer <span class="p-hint">(0&ndash;)</span>, partial: boolean, pricingConfigured: boolean, progressEngagement: object, progressDelivery: object, usage: object | null, usefulness: object | null, cost: object | null, creditReconciliation: object | null }</span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">401</span>
+    <span class="p-desc">No session, expired/revoked session, or a disabled account.<span class="r-sig"><code>{&quot;error&quot;:&quot;not signed in&quot;}</code></span></span>
+  </div>
+  <div class="prow rrow">
+    <span class="r-code s4">403</span>
+    <span class="p-desc">The session does not belong to the instance owner.</span>
+  </div>
+    </div>
+  </div>
+</details>
+
 <details class="ep" id="op-getBuddyAccess">
   <summary>
     <span class="m get">GET</span>
@@ -12215,6 +12752,224 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
        is <b>representative, not enforced</b>: the server stores it opaquely and the app
        grows it over time.</p>
     <div class="eps">
+
+<details class="ep sch" id="schema-LockedPushTest">
+  <summary>
+    <span class="sch-name"><code>LockedPushTest</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">id<em class="p-req" title="required">required</em></span>
+    <span class="p-type">string</span>
+    <span class="p-desc">Opaque ID scoped to the original signed-in browser session.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">state<em class="p-req" title="required">required</em></span>
+    <span class="p-type">&quot;scheduled&quot; | &quot;sending&quot; | &quot;accepted&quot; | &quot;not-accepted&quot; | &quot;cancelled&quot;</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">scheduledAt<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Scheduled send time in epoch milliseconds.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-ProgressDeliveryChannel">
+  <summary>
+    <span class="sch-name"><code>ProgressDeliveryChannel</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">optOutAccounts<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(3&ndash;)</span></span>
+    <span class="p-desc">Distinct accounts that turned off an active notice preference.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">attempted<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Distinct claimed jobs that reached the send path.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">accepted<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Recorded service acknowledgements or correlated provider messages.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">delivered<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Confirmed unique deliveries. Always null for push.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">duplicateAccepts<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Extra provider message IDs for one logical notice. Always null for push.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">costPerDelivery<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object | null</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-RecoveryAttribution">
+  <summary>
+    <span class="sch-name"><code>RecoveryAttribution</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum">IDs of candidate workouts by recovery source.</span>
+  </summary>
+  <div class="ep-body">
+<p>Up to 4096 IDs in all, with each ID used once. A malformed attribution is ignored without changing the upload. Counts use changes actually saved. The server does not keep the IDs in metrics.</p>
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">offline</span>
+    <span class="p-type"><a href="#schema-RecoveryWorkoutIds">RecoveryWorkoutIds</a></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">backup</span>
+    <span class="p-type"><a href="#schema-RecoveryWorkoutIds">RecoveryWorkoutIds</a></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">serverCopy</span>
+    <span class="p-type"><a href="#schema-RecoveryWorkoutIds">RecoveryWorkoutIds</a></span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-RecoveryWorkoutIds">
+  <summary>
+    <span class="sch-name"><code>RecoveryWorkoutIds</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<p class="p-desc">Free-form object.</p>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-RecoveryCounts">
+  <summary>
+    <span class="sch-name"><code>RecoveryCounts</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">operations<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(3&ndash;)</span></span>
+    <span class="p-desc">Writes that recovered at least one workout for this source.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">added<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">New workout entries saved.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">updated<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Existing workout entries saved with changes to their content.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-SyncDirectionMetrics">
+  <summary>
+    <span class="sch-name"><code>SyncDirectionMetrics</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">server<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-SyncTimingMetrics">SyncTimingMetrics</a> | null</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">device<em class="p-req" title="required">required</em></span>
+    <span class="p-type"><a href="#schema-SyncTimingMetrics">SyncTimingMetrics</a> | null</span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">outcomes<em class="p-req" title="required">required</em></span>
+    <span class="p-type">object | null</span>
+    <span class="p-desc"></span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-SyncTimingMetrics">
+  <summary>
+    <span class="sch-name"><code>SyncTimingMetrics</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">samples<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(3&ndash;)</span></span>
+    <span class="p-desc"></span>
+  </div>
+  <div class="prow">
+    <span class="p-name">p50UpperMs<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;120000)</span></span>
+    <span class="p-desc">Upper bound for the median. Null means over 120 seconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">p95UpperMs<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer | null <span class="p-hint">(0&ndash;120000)</span></span>
+    <span class="p-desc">Upper bound for the 95th percentile. Null means over 120 seconds.</span>
+  </div>
+</div>
+  </div>
+</details>
+
+<details class="ep sch" id="schema-RegistrationRate">
+  <summary>
+    <span class="sch-name"><code>RegistrationRate</code></span>
+    <span class="ep-chev" aria-hidden="true"></span>
+    <span class="ep-sum"></span>
+  </summary>
+  <div class="ep-body">
+
+<div class="ptab">
+  <div class="prow">
+    <span class="p-name">eligible<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(3&ndash;)</span></span>
+    <span class="p-desc">Attempts in the closed observation window.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">completed<em class="p-req" title="required">required</em></span>
+    <span class="p-type">integer <span class="p-hint">(0&ndash;)</span></span>
+    <span class="p-desc">Attempts that saved a new profile within 15 minutes.</span>
+  </div>
+</div>
+  </div>
+</details>
 
 <details class="ep sch" id="schema-CommunityRules">
   <summary>
@@ -13145,9 +13900,14 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc"></span>
   </div>
   <div class="prow">
+    <span class="p-name">providerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc">Whether the Sandbox provider is configured. When false</span>
+  </div>
+  <div class="prow">
     <span class="p-name">plans<em class="p-req" title="required">required</em></span>
     <span class="p-type">object[]</span>
-    <span class="p-desc">New offers for this web account. Empty when the account can only manage its existing orders.</span>
+    <span class="p-desc">New offers for this web account. Empty when the account can only view or manage its existing orders.</span>
   </div>
   <div class="prow">
     <span class="p-name">plans[].id<em class="p-req" title="required">required</em></span>
@@ -13335,6 +14095,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-name">createdAt<em class="p-req" title="required">required</em></span>
     <span class="p-type">integer</span>
     <span class="p-desc">UTC milliseconds.</span>
+  </div>
+  <div class="prow">
+    <span class="p-name">feedback</span>
+    <span class="p-type">&quot;useful&quot; | &quot;not-useful&quot; | null</span>
+    <span class="p-desc">Present only while the reply accepts feedback. Null means the account has not rated it.</span>
   </div>
   <div class="prow">
     <span class="p-name">usedTrainingProgress</span>

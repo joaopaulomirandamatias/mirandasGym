@@ -3048,8 +3048,9 @@ let subscriptionConfig;
 try { subscriptionConfig = buddySubscriptionConfig(process.env, ORIGIN); }
 catch { console.warn('Buddy subscription sandbox configuration is invalid'); }
 const subscriptionFile = path.join(DATA, 'billing', 'buddy-subscriptions-sandbox.json');
+const existingSubscriptionJournal = fs.existsSync(subscriptionFile) ? subscriptionFile : null;
 const subscriptionRecoveryConfig = subscriptionConfig ||
-  (fs.existsSync(subscriptionFile) ? buddySubscriptionRecoveryConfig(process.env) : null);
+  (existingSubscriptionJournal ? buddySubscriptionRecoveryConfig(process.env) : null);
 let splitConfig;
 try { splitConfig = personalSplitConfig(process.env, ORIGIN); }
 catch { console.warn('Personal split sandbox configuration is invalid'); }
@@ -3123,7 +3124,8 @@ const buddyTopups = createBuddyTopups({
 });
 void buddyTopups.retryPendingCheckouts();
 const buddySubscriptions = createBuddySubscriptions({
-  cfg: subscriptionConfig, recoveryCfg: subscriptionRecoveryConfig, file: subscriptionFile, readBody, json,
+  cfg: subscriptionConfig, recoveryCfg: subscriptionRecoveryConfig,
+  file: subscriptionConfig ? subscriptionFile : existingSubscriptionJournal, readBody, json,
   readSession: readBillingBrowserSession,
   groupTarget: buddyApi.groupSubscriptionTarget, ownsGroup: buddyApi.ownsGroupSubscription,
   canCheckout: () => BUDDY_ENABLED,

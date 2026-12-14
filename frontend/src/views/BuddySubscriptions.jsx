@@ -30,16 +30,18 @@ const errors = {
   'billing-unavailable': 'Esta conta ainda não tem acesso às assinaturas de teste.',
   'billing-checkout-pending': 'Já existe um checkout em andamento. Atualize a situação antes de tentar novamente.',
   'billing-active-subscription': 'Já existe uma assinatura para esta modalidade.',
-  'billing-provider-unavailable': 'O Asaas está demorando para responder. Atualize a situação antes de tentar novamente.',
+  'billing-provider-unavailable': 'Não foi possível confirmar a situação no Asaas. Atualize a situação antes de tentar novamente.',
   'billing-subscription-changed': 'O checkout ou a assinatura mudou. Atualize a situação antes de cancelar.',
   'rate-limited': 'Aguarde alguns minutos antes de tentar novamente.',
 }
 
-function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }) {
+const providerAvailable = data => data.providerAvailable === true || !Object.hasOwn(data, 'providerAvailable')
+
+function SubscriptionCard({ kind, subscription, plans, busy, canManage, onStart, onCancel }) {
   const id = useId()
   const plan = plans.find(offer => offer.id === subscription.planId)
-  const link = subscription.status === 'ready' && asaasSandboxLink(subscription.checkoutUrl)
-  const status = subscription.status === 'ready' && !plans.length
+  const link = canManage && !busy && subscription.status === 'ready' && asaasSandboxLink(subscription.checkoutUrl)
+  const status = subscription.status === 'ready' && (!canManage || !plans.length)
     ? 'Checkout em andamento.'
     : Object.hasOwn(statuses, subscription.status) ? statuses[subscription.status] : null
   const expires = Number.isFinite(subscription.expiresAt) && new Date(subscription.expiresAt)
@@ -51,17 +53,17 @@ function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }
       {expires && <p className="small muted">Fim do ciclo em <time dateTime={expires.toISOString()}>{date.format(expires)}</time>.</p>}
     </div>
     {link && <a className="btn primary" href={link}>Abrir checkout no Asaas Sandbox</a>}
-    {subscription.canCancelCheckout === true && typeof subscription.revision === 'string' && <div>
+    {canManage && subscription.canCancelCheckout === true && typeof subscription.revision === 'string' && <div>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel(kind, subscription.revision, 'checkout')}>
         Cancelar checkout
       </Button>
     </div>}
-    {subscription.canCancel === true && typeof subscription.revision === 'string' && <div>
+    {canManage && subscription.canCancel === true && typeof subscription.revision === 'string' && <div>
       <Button type="button" variant="ghost" disabled={busy} onClick={() => onCancel(kind, subscription.revision)}>
         Cancelar renovação
       </Button>
     </div>}
-    {subscription.canStartCheckout === true && !link && !!plans.length && <ul className="buddy-subscription-offers">
+    {canManage && subscription.canStartCheckout === true && !link && !!plans.length && <ul className="buddy-subscription-offers">
       {plans.map(offer => <li key={offer.id}>
         <div>
           <strong>{offer.label}</strong>
@@ -83,11 +85,13 @@ export default function BuddySubscriptions() {
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
+  const [needsRefresh, setNeedsRefresh] = useState(false)
   const pending = useRef(null)
   const mounted = useRef(false)
+  const allowChanges = useRef(false)
 
   async function request(path = '', body) {
-    if (pending.current || !mounted.current) return
+    if (pending.current || !mounted.current || (body && !allowChanges.current)) return
     const controller = new AbortController()
     pending.current = controller
     setBusy(true)
@@ -105,6 +109,8 @@ export default function BuddySubscriptions() {
       const next = await api(endpoint + path, { ...options, signal: controller.signal })
       if (next?.mode !== 'sandbox' || !Array.isArray(next.plans) || !next.subscriptions) throw new Error('Invalid billing snapshot')
       if (!controller.signal.aborted) {
+        allowChanges.current = providerAvailable(next)
+        setNeedsRefresh(false)
         setData(next)
         const store = useStore.getState()
         if (currentAppAccess(store)) store.refreshConfig()
@@ -112,7 +118,13 @@ export default function BuddySubscriptions() {
     } catch (cause) {
       if (!controller.signal.aborted) {
         const code = cause.data?.code
-        if (cause.status === 401 || cause.status === 403 || cause.status === 404) setData(null)
+        if (cause.status === 401 || cause.status === 403 || cause.status === 404) {
+          allowChanges.current = false
+          setData(null)
+        } else if (cause.status === 503 || code === 'billing-provider-unavailable') {
+          allowChanges.current = false
+          setNeedsRefresh(true)
+        }
         setError(Object.hasOwn(errors, code) ? errors[code] : 'Não foi possível atualizar as assinaturas de teste.')
       }
     } finally {
@@ -126,10 +138,11 @@ export default function BuddySubscriptions() {
   useEffect(() => {
     mounted.current = true
     request()
-    return () => { mounted.current = false; pending.current?.abort(); pending.current = null }
+    return () => { mounted.current = false; allowChanges.current = false; pending.current?.abort(); pending.current = null }
   }, [])
 
   function cancel(kind, revision, action = 'renewal') {
+    if (!allowChanges.current) return
     const isCheckout = action === 'checkout'
     confirmSheet({
       title: isCheckout ? 'Cancelar o checkout?' : 'Cancelar a renovação?',
@@ -141,14 +154,17 @@ export default function BuddySubscriptions() {
     })
   }
 
+  const readOnly = data && !providerAvailable(data)
+  const canManage = !!data && !readOnly && !needsRefresh
   return <div className="narrow">
     <header className="hdr">
       <Link className="iconbtn" to={backTo} data-back={backTo} aria-label={fromAccount ? 'Voltar à conta' : 'Voltar ao Buddy'}><Icon name="chevronLeft" /></Link>
       <h1>Assinaturas de teste do Buddy</h1>
     </header>
     <section className="card buddy-subscription">
-      <p>Use apenas dados de teste no Asaas Sandbox. Os créditos são liberados após a confirmação da cobrança.</p>
-      {data && !data.plans.length && <p>Novas assinaturas estão indisponíveis para esta conta. Você pode consultar e cancelar as existentes.</p>}
+      {canManage && data.plans.length > 0 && <p>Use apenas dados de teste no Asaas Sandbox. Os créditos são liberados após a confirmação da cobrança.</p>}
+      {readOnly ? <p>Você pode consultar suas assinaturas. Os benefícios dos ciclos pagos confirmados continuam disponíveis até o vencimento. Compras e cancelamentos estão temporariamente indisponíveis.</p>
+        : data && !data.plans.length && <p>Novas assinaturas estão indisponíveis para esta conta.</p>}
       {error && <p role="alert">{error}</p>}
       <Button type="button" disabled={busy} onClick={() => request()}>{busy ? 'Consultando…' : 'Atualizar situação'}</Button>
     </section>
@@ -156,7 +172,7 @@ export default function BuddySubscriptions() {
       const subscription = data.subscriptions[kind]
       const plans = data.plans.filter(plan => plan.kind === kind)
       if (!subscription || !plans.length && subscription.status === 'none') return null
-      return <SubscriptionCard key={kind} kind={kind} subscription={subscription} plans={plans} busy={busy}
+      return <SubscriptionCard key={kind} kind={kind} subscription={subscription} plans={plans} busy={busy} canManage={canManage}
         onStart={planId => request('', { planId })} onCancel={cancel} />
     })}
   </div>

@@ -286,3 +286,205 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   assert.equal((await access(owner)).tier, 'free');
   assert.equal(await credits(), 0);
 });
+
+test('verified Essencial and group cycles survive missing provider credentials across API restarts', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-verified-without-provider-'));
+  const secret = randomBytes(32).toString('hex');
+  const token = randomBytes(32).toString('hex');
+  const origin = 'https://budboost.test';
+  const firstDay = '2026-12-05';
+  const plans = [
+    { id: 'essencial', kind: 'individual', label: 'Essencial', credits: 0, amountCents: 1990 },
+    { id: 'group-paid', kind: 'group', label: 'Grupo', credits: 35, amountCents: 4900 },
+  ];
+  const provider = path.join(dir, 'provider.mjs');
+  const callsFile = path.join(dir, 'provider-calls');
+  const ledger = path.join(dir, 'billing', 'buddy-subscriptions-sandbox.json');
+  const orders = () => JSON.parse(fs.readFileSync(ledger, 'utf8')).orders;
+  const providerCalls = () => fs.readFileSync(callsFile, 'utf8');
+  const users = ['ana', 'caio', 'dora', 'admin'].map(id => ({ id, name: id, ...(id === 'admin' ? { admin: true } : {}) }));
+  fs.writeFileSync(path.join(dir, 'secret'), secret, { mode: 0o600 });
+  fs.writeFileSync(path.join(dir, 'db.json'), JSON.stringify({ users, creds: [], subs: [], invites: [] }));
+  fs.writeFileSync(provider, `
+    import assert from 'node:assert/strict';
+    import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+    import path from 'node:path';
+    const dir = process.env.DATA_DIR;
+    const plans = ${JSON.stringify(plans)};
+    const firstDay = ${JSON.stringify(firstDay)};
+    Date.now = () => Date.parse(process.env.FIXTURE_DATE + 'T12:00:00Z');
+    const read = name => JSON.parse(readFileSync(path.join(dir, name + '.json'), 'utf8'));
+    const write = (name, value) => writeFileSync(path.join(dir, name + '.json'), JSON.stringify(value));
+    globalThis.fetch = async (input, options) => {
+      const url = new URL(input);
+      assert.equal(url.origin, 'https://api-sandbox.asaas.com');
+      appendFileSync(path.join(dir, 'provider-calls'), options.method + ' ' + url.pathname + '\\n');
+      assert.equal(process.env.FIXTURE_EXPECT_PROVIDER, '1', 'provider used without complete credentials');
+      if (options.method === 'POST' && url.pathname === '/v3/checkouts') {
+        const checkout = JSON.parse(options.body);
+        const plan = plans.find(item => checkout.items[0].value === item.amountCents / 100);
+        assert.ok(plan);
+        const id = 'checkout_' + plan.kind;
+        const subscription = 'sub_' + plan.kind;
+        write(subscription, { id: subscription, status: 'ACTIVE', cycle: 'MONTHLY', billingType: 'CREDIT_CARD',
+          value: plan.amountCents / 100, externalReference: checkout.externalReference });
+        write('payment_' + plan.kind, { id: 'payment_' + plan.kind, subscription, checkoutSession: id,
+          externalReference: checkout.externalReference, value: plan.amountCents / 100, status: 'CONFIRMED',
+          billingType: 'CREDIT_CARD', paymentDate: firstDay, dueDate: firstDay });
+        return Response.json({ id });
+      }
+      if (options.method === 'GET' && /^\\/v3\\/(payments|subscriptions)\\/(payment|sub)_(individual|group)$/.test(url.pathname)) {
+        return Response.json(read(url.pathname.split('/').at(-1)));
+      }
+      throw new Error('Unexpected request in the local Asaas fixture');
+    };
+  `);
+
+  let child, closed, address;
+  async function stop() {
+    if (!child) return;
+    child.kill();
+    await closed;
+    child = null;
+  }
+  t.after(async () => { await stop(); fs.rmSync(dir, { recursive: true, force: true }); });
+  async function start(date, { key = false, webhook = false } = {}) {
+    await stop();
+    child = spawn(process.execPath, ['--import', provider, 'server.js'], {
+      cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'], env: {
+        PORT: '0', DATA_DIR: dir, ORIGIN: origin, RP_ID: 'budboost.test', FIXTURE_DATE: date,
+        FIXTURE_EXPECT_PROVIDER: key && webhook ? '1' : '0', BUDDY_ENABLED: '1', OPENAI_API_KEY: 'synthetic-fixture-key',
+        BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'ana,caio,dora',
+        ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '1', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: 'ana',
+        ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify(plans),
+        ...(key ? { ASAAS_SANDBOX_API_KEY: 'fixture-key' } : {}),
+        ...(webhook ? { ASAAS_SANDBOX_WEBHOOK_TOKEN: token } : {}),
+      },
+    });
+    closed = once(child, 'close');
+    let log = '';
+    child.stdout.on('data', chunk => log += String(chunk));
+    child.stderr.on('data', chunk => log += String(chunk));
+    address = 'http://127.0.0.1:' + await boundPort(child, () => log);
+  }
+  function credential(uid, kind) {
+    const payload = `${uid}:${Date.UTC(2027, 1, 1)}:0:${kind}`;
+    return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
+  }
+  const web = uid => ({ Cookie: `__Host-gymsid=${credential(uid, 'c')}` });
+  const device = uid => ({ Authorization: `Bearer ${credential(uid, 'b')}` });
+  async function call(method, endpoint, headers = {}, body) {
+    const response = await fetch(address + endpoint, { method,
+      headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  }
+  const subscriptions = '/api/billing/buddy/subscriptions';
+  const config = headers => call('GET', '/api/config', headers);
+  const owner = () => call('GET', subscriptions, web('ana'));
+  const buddy = async uid => (await call('GET', '/api/buddy', device(uid))).body;
+  const group = body => call('PUT', '/api/admin/buddy/friends', web('admin'), { ownerId: 'ana', ...body });
+  const paymentFile = kind => path.join(dir, 'payment_' + kind + '.json');
+  const paymentOf = kind => JSON.parse(fs.readFileSync(paymentFile(kind), 'utf8'));
+  const notify = (payment, event = 'PAYMENT_CONFIRMED', date = firstDay) => call('POST', '/api/billing/asaas/webhook',
+    { 'asaas-access-token': token }, { id: `notice_${payment.subscription}_${event}`, event, dateCreated: date + 'T12:00:00', payment });
+  const confirmed = { status: 200, body: { ok: true } };
+
+  await start(firstDay, { key: true, webhook: true });
+  const setup = await group({ action: 'start', revision: null, memberIds: ['ana', 'caio'], limit: 0,
+    expiresAt: Date.parse(firstDay + 'T14:00:00Z') });
+  assert.equal(setup.status, 200);
+  const groupRevision = setup.body.group.revision;
+  for (const plan of plans) {
+    assert.equal((await call('POST', subscriptions, web('ana'), { planId: plan.id })).status, 201);
+    assert.deepEqual(await notify(paymentOf(plan.kind)), confirmed);
+  }
+  await eventually(async () => {
+    const { individual, group: paidGroup } = (await owner()).body.subscriptions;
+    return individual.status === 'active' && paidGroup.status === 'active';
+  });
+  const active = (await owner()).body.subscriptions;
+  const anchoredId = orders().find(order => order.plan.kind === 'group').groupId;
+  assert.ok(anchoredId);
+  const paid = (await config(device('ana'))).body.appAccess;
+  assert.deepEqual(paid, { userId: 'ana', tier: 'essential', exerciseCatalog: 'full', dailyExerciseLimit: null,
+    historyDays: null, expiresAt: active.individual.expiresAt });
+  const initialGroup = await buddy('caio');
+  assert.equal(initialGroup.funding, 'group');
+  assert.equal(initialGroup.credits, plans[1].credits);
+  const before = providerCalls();
+
+  for (const [date, credentials] of [['2026-12-06', {}], ['2026-12-07', { key: true }], ['2026-12-08', { webhook: true }]]) {
+    await start(date, credentials);
+    assert.deepEqual((await config(device('ana'))).body.appAccess, paid);
+    assert.equal((await config(device('dora'))).body.appAccess.tier, 'free');
+    const member = await buddy('caio');
+    assert.equal(member.credits, plans[1].credits);
+    assert.equal(member.fundingKey, initialGroup.fundingKey);
+    const outside = await buddy('dora');
+    assert.equal(outside.credits, 0);
+    assert.equal(outside.funding, undefined);
+    const account = await owner();
+    assert.equal(account.status, 200);
+    assert.deepEqual(account.body.plans, []);
+    for (const kind of ['individual', 'group']) {
+      const order = account.body.subscriptions[kind];
+      assert.equal(order.status, 'active');
+      assert.equal(order.canCancel, false);
+      assert.equal(order.canStartCheckout, false);
+      assert.equal(order.checkoutUrl, undefined);
+      assert.equal(order.revision, active[kind].revision);
+      const cancelled = await call('POST', subscriptions + '/cancel', web('ana'), { kind, revision: order.revision });
+      assert.equal(cancelled.status, 503);
+      assert.equal(cancelled.body.code, 'billing-provider-unavailable');
+    }
+    assert.deepEqual((await owner()).body.subscriptions, account.body.subscriptions);
+    assert.equal((await call('GET', subscriptions, web('dora'))).status, 404);
+    assert.equal((await call('POST', subscriptions, web('ana'), { planId: plans[1].id })).status, 404);
+    assert.deepEqual(await group({ action: 'close', revision: groupRevision }).then(res => [res.status, res.body.code]), [409, 'group-billing-active']);
+    assert.equal(orders().find(order => order.plan.kind === 'group').groupId, anchoredId);
+    assert.equal(providerCalls(), before);
+  }
+
+  const workout = (id, date) => ({ id, d: date, entries: ['0025', '0030', '0019'].map(id => ({ id, sets: [{ w: 20, r: 8, done: true }] })) });
+  const thirdExerciseAllowed = workout('essential-three', '2026-12-08');
+  const written = await call('PUT', '/api/data', device('ana'), { baseRev: 0, state: { workouts: [thirdExerciseAllowed] } });
+  assert.equal(written.status, 200);
+  assert.equal((await call('GET', '/api/data', device('ana'))).body.state.workouts[0].entries.length, 3);
+  assert.equal(providerCalls(), before);
+
+  await start('2026-12-09', { key: true, webhook: true });
+  const reversed = { ...paymentOf('group'), status: 'CHARGEBACK_REQUESTED' };
+  fs.writeFileSync(paymentFile('group'), JSON.stringify(reversed));
+  assert.deepEqual(await notify(reversed, 'PAYMENT_CHARGEBACK_REQUESTED', '2026-12-09'), confirmed);
+  await eventually(async () => (await owner()).body.subscriptions.group.status === 'reversed');
+  const afterReversal = providerCalls();
+
+  await start('2026-12-10');
+  assert.equal((await owner()).body.subscriptions.group.status, 'reversed');
+  assert.equal((await buddy('caio')).access, false);
+  assert.equal((await buddy('caio')).credits, 0);
+  assert.equal((await config(device('ana'))).body.appAccess.tier, 'essential');
+
+  await start('2027-01-06');
+  assert.equal((await owner()).body.subscriptions.individual.status, 'expired');
+  assert.equal((await config(device('ana'))).body.appAccess.tier, 'free');
+  const expired = await call('PUT', '/api/data', device('ana'), { baseRev: written.body.rev, baseWid: written.body.wid,
+    state: { workouts: [thirdExerciseAllowed, workout('expired-three', '2027-01-06')] } });
+  assert.equal(expired.status, 422);
+  assert.equal(expired.body.code, 'workout-daily-limit');
+  assert.equal(providerCalls(), afterReversal);
+
+  assert.deepEqual(await call('POST', '/api/account/delete', device('ana'), { name: 'ana' }), confirmed);
+  assert.ok(orders().every(order => order.userId !== 'ana' && order.groupId == null));
+  assert.equal((await call('GET', '/api/me', device('ana'))).status, 401);
+  assert.equal((await buddy('caio')).access, false);
+  assert.equal(providerCalls(), afterReversal);
+
+  await stop();
+  fs.writeFileSync(ledger, '{damaged fixture');
+  await start('2027-01-06');
+  const damaged = await config(device('dora'));
+  assert.equal(damaged.status, 503);
+  assert.equal(damaged.body.code, 'app-access-unavailable');
+  assert.equal(providerCalls(), afterReversal);
+});

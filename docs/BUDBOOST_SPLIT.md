@@ -108,6 +108,10 @@ Para homologar também a passagem do Grátis para o Essencial, use o plano indiv
 
 Depois de confirmar o pagamento no navegador, volte ao aplicativo já conectado e confira o catálogo e o histórico. O app consulta o plano junto com a revisão dos treinos, mesmo quando a revisão permanece igual. Se um treino ficou no aparelho por exceder a cota do Grátis, confira se ele chega ao servidor após a confirmação. Repita após o estorno ou vencimento e verifique que os treinos anteriores continuam salvos.
 
+Com o diário `DATA_DIR/billing/buddy-subscriptions-sandbox.json` preservado, o BudBoost mantém o acesso do Essencial e a franquia do grupo original pelos períodos já confirmados, mesmo se a API reiniciar sem as credenciais do Sandbox. Valem o vencimento e as reversões já registrados. A tela da assinatura mostra o estado registrado e a data do ciclo. Durante a indisponibilidade das credenciais, o BudBoost suspende novos checkouts e solicitações de cancelamento pelo app.
+
+No ambiente de homologação, reinicie a API com o mesmo diário depois de confirmar um ciclo de cada modalidade. Retire a chave, o token ou ambos e compare a cota de exercícios, o histórico do Essencial e o saldo do grupo com os registros anteriores. Restabeleça as credenciais antes de testar renovação e estorno. Consulte os eventos pendentes em **Integrações → Webhooks** se o Asaas tiver interrompido o envio enquanto as credenciais estavam indisponíveis. [Fila do Asaas](https://docs.asaas.com/docs/fila-pausada)
+
 No A4, confira se a conta principal do Sandbox tem o Split habilitado. Quando o recurso estiver desativado, o titular pode habilitá-lo em **Integrações → Segurança → Habilitar Split de pagamento** e confirmar pelo SMS ou Token App. A habilitação se aplica também às subcontas. O Asaas devolve `invalid_action` quando a criação do split exige essa ativação. [Habilitar o Split no Asaas](https://docs.asaas.com/docs/split-de-pagamentos)
 
 ```sh

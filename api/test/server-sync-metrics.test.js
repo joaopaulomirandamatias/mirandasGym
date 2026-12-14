@@ -37,9 +37,21 @@ async function server(t) {
   const preload = path.join(dir, 'fixture.mjs');
   const failFlag = path.join(dir, 'fail-next-sync-write');
   const flushFlag = path.join(dir, 'flush-sync-fixture');
+  const observed = path.join(dir, 'observed-exchanges');
+  fs.writeFileSync(observed, '');
   fs.writeFileSync(preload, `
     import fs from 'node:fs';
+    import { ServerResponse } from 'node:http';
     Date.now = () => Number(fs.readFileSync(process.env.SYNC_FIXTURE_CLOCK, 'utf8'));
+    const emit = ServerResponse.prototype.emit;
+    ServerResponse.prototype.emit = function (event, ...args) {
+      const result = emit.call(this, event, ...args);
+      const observed = event === 'finish' || (event === 'close' && !this.writableFinished);
+      if (observed && this.req?.url === '/api/data' && this.statusCode !== 401) {
+        fs.appendFileSync(process.env.SYNC_FIXTURE_OBSERVED, '.');
+      }
+      return result;
+    };
     const rename = fs.renameSync;
     fs.renameSync = (source, destination) => {
       const flag = process.env.SYNC_FIXTURE_FAIL_FLAG;
@@ -65,8 +77,16 @@ async function server(t) {
       return timer;
     };
   `);
-  const at = time => fs.writeFileSync(clock, String(time));
+  const at = time => {
+    fs.writeFileSync(clock + '.next', String(time));
+    fs.renameSync(clock + '.next', clock);
+  };
   at(INITIAL);
+  let exchanges = 0;
+  async function awaitObservation() {
+    const expected = ++exchanges;
+    await eventually(() => fs.statSync(observed).size >= expected);
+  }
 
   let child, port, log;
   async function stop() {
@@ -86,7 +106,7 @@ async function server(t) {
       env: { ...process.env, DATA_DIR: dir, ORIGIN, RP_ID: 'budboost.test', PORT: '0', ADMIN_UIDS: '',
         FIRST_USER_ADMIN: '0', ALLOW_GUEST: '0', BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: '0',
         BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0', SYNC_FIXTURE_CLOCK: clock,
-        SYNC_FIXTURE_FAIL_FLAG: failFlag, SYNC_FIXTURE_FLUSH_FLAG: flushFlag },
+        SYNC_FIXTURE_FAIL_FLAG: failFlag, SYNC_FIXTURE_FLUSH_FLAG: flushFlag, SYNC_FIXTURE_OBSERVED: observed },
     });
     log = '';
     child.stdout.on('data', chunk => log += chunk);
@@ -111,6 +131,8 @@ async function server(t) {
     const payload = await response.json();
     assert.equal(response.status, status, `${method} ${route} ${JSON.stringify(payload)}`);
     assert.equal(response.headers.get('cache-control'), 'no-store');
+    // The client may read the body before the server's finish listener records its time bucket.
+    if (route === DATA && status !== 401) await awaitObservation();
     return { payload, receipt: response.headers.get(RECEIPT), headers: response.headers };
   }
 
@@ -139,6 +161,7 @@ async function server(t) {
         await new Promise(resolve => client.write('{"state":', resolve));
       } finally { client.destroy(); }
       await eventually(() => (log.match(/client went away mid-body/g)?.length ?? 0) > previous);
+      await awaitObservation();
     },
     async restart() { await stop(); await start(); },
     async flush() {

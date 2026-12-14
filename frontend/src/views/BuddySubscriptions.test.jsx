@@ -84,8 +84,10 @@ it('requires cancellation confirmation and sends the current revision', async ()
   expect(card('Grupo de amigos').querySelector('time')?.dateTime).toBe(new Date(active.expiresAt).toISOString())
 })
 
-it('keeps the existing subscription and cancellation visible when new offers are unavailable', async () => {
-  api.mockResolvedValueOnce(payload({ individual: { ...none, canStartCheckout: false }, group: active }, []))
+it.each([{}, { providerAvailable: true }])('keeps subscription cancellation when new offers are paused (%j)', async provider => {
+  api.mockResolvedValueOnce({
+    ...payload({ individual: { ...none, canStartCheckout: false }, group: active }, []), ...provider,
+  })
     .mockResolvedValueOnce(payload({ group: { ...active, status: 'cancelled', canCancel: false } }, []))
   await render()
   expect(host.textContent).toContain('Novas assinaturas estão indisponíveis para esta conta')
@@ -96,6 +98,61 @@ it('keeps the existing subscription and cancellation visible when new offers are
   await act(async () => confirmSheet.mock.calls[0][0].onConfirm())
   expect(JSON.parse(api.mock.calls[1][1].body)).toEqual({ kind: 'group', revision: 'current-cycle' })
   expect(card('Grupo de amigos').textContent).toContain('Renovação cancelada')
+})
+
+it('keeps the paid cycle and its expiry visible when the provider is unavailable', async () => {
+  const ready = { status: 'ready', canStartCheckout: true, canCancelCheckout: true, revision: 'checkout-version',
+    checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show?id=test' }
+  api.mockResolvedValue({ ...payload({ individual: ready, group: active }), providerAvailable: false })
+  await render()
+
+  expect(host.textContent).toContain('Os benefícios dos ciclos pagos confirmados continuam disponíveis até o vencimento.')
+  expect(host.textContent).toContain('Compras e cancelamentos estão temporariamente indisponíveis.')
+  expect(card('Grupo de amigos').textContent).toContain('Assinatura ativa.')
+  expect(card('Grupo de amigos').querySelector('time')?.dateTime).toBe(new Date(active.expiresAt).toISOString())
+  expect(card('Individual').textContent).toContain('Checkout em andamento.')
+  expect(card('Individual').querySelector('button')).toBeNull()
+  expect(card('Grupo de amigos').querySelector('button')).toBeNull()
+  expect(checkout()).toBeUndefined()
+  expect(api).toHaveBeenCalledOnce()
+})
+
+it('blocks a confirmation opened before a fresh read-only snapshot', async () => {
+  api.mockResolvedValueOnce(payload({ group: active }))
+    .mockResolvedValueOnce({ ...payload({ group: active }, []), providerAvailable: false })
+  await render()
+  await act(async () => card('Grupo de amigos').querySelector('button').click())
+  const confirm = confirmSheet.mock.calls[0][0].onConfirm
+  await act(async () => host.querySelector('section button').click())
+  await act(async () => confirm())
+
+  expect(api.mock.calls.map(([, options]) => options.method)).toEqual([undefined, undefined])
+  expect(card('Grupo de amigos').textContent).toContain('Assinatura ativa.')
+})
+
+it('hides stale provider actions after a 503 and restores controls only after a successful consultation', async () => {
+  const ready = { status: 'ready', canCancelCheckout: true, revision: 'checkout-version',
+    checkoutUrl: 'https://sandbox.asaas.com/checkoutSession/show?id=test' }
+  const snapshot = payload({ individual: ready, group: active })
+  api.mockResolvedValueOnce(snapshot)
+    .mockRejectedValueOnce({ status: 503, data: { code: 'billing-provider-unavailable' } })
+    .mockResolvedValueOnce({ ...snapshot, providerAvailable: true })
+  await render()
+  expect(checkout()).toBeDefined()
+  await act(async () => card('Grupo de amigos').querySelector('button').click())
+  const confirm = confirmSheet.mock.calls[0][0].onConfirm
+  await act(async () => confirm())
+  expect(card('Grupo de amigos').textContent).toContain('Assinatura ativa.')
+  expect(card('Grupo de amigos').querySelector('button')).toBeNull()
+  expect(checkout()).toBeUndefined()
+  expect(host.querySelector('[role=alert]').textContent).toContain('Atualize a situação')
+  await act(async () => confirm())
+  expect(api).toHaveBeenCalledTimes(2)
+
+  await act(async () => host.querySelector('section button').click())
+  expect(api.mock.calls[2][1].method).toBeUndefined()
+  expect(card('Grupo de amigos').querySelector('button').textContent).toContain('Cancelar renovação')
+  expect(checkout()).toBeDefined()
 })
 
 it('cancels the checkout without asking to cancel a renewal', async () => {
