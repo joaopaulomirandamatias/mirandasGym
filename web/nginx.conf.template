@@ -21,6 +21,10 @@ map $host $transport_security {
 
 server {
     listen ${NGINX_PORT};
+    # Keep login and passkeys on the canonical BudBoost origin once Railway verifies the alias.
+    if ($host = www.budboost.com.br) {
+        return 308 https://budboost.com.br$request_uri;
+    }
     # No nginx version in the Server header or on its own error pages.
     server_tokens off;
     root /usr/share/nginx/html;

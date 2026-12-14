@@ -1670,6 +1670,7 @@ export default {
   "Pick a day up to today": "Vælg en dag frem til i dag",
   "Change date & time": "Skift dato og tid",
   "Workout moved": "Træning flyttet",
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Hvis du flytter denne træning, overskrider du den daglige grænse på {0} forskellige øvelser. Vælg en anden dato.",
   "Change duration": "Skift varighed",
   "Duration changed": "Varighed ændret",
   "Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.": "Glemte du at afslutte til tiden? Angiv, hvor lang tid træningen reelt tog. Den beholder sit starttidspunkt og sine sæt.",

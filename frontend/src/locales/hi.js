@@ -1613,6 +1613,7 @@ export default {
   'Pick a day up to today': 'आज तक का कोई दिन चुनें',
   'Change date & time': 'दिनांक और समय बदलें',
   'Workout moved': 'वर्कआउट खिसकाया गया',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "इस वर्कआउट को इस तारीख पर ले जाने से {0} अलग-अलग व्यायामों की दैनिक सीमा पार हो जाएगी। कोई दूसरी तारीख चुनें।",
   'Change duration': 'अवधि बदलें',
   'Duration changed': 'अवधि बदली गई',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'समय पर खत्म करना भूल गए? बताएं कि सेशन असल में कितनी देर चला। शुरू होने का समय और सेट वैसे ही रहेंगे।',

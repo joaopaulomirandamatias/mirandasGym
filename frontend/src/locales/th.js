@@ -1313,6 +1313,7 @@ export default {
   'Pick a day up to today': 'เลือกวันได้ไม่เกินวันนี้',
   'Change date & time': 'เปลี่ยนวันที่และเวลา',
   'Workout moved': 'ย้ายการฝึกแล้ว',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "การย้ายเซสชันนี้จะเกินขีดจำกัดรายวันที่ {0} ท่าออกกำลังกายที่แตกต่างกัน โปรดเลือกวันที่อื่น",
   'Change duration': 'เปลี่ยนระยะเวลา',
   'Duration changed': 'เปลี่ยนระยะเวลาแล้ว',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'ลืมกดจบตรงเวลาใช่ไหม ตั้งระยะเวลาที่เซสชันใช้จริง เวลาเริ่มและเซ็ตจะยังคงเดิม',

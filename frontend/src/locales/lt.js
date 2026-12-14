@@ -1630,6 +1630,7 @@ export default {
   "Pick a day up to today": "Pasirinkite dieną iki šiol",
   "Change date & time": "Keisti datą ir laiką",
   "Workout moved": "Treniruotė perkelta",
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Perkėlus šią treniruotę būtų viršyta dienos riba – {0} skirtingų pratimų. Pasirinkite kitą datą.",
   "Change duration": "Keisti trukmę",
   "Duration changed": "Trukmė pakeista",
   "Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.": "Pamiršote baigti laiku? Nustatykite, kiek laiko sesija iš tikrųjų truko. Pradžios laikas ir serijos lieka nepakitę.",

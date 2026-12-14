@@ -1613,6 +1613,7 @@ export default {
   'Pick a day up to today': '请选择今天或之前的日期',
   'Change date & time': '修改日期和时间',
   'Workout moved': '训练已移动',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "移动这次训练将超过每天可记录 {0} 种不同训练动作的上限。请选择其他日期。",
   'Change duration': '修改时长',
   'Duration changed': '时长已修改',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': '忘了及时结束？设置本次训练的实际时长。开始时间和组数保持不变。',

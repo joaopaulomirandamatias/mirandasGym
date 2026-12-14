@@ -1584,6 +1584,7 @@ export default {
   'Pick a day up to today': 'Выберите день не позже сегодняшнего',
   'Change date & time': 'Изменить дату и время',
   'Workout moved': 'Тренировка перенесена',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Перенос этой тренировки превысит дневной лимит в {0} разных упражнений. Выберите другую дату.",
   'Change duration': 'Изменить время',
   'Duration changed': 'Время изменено',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Забыли вовремя завершить? Укажите, сколько на самом деле длилась тренировка. Время начала и подходы останутся прежними.',

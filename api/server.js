@@ -3268,7 +3268,7 @@ function startBillingReconciliation() {
       const recoverAppleNotices = async () => {
         try {
           const result = await appleStore.history.run();
-          if (!result.providerUnavailable && !result.retries && !result.retentionGap && !result.invalid) return;
+          if (!result.providerUnavailable && !result.retries && !result.retentionGap && !result.invalidObservations) return;
         } catch { /* Retry on the next history scan. */ }
         console.error('billing: Apple store pilot notification history needs attention');
       };

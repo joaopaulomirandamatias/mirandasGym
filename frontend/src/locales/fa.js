@@ -1652,6 +1652,7 @@ export default {
   "There’s no routine to review yet. Build one with at least two exercises first.": "هنوز روتینی برای مرور وجود ندارد. ابتدا یکی را با حداقل دو تمرین بسازید.",
   "Change date & time": "تاریخ و زمان را تغییر دهید",
   "Workout moved": "زمان تمرین جابه‌جا شد",
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "با جابه‌جایی این جلسه، از سقف روزانهٔ {0} حرکت متفاوت عبور می‌کنید. تاریخ دیگری انتخاب کنید.",
   "Change duration": "تغییر مدت",
   "Duration changed": "مدت زمان تغییر کرد",
   "Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.": "فراموش کردید تمرین را به موقع به پایان برسانید؟ مدت‌زمان واقعی جلسه را مشخص کنید؛ زمان شروع و ست‌های ثبت‌شده حفظ می‌شوند.",

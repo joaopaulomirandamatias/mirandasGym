@@ -1613,6 +1613,7 @@ export default {
   'Pick a day up to today': '오늘까지의 날짜를 선택하세요',
   'Change date & time': '날짜 및 시간 변경',
   'Workout moved': '운동을 옮겼습니다',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "이 운동 기록을 옮기면 하루에 기록할 수 있는 서로 다른 운동 {0}종의 한도를 초과합니다. 다른 날짜를 선택하세요.",
   'Change duration': '시간 변경',
   'Duration changed': '시간을 변경했습니다',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': '제때 종료하는 걸 잊으셨나요? 세션이 실제로 걸린 시간을 설정하세요. 시작 시간과 세트는 그대로 유지됩니다.',

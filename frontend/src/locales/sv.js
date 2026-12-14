@@ -1634,6 +1634,7 @@ export default {
   'Pick a day up to today': 'Välj en dag fram till idag',
   'Change date & time': 'Ändra datum och tid',
   'Workout moved': 'Passet flyttat',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Om du flyttar det här träningspasset överskrider du dagsgränsen på {0} olika övningar. Välj ett annat datum.",
   'Change duration': 'Ändra tid',
   'Duration changed': 'Tiden ändrad',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Glömde du avsluta i tid? Ange hur länge passet faktiskt tog. Det behåller sin starttid och sina set.',

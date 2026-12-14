@@ -1677,6 +1677,7 @@ export default {
   'There’s no routine to review yet. Build one with at least two exercises first.': 'لا يوجد روتين لمراجعته بعد. أنشئ روتينًا يضم تمرينين على الأقل أولًا.',
   'Change date & time': 'تغيير التاريخ والوقت',
   'Workout moved': 'نُقل التمرين',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "نقل هذا التمرين سيتجاوز الحد اليومي البالغ {0} من التمارين المختلفة. اختر تاريخًا آخر.",
   'Change duration': 'تغيير المدة',
   'Duration changed': 'تم تغيير المدة',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'نسيت الإنهاء في الوقت المناسب؟ حدّد المدة الفعلية للجلسة. يبقى وقت بدئها ومجموعاتها كما هي.',

@@ -1341,6 +1341,7 @@ export default {
   "Pick a day up to today": "今日以前の日付を選択",
   "Change date & time": "日時を変更",
   "Workout moved": "トレーニングの日時を変更しました",
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "このワークアウトを移動すると、1日あたり{0}種類のエクササイズという上限を超えます。別の日付を選んでください。",
   "Change duration": "所要時間を変更",
   "Duration changed": "所要時間を変更しました",
   "Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.": "終了操作を忘れましたか？実際にかかった時間を設定できます。開始時刻とセットはそのままです。",

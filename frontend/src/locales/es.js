@@ -1613,6 +1613,7 @@ export default {
   'Pick a day up to today': 'Elige un día hasta hoy',
   'Change date & time': 'Cambiar fecha y hora',
   'Workout moved': 'Entrenamiento movido',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Mover este entrenamiento superaría el límite diario de {0} ejercicios distintos. Elige otra fecha.",
   'Change duration': 'Cambiar duración',
   'Duration changed': 'Duración cambiada',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': '¿Olvidaste terminar a tiempo? Indica cuánto duró de verdad la sesión. Conserva su hora de inicio y sus series.',

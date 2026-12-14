@@ -1629,6 +1629,7 @@ export default {
   'Pick a day up to today': 'Chọn một ngày từ hôm nay trở về trước',
   'Change date & time': 'Đổi ngày & giờ',
   'Workout moved': 'Đã chuyển buổi tập',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Chuyển buổi tập này sẽ vượt giới hạn {0} bài tập khác nhau mỗi ngày. Hãy chọn ngày khác.",
   'Change duration': 'Đổi thời lượng',
   'Duration changed': 'Đã đổi thời lượng',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Quên kết thúc đúng giờ? Hãy điều chỉnh thời lượng thực tế của buổi tập. Giờ bắt đầu và các hiệp tập vẫn được giữ nguyên.',

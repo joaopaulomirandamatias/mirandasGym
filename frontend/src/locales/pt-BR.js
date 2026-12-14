@@ -1720,6 +1720,7 @@ export const PT_BR_OVERRIDES = {
   'Pick a day up to today': 'Escolha um dia até hoje',
   'Change date & time': 'Alterar data e hora',
   'Workout moved': 'Treino movido',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Mover este treino ultrapassaria o limite diário de {0} exercícios diferentes. Escolha outra data.",
   'The session keeps its length. Personal records are worked out again from the new order.': 'A sessão mantém a duração. Os recordes pessoais são recalculados pela nova ordem.',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Esqueceu de terminar na hora? Defina quanto tempo a sessão realmente durou. Ela mantém o horário de início e as séries.',
   'Finish the current workout first.': 'Termine primeiro o treino atual.',

@@ -3,8 +3,9 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { addToRoutineSheet, exConfigSheet, exerciseDetailSheet, exercisePicker, swapActiveWorkoutToBackup, workoutDetailSheet } from './sheets.jsx'
+import { addToRoutineSheet, exConfigSheet, exerciseDetailSheet, exercisePicker, swapActiveWorkoutToBackup, workoutDateSheet, workoutDetailSheet } from './sheets.jsx'
 import History from './views/History.jsx'
+import { dateValue, pickDate } from './components/DateField.test-util.js'
 import { EXIDX } from './lib/exercises.js'
 import { pickableExercises } from './lib/plan-exercise-access.js'
 import { todayISO } from './lib/format.js'
@@ -136,5 +137,86 @@ describe('plan access in selectors and history', () => {
     expect(host.querySelector('[aria-labelledby="workouts-to-review"]')).toBeNull()
     expect(host.textContent).toContain('Other old session')
     expect(useStore.getState().S.workouts).toHaveLength(3)
+  })
+})
+
+describe('daily quota when moving a saved workout', () => {
+  const recorded = (id, day, ...exerciseIds) => ({
+    ...workout(id, day, id), entries: exerciseIds.map(id => ({ id, sets: [{ w: 40, r: 8, done: true }] })),
+  })
+  const workouts = () => useStore.getState().S.workouts
+  const setWorkouts = workouts => act(() => useStore.setState(({ S }) => ({ S: { ...S, workouts } })))
+  const selectDate = (host, day) => expect(pickDate(host.querySelector('[data-datefield]'), day)).toBe(true)
+
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('rejects a third exercise using the latest history and keeps the editor open until an eligible date is chosen', () => {
+    const today = todayISO()
+    const from = addDays(today, -4)
+    const fullDay = addDays(today, -3)
+    const availableDay = addDays(today, -2)
+    const moving = recorded('moving', from, '0042')
+    setWorkouts([moving])
+    const onDone = vi.fn()
+    workoutDateSheet(moving, onDone)
+    const host = renderSheet()
+    selectDate(host, fullDay)
+
+    // A sync may change the history while the editor is open. Once offline, the local copy
+    // can still reject this change without waiting for the next upload.
+    const occupied = recorded('from-phone', fullDay, '0025', '0030')
+    const before = [moving, occupied]
+    setWorkouts(before)
+    useStore.setState({ sync: { offline: true } })
+    act(() => button(host, 'Save').click())
+    expect(host.querySelector('[role="alert"]').textContent).toContain('daily limit of 2 different exercises')
+    expect(dateValue(host)).toBe(fullDay)
+    expect(workouts()).toBe(before)
+    expect(useUI.getState().sheets).toHaveLength(1)
+    expect(useUI.getState().toastMsg).toBe('')
+    expect(onDone).not.toHaveBeenCalled()
+
+    selectDate(host, availableDay)
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+    act(() => button(host, 'Save').click())
+    const saved = workouts().find(row => row.id === moving.id)
+    expect(saved).toMatchObject({ d: availableDay, entries: moving.entries })
+    expect(saved.end - saved.start).toBe(moving.end - moving.start)
+    expect(workouts()).toContainEqual(occupied)
+    expect(useUI.getState().sheets).toHaveLength(0)
+    expect(onDone).toHaveBeenCalledOnce()
+  })
+
+  it('allows a repeated exercise represented by a catalogue alias on a full date', () => {
+    const from = addDays(todayISO(), -4)
+    const fullDay = addDays(todayISO(), -3)
+    const moving = recorded('moving', from, '3841')
+    setWorkouts([moving, recorded('at-destination', fullDay, '1019', '0025')])
+    workoutDateSheet(moving)
+    const host = renderSheet()
+    selectDate(host, fullDay)
+    act(() => button(host, 'Save').click())
+    expect(workouts().map(row => row.d)).toEqual([fullDay, fullDay])
+    expect(useUI.getState().sheets).toHaveLength(0)
+  })
+
+  it('uses Essencial access confirmed after the date editor is opened', () => {
+    const from = addDays(todayISO(), -4)
+    const fullDay = addDays(todayISO(), -3)
+    const moving = recorded('moving', from, '0042')
+    setWorkouts([moving, recorded('at-destination', fullDay, '0025', '0030')])
+    workoutDateSheet(moving)
+    const host = renderSheet()
+    selectDate(host, fullDay)
+    act(() => button(host, 'Save').click())
+    expect(host.querySelector('[role="alert"]')).not.toBeNull()
+
+    act(() => useStore.setState({ config: { appAccess: {
+      ...free, tier: 'essential', exerciseCatalog: 'full', dailyExerciseLimit: null, historyDays: null, expiresAt: Date.now() + 60_000,
+    } } }))
+    act(() => button(host, 'Save').click())
+    expect(workouts().find(row => row.id === moving.id).d).toBe(fullDay)
+    expect(useUI.getState().sheets).toHaveLength(0)
   })
 })

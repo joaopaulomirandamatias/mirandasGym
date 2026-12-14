@@ -1673,6 +1673,7 @@ export default {
   "Pick a day up to today": "Pilih satu hari hingga hari ini",
   "Change date & time": "Ubah tanggal & waktu",
   "Workout moved": "Jadwal latihan dipindahkan",
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Memindahkan sesi latihan ini akan melampaui batas harian {0} jenis latihan. Pilih tanggal lain.",
   "Change duration": "Ubah durasi",
   "Duration changed": "Durasi diubah",
   "Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.": "Lupa mengakhiri sesi tepat waktu? Atur durasi sesi yang sebenarnya. Waktu mulai dan catatan set tidak akan berubah.",

@@ -1613,6 +1613,7 @@ export default {
   'Pick a day up to today': 'Bugüne kadar bir gün seç',
   'Change date & time': 'Tarih ve saati değiştir',
   'Workout moved': 'Antrenman taşındı',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Bu antrenmanı taşımak, günlük {0} farklı egzersiz sınırını aşar. Başka bir tarih seç.",
   'Change duration': 'Süreyi değiştir',
   'Duration changed': 'Süre değiştirildi',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Zamanında bitirmeyi mi unuttun? Antrenmanın gerçekte ne kadar sürdüğünü ayarla. Başlangıç saati ve setler aynı kalır.',

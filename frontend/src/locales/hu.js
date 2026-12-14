@@ -1305,6 +1305,7 @@ export default {
   'Pick a day up to today': 'Válassz egy napot a mai napig',
   'Change date & time': 'Dátum és idő módosítása',
   'Workout moved': 'Edzés áthelyezve',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Az edzés áthelyezése meghaladná a napi {0} különböző gyakorlatból álló keretet. Válassz másik dátumot.",
   'Change duration': 'Időtartam módosítása',
   'Duration changed': 'Időtartam módosítva',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Elfelejtetted időben befejezni? Add meg, valójában meddig tartott az edzés. A kezdési idő és a sorozatok megmaradnak.',

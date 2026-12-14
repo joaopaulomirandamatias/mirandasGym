@@ -1616,6 +1616,7 @@ export default {
   'There’s no routine to review yet. Build one with at least two exercises first.': 'Поки немає програми для розбору. Спершу створи програму щонайменше з двома вправами.',
   'Change date & time': 'Змінити дату й час',
   'Workout moved': 'Тренування перенесено',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Перенесення цього тренування перевищить денний ліміт у {0} різних вправ. Виберіть іншу дату.",
   'Change duration': 'Змінити тривалість',
   'Duration changed': 'Тривалість змінено',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Тренування не завершено вчасно? Вкажи, скільки воно насправді тривало. Час початку й підходи залишаться без змін.',

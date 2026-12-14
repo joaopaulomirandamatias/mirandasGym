@@ -1672,6 +1672,7 @@ export default {
   'Pick a day up to today': 'আজ পর্যন্ত একটি দিন বেছে নিন',
   'Change date & time': 'তারিখ ও সময় বদলান',
   'Workout moved': 'ওয়ার্কআউট সরানো হয়েছে',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "এই ওয়ার্কআউটটি সরালে প্রতিদিনের {0}টি ভিন্ন ব্যায়ামের সীমা ছাড়িয়ে যাবে। অন্য তারিখ বেছে নিন।",
   'Change duration': 'সময়কাল বদলান',
   'Duration changed': 'সময়কাল বদলানো হয়েছে',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'সময়মতো শেষ করতে ভুলে গেছেন? সেশনটি আসলে কতক্ষণ চলেছে তা সেট করুন। এর শুরুর সময় ও সেটগুলো থাকবে।',

@@ -1629,6 +1629,7 @@ export default {
   'Pick a day up to today': 'Vyber den, nejpozději dnešek',
   'Change date & time': 'Změnit datum a čas',
   'Workout moved': 'Trénink přesunut',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "Přesunutím tohoto tréninku byste překročili denní limit {0} různých cviků. Vyberte jiné datum.",
   'Change duration': 'Změnit délku',
   'Duration changed': 'Délka změněna',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': 'Trénink běžel déle, než měl? Nastav, jak dlouho opravdu trval. Čas začátku i série zůstanou.',

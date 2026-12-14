@@ -22,6 +22,8 @@ Para pausar compras novas, use `APPLE_STORE_PILOT=0` e preserve o bundle configu
 
 Com as credenciais da App Store Server API, a recuperação roda na inicialização e a cada cinco minutos. Ela consulta as notificações V2 já enviadas no Sandbox, valida novamente os avisos assinados e retoma páginas interrompidas pelo cursor criptografado `DATA_DIR/billing/apple-history/<bundle>.enc`. O cursor guarda as janelas ainda pendentes e os totais de falhas. Recibos e chaves ficam fora do cursor e dos logs. A Apple mantém o histórico do Sandbox por 30 dias. Lacunas fora desse prazo e casos que exigem revisão devem ser tratados antes de considerar a conciliação completa. [Histórico de notificações](https://developer.apple.com/documentation/appstoreserverapi/get-notification-history)
 
+Se a recuperação registrar um aviso inválido que exige revisão, o alerta continua aparecendo nos logs da API depois do reinício, mesmo em uma consulta que não encontra avisos novos. O alerta é genérico. Confira a entrega no App Store Connect e compare o estado da transação no Sandbox antes de concluir a homologação do estorno.
+
 ### Conferir a configuração antes de habilitar o piloto
 
 Execute no contêiner da API no Railway, com as variáveis do ambiente de testes. A consulta também funciona com `APPLE_STORE_PILOT=0`.

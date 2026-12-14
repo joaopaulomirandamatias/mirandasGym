@@ -1605,6 +1605,7 @@ export default {
   'Pick a day up to today': '請選擇今天或過去的日期',
   'Change date & time': '修改日期與時間',
   'Workout moved': '訓練紀錄已搬移',
+  "Moving this workout would exceed the daily limit of {0} different exercises. Choose another date.": "移動這筆訓練將超過每天可記錄 {0} 種不同訓練動作的上限。請選擇其他日期。",
   'Change duration': '修改訓練時長',
   'Duration changed': '時長已更新',
   'Forgot to finish on time? Set how long the session really took. It keeps its start time and its sets.': '忘記準時點擊結束？直接輸入實際的訓練總時長即可，開始時間與組數皆不受影響。',

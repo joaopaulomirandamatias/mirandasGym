@@ -31,11 +31,35 @@ const preload = `
   SignedDataVerifier.prototype.verifyAndDecodeNotification = verify;
   const listen = http.Server.prototype.listen;
   http.Server.prototype.listen = function (port, callback) { return listen.call(this, port, '127.0.0.1', callback); };
+  let historyNotice = process.env.TEST_APPLE_HISTORY_NOTICE;
+  let historyRequests = 0;
+  let historyThrough;
+  let reconcileHistory;
+  const historyWarnings = [];
+  const schedule = globalThis.setInterval;
+  globalThis.setInterval = (callback, delay, ...args) => {
+    if (callback.name === 'recoverAppleNotices') reconcileHistory = callback;
+    return schedule(callback, delay, ...args);
+  };
+  const error = console.error;
+  console.error = (...args) => {
+    if (String(args[0]).includes('Apple store pilot notification history')) historyWarnings.push(args.join(' '));
+    error(...args);
+  };
+  process.on('message', async message => {
+    if (message !== 'reconcile-apple-history') return;
+    await reconcileHistory();
+    process.send({ historyRequests, historyThrough, historyWarnings });
+  });
   globalThis.fetch = async (input, options) => {
     const url = new URL(input);
     if (url.origin === 'https://api.storekit-sandbox.apple.com') {
       if (url.pathname === '/inApps/v1/notifications/history' && options.method === 'POST') {
-        return Response.json({ notificationHistory: [], hasMore: false });
+        historyRequests++;
+        historyThrough = JSON.parse(options.body).endDate;
+        const notificationHistory = historyNotice ? [{ signedPayload: historyNotice }] : [];
+        historyNotice = undefined;
+        return Response.json({ notificationHistory, hasMore: false });
       }
       const target = /^\\/inApps\\/v1\\/transactions\\/(\\d+)$/.exec(url.pathname);
       if (target && options.method === 'GET') {
@@ -72,7 +96,7 @@ function setup(t) {
   async function start(overrides = {}) {
     await stop();
     child = spawn(process.execPath, ['--import', script, 'server.js'], { cwd: new URL('../', import.meta.url),
-      stdio: ['ignore', 'pipe', 'pipe'], env: {
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: {
         PORT: '0', DATA_DIR: dir, ORIGIN, RP_ID: 'budboost.example', BUDDY_ENABLED: '1', OPENAI_API_KEY: 'fixture-not-used',
         TEST_APPLE_SIGNING: signing, TEST_APPLE_RECEIPTS: receipts, APPLE_STORE_PILOT: '1', APPLE_STORE_BUNDLE_ID: BUNDLE,
         APPLE_STORE_ACCOUNTS: 'alice,bob', APPLE_STORE_PRODUCTS: JSON.stringify([{ productId: PRODUCT, credits: 24 }]),
@@ -98,7 +122,12 @@ function setup(t) {
       headers: { Origin: ORIGIN, 'Content-Type': 'application/json', ...auth }, body: body && JSON.stringify(body) });
     return { status: res.status, body: await res.json() };
   }
-  return { start, call, sign, confirm: receipt => call(`${BASE}/purchase`, { body: { signedTransactionInfo: receipt } }),
+  async function reconcileHistory() {
+    const response = once(child, 'message', { signal: AbortSignal.timeout(5000) });
+    child.send('reconcile-apple-history');
+    return (await response)[0];
+  }
+  return { start, call, sign, reconcileHistory, confirm: receipt => call(`${BASE}/purchase`, { body: { signedTransactionInfo: receipt } }),
     setProvider: lookup => fs.writeFileSync(receipts, JSON.stringify(lookup)) };
 }
 
@@ -140,4 +169,24 @@ test('the HTTP API resumes a verified StoreKit receipt after pause and restart, 
   f.setProvider({ [purchased]: purchase(purchased, { revocationDate: refundDate, revocationType: 'REFUND_PRORATED', revocationPercentage: 25_000 }) });
   for (let i = 0; i < 2; i++) assert.deepEqual(await f.confirm(purchase(purchased)), { status: 200, body: { status: 'granted' } });
   assert.equal(await balance(), 18);
+});
+
+test('Apple history still alerts on a rejected notice after restart while an ordinary backlog stays quiet', async t => {
+  const f = setup(t);
+  const alert = 'billing: Apple store pilot notification history needs attention';
+  await f.start();
+  const clean = await f.reconcileHistory();
+  assert.ok(clean.historyRequests > 0);
+  assert.ok(clean.historyThrough < Date.now() - 24 * 60 * 60_000);
+  assert.deepEqual(clean.historyWarnings, []);
+
+  await f.start({ TEST_APPLE_HISTORY_NOTICE: 'fixture.history.invalid-signature' });
+  const rejected = await f.reconcileHistory();
+  assert.ok(rejected.historyRequests > 0);
+  assert.ok(rejected.historyWarnings.includes(alert));
+
+  await f.start();
+  const afterRestart = await f.reconcileHistory();
+  assert.ok(afterRestart.historyRequests > 0);
+  assert.deepEqual([...new Set(afterRestart.historyWarnings)], [alert]);
 });
