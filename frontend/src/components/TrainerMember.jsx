@@ -191,7 +191,7 @@ function Workouts({ d, onComment, onEdit, onLog, onMore, more, levels, reviewLat
   </>
 }
 
-function Plan({ d, onAssign, onRemove, levels }) {
+function Plan({ d, onAssign, onEditWeek, onRemove, levels }) {
   const p = d.plans
   const name = id => p.routines.find(r => r.id === id)?.name
   const order = weekOrder(weekStartOf(p))
@@ -208,6 +208,9 @@ function Plan({ d, onAssign, onRemove, levels }) {
         })}
       </div>
       {p.queue && <div className="tr-tile-s">{t('Uses a queue: sessions move to the next free day.')}</div>}
+      {onEditWeek && <div className="tr-wo-a">
+        <Button size="sm" icon="calendar" onClick={onEditWeek}>{t('Edit week plan')}</Button>
+      </div>}
     </div>
     <div className="tr-card">
       <div className="tr-card-t">{t('Routines')}</div>
@@ -272,7 +275,7 @@ function Activity({ d }) {
  * `d` is a projection (GET /api/trainer/member or /api/sharing/preview). The handlers are optional:
  * without them the view is read-only (the member's preview, a gym lead).
  */
-export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onAssign, onWeigh, onMeasure, onRemoveRoutine, onDisconnect, onMore, more, preview = false }) {
+export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onAssign, onEditWeek, onWeigh, onMeasure, onRemoveRoutine, onDisconnect, onMore, more, preview = false }) {
   const shared = useMemo(() => new Set(d.shared || []), [d])
   const tabs = useMemo(() => [
     { value: 'overview', label: t('Overview') },
@@ -312,7 +315,7 @@ export default function TrainerMember({ d, onBack, onComment, onEdit, onLog, onA
         <Overview d={d} shared={shared} trainingGoal={trainingGoal} />
       </>}
       {tab === 'workouts' && shared.has('workouts') && <Workouts d={d} onComment={onComment} onEdit={onEdit} onLog={onLog} onMore={onMore} more={more} levels={levels} reviewLatest={reviewLatest} />}
-      {tab === 'plan' && shared.has('plans') && d.plans && <Plan d={d} onAssign={onAssign} onRemove={onRemoveRoutine} levels={levels} />}
+      {tab === 'plan' && shared.has('plans') && d.plans && <Plan d={d} onAssign={onAssign} onEditWeek={preview ? undefined : onEditWeek} onRemove={onRemoveRoutine} levels={levels} />}
       {tab === 'body' && <Body d={d} onWeigh={onWeigh} onMeasure={onMeasure} levels={levels} />}
       {tab === 'notes' && <Notes d={d} />}
       {tab === 'activity' && <Activity d={d} />}

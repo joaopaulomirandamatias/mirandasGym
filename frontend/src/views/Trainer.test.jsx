@@ -352,6 +352,56 @@ describe('one member', () => {
     expect(host.textContent).toContain('from Marco')
     expect(host.textContent).toContain('Assign a routine')
   })
+  it('moves a routine from the member plan and reloads the shared week in place', async () => {
+    mocks.params = { id: 'u_lea' }
+    const memberPath = '/api/trainer/member'
+    const detail = mocks.answers[memberPath]
+    mocks.answers['POST /api/trainer/ops'] = () => {
+      mocks.answers[memberPath] = { ...detail, plans: { ...detail.plans, week: { 3: ['tr_1'] } } }
+      return Promise.resolve({ applied: true })
+    }
+    const host = render(<TrainerPage />)
+    await settle()
+    click(byText(host, 'Plan'))
+    click(byText(host, 'Edit week plan'))
+    const close = vi.fn()
+    const sheet = render(mocks.sheets.at(-1)(close))
+    const destination = sheet.querySelector('select[aria-label="Move Strong 5x5 from Monday"]')
+    act(() => {
+      destination.value = '3'
+      destination.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(sheet.textContent).toContain('Current schedule: Strong 5x5')
+    expect(sheet.textContent).toContain('Proposed schedule: Strong 5x5')
+    expect(mocks.posts).toHaveLength(0)
+    click(byText(sheet, 'Apply week changes'))
+    await settle()
+
+    expect(mocks.posts).toEqual([['/api/trainer/ops', { memberId: 'u_lea', ops: [
+      { op: 'week.set', day: 1, ids: [], expectedIds: ['tr_1'] },
+      { op: 'week.set', day: 3, ids: ['tr_1'], expectedIds: [] },
+    ] }]])
+    expect(close).toHaveBeenCalledOnce()
+    expect(host.querySelector('.tr-week-grid .tr-day.on').textContent).toBe('WedStrong 5x5')
+    expect(host.textContent).toContain('from Marco')
+  })
+  it('closes the open week editor when the member changes plan access to view only', async () => {
+    mocks.params = { id: 'u_lea' }
+    const host = render(<TrainerPage />)
+    await settle()
+    click(byText(host, 'Plan'))
+    click(byText(host, 'Edit week plan'))
+    const sheet = mocks.sheets.at(-1)
+
+    const path = '/api/trainer/member'
+    const detail = mocks.answers[path]
+    mocks.answers[path] = { ...detail, levels: { ...detail.levels, plans: 'view' } }
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+
+    expect(mocks.closedSheets).toContain(sheet)
+    expect(byText(host, 'Edit week plan')).toBeUndefined()
+    expect(host.querySelector('.tr-week-grid .tr-day.on').textContent).toBe('MonStrong 5x5')
+  })
   it('compares workout days and opens the latest workout or the training plan for review', async () => {
     mocks.params = { id: 'u_lea' }
     mocks.answers['/api/trainer/member'].metrics.weeklyReview = { status: 'low', recentDays: 1, previousDays: 3 }

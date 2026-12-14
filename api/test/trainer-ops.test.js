@@ -74,6 +74,25 @@ test('routine.remove takes it off the week too; undo brings both back', () => {
   assert.throws(() => applyOps(base(), cleanOps([{ op: 'week.set', day: 2, ids: ['nope'] }]), { by, t: 1 }), /no such routine/);
 });
 
+test('week.set compares ordered legacy schedules and limits only the destination list', () => {
+  const S = base();
+  S.routines.push({ id: 0, name: 'Legacy number', ex: [{ id: 'bench' }] }, { id: '0', name: 'Legacy text', ex: [{ id: 'bench' }] });
+  S.week = { 1: 0, 2: null, 3: ['r1', 0], 4: ['r1', 0, 'r1', 0, 'r1'], 5: ['r1'], 6: '' };
+  const op = (day, ids, expectedIds) => ({ op: 'week.set', day, ids, expectedIds });
+  const before = structuredClone(S);
+  assert.throws(() => applyOps(S, cleanOps([op(1, [], ['0'])]), { by, t: 50 }),
+    error => error.status === 409 && error.code === 'week-changed');
+  assert.deepEqual(S, before);
+  assert.throws(() => applyOps(S, cleanOps([op(1, [], [0]), op(3, [], [0, 'r1'])]), { by, t: 50 }),
+    error => error.status === 409 && error.code === 'week-changed');
+  assert.deepEqual(S, before);
+  applyOps(S, cleanOps([op(1, [], [0]), op(2, ['r1'], []), op(3, [0, 'r1'], ['r1', 0]),
+    op(4, ['r1'], ['r1', 0, 'r1', 0, 'r1']), op(6, ['0'], [])]), { by, t: 60 });
+  assert.deepEqual(S.week, { 2: ['r1'], 3: [0, 'r1'], 4: ['r1'], 5: ['r1'], 6: ['0'] });
+  assert.throws(() => cleanOps([op(1, ['r1', 0, 'r1', 0, 'r1'], [])]), /up to 4 routine ids/);
+  for (const expected of [null, 'r1', [null]]) assert.throws(() => cleanOps([op(1, [], expected)]), /expectedIds/);
+});
+
 test('a routine.put origin is cleaned, and can only name the trainer who sends it', () => {
   const routine = { name: 'Push', ex: [{ id: 'bench' }] };
   // A library origin never comes from a trainer.

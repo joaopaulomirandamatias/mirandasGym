@@ -98,7 +98,10 @@ export function cleanOps(raw) {
         if (!Number.isInteger(day) || day < 0 || day > 6) throw bad('day is 0 (Sunday) to 6');
         const ids = o.ids == null ? [] : [].concat(o.ids);
         if (ids.length > 4 || !ids.every(idOk)) throw bad('ids are up to 4 routine ids');
-        return { op: o.op, day, ids };
+        const { expectedIds } = o;
+        if (expectedIds === undefined) return { op: o.op, day, ids };
+        if (!Array.isArray(expectedIds) || !expectedIds.every(idOk)) throw bad('expectedIds must be a list of routine ids');
+        return { op: o.op, day, ids, expectedIds: expectedIds.slice() };
       }
       case 'bodyweight.put':
         if (!isISO(o.d) || !finite(o.w, 1, 1000)) throw bad('a weigh-in is a date and a weight');
@@ -182,12 +185,24 @@ function setWeek(S, day, value, t) {
 const snapshot = (S, l, key) => { const i = findIn(S, l, key); return i >= 0 ? clone(S[l][i]) : null; };
 const newId = (prefix, rand) => prefix + rand(6).toString('hex');
 
+export function validateWeekExpectations(S, ops) {
+  for (const op of ops) {
+    if (op.op !== 'week.set' || op.expectedIds === undefined) continue;
+    const day = isMap(S?.week) ? S.week[op.day] : null;
+    const current = day == null || day === '' ? [] : [].concat(day);
+    if (current.length !== op.expectedIds.length || current.some((id, i) => !idOk(id) || id !== op.expectedIds[i])) {
+      throw new OpError(409, 'week-changed', 'that day changed since you looked');
+    }
+  }
+}
+
 /**
  * Applies `ops` (from cleanOps) to `S`, labelled `by`. Returns one record per op:
  *   { op, cat, summary: { kind, name?, d?, isNew? }, inverse: [restores], touched: [{ list, key }] }
  * `ctx.copyFor(op)` may give a `routine.put` its copy of a trainer's own routine (assign).
  */
 export function applyOps(S, ops, { by, t, rand = crypto.randomBytes } = {}) {
+  validateWeekExpectations(S, ops);
   const label = by ? { kind: 'trainer', id: by.id, name: String(by.name || '').slice(0, 60), at: t } : null;
   const out = [];
   let lastRoutine = null;

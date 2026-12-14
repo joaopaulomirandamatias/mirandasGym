@@ -3,6 +3,8 @@
 // (api/trainers/ops.js) merging on a member's device like any second device's change, `_by` and all.
 import { describe, expect, it } from 'vitest'
 import { sortMembers, flagText, changeText, changeLines, assignOutcome, assignResult, showsDashboard, trainerRoles, trainerError, initials, attentionOf } from './trainer-api.js'
+import { _setLangState, t } from './i18n-core.js'
+import ptBR from '../locales/pt-BR.js'
 import { mergeStates } from './sync-merge.js'
 import { applyOps, cleanOps } from '../../../api/trainers/ops.js'
 
@@ -60,6 +62,20 @@ describe('words', () => {
     expect(trainerError({ data: { code: 'not-shared' } })).toBe('They do not share that with you any more.')
     expect(initials('Lea Sommer')).toBe('LS')
     expect(initials('lea')).toBe('L')
+  })
+  it('explains a stale week in the active language and keeps the undo conflict distinct', () => {
+    const conflict = { status: 409, data: { code: 'week-changed' }, message: 'Conflict' }
+    expect(trainerError(conflict)).toBe('The week plan changed. Reload it before trying again.')
+
+    _setLangState('pt-BR', ptBR)
+    try {
+      expect(trainerError(conflict)).toBe('O plano da semana mudou. Confira a agenda atualizada antes de tentar de novo.')
+      expect(trainerError({ status: 409, data: { code: 'changed-since' } })).toContain('Desfazer')
+      expect(t('Edit week plan')).toBe('Editar plano semanal')
+      expect(t('Remove {0} from {1}', 'Costas', 'Sábado')).toBe('Tirar Costas da agenda de Sábado')
+    } finally {
+      _setLangState('en', {})
+    }
   })
 })
 

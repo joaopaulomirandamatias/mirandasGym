@@ -23,7 +23,7 @@
 import { OrgError } from './org-store.js';
 import { CATEGORY_IDS, cleanScopes, rank } from './scopes.js';
 import { summarize, project, customNames, progressPhotos, weeklyReviewOf } from './projections.js';
-import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy } from './ops.js';
+import { cleanOps, applyOps, applyRestores, fingerprintOf, OpError, OP_CATEGORY, customCopy, routineCopy, validateWeekExpectations } from './ops.js';
 import { originFor } from '../origin.js';
 import { validProgressDay, validProgressZone } from '../coach/core/progress-periods.js';
 import { dayIn } from '../integrations/calendar.js';
@@ -278,6 +278,8 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       const message = text(body.message, 300);
       try {
         let undo = null, item = null;
+        // A stale schedule suggestion can share a request with direct writes in another category.
+        if (tri.apply.length && tri.sugg.some(o => o.expectedIds !== undefined)) validateWeekExpectations(state.read(member.id), tri.sugg);
         if (tri.apply.length) {
           undo = applyFor(member, tri.apply, by, { grantId: tri.via }).undo;
           notify.push(member.id, 'change', [user.name]);

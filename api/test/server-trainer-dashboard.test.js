@@ -814,6 +814,84 @@ test('Personal activity and pending counts follow the current sharing, while the
   assert.equal(state('u_lea').week['4'], undefined);
 });
 
+test('moving a routine protects both days against newer student edits and keeps Undo', async t => {
+  const routines = ['r1', 'r2', 'r3', 0, '0'].map(id => ({ id, name: String(id), ex: [{ id: 'bench' }] }));
+  const h = await start(t, {}, { routines, week: { 1: 'r1', 3: ['r2'], 5: ['r3'], 6: [0] } });
+  const { call, state } = h;
+  const { conn, consent } = await connected(h, { plans: 'apply' });
+  const send = ops => call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops });
+  const inbox = () => call('u_lea', 'GET', '/api/sharing/inbox').then(r => r.body);
+  const planner = (await call('u_marco', 'GET', '/api/trainer/member?id=u_lea')).body.plans.week;
+  const student = (await call('u_lea', 'GET', '/api/data')).body;
+  assert.equal((await call('u_lea', 'PUT', '/api/data', { baseRev: student.rev,
+    state: { ...student.state, week: { ...student.state.week, 3: ['r3', 'r2'], 6: ['0'] } } })).status, 200);
+
+  const move = ids => [{ op: 'week.set', day: 1, expectedIds: [].concat(planner['1']), ids: [] },
+    { op: 'week.set', day: 3, expectedIds: ids, ids: [...ids, 'r1'] }];
+  const before = state('u_lea');
+  const beforeUndo = (await inbox()).undo;
+  const stale = await send(move(planner['3']));
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, 'week-changed');
+  const staleTyped = await send([{ op: 'week.set', day: 6, expectedIds: planner['6'], ids: [] }]);
+  assert.equal(staleTyped.status, 409);
+  assert.equal(staleTyped.body.code, 'week-changed');
+  assert.deepEqual(state('u_lea'), before);
+  assert.deepEqual((await inbox()).undo, beforeUndo);
+
+  const moved = await send(move(before.week['3']));
+  assert.equal(moved.status, 200);
+  assert.equal(moved.body.applied, 2);
+  assert.deepEqual(state('u_lea').week, { 3: ['r3', 'r2', 'r1'], 5: ['r3'], 6: ['0'] });
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/undo', { id: moved.body.undoId })).status, 200);
+  assert.deepEqual(state('u_lea').week, before.week);
+
+  assert.equal((await send([{ op: 'week.set', day: 3, ids: ['r2'] }])).status, 200);
+  assert.deepEqual(state('u_lea').week['3'], ['r2']);
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/update', { id: conn.id, consent, scopes: { plans: 'view' } })).status, 200);
+  assert.equal((await send(move(['r3', 'r2']))).status, 403);
+  assert.deepEqual(state('u_lea').week['3'], ['r2']);
+});
+
+test('a stale schedule suggestion fails before other operations apply and is checked again when accepted', async t => {
+  const routines = ['r1', 'r2', 'r3'].map(id => ({ id, name: id, ex: [{ id: 'bench' }] }));
+  const h = await start(t, {}, { routines, week: { 1: 'r1', 3: ['r2'], 5: ['r3'] } });
+  const { call, state } = h;
+  await connected(h, { plans: 'suggest', bodyweight: 'apply' });
+  const send = ops => call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops });
+  const inbox = () => call('u_lea', 'GET', '/api/sharing/inbox').then(r => r.body);
+  const move = ids => [{ op: 'week.set', day: 1, expectedIds: ['r1'], ids: [] },
+    { op: 'week.set', day: 3, expectedIds: ids, ids: [...ids, 'r1'] }];
+
+  const before = state('u_lea');
+  const beforeHistory = await inbox();
+  const staleMixed = await send([{ op: 'bodyweight.put', d: today, w: 68 }, ...move(['r3'])]);
+  assert.equal(staleMixed.status, 409);
+  assert.equal(staleMixed.body.code, 'week-changed');
+  assert.deepEqual(state('u_lea'), before);
+  assert.deepEqual(await inbox(), beforeHistory);
+
+  const proposal = await send(move(['r2']));
+  assert.equal(proposal.status, 200);
+  assert.equal(proposal.body.suggested, 2);
+  const student = (await call('u_lea', 'GET', '/api/data')).body;
+  assert.equal((await call('u_lea', 'PUT', '/api/data', { baseRev: student.rev,
+    state: { ...student.state, week: { ...student.state.week, 3: ['r3', 'r2'] } } })).status, 200);
+  const studentEdit = state('u_lea');
+  const accept = id => call('u_lea', 'POST', '/api/sharing/inbox/answer', { id, accept: true });
+  const staleAcceptance = await accept(proposal.body.suggestionId);
+  assert.equal(staleAcceptance.status, 409);
+  assert.equal(staleAcceptance.body.code, 'week-changed');
+  assert.deepEqual(state('u_lea'), studentEdit);
+  const history = await inbox();
+  assert.deepEqual(history.undo, beforeHistory.undo);
+  assert.equal(history.items.find(row => row.id === proposal.body.suggestionId).status, 'open');
+
+  const updated = await send(move(studentEdit.week['3']));
+  assert.equal((await accept(updated.body.suggestionId)).status, 200);
+  assert.deepEqual(state('u_lea').week, { 3: ['r3', 'r2', 'r1'], 5: ['r3'] });
+});
+
 test('the pilot Free limit applies to personal trainer writes and suggestion acceptance', async t => {
   const h = await start(t, {
     BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'u_lea',

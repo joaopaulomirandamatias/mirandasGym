@@ -27,6 +27,7 @@ import TrainerMember, { Avatar, FlagPill } from '../components/TrainerMember.jsx
 import { reviewText } from '../components/trainer-review-text.js'
 import TrainerTemplates from '../components/TrainerTemplates.jsx'
 import TrainerClasses from '../components/TrainerClasses.jsx'
+import TrainerWeekSheet from '../components/TrainerWeekSheet.jsx'
 import { templateText } from '../components/trainer-template-text.js'
 import { classText } from '../components/trainer-class-text.js'
 import { InviteSheet, GymCodeSheet, AssignSheet, CommentSheet, WeighSheet, WorkoutEditSheet, WorkoutAddSheet, MeasureSheet } from '../components/TrainerSheets.jsx'
@@ -379,6 +380,7 @@ function Detail({ id, entry, onBack, reloadList }) {
     onMore={older}
     onComment={levels.workouts !== 'off' && mine ? w => openMemberSheet(close => <CommentSheet member={member} workout={w} close={close} done={load} />) : null}
     onAssign={writable('plans') && mine ? () => openMemberSheet(close => <AssignSheet members={[asMember]} close={close} done={load} />) : null}
+    onEditWeek={writable('plans') && mine && d.plans ? () => openMemberSheet(close => <TrainerWeekSheet member={member} plans={d.plans} level={levels.plans} close={close} done={load} />) : null}
     onWeigh={writable('bodyweight') && mine ? () => openMemberSheet(close => <WeighSheet member={member} unit={d.unit} level={levels.bodyweight} close={close} done={load} />) : null}
     onEdit={writable('workouts') && mine ? w => openMemberSheet(close => <WorkoutEditSheet member={member} workout={w} customEx={d.customEx} unit={d.unit} level={levels.workouts} close={close} done={load} />) : null}
     onLog={writable('workouts') && mine ? () => openMemberSheet(close => <WorkoutAddSheet member={member} recent={recentIds(d)} customEx={d.customEx} unit={d.unit} level={levels.workouts} close={close} done={load} />) : null}

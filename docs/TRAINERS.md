@@ -241,6 +241,14 @@ this member, in the moment of the write:
   it. When the connection ends, open suggestions lapse.
 - Anything else is refused (403 `level`, or 404 for a stranger).
 
+For `week.set`, clients can send `expectedIds` with the ordered routine IDs they last read for
+that weekday. Use an empty list for a rest day, including a legacy day stored as an empty string.
+A single legacy ID is equivalent to a list containing that ID. Preserve each ID's type when
+sending the list. Send the list for each day when moving a routine. The server checks all expected
+days against the current schedule before changing it and checks again when the member accepts a
+suggestion. A conflict returns `409 week-changed` and leaves the schedule intact. Requests that
+omit the field keep the earlier behavior.
+
 Every entry a trainer writes carries `_by: { kind: 'trainer', id, name, at }`. It syncs as an
 ordinary field (an older app keeps it, `sync-merge.js` merges it like any other), and the app shows
 "from Marco" on the routine. An assigned routine also carries `origin` (`api/origin.js`,

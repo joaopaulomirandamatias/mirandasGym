@@ -145,6 +145,7 @@ export function trainerError(e) {
   if (code === 'level') return t('They did not let you change that.')
   if (code === 'not-synced') return t('They have not synced with the server yet.')
   if (code === 'rate-limited') return t('Too many tries. Give it a few minutes.')
+  if (code === 'week-changed') return t('The week plan changed. Reload it before trying again.')
   if (code === 'changed-since') return t('You changed it since. Undo anyway?')
   if (code === 'expired' || code === 'not-open') return t('That one is not open any more.')
   if (code === 'no-user') return t('No account with that id.')
