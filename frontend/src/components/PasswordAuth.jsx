@@ -109,8 +109,8 @@ export function AuthField({ label, hint, children }) {
 /* Sign in with name (or the profile's sign-in e-mail) and password, or — one tap away — redeem a reset code from the admin, which
    sets a new password and signs in. `onPasskey`, when given, offers the passkey instead. The
    inputs carry the autocomplete names password managers look for, inside a real form. */
-export function PasswordSignInSheet({ close, onPasskey }) {
-  const [mode, setMode] = useState('signin')   // 'signin' | 'reset'
+export function PasswordSignInSheet({ close, onPasskey, startWithReset = false }) {
+  const [mode, setMode] = useState(startWithReset ? 'reset' : 'signin')
   const [name, setName] = useState('')
   const [pw, setPw] = useState('')
   const [code, setCode] = useState('')
@@ -184,6 +184,7 @@ export function PasswordSignInSheet({ close, onPasskey }) {
   </>
 }
 export const openPasswordSignIn = onPasskey => ui().openSheet(close => <PasswordSignInSheet close={close} onPasskey={onPasskey} />)
+export const openPasswordReset = () => ui().openSheet(close => <PasswordSignInSheet close={close} startWithReset />)
 
 /* The password half of creating a profile. Name and invite code are the caller's state, so
    switching between passkey and password on the sign-up sheet keeps what was typed. */

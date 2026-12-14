@@ -9,7 +9,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
    and "I have a code", which redeems a recovery code like a device link. The phone app cannot
    make a passkey for the server, so there it says to use a browser and pair again. */
 const mocks = vi.hoisted(() => {
-  const state = { webauthn: true, config: null, sheets: [], MOBILE: false, redeem: null }
+  const state = { webauthn: true, config: null, sheets: [], MOBILE: false, redeem: null, brand: false, server: null }
   state.snapshot = () => ({
     config: state.config, S: {}, user: null, linkCode: null,
     setUser: vi.fn(), adoptProfile: vi.fn(), setGuest: vi.fn(), loadConfig: vi.fn(async () => state.config),
@@ -34,6 +34,8 @@ vi.mock('../lib/api.js', () => ({
   createPasskey: vi.fn(),
 }))
 vi.mock('../lib/mobile.js', () => ({ get MOBILE() { return mocks.MOBILE }, nativePlatform: async () => null, isAndroid: async () => false }))
+vi.mock('../lib/brand.js', async importOriginal => ({ ...await importOriginal(), get BUD_BRANDING() { return mocks.brand } }))
+vi.mock('../lib/budboost.js', () => ({ get BUDBOOST_SERVER() { return mocks.server } }))
 vi.mock('../components/Passkeys.jsx', () => ({ openDeviceLinkRedeem: vi.fn(() => { mocks.redeem = true }) }))
 vi.mock('../lib/demo.js', () => ({ DEMO: false, REPO: 'https://example.invalid' }))
 vi.mock('../sheets.jsx', () => ({ askAddDeviceData: vi.fn(), confirmSheet: vi.fn() }))
@@ -52,7 +54,15 @@ function mount(el) {
 }
 const button = (host, text) => [...host.querySelectorAll('button')].find(b => b.textContent.trim() === text)
 
-beforeEach(() => { mocks.webauthn = true; mocks.config = null; mocks.sheets.length = 0; mocks.MOBILE = false; mocks.redeem = null })
+beforeEach(() => {
+  mocks.webauthn = true
+  mocks.config = null
+  mocks.sheets.length = 0
+  mocks.MOBILE = false
+  mocks.redeem = null
+  mocks.brand = false
+  mocks.server = null
+})
 afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
 
 describe('Login: Lost access?', () => {
@@ -94,5 +104,40 @@ describe('LostAccessSheet', () => {
     const host = mount(<LostAccessSheet close={vi.fn()} />)
     expect(host.textContent).toContain('pair the app again')
     expect(button(host, 'I have a code')).toBeUndefined()
+  })
+})
+
+describe('BudBoost account recovery', () => {
+  it.each(['web browser', 'app installed'])('opens the password reset form directly in a %s', platform => {
+    mocks.brand = true
+    mocks.webauthn = false
+    if (platform === 'app installed') {
+      mocks.MOBILE = true
+      mocks.server = 'https://budboost.com.br'
+    } else {
+      mocks.config = { password_login: true }
+    }
+
+    const page = mount(<Login />)
+    act(() => button(page, 'Lost access?').click())
+    const close = vi.fn()
+    const recovery = mount(mocks.sheets[0](close))
+    expect(recovery.textContent).not.toContain('docker compose')
+    expect(button(recovery, 'I have a code')).toBeUndefined()
+    act(() => button(recovery, 'Use a password reset code').click())
+    expect(close).toHaveBeenCalledOnce()
+    const resetForm = mount(mocks.sheets[1](vi.fn()))
+    expect(resetForm.querySelector('h3').textContent).toBe('Reset your password')
+    expect(resetForm.querySelector('[name="reset-code"]')).toBeTruthy()
+    expect(resetForm.querySelector('[autocomplete="current-password"]')).toBeNull()
+  })
+
+  it('keeps the passkey redemption available on a supported web browser', () => {
+    mocks.brand = true
+    const sheet = mount(<LostAccessSheet close={vi.fn()} password />)
+    expect(button(sheet, 'Use a password reset code')).toBeTruthy()
+    expect(sheet.textContent).not.toContain('docker compose')
+    act(() => button(sheet, 'I have a code').click())
+    expect(mocks.redeem).toBe(true)
   })
 })

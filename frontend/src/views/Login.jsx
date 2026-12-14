@@ -161,6 +161,9 @@ export default function Login({ publicEntry = false, createAccount = false, prov
       <Button variant="primary" icon="key" onClick={() => openPasswordSignIn()}>{t('Sign in')}</Button>
       <div style={{ height: 10 }} />
       <Button icon="plusCircle" onClick={register}>{t('Create new profile')}</Button>
+      <div className="login-help">
+        <Button variant="ghost" onClick={() => openLostAccess({ password: true })}>{t('Lost access?')}</Button>
+      </div>
     </div>
   )
 
@@ -237,7 +240,7 @@ export default function Login({ publicEntry = false, createAccount = false, prov
       </div>}
       {(canRegister || canGuest) && <div className="login-help">
         {passkeys && <Button variant="ghost" icon="qr" onClick={openDeviceLinkRedeem}>{t('Use a code from your other device')}</Button>}
-        {canRegister && <Button variant="ghost" onClick={openLostAccess}>{t('Lost access?')}</Button>}
+        {canRegister && <Button variant="ghost" onClick={() => openLostAccess({ password: pwOn })}>{t('Lost access?')}</Button>}
         {guest}
       </div>}
       {passkeys && <p className="login-hint">{pwOn

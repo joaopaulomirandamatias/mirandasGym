@@ -132,6 +132,8 @@ O comando verifica os catálogos e lista a configuração do webhook no Sandbox.
 
 No relatório do A4, `customers` conta os cadastros distintos do catálogo. `confirmed`, `missing` e `deleted` mostram os resultados confirmados pelo Asaas. `unverified` mostra o que resta verificar se a consulta for interrompida, inclusive quando o Sandbox limita a frequência das chamadas.
 
+O A4 também confere se alguma carteira recebedora do catálogo pertence à conta emissora autenticada. Se `recipientWallets` indicar `carteira-recebedora-na-conta-emissora`, substitua a carteira dessa oferta pela conta Sandbox do Personal. No A3, `missingKinds` identifica a modalidade ausente quando o catálogo não cobre as assinaturas Individual e Grupo.
+
 Para conferir a configuração do Essencial antes do ciclo, selecione a checagem dedicada. Ela usa os mesmos eventos de assinatura do A3 e também exige um plano individual Essencial com zero créditos e ao menos uma conta de teste presente nas duas listas. `appAccess.sharedAccounts` informa apenas a quantidade de contas em comum. O preflight verifica a configuração candidata mesmo com as flags desligadas. O aceite do ciclo exige pagar no Sandbox, confirmar a liberação no BudBoost e verificar a sincronização no aparelho.
 
 ```sh

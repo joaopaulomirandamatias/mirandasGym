@@ -66,6 +66,8 @@ O perfil `preview` pode incorporar uma prova de rotação já aprovada. O ambien
 
 Use o endereço público **Excluir conta do BudBoost** no campo de exclusão de conta do Play Console. O botão **Abrir minha conta** leva à página **Conta** no navegador. Se for preciso entrar, faça login e depois selecione **Excluir minha conta**. O fluxo usa a sessão e a confirmação que o BudBoost já exige para essa operação. Para verificar o endereço antes de enviar, abra-o em uma janela privada e faça o percurso com uma conta de teste. [Página pública de exclusão](https://budboost.com.br/excluir-conta.html) · [Requisitos do Google Play](https://support.google.com/googleplay/android-developer/answer/13327111?hl=pt-BR)
 
+Se a pessoa já tem um código de redefinição, **Perdeu o acesso? → Usar código de redefinição** abre o formulário no navegador e no app BudBoost. Ao começar por **Abrir minha conta** no site de exclusão, a página **Conta** continua sendo o destino após entrar. O código da senha é separado do código para adicionar um dispositivo com chave de acesso.
+
 ### Política de privacidade, saúde e Desafios
 
 Publique a política do BudBoost em português, com a identificação do responsável pelo tratamento, um canal de privacidade atendido e os prazos de retenção aplicáveis. Use a mesma URL HTTPS no Play Console, no app e no atalho de informações do Health Connect. Confira os três caminhos, incluindo a abertura do atalho com o Android fechado. O endereço de exclusão de conta é preenchido no campo próprio. [Dados do usuário no Google Play](https://support.google.com/googleplay/android-developer/answer/10144311?hl=pt-BR) · [Política do Health Connect](https://developer.android.com/health-and-fitness/health-connect/get-started#show-privacy-policy)

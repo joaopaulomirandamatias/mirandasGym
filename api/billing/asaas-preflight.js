@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { appAccessPilotAccounts, isEssencialPlanId } from './app-access.js';
 import { AsaasError, asaasBillingWebhookEvents, createAsaasSandbox } from './asaas.js';
-import { buddySubscriptionConfig } from './buddy-subscriptions-config.js';
+import { BUDDY_SUBSCRIPTION_KINDS, buddySubscriptionConfig } from './buddy-subscriptions-config.js';
 import { personalBillingConfig } from './config.js';
 import { personalSplitConfig } from './personal-split-config.js';
 import { buddyTopupConfig } from './topups-config.js';
@@ -13,7 +13,7 @@ const SUBSCRIPTIONS = { flag: 'ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX', read: buddySu
 const PILOTS = {
   A1: { flag: 'ASAAS_PERSONAL_SANDBOX', read: personalBillingConfig, recurring: true },
   A2: { ...TOPUPS, sources: ['individual'] },
-  A3: SUBSCRIPTIONS,
+  A3: { ...SUBSCRIPTIONS, kinds: BUDDY_SUBSCRIPTION_KINDS },
   A4: { flag: 'ASAAS_PERSONAL_SPLIT_SANDBOX', read: personalSplitConfig, recurring: true, split: true },
   A6: { ...TOPUPS, sources: ['group', 'trainer'] },
   ESSENCIAL: { ...SUBSCRIPTIONS, appAccess: true },
@@ -98,6 +98,10 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
     const missingSources = catalogSources ? pilot.sources.filter(source => !catalogSources.has(source)) : [];
     report.pilots[name] = { catalog: !config ? 'ausente-ou-invalido' : missingSources.length ? 'destinos-ausentes' : 'valido',
       webhook: 'nao-verificado', ...(missingSources.length ? { missingSources } : {}) };
+    if (config && pilot.kinds) {
+      const missingKinds = pilot.kinds.filter(kind => !config.catalog.some(plan => plan.kind === kind));
+      if (missingKinds.length) Object.assign(report.pilots[name], { catalog: 'modalidades-ausentes', missingKinds });
+    }
     if (pilot.appAccess) {
       const entry = report.pilots[name];
       entry.appAccess = checkAppAccessPilot(env, config?.accounts);
@@ -128,16 +132,25 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
     const offers = configs.get('A4')?.offers;
     const offer = offers?.values().next().value;
     let status = 'nao-verificada';
+    let recipientWallets = 'nao-verificadas';
     if (offer && !['chave-recusada', 'acesso-negado', 'limite-do-provedor'].includes(hook.status)) {
-      try { status = (await provider.walletIds()).includes(offer.issuerWalletId) ? PASS : 'carteira-emissora-divergente'; }
-      catch (error) { status = providerStatus(error); }
+      try {
+        const ownedWallets = new Set(await provider.walletIds());
+        status = ownedWallets.has(offer.issuerWalletId) ? PASS : 'carteira-emissora-divergente';
+        if (status === PASS) {
+          recipientWallets = [...offers.values()].some(item => ownedWallets.has(item.walletId))
+            ? 'carteira-recebedora-na-conta-emissora' : PASS;
+        }
+      } catch (error) { status = providerStatus(error); }
     }
     report.pilots.A4.issuerWallet = status;
+    report.pilots.A4.recipientWallets = recipientWallets;
     if (offers) report.pilots.A4.customers = await checkCustomers(provider, offers, status === PASS);
   }
   report.ready = Object.values(report.pilots).every(entry => entry.catalog === 'valido' && entry.webhook === PASS &&
     (entry.appAccess === undefined || entry.appAccess.status === PASS) &&
-    (entry.issuerWallet === undefined || (entry.issuerWallet === PASS && entry.customers?.status === PASS)));
+    (entry.issuerWallet === undefined ||
+      (entry.issuerWallet === PASS && entry.recipientWallets === PASS && entry.customers?.status === PASS)));
   return report;
 }
 
