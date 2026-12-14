@@ -11,6 +11,7 @@ const CHECK_MS = 30_000
 const format = new Intl.NumberFormat('pt-BR')
 const creditsText = credits => `${format.format(credits)} ${credits === 1 ? 'crédito' : 'créditos'}`
 const initial = { loading: true, offers: [] }
+const changedOffer = { offers: [], notice: 'A oferta mudou. Confira as recargas disponíveis.' }
 
 export default function BuddyAppleStore({ userId }) {
   const config = useStore(state => state.config)
@@ -142,25 +143,44 @@ export default function BuddyAppleStore({ userId }) {
       void balance()
     }
     session.catalog = catalog
-    session.launch = async ({ productId, displayPrice }) => {
+    session.launch = async ({ productId, displayPrice, credits }) => {
       if (!active() || !online() || !session.scope || session.loading || session.checking ||
           session.launching || session.needsCheck || session.pending) return
       session.launching = true
       change({ launching: true, notice: '', error: '' })
       let reload = false
+      let confirmingOffer = true
       try {
-        const { status } = await session.bridge.launchPurchase({ ...session.scope, productId, displayPrice })
-        if (!active()) return
-        if (status === 'pending') {
-          session.pending = true
-          change({ pending: true })
-        } else if (status === 'cancelled') {
-          change({ notice: 'Compra cancelada na App Store.' })
-        } else if (status !== 'purchased') throw new Error('Unknown Apple Store checkout result')
+        // The account may still have recovery access after this offer is removed.
+        const current = await api('/api/billing/store/apple/products', { cache: 'no-store' })
+        if (!active() || !online()) return
+        const products = Array.isArray(current?.products) ? current.products.filter(item => item?.productId === productId) : []
+        if (current?.mode !== 'sandbox' || typeof current.appAccountToken !== 'string' ||
+            current.appAccountToken.toLowerCase() !== session.scope.appAccountToken || products.length !== 1 || products[0].credits !== credits) {
+          reload = true
+          change(changedOffer)
+        } else {
+          confirmingOffer = false
+          const { status } = await session.bridge.launchPurchase({ ...session.scope, productId, displayPrice })
+          if (!active()) return
+          if (status === 'pending') {
+            session.pending = true
+            change({ pending: true })
+          } else if (status === 'cancelled') {
+            change({ notice: 'Compra cancelada na App Store.' })
+          } else if (status !== 'purchased') throw new Error('Unknown Apple Store checkout result')
+        }
       } catch (error) {
-        reload = error?.code === 'apple-offer-changed'
-        change(reload ? { notice: 'O preço ou a disponibilidade mudou. Confira a oferta atual.' } :
-          { error: 'Não foi possível concluir a etapa de pagamento na App Store.' })
+        if (confirmingOffer) {
+          if (error?.status === 404) {
+            session.catalogIncomplete = true
+            change({ offers: [] })
+          }
+          change({ error: 'Não foi possível confirmar a oferta no BudBoost. Tente novamente.' })
+        } else {
+          reload = error?.code === 'apple-offer-changed'
+          change(reload ? changedOffer : { error: 'Não foi possível concluir a etapa de pagamento na App Store.' })
+        }
       } finally {
         session.launching = false
         change({ launching: false })
@@ -207,7 +227,7 @@ export default function BuddyAppleStore({ userId }) {
         <p className="small">Confira se a tela de pagamento da Apple indica uma compra de teste.</p>
         {screen.loading && <p role="status">Consultando recargas…</p>}
         {screen.offline && <p role="status">Sem conexão. Vamos retomar a verificação quando o aparelho voltar a ficar online.</p>}
-        {screen.launching && <p role="status">Aguardando a App Store…</p>}
+        {screen.launching && <p role="status">Preparando pagamento…</p>}
         {screen.checking && <p role="status">Verificando compras…</p>}
         {screen.pending && <p role="status">A Apple ainda está confirmando o pagamento. Se você voltar ao Buddy, o pedido ainda pode ser aprovado. Ao reabrir as recargas, vamos verificar se a Apple confirmou.</p>}
         {screen.finishing && <p role="status">Ainda estamos concluindo a entrega. Use “Verificar compras” para retomar a mesma recarga.</p>}

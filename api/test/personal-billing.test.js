@@ -859,6 +859,47 @@ test('the same chargeback receipt restores the original Personal cycle after the
   assert.equal(periods()[0].status, 'refunded');
 });
 
+test('a suspended Personal cycle retries its newer receipt while the provider still omits the charge amount', async t => {
+  const { f, first, webhookInbox, pending } = await activatePersonalWithInbox(t);
+  const original = f.seatPlan(uid);
+  const student = 'u_student';
+  const code = f.org.createCode({ ownerId: uid }).row;
+  const connection = f.org.connect({ memberId: student, code, scopes: { plans: 'apply' } }).grant;
+  const periods = () => JSON.parse(fs.readFileSync(f.file, 'utf8')).orders[0].payments;
+  const terms = { checkoutSession: first.checkoutId, externalReference: first.reference, billingType: card, value: first.amountCents / 100 };
+  const received = (id, minute, fields = terms) => f.pay('PAYMENT_RECEIVED', id, first.id, fields, `2026-01-31 13:${minute}:00`);
+  const held = { ...first, status: 'AWAITING_CHARGEBACK_REVERSAL' };
+  f.payment(first.id, held);
+  assert.equal((await f.pay('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'held', first.id, terms, '2026-01-31 13:03:00')).status, 200);
+  await eventually(() => periods()[0].status === 'suspended' && !pending('held'));
+  const suspended = periods()[0];
+
+  f.payment(first.id, { ...held, amountCents: null });
+  const eventId = 'restoration-while-amount-missing';
+  assert.equal((await received(eventId, '04')).status, 200);
+  await eventually(() => !pending(eventId) || pending(eventId).attempts > 0);
+  assert.ok(pending(eventId)?.attempts > 0);
+  assert.equal((await received('different-amount', '05', { ...terms, value: 1 })).status, 200);
+  await eventually(() => !pending('different-amount'));
+  f.payment(first.id, { ...held, subscriptionId: null });
+  assert.equal((await received('older-receipt-missing-link', '02')).status, 200);
+  await eventually(() => !pending('older-receipt-missing-link'));
+  assert.deepEqual(periods(), [suspended]);
+  assert.equal(f.seatPlan(uid).limit, 0);
+  assert.throws(() => f.org.answer(uid, connection.id, true), { code: 'trainer-seats-expired' });
+
+  f.payment(first.id, { ...first, status: 'RECEIVED' });
+  f.setTime('2026-01-31T13:10:00Z');
+  f.boot({ webhookInbox, cfg: null });
+  await eventually(() => !pending(eventId));
+  assert.deepEqual(f.seatPlan(uid), original);
+  assert.equal(f.org.answer(uid, connection.id, true).status, 'active');
+  assert.equal(f.org.trainerSeats(uid).available, 1);
+  assert.equal((await received(eventId, '04')).status, 200);
+  assert.deepEqual(periods().map(row => [row.id, row.status]), [[first.id, 'paid']]);
+  assert.equal(f.createCalls.length, 1);
+});
+
 test('a recorded cycle suspends if its own canonical charge has incompatible terms', async t => {
   const f = fixture(t);
   await f.start();

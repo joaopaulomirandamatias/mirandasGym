@@ -207,6 +207,79 @@ it('finishes an earlier grant after its offer leaves the catalog and only sells 
   })
 })
 
+it('rechecks an offer at checkout and keeps earlier receipts recoverable when sales pause', async () => {
+  await mount()
+  expect(button('Comprar').disabled).toBe(false)
+  const initialApi = h.api.getMockImplementation()
+  const paused = { mode: 'sandbox', appAccountToken, products: [], recoveryProductIds: [productId] }
+  const preflight = Promise.withResolvers()
+  let checks = 0
+  h.api.mockImplementation(async (path, options) => {
+    if (path !== `${endpoint}/products`) return initialApi(path, options)
+    expect(options).toEqual({ cache: 'no-store' })
+    return ++checks === 1 ? preflight.promise : paused
+  })
+  // The account remains eligible to recover its original grant while the visible quote ages.
+  purchases = [proof]
+  await act(async () => {
+    const buy = button('Comprar')
+    buy.click()
+    buy.click()
+  })
+  expect(checks).toBe(1)
+  expect(button('Comprar').disabled).toBe(true)
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  await act(async () => preflight.resolve(paused))
+  expect(button('Comprar')).toBeUndefined()
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  expect(h.plugin.queryUnfinished.mock.lastCall[0]).toMatchObject({ productIds: [], recoveryProductIds: [productId] })
+  expect(submissions().map(([, opts]) => JSON.parse(opts.body))).toEqual([{ signedTransactionInfo }])
+  expect(h.plugin.finishTransaction).toHaveBeenCalledOnce()
+})
+
+it('requires a fresh tap on a changed credit amount and passes through the updated StoreKit price', async () => {
+  await mount()
+  const initialApi = h.api.getMockImplementation()
+  h.api.mockImplementation(async (path, options) => path === `${endpoint}/products`
+    ? { mode: 'sandbox', appAccountToken, products: [{ productId, credits: 25 }] }
+    : initialApi(path, options))
+  const displayPrice = 'R$ 8,90'
+  h.plugin.queryProducts.mockResolvedValueOnce({ products: [{ ...offer, displayPrice }] })
+  await click('Comprar')
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('A oferta mudou')
+  expect(host.textContent).toContain(`25 créditos · ${displayPrice}`)
+  await click('Comprar')
+  expect(h.plugin.launchPurchase).toHaveBeenCalledExactlyOnceWith({ productId, displayPrice, appAccountToken, sessionId: expect.any(String) })
+})
+
+it('leaves StoreKit unopened if the offer check fails and allows a fresh retry', async () => {
+  await mount()
+  const initialApi = h.api.getMockImplementation()
+  h.api.mockImplementationOnce(async (path, options) => {
+    if (path === `${endpoint}/products`) throw new Error('Temporary network failure')
+    return initialApi(path, options)
+  })
+  await click('Comprar')
+  expect(host.textContent).toContain('Não foi possível confirmar a oferta no BudBoost')
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  await click('Comprar')
+  expect(h.plugin.launchPurchase).toHaveBeenCalledOnce()
+})
+
+it('ignores a checkout offer returned after the paired bearer changes', async () => {
+  await mount()
+  const initialApi = h.api.getMockImplementation()
+  const response = Promise.withResolvers()
+  h.api.mockImplementation(async (path, options) => path === `${endpoint}/products` ? response.promise : initialApi(path, options))
+  await click('Comprar')
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  h.auth = { ...h.auth, headers: { Authorization: 'Bearer test-other-account' } }
+  await act(async () => response.resolve({ mode: 'sandbox', appAccountToken, products: [{ productId, credits: 10 }] }))
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  expect(submissions()).toHaveLength(0)
+})
+
 it('prevents direct access when the authenticated user differs or the server is not BudBoost', async () => {
   serverAccount = 'outra'
   await mount()

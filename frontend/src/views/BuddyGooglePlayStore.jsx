@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import Icon from '../components/Icon.jsx'
 import { Button } from '../components/ui.jsx'
 import { api } from '../lib/api.js'
-import { googlePlayBridge, loadPlayCatalog, playPurchaseRecovery } from '../lib/google-play-store.js'
+import { googlePlayBridge, loadPlayCatalog, loadPlayProducts, playPurchaseRecovery } from '../lib/google-play-store.js'
 import { useStore } from '../store/useStore.js'
 
 export { useGooglePlayStoreAvailable } from '../lib/google-play-store.js'
@@ -124,13 +124,35 @@ export default function BuddyGooglePlayStore({ userId }) {
     session.launch = async offer => {
       if (!active() || !session.bridge || !session.accountId || session.launching || session.checking || session.unfinished ||
           session.loading || navigator.onLine === false) return
-      session.launching = true
-      change({ launching: true, notice: '', error: '' })
+      const attempt = {}
+      session.launching = attempt
+      change({ launching: 'catalog', notice: '', error: '' })
+      let current
+      try { current = await loadPlayProducts() }
+      catch {
+        if (!active() || session.launching !== attempt) return
+        clearLaunch()
+        change({ offers: [], error: 'Não foi possível confirmar as recargas disponíveis. Atualize as ofertas e tente novamente.' })
+        return
+      }
+      if (!active() || session.launching !== attempt) return
+      if (session.checking || session.unfinished || session.loading || navigator.onLine === false) {
+        clearLaunch()
+        return
+      }
+      if (current.accountId !== session.accountId || current.creditsByProduct.get(offer.productId) !== offer.credits) {
+        clearLaunch()
+        await catalog()
+        change({ notice: 'A recarga mudou. Confira a oferta atual antes de tentar de novo.' })
+        return
+      }
+      change({ launching: 'purchase' })
       session.returnTimer = setTimeout(() => { clearLaunch(); check(); void balance() }, RETURN_MS)
       try {
         const { productId, priceMicros, currencyCode } = offer
         await session.bridge.launchPurchase({ productId, priceMicros, currencyCode, obfuscatedAccountId: session.accountId })
       } catch (error) {
+        if (!active() || session.launching !== attempt) return
         clearLaunch()
         if (error?.code === 'play-cancelled') change({ notice: 'Compra cancelada no Google Play.' })
         else if (error?.code === 'play-already-owned') check()
@@ -169,7 +191,7 @@ export default function BuddyGooglePlayStore({ userId }) {
     }
   }, [offered, uid])
 
-  const disabled = screen.offline || screen.loading || screen.launching || screen.checking || screen.pending > 0 || screen.retry > 0 || screen.purchaseError
+  const disabled = screen.offline || screen.loading || !!screen.launching || screen.checking || screen.pending > 0 || screen.retry > 0 || screen.purchaseError
   return <div className="narrow">
     <header className="hdr">
       <button type="button" className="iconbtn" data-back="/buddy" aria-label="Voltar para o Buddy" onClick={() => navigate('/buddy')}>
@@ -183,7 +205,8 @@ export default function BuddyGooglePlayStore({ userId }) {
         <p className="small">Use uma conta licenciada para testes e confira o aviso de compra de teste no Google Play.</p>
         {screen.loading && <p role="status">Consultando recargas…</p>}
         {screen.offline && <p role="status">Sem conexão. A verificação será retomada quando o aparelho voltar a ficar online.</p>}
-        {screen.launching && <p role="status">Aguardando o retorno do Google Play…</p>}
+        {screen.launching === 'catalog' && <p role="status">Conferindo a recarga…</p>}
+        {screen.launching === 'purchase' && <p role="status">Aguardando o retorno do Google Play…</p>}
         {screen.checking && <p role="status">Verificando compras…</p>}
         {screen.pending > 0 && <p role="status">O Google Play ainda está confirmando o pagamento. O saldo será atualizado após a confirmação.</p>}
         {screen.retry > 0 && <p role="status">Ainda não foi possível confirmar a entrega. Use “Verificar compras” para recuperar a mesma recarga.</p>}
@@ -200,7 +223,7 @@ export default function BuddyGooglePlayStore({ userId }) {
           <div><strong>{offer.title}</strong><p className="small">{creditsText(offer.credits)} · {offer.formattedPrice}</p></div>
           <Button type="button" variant="primary" disabled={disabled} onClick={() => ref.current?.launch(offer)}>Comprar</Button>
         </div>)}
-        <Button type="button" variant="plain" disabled={screen.offline || screen.loading || screen.launching} onClick={() => ref.current?.catalog()}>Atualizar recargas</Button>
+        <Button type="button" variant="plain" disabled={screen.offline || screen.loading || !!screen.launching} onClick={() => ref.current?.catalog()}>Atualizar recargas</Button>
       </section>
     </>}
   </div>

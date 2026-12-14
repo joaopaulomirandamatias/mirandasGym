@@ -49,6 +49,8 @@ O código de saída 1 indica que falta comprovar um dos itens do servidor. Após
 
 Se o catálogo de ofertas falhar, verifique uma compra já iniciada e depois reconecte o iPhone com a tela de recargas aberta. A lista de produtos e os preços devem voltar sem reabrir a compra. Repita usando o botão **Verificar compras** após restabelecer a conexão.
 
+Ao tocar em **Comprar**, o aplicativo confirma na API a conta vinculada, o produto e a quantidade de créditos exibida. O StoreKit confere o preço localizado antes de abrir o pagamento. Para testar a pausa, deixe a tela com uma oferta aberta e desative novas compras. Toque na oferta anterior e confirme que o pagamento não abre. A conta ainda pode usar **Verificar compras** para concluir um recibo conhecido.
+
 ## Concessões, estornos e privacidade
 
 A API valida ambiente, bundle, produto permitido, tipo consumível, quantidade unitária, identificador, datas e `appAccountToken`. O valor dos créditos só vem do catálogo do servidor. A API guarda a intenção antes de alterar a carteira. O mesmo identificador de concessão permite repetir a operação em caso de falha de armazenamento. Junto ao vínculo da conta, o diário guarda os identificadores protegidos de até 48 produtos oferecidos mais recentemente. Eles servem para reconhecer estornos e reversões de uma compra que ainda não chegou à carteira. A exclusão da conta remove esse vínculo. Registros antigos ganham a associação na próxima consulta de um catálogo com ofertas. Se um aviso anterior passou pelo cursor antes de existir esse vínculo, trate a transação pendente com uma nova entrega do aviso assinado ou na revisão da conciliação.

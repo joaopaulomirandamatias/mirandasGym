@@ -80,6 +80,57 @@ it('passes the exact Play quote and server binding, and updates the wallet after
     .toEqual(Array(2).fill({ productId, purchaseToken }))
 })
 
+it('does not open Google Play for an offer withdrawn while the page is open', async () => {
+  await mount()
+  expect(button('Comprar').disabled).toBe(false)
+  const fetch = h.api.getMockImplementation()
+  h.api.mockImplementation((path, options) => path === endpoint
+    ? Promise.reject(Object.assign(new Error('store-unavailable'), { status: 404 }))
+    : fetch(path, options))
+
+  await click('Comprar')
+
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  expect(button('Comprar')).toBeUndefined()
+  expect(host.querySelector('[role="alert"]').textContent).toContain('Não foi possível confirmar as recargas disponíveis')
+  await click('Verificar compras')
+  expect(h.plugin.queryPurchases).toHaveBeenCalledTimes(2)
+})
+
+it('asks for another confirmation if the server changes the credits on the same Play product', async () => {
+  await mount()
+  const fetch = h.api.getMockImplementation()
+  h.api.mockImplementation((path, options) => path === endpoint
+    ? Promise.resolve({ obfuscatedAccountId: accountId, testOnly: true, products: [{ productId, credits: 12 }] })
+    : fetch(path, options))
+
+  await click('Comprar')
+
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+  expect(host.textContent).toContain('12 créditos')
+  expect(host.textContent).toContain('Confira a oferta atual')
+  await click('Comprar')
+  expect(h.plugin.launchPurchase).toHaveBeenCalledTimes(1)
+})
+
+it('checks an offer once and ignores its result if the account changes during the check', async () => {
+  await mount()
+  let resolveCatalog
+  const pendingCatalog = new Promise(resolve => { resolveCatalog = resolve })
+  const fetch = h.api.getMockImplementation()
+  h.api.mockImplementation((path, options) => path === endpoint ? pendingCatalog : fetch(path, options))
+  await act(async () => {
+    button('Comprar').click()
+    button('Comprar').click()
+  })
+  expect(h.api.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(2)
+  expect(host.textContent).toContain('Conferindo a recarga')
+
+  h.state = { ...h.state, user: { id: 'bia' } }
+  await act(async () => { resolveCatalog({ obfuscatedAccountId: accountId, testOnly: true, products: [{ productId, credits: 7 }] }) })
+  expect(h.plugin.launchPurchase).not.toHaveBeenCalled()
+})
+
 it('refreshes the wallet when a pending purchase disappears between Play queries', async () => {
   vi.useFakeTimers()
   const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(25_000) })

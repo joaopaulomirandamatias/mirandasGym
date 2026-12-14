@@ -25,6 +25,7 @@ const CHECKOUT_STATUS = new Map([['CHECKOUT_CREATED', 'ACTIVE'], ['CHECKOUT_PAID
   ['CHECKOUT_CANCELED', 'CANCELED'], ['CHECKOUT_EXPIRED', 'EXPIRED']]);
 const awaitingCheckoutPayment = () => new Error('sandbox checkout is awaiting payment confirmation');
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.paid && payment.expiresAt > at);
+const laterThanObservation = (prior, event) => event.at && (!prior.observedAt || event.at > prior.observedAt);
 const orderIdOf = body => body && !Array.isArray(body) && Object.keys(body).length === 1 &&
   typeof body.orderId === 'string' && OWN_ORDER_ID.test(body.orderId) ? body.orderId : null;
 
@@ -44,7 +45,7 @@ function observeCycle(prior, payment, { matchesPlan, ...cycle }, event, cancelle
 
   const receiptOnHold = (prior?.paid || prior?.status === 'suspended') && matchesPlan &&
     status === 'suspended' && !payment.deleted && RECEIPTS.has(event.type);
-  const waitingForRestoration = receiptOnHold && event.at && (!prior.observedAt || event.at > prior.observedAt) &&
+  const waitingForRestoration = receiptOnHold && laterThanObservation(prior, event) &&
     (!cancelledAt || cycle.startsAt <= cancelledAt);
   // Leave an already suspended cycle untouched until the provider confirms recovery.
   if (receiptOnHold && prior.status === 'suspended') return waitingForRestoration ? { retry: true } : null;
@@ -538,8 +539,12 @@ export function createPersonalBilling({
         throw new Error('sandbox refund link pending');
       }
       const status = paymentStatus(found);
-      if (RECEIPTS.has(event.type) && (subscriptionMissing || status === 'paid' || status === 'pending')) {
-        if (noticeMatches) throw new Error('sandbox payment detail pending');
+      const heldCycle = status === 'suspended' && prior?.status === 'suspended';
+      if (RECEIPTS.has(event.type) && (heldCycle || subscriptionMissing || status === 'paid' || status === 'pending')) {
+        // Keep the original hold while the provider is still missing terms for a later restoration.
+        const canRetry = !heldCycle || (!found.deleted && !prior.waitingForRefund && laterThanObservation(prior, event) &&
+          (!order.cancelledAt || prior.startsAt <= order.cancelledAt));
+        if (noticeMatches && canRetry) throw new Error('sandbox payment detail pending');
         return;
       }
     }

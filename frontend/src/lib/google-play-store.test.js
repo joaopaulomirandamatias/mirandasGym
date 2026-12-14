@@ -51,7 +51,7 @@ describe('Google Play store gating and package offers', () => {
     const request = vi.fn().mockResolvedValue({ testOnly: true, obfuscatedAccountId: accountId, products: [{ productId: id, credits: 7 }] })
     const bridge = { queryProducts: vi.fn().mockResolvedValue({ products: [item(), item('foreign.credits'), item()] }) }
     expect(await loadPlayCatalog(bridge, request)).toEqual({ accountId, productIds: [id], offers: [{ ...item(), credits: 7 }] })
-    expect(request).toHaveBeenCalledWith(GOOGLE_PLAY_ENDPOINT)
+    expect(request).toHaveBeenCalledWith(GOOGLE_PLAY_ENDPOINT, { cache: 'no-store' })
     expect(bridge.queryProducts).toHaveBeenCalledWith({ productIds: [id] })
     bridge.queryProducts.mockRejectedValueOnce(new Error('no connection'))
     expect(await loadPlayCatalog(bridge, request)).toEqual({ accountId, productIds: [id], offers: [], offersUnavailable: true })

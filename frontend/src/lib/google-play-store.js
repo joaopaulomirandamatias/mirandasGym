@@ -31,8 +31,8 @@ export async function googlePlayBridge(config) {
   } catch { return null }
 }
 
-export async function loadPlayCatalog(bridge, request = api) {
-  const data = await request(GOOGLE_PLAY_ENDPOINT)
+export async function loadPlayProducts(request = api) {
+  const data = await request(GOOGLE_PLAY_ENDPOINT, { cache: 'no-store' })
   if (data?.testOnly !== true || typeof data.obfuscatedAccountId !== 'string' || !ACCOUNT.test(data.obfuscatedAccountId) ||
       !Array.isArray(data.products) || data.products.length > 12) throw new Error('invalid Google Play catalog')
   const configured = new Map()
@@ -41,20 +41,25 @@ export async function loadPlayCatalog(bridge, request = api) {
         !Number.isSafeInteger(item.credits) || item.credits < 1 || item.credits > 100000) throw new Error('invalid Google Play product')
     configured.set(item.productId, item.credits)
   }
-  const productIds = [...configured.keys()]
-  const scope = { accountId: data.obfuscatedAccountId, productIds }
+  return { accountId: data.obfuscatedAccountId, creditsByProduct: configured }
+}
+
+export async function loadPlayCatalog(bridge, request = api) {
+  const { accountId, creditsByProduct } = await loadPlayProducts(request)
+  const productIds = [...creditsByProduct.keys()]
+  const scope = { accountId, productIds }
   let products
   try { products = productIds.length ? (await bridge.queryProducts({ productIds })).products : [] }
   catch { return { ...scope, offers: [], offersUnavailable: true } }
   if (!Array.isArray(products)) throw new Error('invalid Google Play offers')
   const seen = new Set()
   const offers = products.flatMap(offer => {
-    if (!configured.has(offer?.productId) || seen.has(offer.productId) || typeof offer.title !== 'string' || !offer.title.trim() ||
+    if (!creditsByProduct.has(offer?.productId) || seen.has(offer.productId) || typeof offer.title !== 'string' || !offer.title.trim() ||
         typeof offer.formattedPrice !== 'string' || !offer.formattedPrice.trim() || !/^[A-Z]{3}$/.test(offer.currencyCode) ||
         typeof offer.priceMicros !== 'string' || !/^[1-9][0-9]{0,18}$/.test(offer.priceMicros)) return []
     seen.add(offer.productId)
     const { productId, title, formattedPrice, currencyCode, priceMicros } = offer
-    return [{ productId, title, formattedPrice, currencyCode, priceMicros, credits: configured.get(productId) }]
+    return [{ productId, title, formattedPrice, currencyCode, priceMicros, credits: creditsByProduct.get(productId) }]
   })
   return { ...scope, offers }
 }
