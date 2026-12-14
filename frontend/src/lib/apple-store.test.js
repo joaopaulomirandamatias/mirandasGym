@@ -246,6 +246,32 @@ it('reuses verified delivery while retrying finish and resubmits when the same t
   })
 })
 
+it('rechecks a revoked receipt before retrying finish, even with the same signature', async () => {
+  const { bridge, request, store } = recovery()
+  request.mockResolvedValueOnce({ status: 'revoked' }).mockRejectedValueOnce(new Error('offline'))
+  bridge.finishTransaction.mockRejectedValueOnce(new Error('StoreKit error'))
+  expect(await store.refresh()).toEqual({ granted: 0, revoked: 1, retry: 1, rejected: 0 })
+  expect(bridge.finishTransaction).toHaveBeenCalledExactlyOnceWith({
+    transactionId, signedTransactionInfo, sessionId, appAccountToken, status: 'revoked',
+  })
+
+  // With no fresh decision, leave the unfinished transaction available for recovery.
+  expect(await store.refresh()).toEqual({ granted: 0, revoked: 0, retry: 1, rejected: 0 })
+  expect(bridge.finishTransaction).toHaveBeenCalledTimes(1)
+
+  // The signed refund reversal now lets the server grant the original receipt.
+  expect(await store.refresh()).toEqual({ granted: 1, revoked: 0, retry: 0, rejected: 0 })
+  expect(request).toHaveBeenCalledTimes(3)
+  for (const [url, options] of request.mock.calls) {
+    expect(url).toBe(`${endpoint}/purchase`)
+    expect(JSON.parse(options.body)).toEqual({ signedTransactionInfo })
+  }
+  expect(bridge.finishTransaction).toHaveBeenCalledTimes(2)
+  expect(bridge.finishTransaction).toHaveBeenLastCalledWith({
+    transactionId, signedTransactionInfo, sessionId, appAccountToken, status: 'granted',
+  })
+})
+
 it('discard late results from a different session before submitting a proof or finishing a transaction', async () => {
   const { bridge, request, store, active } = recovery()
   bridge.queryUnfinished.mockImplementationOnce(async () => {

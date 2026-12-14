@@ -19,6 +19,10 @@ Os endereços HTTPS antigos do domínio `opengym.ch` seguem para o site de orige
 
 O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A tela exige uma sessão de app pareado, permissão no piloto e a variante Play. A distribuição padrão exige uma instalação pela loja. O piloto inicia desligado. O aceite de ponta a ponta com uma conta licenciada para testes continua pendente.
 
+### Perfil de pagamentos e produtos
+
+No Play Console, abra **Monetizar com o Google Play → Produtos → Produtos únicos**. Essa página exige um perfil de pagamentos do Google Payments vinculado. Na conferência de 14 de dezembro de 2026, o Console do BudBoost solicitava criar ou selecionar esse perfil. O responsável pela conta pode fazer isso em **Configurações → Perfil para pagamentos**. Depois, os produtos consumíveis podem ser preparados para a homologação. [Perfil de pagamentos no Console](https://play.google.com/console/u/0/developers/8104322136932275939/paymentssettings) · [Ajuda do Google sobre o perfil de pagamentos](https://support.google.com/googleplay/android-developer/answer/7161426)
+
 ### Configuração do servidor
 
 | Variável | Valor esperado |

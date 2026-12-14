@@ -137,7 +137,9 @@ export function applePurchaseRecovery({ bridge, sessionId, appAccountToken, prod
           if (!active()) return null
           if (!TERMINAL.has(result?.status)) throw new Error('Unknown Apple Store purchase status')
           record = { status: result.status, signedTransactionInfo }
-          verified.set(transactionId, record)
+          // A reversal can make an unfinished revoked purchase eligible for its first grant.
+          if (record.status === 'granted') verified.set(transactionId, record)
+          else verified.delete(transactionId)
           outcome[record.status]++
         }
         if (!active()) return null
