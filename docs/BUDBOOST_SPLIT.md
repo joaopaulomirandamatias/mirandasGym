@@ -181,6 +181,8 @@ O servidor registra a cobrança escolhida antes de liberar o primeiro crédito. 
 
 Para homologar a exclusão da conta em A2 e A6, use uma conta descartável e abra o checkout antes de excluí-la. Confira no Sandbox se o checkout conhecido foi encerrado. Se o pagamento for confirmado durante a exclusão, confira a referência do pedido no diário interno e o estado `payment-review`. O diário perde o vínculo com a conta BudBoost, o destino e a URL. Reentregar o aviso mantém uma única conferência, sem conceder créditos ou iniciar estorno automático. A limpeza local também funciona com o piloto desligado.
 
+Na recarga Pix individual (A2), confira também a chegada de um aviso de estorno integral enquanto a consulta ao Asaas ainda mostra um estorno parcial. Reinicie o BudBoost e confirme que o diário mantém `payment-review` até a consulta confirmar o valor integral devolvido. A fila conclui o mesmo aviso sem alterar o saldo ou iniciar outro estorno.
+
 ### Assinaturas Individual e Grupo do Buddy
 
 Nas assinaturas A1 e A3, a confirmação autenticada de criação pode recuperar o checkout ativo quando a resposta original se perde. Reinicie a API, reentregue o aviso e confira que a mesma compra pode ser retomada. No A3, se a oferta sair do catálogo ou mudar de valor ou créditos, o link anterior fica indisponível. O titular pode cancelar o checkout existente antes de abrir outro. Uma confirmação que chegar para o pedido anterior segue os termos registrados naquele pedido.

@@ -115,7 +115,7 @@ jobs:
               frontend/capacitor.config.json|frontend/index.html|frontend/package.json|frontend/package-lock.json|frontend/vite.config.js)
                 entry=true reminders=true storekit=true ;;
               .github/workflows/budboost-ios-simulator.yml)
-                reminders=true storekit=true ;;
+                entry=true reminders=true storekit=true ;;
               frontend/ios/App/App/AppDelegate.swift|frontend/ios/App/App/BuddyAppleStorePlugin.swift|frontend/ios/App/App/MainViewController.swift|frontend/ios/App/App/SceneDelegate.swift|frontend/scripts/ios-simulator-smoke.*)
                 entry=true ;;
               frontend/src/App.jsx|frontend/src/main.jsx|frontend/src/lib/boot.js|frontend/src/lib/budboost.js|frontend/src/lib/mobile.js|frontend/src/store/useStore.js|frontend/src/views/Login.jsx|frontend/src/components/PasswordAuth.jsx)
@@ -183,11 +183,26 @@ jobs:
           app='ios/build/Build/Products/Release-iphonesimulator/BudBoost.app'
           xcrun vtool -arch x86_64 -show-build "$app/BudBoost" | grep -Eq 'platform[[:space:]]+IOSSIMULATOR'
       - name: Open BudBoost and verify the Portuguese sign-in screen
+        id: entry_smoke
         if: ${{ steps.scope.outputs.entry == 'true' }}
         timeout-minutes: 25
         env:
           BUDBOOST_IOS_SMOKE_RUNTIME: '26.2'
-        run: bash scripts/ios-simulator-smoke.sh
+        run: |
+          mkdir -p ios/build/simulator-smoke
+          bash scripts/ios-simulator-smoke.sh 2>&1 | tee ios/build/simulator-smoke/qa.log
+      - name: Upload Portuguese sign-in evidence
+        if: ${{ !cancelled() && (steps.entry_smoke.outcome == 'success' || steps.entry_smoke.outcome == 'failure') }}
+        timeout-minutes: 3
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: budboost-ios-simulator-qa
+          path: |
+            frontend/ios/build/simulator-smoke/qa.log
+            frontend/ios/build/simulator-smoke/entry.png
+            frontend/ios/build/simulator-smoke/entry-startup.log
+          if-no-files-found: warn
+          retention-days: 3
       - name: Package the local test app
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (steps.scope.outputs.reminders == 'true' || steps.scope.outputs.storekit == 'true' || steps.scope.outputs.offline_upgrade == 'true') }}
         id: fixture
@@ -331,12 +346,10 @@ jobs:
             xcrun xcresulttool export attachments --path "$output/fixture.xcresult" --output-path "$output/attachments"
           fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
-        if: ${{ !cancelled() && (steps.scope.outputs.entry == 'true' || steps.scope.outputs.reminders == 'true') }}
+        if: ${{ !cancelled() && steps.scope.outputs.reminders == 'true' }}
         with:
-          name: budboost-ios-simulator-qa
+          name: budboost-ios-reminders-qa
           path: |
-            frontend/ios/build/simulator-smoke/entry.png
-            frontend/ios/build/simulator-smoke/entry-startup.log
             frontend/ios/build/reminders/fixture.xcresult/
             frontend/ios/build/reminders/qa.log
             frontend/ios/build/reminders/attachments/**/*.txt

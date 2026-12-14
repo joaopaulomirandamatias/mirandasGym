@@ -515,6 +515,31 @@ test('records an authenticated late receipt after all ambiguous attempts and a p
   assert.deepEqual(messages, []);
 });
 
+test('a weekly receipt still associates after the account enables monthly email and outgoing delivery is paused', async t => {
+  const { request, deliveryFile, messages, receipt, restart, jobKey } = await startAmbiguousDelivery(t, [0, 1, 6, 36], true);
+  const row = () => new Map(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')).accounts).get(PILOT.id);
+  const prior = row();
+  assert.equal(prior.pending, null);
+  assert.deepEqual(prior.awaitingReceipts, [{ jobKey, position: 0 }]);
+  const before = await (await request(ENDPOINT)).json();
+  assert.equal(before.cadence, 'weekly');
+  const changed = await request(ENDPOINT, { method: 'PUT', body: { cadence: 'both', timeZone: 'UTC' } });
+  assert.equal(changed.status, 200);
+  const after = await changed.json();
+  assert.equal(after.cadence, 'both');
+  assert.equal(after.verified, true);
+  assert.deepEqual(row(), prior);
+
+  await restart({ BUDDY_PROGRESS_EMAIL: '0' });
+  const delivered = await receipt();
+  assert.equal(delivered.status, 200);
+  assert.deepEqual(await delivered.json(), { ok: true });
+  assert.equal(row().receipts[0].jobKey, jobKey);
+  assert.equal(row().receipts[0].status, 'delivered');
+  assert.deepEqual(row().attemptedThrough, prior.attemptedThrough);
+  assert.deepEqual(messages, []);
+});
+
 test('revoking email keeps signed unknown receipts unbound even if cleaning the delivery journal fails', async t => {
   for (const [label, delays, outgoing] of [['pending attempt', [0]], ['late receipt', [0, 24 * 60]], ['active channel', [0], true]]) {
     await t.test(label, async sub => {

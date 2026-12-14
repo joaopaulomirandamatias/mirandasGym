@@ -259,11 +259,13 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
           if (order.status === 'awaiting-payment' && status) order.status = 'payment-conflict';
           return;
         }
-        if (!status || (status === 'paid' && ADVERSE.has(event.type)) || (finalNotice && status !== 'refunded')) throw retry();
+        const fullyRefunded = status === 'refunded' &&
+          (payment.status === 'REFUNDED' || payment.refundedAmountCents === order.amountCents);
+        const refundConfirmed = event.type === 'PAYMENT_REFUNDED' ? fullyRefunded : status === 'refunded';
+        if (!status || (status === 'paid' && ADVERSE.has(event.type)) || (finalNotice && !refundConfirmed)) throw retry();
         order.checkoutId ||= checkoutId;
         order.paymentId ||= payment.id;
-        order.status = status === 'refunded' && (payment.status === 'REFUNDED' || payment.refundedAmountCents === order.amountCents)
-          ? 'refunded' : 'payment-review';
+        order.status = fullyRefunded ? 'refunded' : 'payment-review';
         return;
       }
       if (!validPack && !(order.paymentId && (status === 'suspended' || status === 'refunded' || finalNotice ||

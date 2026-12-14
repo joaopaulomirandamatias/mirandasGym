@@ -856,6 +856,101 @@ test('correlates a late receipt after the attempts or provider retry window end'
   }
 });
 
+test('a late weekly receipt remains eligible after adding a monthly summary or totals to future summaries', async t => {
+  for (const [name, change] of [
+    ['monthly summaries', { cadence: 'both', since: { week: BEFORE, month: Date.parse(OPEN) + DAY } }],
+    ['totals', { totalsConsent: CONSENT }],
+  ]) {
+    await t.test(name, async sub => {
+      const f = fixture(sub, { receiptsEnabled: () => true, send: transient });
+      const initial = noticeDestination({ cadence: 'weekly', since: { week: BEFORE, month: null } });
+      f.destinations.set('ana', initial);
+      await f.tick();
+      f.advance(DAY);
+      await f.tick();
+      const before = f.raw();
+      assert.equal(f.snapshot()[0][1].awaitingReceipts.length, 1);
+      f.destinations.set('ana', { ...initial, ...change });
+      f.recheckDestination('ana');
+      assert.equal(f.raw(), before);
+
+      f.flag(false);
+      f.restart();
+      assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), true);
+      assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+      assert.equal(f.snapshot()[0][1].attemptedThrough.week, '2026-05-31');
+      f.flag(true);
+      await f.tick();
+      assert.equal(f.deliveries.length, 1);
+    });
+  }
+});
+
+test('a late receipt still requires every original period, time zone and any totals consent', async t => {
+  for (const [name, change] of [
+    ['removed month in a combined summary', { cadence: 'weekly', since: { week: BEFORE, month: null } }],
+    ['replaced weekly consent', { since: { week: BEFORE + MINUTE, month: BEFORE } }],
+    ['changed time zone', { timeZone: 'America/Sao_Paulo' }],
+    ['revoked totals', { totalsConsent: undefined }],
+    ['replaced totals consent', { totalsConsent: NEW_CONSENT }],
+  ]) {
+    await t.test(name, async sub => {
+      const f = fixture(sub, { receiptsEnabled: () => true, send: transient });
+      const initial = noticeDestination({ totalsConsent: CONSENT });
+      f.destinations.set('ana', initial);
+      await f.tick();
+      f.advance(DAY);
+      await f.tick();
+      const event = deliveryEvent(f.deliveries[0]);
+      const before = f.raw();
+      assert.deepEqual(f.snapshot()[0][1].attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+      assert.equal(f.snapshot()[0][1].awaitingReceipts.length, 1);
+      f.destinations.set('ana', { ...initial, ...change });
+      f.flag(false);
+      f.restart();
+      // A missed queue cleanup must not open a new association under changed consent.
+      assert.equal(f.onStatus(event), false);
+      assert.equal(f.raw(), before);
+      f.flag(true);
+      f.recheckDestination('ana');
+      const stored = f.snapshot()[0][1];
+      assert.equal(Object.hasOwn(stored, 'awaitingReceipts'), false);
+      assert.equal(Object.hasOwn(stored, 'awaitingBindings'), false);
+      assert.deepEqual(stored.attemptedThrough, { week: '2026-05-31', month: '2026-05-31' });
+      await f.tick();
+      assert.equal(f.deliveries.length, 1);
+    });
+  }
+});
+
+test('keeps the exact old proof for a late receipt without inferring the scope of its periods', async t => {
+  const f = fixture(t, { receiptsEnabled: () => true, send: transient });
+  const initial = noticeDestination({ cadence: 'weekly', since: { week: BEFORE, month: null } });
+  f.destinations.set('ana', initial);
+  await f.tick();
+  f.advance(DAY);
+  await f.tick();
+  const old = JSON.parse(f.raw());
+  const row = old.accounts[0][1];
+  const { idempotencyKey: jobKey } = f.deliveries[0];
+  const mac = (purpose, ...parts) => createHmac('sha256', f.digestKey).update(JSON.stringify([
+    'buddy-progress-email-delivery', purpose, ...parts,
+  ])).digest('hex');
+  row.awaitingBindings = [[jobKey, mac('receipt-awaiting-binding', 'ana', jobKey, GENERATION,
+    mac('address', EMAIL), 'weekly', 'UTC', BEFORE, null, null)]];
+  fs.writeFileSync(f.file, JSON.stringify(old));
+  f.restart();
+  f.destinations.set('ana', { ...initial, cadence: 'both', since: { week: BEFORE, month: BEFORE + DAY } });
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), false);
+  f.destinations.set('ana', initial);
+  f.recheckDestination('ana');
+  assert.deepEqual(f.snapshot()[0][1].awaitingBindings, row.awaitingBindings);
+  f.flag(false);
+  f.restart();
+  assert.equal(f.onStatus(deliveryEvent(f.deliveries[0])), true);
+  assert.equal(f.snapshot()[0][1].receipts[0].status, 'delivered');
+});
+
 test('revocation, changing the inbox and deleting the account clear unknown receipt associations', async t => {
   for (const mode of ['opt-out', 'address change', 'account removal']) {
     await t.test(mode, async sub => {

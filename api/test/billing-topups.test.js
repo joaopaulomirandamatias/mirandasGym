@@ -1438,6 +1438,53 @@ test('an account deletion leaves only the Pix checkout proof needed to reconcile
   assert.equal(s.grants.size + s.sharedGrants.size, 0);
 });
 
+test('an integral Pix refund after account deletion waits for the provider to finish a previous partial refund', async t => {
+  const s = setup(t);
+  s.reopen({ cfg: buddyTopupConfig({ ...env, ASAAS_BUDDY_TOPUPS_SANDBOX_PIX: '1' }, origin) });
+  assert.equal((await s.begin()).status, 201);
+  s.api.removeUser('ana');
+  await s.api.retryRemovedCheckouts();
+  const paid = s.payment({ billingType: 'PIX', status: 'RECEIVED', externalReference: s.reference() });
+  s.lookup.set(id, paid);
+  s.list = [paid];
+  assert.equal(await s.checkoutEvent('CHECKOUT_PAID', 'evt_pix_paid_after_delete', 1), true);
+  const order = s.orders()[0];
+  assert.equal(order.status, 'payment-review');
+  assert.equal(order.paymentId, id);
+
+  const partial = { ...paid, status: 'PARTIALLY_REFUNDED', refunds: [{ value: 2, status: 'DONE' }] };
+  const full = { ...paid, status: 'REFUNDED', refunds: [...partial.refunds, { value: 5.65, status: 'DONE' }] };
+  const notice = (event, eventId, min, payment) => normalizeAsaasWebhook({ id: eventId, event, dateCreated: at(min), payment });
+  const partialNotice = notice('PAYMENT_PARTIALLY_REFUNDED', 'evt_pix_partial_after_delete', 2, partial);
+  const fullNotice = notice('PAYMENT_REFUNDED', 'evt_pix_full_after_delete', 3, full);
+  let inbox = s.openInbox();
+  s.lookup.set(id, partial);
+  assert.equal(inbox.accept(partialNotice), true);
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(s.orders(), [order]);
+  assert.equal(inbox.accept(fullNotice), true);
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(s.orders(), [order]);
+
+  s.reopen({ cfg: null, recoveryCfg: buddyTopupRecoveryConfig(env) });
+  inbox = s.openInbox();
+  s.lookup.set(id, full);
+  s.now += 5_000;
+  const callsBeforeRetry = s.calls.length;
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(s.calls.slice(callsBeforeRetry).map(({ request, method }) => [method, request.pathname]),
+    [['GET', `/v3/payments/${id}`]]);
+  const refundedOrder = { ...order, status: 'refunded' };
+  assert.deepEqual(s.orders(), [refundedOrder]);
+  assert.equal(inbox.accept(fullNotice), false);
+  assert.equal(inbox.accept(partialNotice), false);
+  s.lookup.set(id, partial);
+  assert.equal(inbox.accept(notice('PAYMENT_PARTIALLY_REFUNDED', 'evt_pix_late_partial_after_delete', 2, partial)), true);
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(s.orders(), [refundedOrder]);
+  assert.equal(s.changes + s.sharedChanges, 0);
+});
+
 test('closing a removed shared checkout does not touch an already paid lot in another wallet', async t => {
   const s = setup(t, [sharedPack]);
   s.targets.set('caio', [groupTarget]);
