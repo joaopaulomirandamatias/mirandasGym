@@ -194,6 +194,8 @@ Em **Minha semana com Buddy → Treino que cabe no dia**, escolha a rotina, o te
 
 Na web, se o navegador recusar a gravação do perfil, o BudBoost tenta guardar uma cópia de emergência do treino em andamento e das alterações no histórico, incluindo exclusões e restaurações. Quando o aviso confirma a cópia, é possível fechar e reabrir o app offline no mesmo navegador e na mesma conta. Quando a gravação alternativa falha, o aviso orienta a manter a aba aberta e tentar salvar de novo. Na volta da conexão, o treino concluído entra no histórico uma única vez e as exclusões pendentes chegam à conta.
 
+Na recuperação de um backup completo do Railway, a API exige o volume aprovado quando o nome está configurado. A conferência fora do ar usa a relação autenticada de contas do volume anterior para preparar a limpeza no volume restaurado. [Roteiro de recuperação do volume](BUDBOOST_RECUPERACAO.md)
+
 ## Como medir
 
 - **Ativação** · proporção de contas criadas que concluem o primeiro treino em até sete dias.

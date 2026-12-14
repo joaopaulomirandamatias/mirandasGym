@@ -185,6 +185,12 @@ const MAX_BODY = 5 * 1024 * 1024;
 // Secure cookies require HTTPS; over plain http://localhost the flag would drop the cookie
 const SECURE = /^https:/i.test(ORIGIN) ? ' Secure;' : '';
 
+const expectedRailwayVolume = process.env.BUDBOOST_EXPECTED_RAILWAY_VOLUME;
+if (expectedRailwayVolume !== undefined &&
+    (!expectedRailwayVolume.trim() || process.env.RAILWAY_VOLUME_NAME !== expectedRailwayVolume)) {
+  throw new Error('The attached Railway volume must match the approved BudBoost volume name.');
+}
+
 if (process.env.REQUIRE_RAILWAY_VOLUME === '1') {
   const mountPath = process.env.RAILWAY_VOLUME_MOUNT_PATH;
   const dataPath = path.resolve(DATA);

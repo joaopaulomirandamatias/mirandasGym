@@ -15,6 +15,23 @@ import webpush from 'web-push';
 const API = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SECRET = crypto.randomBytes(32).toString('hex');
 
+function fixtureEnv(dataDir, overrides = {}) {
+  const env = { ...process.env };
+  for (const key of ['REQUIRE_RAILWAY_VOLUME', 'RAILWAY_VOLUME_MOUNT_PATH', 'RAILWAY_VOLUME_NAME', 'BUDBOOST_EXPECTED_RAILWAY_VOLUME']) delete env[key];
+  return { ...env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', ...overrides };
+}
+
+function refuseBoot(dataDir, overrides, error) {
+  const child = spawnSync(process.execPath, ['server.js'], {
+    cwd: API, encoding: 'utf8', timeout: 5000, env: fixtureEnv(dataDir, overrides),
+  });
+  assert.equal(child.error, undefined);
+  assert.equal(child.status, 1);
+  assert.match(child.stderr, error);
+  assert.doesNotMatch(child.stdout, /gym-api on :/);
+  return child.stderr;
+}
+
 function seedDir() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-health-'));
   fs.writeFileSync(path.join(dir, 'secret'), SECRET, { mode: 0o600 });
@@ -28,10 +45,10 @@ function seedDir() {
   return dir;
 }
 
-async function startServer(t, dataDir) {
+async function startServer(t, dataDir, overrides) {
   const child = spawn(process.execPath, ['server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost' }
+    env: fixtureEnv(dataDir, overrides),
   });
   t.after(() => { child.kill('SIGKILL'); fs.chmodSync(dataDir, 0o700); fs.rmSync(dataDir, { recursive: true, force: true }); });
   let log = '';
@@ -57,15 +74,43 @@ test('a Railway service configured to require a volume refuses to initialize an 
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const mountPath of ['', path.join(dir, 'other'), dir]) {
     if (mountPath === dir && process.platform !== 'linux') continue;
-    const child = spawnSync(process.execPath, ['server.js'], {
-      cwd: API, encoding: 'utf8', timeout: 5000,
-      env: { ...process.env, DATA_DIR: dir, PORT: '0', REQUIRE_RAILWAY_VOLUME: '1', RAILWAY_VOLUME_MOUNT_PATH: mountPath }
-    });
-    assert.equal(child.error, undefined);
-    assert.equal(child.status, 1);
-    assert.match(child.stderr, mountPath === dir ? /Railway volume is not mounted/ : /DATA_DIR must match/);
+    refuseBoot(dir, { REQUIRE_RAILWAY_VOLUME: '1', RAILWAY_VOLUME_MOUNT_PATH: mountPath },
+      mountPath === dir ? /Railway volume is not mounted/ : /DATA_DIR must match/);
     assert.deepEqual(fs.readdirSync(dir), [], 'no secret, database or other state was initialized');
   }
+});
+
+test('Railway rejects a missing or different volume name before creating DATA_DIR', t => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-wrong-volume-'));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const dir = path.join(parent, 'unopened');
+  const approved = 'fixture-budboost-approved';
+  const other = 'fixture-unapproved-private';
+  for (const [expected, actual, requireMount = '1'] of [[approved, undefined], [approved, other, '0'], [approved, `${approved} `],
+    [approved, approved.toUpperCase()], ['', ''], ['  ', '  ']]) {
+    const error = refuseBoot(dir, { BUDBOOST_EXPECTED_RAILWAY_VOLUME: expected, RAILWAY_VOLUME_NAME: actual,
+      REQUIRE_RAILWAY_VOLUME: requireMount, RAILWAY_VOLUME_MOUNT_PATH: parent }, /must match the approved BudBoost volume name/);
+    if (actual?.trim()) assert.ok(!error.includes(actual));
+    assert.equal(fs.existsSync(dir), false);
+    assert.deepEqual(fs.readdirSync(parent), []);
+  }
+});
+
+test('an approved Railway volume name still requires a mount when mount validation is enabled', { skip: process.platform !== 'linux' }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gym-approved-unmounted-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const name = 'fixture-budboost-approved';
+  refuseBoot(dir, { BUDBOOST_EXPECTED_RAILWAY_VOLUME: name, RAILWAY_VOLUME_NAME: name,
+    REQUIRE_RAILWAY_VOLUME: '1', RAILWAY_VOLUME_MOUNT_PATH: dir }, /Railway volume is not mounted/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('the name check accepts an exact match and leaves the separately configured mount policy unchanged', async t => {
+  const name = 'fixture-budboost-approved';
+  const h = await startServer(t, seedDir(), { BUDBOOST_EXPECTED_RAILWAY_VOLUME: name, RAILWAY_VOLUME_NAME: name });
+  const r = await fetch(`${h.api}/api/health`);
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true, users: 1, writable: true });
 });
 
 test('a data directory the server cannot write to is 503, not healthy', async t => {
