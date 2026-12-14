@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
-import { once } from 'node:events';
+import { on, once } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,9 +22,28 @@ const WEEKLY = { cadence: 'weekly', timeZone: 'America/Sao_Paulo' };
 const RECEIPT_GENERATION = 'e'.repeat(64);
 const intercept = `globalThis.fetch = async function(url, options) {
   if (String(url) !== 'https://api.resend.com/emails') throw new Error('Unexpected request from email fixture');
-  process.send(JSON.parse(options.body));
+  process.send({ mail: JSON.parse(options.body) });
   return Response.json({ id: 'edd6d09c-e289-4059-b353-db02f9120129' });
 };`;
+
+const controlledWorker = `
+  const schedule = globalThis.setInterval;
+  let tick;
+  globalThis.setInterval = (callback, delay, ...args) => {
+    const timer = schedule(callback, delay, ...args);
+    if (callback.name === 'tick' && delay === 60_000) {
+      if (tick) throw new Error('Multiple email fixture workers');
+      clearInterval(timer);
+      tick = callback;
+    }
+    return timer;
+  };
+  process.on('message', async command => {
+    if (!command.progressTick) return;
+    if (tick) await tick();
+    process.send({ progressTick: !!tick });
+  });
+`;
 
 const progressDigestKey = secret => createHmac('sha256', secret).update('budboost-progress-email-v1').digest();
 const addressDigest = (key, scope) => createHmac('sha256', key).update(JSON.stringify([scope, 'address', PILOT.email])).digest('hex');
@@ -41,19 +60,20 @@ function seedVerifiedEmail(dir, digestKey, { since, timeZone, receiptGeneration 
   return { file, verifiedAt };
 }
 
-function signedReceipt(key, body, id = 'msg_email_fixture') {
-  const timestamp = String(Math.floor(Date.now() / 1000));
+function signedReceipt(key, body, id = 'msg_email_fixture', at = Date.now()) {
+  const timestamp = String(Math.floor(at / 1000));
   const signature = createHmac('sha256', key).update(`${id}.${timestamp}.`).update(body).digest('base64');
   return { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
 }
 
-async function startServer(t, { configured = true, pilotAccounts, outgoing = true, receiptSecret, seedDelivery } = {}) {
+async function startServer(t, { configured = true, pilotAccounts, outgoing = true, receiptSecret, seedDelivery, clock } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-email-'));
   const deliveryFile = path.join(dir, 'buddy-progress-email-deliveries.json');
   const env = {
     ...process.env, PORT: '0', DATA_DIR: dir, ORIGIN, RP_ID: 'budboost.example.test',
     PASSWORD_LOGIN: '1', ALLOW_GUEST: '0', INVITE_ONLY: '',
-    BUDDY_ENABLED: '0', BUDDY_PROGRESS_EMAIL: outgoing ? '1' : '0', BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0',
+    BUDDY_ENABLED: '0', GROUP_CHALLENGES: '0', BUDDY_PROGRESS_EMAIL: outgoing ? '1' : '0',
+    BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0',
     BUDDY_PROGRESS_EMAIL_FROM: configured ? 'BudBoost <buddy@example.test>' : '',
     BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET: receiptSecret ?? '',
     RESEND_API_KEY: configured ? 'fixture-transport-credential' : '',
@@ -72,7 +92,23 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
     }));
   }
   const messages = [];
+  const controlled = clock !== undefined;
   let child, port;
+  async function nextMessage(field) {
+    for await (const [message] of on(child, 'message', { close: ['exit'] })) {
+      if (Object.hasOwn(message, field)) return message[field];
+    }
+    throw new Error('Email fixture exited before acknowledging ' + field);
+  }
+  function exchange(field, value) {
+    const response = nextMessage(field);
+    child.send({ [field]: value });
+    return response;
+  }
+  async function at(value) {
+    assert.equal(await exchange('now', value), value);
+    clock = value;
+  }
   async function stop() {
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
     const stopped = once(child, 'exit');
@@ -82,13 +118,16 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
   async function restart(overrides = {}) {
     await stop();
     let stderr = '';
+    const clockSupport = controlled ? ['--import', './test/fake-clock.mjs'] : [];
+    const preloader = 'data:text/javascript,' + encodeURIComponent(intercept + (controlled ? controlledWorker : ''));
     child = spawn(process.execPath,
-      ['--import', 'data:text/javascript,' + encodeURIComponent(intercept), 'server.js'],
+      [...clockSupport, '--import', preloader, 'server.js'],
       { cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: { ...env, ...overrides } },
     );
-    child.on('message', mail => messages.push(mail));
+    child.on('message', result => { if (result.mail) messages.push(result.mail); });
     child.stderr.on('data', chunk => { stderr += chunk; });
     port = await boundPort(child, () => stderr);
+    if (controlled) await at(clock);
   }
   t.after(async () => {
     await stop();
@@ -97,7 +136,7 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
   await restart();
   let cookie;
   function fixtureSession(uid = PILOT.id, version) {
-    const payload = `${uid}:${Date.now() + 3_600_000}:${version}`;
+    const payload = `${uid}:${(clock ?? Date.now()) + 3_600_000}:${version}`;
     return '__Host-gymsid=' + payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
   }
   function request(route, { body, method = body ? 'POST' : 'GET', session = true, uid, version = 0 } = {}) {
@@ -121,7 +160,8 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
     cookie = registration.headers.get('set-cookie')?.split(';')[0];
     assert.ok(cookie);
   }
-  return { request, callback, deliveryFile, messages, restart, message: () => once(child, 'message').then(([mail]) => mail) };
+  return { request, callback, deliveryFile, messages, restart, at, message: () => nextMessage('mail'),
+    tick: () => exchange('progressTick', true) };
 }
 
 test('hooks up authenticated confirmation, explicit opt-in, and revocation when the login address changes', async t => {
@@ -305,6 +345,66 @@ test('reconciles a signed HTTP receipt when outgoing email is paused, without ex
 
 const AMBIGUOUS_START = Date.parse('2026-06-01T18:00:00Z');
 const FIXTURE_MESSAGE_ID = 'edd6d09c-e289-4059-b353-db02f9120129';
+
+test('the email worker sends a saved weekly summary once and respects opt-out after restart', { timeout: 15_000 }, async t => {
+  const key = randomBytes(32);
+  const opens = Date.parse('2026-06-01T21:00:00Z');
+  const { request, callback, deliveryFile, messages, message, at, tick, restart } = await startServer(t, {
+    pilotAccounts: PILOT.id, clock: Date.parse('2026-05-30T15:00:00Z'), receiptSecret: `whsec_${key.toString('base64')}`,
+  });
+  const verification = message();
+  assert.equal((await request(ENDPOINT + '/verify/request', { body: {} })).status, 202);
+  const code = /Código de confirmação do BudBoost: ([A-Za-z0-9_-]{22})/.exec((await verification).text)?.[1];
+  assert.ok(code);
+  assert.equal((await (await request(ENDPOINT + '/verify/confirm', { body: { code } })).json()).cadence, 'off');
+  assert.equal((await request(ENDPOINT, { method: 'PUT', body: { ...WEEKLY, includeTotals: true } })).status, 200);
+  const profile = { weekStart: 1, workouts: [
+    { id: 'summary-1', d: '2026-05-29' }, { id: 'summary-2', d: '2026-05-29' },
+  ] };
+  const saved = await request('/api/data', { method: 'PUT', body: { state: profile, baseRev: 0 } });
+  assert.equal(saved.status, 200);
+  const { rev, wid } = await saved.json();
+  await at(opens - 1);
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 1, 'only the address confirmation was sent before the window opened');
+  assert.equal(fs.existsSync(deliveryFile), false);
+
+  await at(opens);
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 2);
+  const summary = messages[1];
+  assert.deepEqual(summary.to, [PILOT.email]);
+  assert.match(summary.text, /1 dia ativo e 2 sessões/);
+  const url = new URL(summary.text.split('\n').find(line => line.startsWith(ORIGIN)));
+  assert.equal(url.hash, '#/central?period=week&start=2026-05-25');
+  const jobKey = summary.tags.find(tag => tag.name === 'buddy_progress_job')?.value;
+  assert.match(jobKey, /^[0-9a-f]{64}$/);
+  const row = () => new Map(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')).accounts).get(PILOT.id);
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+  assert.equal(row().pending, null);
+  assert.equal(row().receipts[0].status, 'accepted');
+
+  await restart();
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 2);
+  await restart({ BUDDY_PROGRESS_EMAIL: '0' });
+  assert.equal(await tick(), false);
+  const event = JSON.stringify({ type: 'email.delivered', created_at: new Date(opens).toISOString(),
+    data: { email_id: FIXTURE_MESSAGE_ID, tags: { buddy_progress_job: jobKey } } });
+  const receipt = await callback(event, signedReceipt(key, event, 'summary-fixture', opens));
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(await receipt.json(), { ok: true });
+  assert.equal(row().receipts[0].status, 'delivered');
+  assert.equal((await request(SUBSCRIPTION_ENDPOINT, { method: 'DELETE' })).status, 200);
+
+  await restart();
+  const next = { ...profile, workouts: [...profile.workouts, { id: 'summary-3', d: '2026-06-07' }] };
+  assert.equal((await request('/api/data', { method: 'PUT', body: { state: next, baseRev: rev, baseWid: wid } })).status, 200);
+  await at(Date.parse('2026-06-08T21:00:00Z'));
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 2);
+  assert.equal(row().attemptedThrough.week, '2026-05-31');
+});
 
 async function startAmbiguousDelivery(t, delays) {
   const key = randomBytes(32);

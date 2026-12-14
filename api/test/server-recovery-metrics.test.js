@@ -59,8 +59,8 @@ async function server(t) {
       return timer;
     };
   `);
-  const at = time => fs.writeFileSync(clock, String(time));
-  at(INITIAL);
+  const setTime = time => fs.writeFileSync(clock, String(time));
+  setTime(INITIAL);
 
   let child, port;
   async function stop() {
@@ -109,7 +109,12 @@ async function server(t) {
   }
 
   return {
-    at, request, profile, stateFile, write,
+    async at(time) {
+      // The PUT responds before recording recovery metrics. Let the child finish that work before moving its clock.
+      await request(METRICS, { uid: OWNER });
+      setTime(time);
+    },
+    request, profile, stateFile, write,
     report: async () => (await request(METRICS, { uid: OWNER })).recovery,
     failWrite(uid) { fs.writeFileSync(failFlag, stateFile(uid)); },
     async restart() { await stop(); await start(); },
@@ -199,7 +204,7 @@ test('only recovery changes that survive a durable write enter the source totals
   }
 
   const through = INITIAL + HOUR;
-  h.at(through + SETTLE);
+  await h.at(through + SETTLE);
   const report = await h.report();
   assert.deepEqual(report, window(through, { offline: totals(3, 3, 3), backup: totals(3, 3, 0), serverCopy: totals(3, 0, 3) }));
   const persisted = await h.flush();
@@ -231,7 +236,7 @@ test('a recovery source needs distinct accounts in each nonzero subtotal and onl
     await h.write(ana, [...h.profile(ana).workouts, workout(backup)], { backup: [backup] });
   }
   let through = INITIAL + HOUR;
-  h.at(through + SETTLE);
+  await h.at(through + SETTLE);
   assert.deepEqual(await h.report(), window(through), 'three operations or edits from one account cannot make a source visible');
 
   for (const uid of [bia, caio]) {
@@ -240,9 +245,9 @@ test('a recovery source needs distinct accounts in each nonzero subtotal and onl
     await h.write(uid, state, { offline: [existing] });
   }
   through += HOUR;
-  h.at(through + SETTLE);
+  await h.at(through + SETTLE);
   const visible = await h.report();
   assert.deepEqual(visible, window(through, { offline: totals(7, 3, 5) }));
-  h.at(through + 30 * DAY + SETTLE);
+  await h.at(through + 30 * DAY + SETTLE);
   assert.deepEqual(await h.report(), window(through + 30 * DAY));
 });

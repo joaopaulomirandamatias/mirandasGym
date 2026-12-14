@@ -42,11 +42,13 @@ function fixture(t) {
   let credit = null;
   let subscriptionStatus = 'ACTIVE';
   let subscriptionDeleted = false;
+  let subscriptionReference;
   let eventNo = 0;
   let orderId;
   let cancelFails = false;
   let checkoutCancel = () => Response.json({ id: checkoutId, status: 'CANCELED' });
   let lookupUnavailable = false;
+  let paymentSummaries;
   const provider = createAsaasSandbox({ ...cfg, now: () => now, fetchImpl: async (url, { method, body }) => {
     const target = new URL(url);
     assert.equal(target.origin, 'https://api-sandbox.asaas.com');
@@ -59,7 +61,8 @@ function fixture(t) {
       return Response.json({ id: checkoutId });
     }
     if (pathname === '/payments' && method === 'GET') return Response.json({
-      data: [...payments.values()].filter(item => item.checkoutSession === target.searchParams.get('checkoutSession')), hasMore: false,
+      data: (paymentSummaries ?? [...payments.values()]).filter(item => item.checkoutSession === target.searchParams.get('checkoutSession')),
+      hasMore: false,
     });
     if (pathname === '/payments/splits/paid/' + splitId && method === 'GET') {
       return paidSplit ? Response.json(paidSplit) : new Response('', { status: 404 });
@@ -71,7 +74,8 @@ function fixture(t) {
     }
     if (pathname === '/subscriptions/' + subscriptionId && method === 'GET') {
       if (!subscriptionStatus) return new Response(null, { status: 404 });
-      return Response.json({ id: subscriptionId, status: subscriptionStatus, customer, externalReference: orderId,
+      return Response.json({ id: subscriptionId, status: subscriptionStatus, customer,
+        externalReference: subscriptionReference === undefined ? orderId : subscriptionReference,
         cycle: 'MONTHLY', billingType: 'CREDIT_CARD', value: 100, split: splitTemplate, deleted: subscriptionDeleted });
     }
     if (pathname === '/subscriptions/' + subscriptionId && method === 'DELETE') return cancelFails
@@ -134,10 +138,17 @@ function fixture(t) {
       fs.writeFileSync(ordersFile, JSON.stringify(saved));
     },
     setTemplate(value) { splitTemplate = value; }, setCustomer(value) { customer = value; },
+    setPaymentSummaries(value) { paymentSummaries = value; },
+    setSubscriptionReference(value) { subscriptionReference = value; },
     setSubscriptionStatus(value) { subscriptionStatus = value; }, setSubscriptionDeleted() { subscriptionDeleted = true; },
     failCancel(value) { cancelFails = value; },
     failLookup(value) { lookupUnavailable = value; } };
 }
+
+const paidCheckoutNotice = (f, id) => normalizeAsaasWebhook({ id, event: 'CHECKOUT_PAID',
+  dateCreated: '2027-01-20 10:00:00',
+  checkout: { id: checkoutId, externalReference: f.orderId, status: 'PAID', chargeTypes: ['RECURRENT'] },
+});
 
 test('split pilot is off by default and accepts only a private HTTPS catalog with designated payer and separate wallet', () => {
   assert.equal(personalSplitConfig({}, 'https://budboost.example'), null);
@@ -252,6 +263,136 @@ test('only a verified first payment and matching recurring template are reconcil
   assert.deepEqual([row.grossCents, row.feesCents, row.trainerNetCents, row.issuerNetCents], [10000, 400, 4800, 4800]);
   assert.equal(row.learnerName, 'Aluna de teste');
   assert.doesNotMatch(JSON.stringify(statement.body), /wallet|cus_fixture|sub_fixture/);
+});
+
+test('resolves the paid checkout using the original terms when payment summaries or details contain contradictions', async t => {
+  const f = fixture(t);
+  assert.equal((await f.create()).status, 201);
+  const payment = f.pay();
+  const wrongReference = f.pay('pay_wrong_reference', { checkoutSession: checkoutId, externalReference: 'other_order' });
+  const wrongMethod = f.pay('pay_wrong_method', { checkoutSession: checkoutId, billingType: 'BOLETO' });
+  const wrongAmount = f.pay('pay_wrong_amount', { checkoutSession: checkoutId, value: 120 });
+  const staleAmount = f.pay('pay_stale_amount', { checkoutSession: checkoutId, value: 140 });
+  const wrongCustomer = f.pay('pay_wrong_customer', { checkoutSession: checkoutId, customer: 'cus_other' });
+  f.setPaymentSummaries([wrongReference, wrongMethod, wrongAmount, { ...staleAmount, value: 100 }, wrongCustomer, payment]);
+
+  assert.equal(await f.confirmCheckout(), true);
+  assert.equal(f.savedOrder().initialPaymentId, payment.id);
+  assert.equal(f.savedOrder().subscriptionId, subscriptionId);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+  const details = f.requests.filter(({ pathname }) => pathname.startsWith('/payments/pay_')).map(({ pathname }) => pathname);
+  assert.deepEqual(details, ['/payments/pay_stale_amount', '/payments/pay_wrong_customer', '/payments/pay_first']);
+  const { body } = await f.call(trainer, 'GET', '/statement');
+  assert.deepEqual(body.entries.map(row => [row.orderId, row.paymentId, row.trainerNetCents]), [[f.orderId, payment.id, 4800]]);
+  assert.equal((await f.call(other, 'GET', '/statement')).status, 404);
+});
+
+test('an early receipt cannot bind a charge with contradictory or incomplete canonical terms', async t => {
+  const f = fixture(t);
+  await f.create();
+  for (const [id, terms] of [
+    ['pay_early_wrong_method', { billingType: 'PIX' }],
+    ['pay_early_wrong_amount', { value: 120 }],
+    ['pay_early_installment', { installment: 'ins_other' }],
+  ]) {
+    const payment = f.pay(id, { checkoutSession: checkoutId, ...terms });
+    assert.equal(await f.send('PAYMENT_RECEIVED', { payment: { ...payment, value: 100, billingType: 'CREDIT_CARD', installment: null } }), true);
+    assert.equal(f.savedOrder().initialPaymentId, undefined);
+    assert.equal(f.savedOrder().subscriptionId, undefined);
+  }
+  const checking = f.pay('pay_early_incomplete', { checkoutSession: checkoutId, value: null, billingType: null, customer: null });
+  const receipt = () => f.send('PAYMENT_RECEIVED', { payment: checking }, '2027-01-20 09:05:00', 'evt_early_incomplete');
+  await assert.rejects(receipt(), /verification pending/);
+  assert.equal(f.savedOrder().initialPaymentId, undefined);
+  assert.equal(f.savedOrder().subscriptionId, undefined);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+
+  f.pay(checking.id, { checkoutSession: 'checkout_other' });
+  const paid = f.pay();
+  f.setCustomer(null);
+  await assert.rejects(f.send('PAYMENT_RECEIVED', { payment: paid }), /verification pending/);
+  assert.equal(f.savedOrder().initialPaymentId, undefined);
+  f.setCustomer(customerId);
+  assert.equal(await f.confirmCheckout(), true);
+  assert.equal(f.savedOrder().initialPaymentId, paid.id);
+  assert.equal(f.savedOrder().subscriptionId, subscriptionId);
+  assert.equal(await receipt(), true);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries.map(row => [row.paymentId, row.trainerNetCents]), [[paid.id, 4800]]);
+});
+
+test('keeps the same notice retryable when another candidate has incomplete canonical terms', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  // Even when the listing already has full terms, the detail can still be incomplete.
+  const partial = f.pay('pay_partial_candidate', { checkoutSession: checkoutId, subscription: null, value: null });
+  f.setPaymentSummaries([paid, { ...partial, subscription: subscriptionId, value: 100 }]);
+  const notice = paidCheckoutNotice(f, 'evt_partial_candidate');
+  let inbox = f.openInbox();
+  assert.equal(inbox.accept(notice), true);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().checkoutPaymentCheck.eventId, notice.id);
+  assert.equal(f.savedOrder().subscriptionId, undefined);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'review');
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+  await assert.rejects(f.send('PAYMENT_RECEIVED', { payment: paid }), /verification pending/);
+
+  f.setSubscriptionReference(null);
+  f.pay(partial.id, { checkoutSession: null, externalReference: null });
+  f.restart([]);
+  f.setTime('2027-01-20T12:00:05Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().checkoutPaymentCheck.eventId, notice.id);
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+
+  f.pay(partial.id, { checkoutSession: checkoutId, customer: 'cus_other' });
+  f.setTime('2027-01-20T12:00:15Z');
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(notice), false);
+  assert.equal(f.savedOrder().checkoutPaymentCheck, undefined);
+  assert.equal(f.savedOrder().initialPaymentId, paid.id);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries.map(row => row.paymentId), [paid.id]);
+});
+
+test('requires an unambiguous charge to recover a completed legacy checkout review without replaying its notice', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  const otherPayment = f.pay('pay_another_eligible', { checkoutSession: checkoutId, dueDate: '2027-02-20' });
+  const notice = paidCheckoutNotice(f, 'evt_checkout_legacy_review');
+  let inbox = f.openInbox();
+  assert.equal(inbox.accept(notice), true);
+  assert.equal(await inbox.run(), 1);
+  // Older releases stored this review status and acknowledged the notice without a charge binding.
+  assert.equal(f.savedOrder().checkoutPaid, true);
+  assert.equal(f.savedOrder().review, true);
+  assert.equal(f.savedOrder().checkoutPaymentCheck, undefined);
+  assert.equal(f.savedOrder().subscriptionId, undefined);
+  assert.equal(f.savedOrder().initialPaymentId, undefined);
+
+  f.restart([]);
+  await f.retryPaymentChecks();
+  assert.equal((await f.call(learner)).body.orders[0].status, 'review');
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries, []);
+  await assert.rejects(f.send('PAYMENT_RECEIVED', { payment: otherPayment }), /verification pending/);
+
+  f.pay(otherPayment.id, { checkoutSession: 'checkout_other' });
+  f.restart([]);
+  f.setTime('2027-01-20T12:05:00Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 0);
+  assert.equal(inbox.accept(notice), false);
+  await f.retryPaymentChecks();
+  assert.equal(f.savedOrder().initialPaymentId, paid.id);
+  assert.equal(f.savedOrder().review, undefined);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+  assert.deepEqual((await f.call(trainer, 'GET', '/statement')).body.entries.map(row => [row.paymentId, row.trainerNetCents]), [[paid.id, 4800]]);
+  const requests = f.requests.length;
+  await f.retryPaymentChecks();
+  assert.equal(f.requests.length, requests);
+  assert.equal(f.requests.filter(({ method, pathname }) => method === 'POST' && pathname === '/checkouts').length, 1);
 });
 
 test('an incomplete first settlement retries only when the provider confirms the order identity and terms', async t => {
