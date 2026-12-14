@@ -85,7 +85,7 @@ Quando um bloqueio interrompe o acesso à conversa, os avisos de comentários e 
 - **D21 · Esforço percebido no calendário pessoal.** No check-in, a pessoa pode indicar como o treino se sentiu, de 1 (muito leve) a 5 (muito intenso). Em **Meu progresso**, pode alternar entre o mapa de duração e o mapa de esforço dos dias aprovados, mesmo em check-ins sem treino vinculado. A nota fica visível só para quem a registrou.
   - **Aceite.** Um check-in aprovado mantém a nota depois de recarregar. O calendário distingue dia com nota, dia aprovado sem nota e dia sem check-in aprovado. A nota fica fora do feed, dos avisos, da classificação e dos selos. A retirada ou rejeição do check-in remove a nota do calendário.
 
-No **Resumo semanal** e em **Avisos**, use **Boa!** para incentivar um colega ou **Ver comentários** para abrir a conversa. Em **Atividade → Mural de conquistas → Suas conquistas**, escolha uma meta ou um selo, confira a audiência e confirme a publicação. O mural mostra o nome da pessoa e o da conquista. Quem publicou pode retirar a conquista pela mesma seção.
+No **Resumo semanal** e em **Avisos**, use **Boa!** para incentivar um colega ou **Ver comentários** para abrir a conversa. Em **Atividade → Mural de conquistas → Suas conquistas**, escolha uma meta ou um selo, confira a audiência e confirme a publicação. O mural mostra o nome da pessoa e o da conquista. Quem publicou pode retirar a conquista pela mesma seção. Se a pessoa sair, voltar e conquistar o mesmo selo de novo, a nova publicação tem seu próprio aviso. Os atalhos do aviso anterior deixam de abrir a conquista quando a participação original termina.
 
 ### 2. Chat com o Buddy
 

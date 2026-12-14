@@ -26,6 +26,8 @@ Dias ativos contam datas distintas com treino registrado. Sessões contam treino
 
 ## Resumo ao salvar um treino
 
+Durante um exercício de cardio, o cartão do Buddy mostra a distância ao concluir a série mesmo se o campo de duração estiver vazio. Se desmarcar a série, o cartão é atualizado. O cálculo funciona offline e fica disponível sem créditos do Buddy.
+
 O cartão do Buddy usa o registro que acabou de ser salvo. Ele mostra a duração, a quantidade de exercícios com pelo menos uma série efetiva concluída, as séries marcadas e os recordes da sessão. Cada exercício distinto conta uma vez, inclusive quando foi feito em mais de uma parte de um treino combinado. O cartão mostra o volume quando há carga e apresenta o tempo de cardio registrado. A distância aparece quando o treino tem um único exercício de cardio com distância registrada. As séries de cada exercício ficam disponíveis no histórico.
 
 As séries não marcadas ficam fora da contagem. O aquecimento entra no total de séries marcadas e fica fora da quantidade de séries efetivas. O aparelho calcula o resumo com o histórico disponível, mesmo sem conexão e sem consumir créditos. A prévia antes de salvar continua acompanhando as séries marcadas durante o treino.

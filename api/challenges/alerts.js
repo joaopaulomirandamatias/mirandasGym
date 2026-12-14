@@ -32,6 +32,8 @@ function pushKind(event) {
   return event.kind;
 }
 const eventId = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('base64url');
+const isAchievementNotice = (event, challengeId, authorId, key) =>
+  event.kind === 'achievement' && event.challengeId === challengeId && event.actorId === authorId && event.achievement === key;
 const groupUnavailable = () => new ChallengeError(404, 'challenge-not-found', 'Desafio ou aviso indisponível.');
 const badRequest = () => new ChallengeError(400, 'challenge-alert-invalid', 'Confira os dados do aviso.');
 
@@ -378,14 +380,16 @@ export function createChallengeAlerts({
       ...(alreadyShared ? {} : { shared: [...policy.shared, key] }),
       ...(publication ? { mural: [...(policy.mural ?? []).filter(row => row.key !== key), publication] } : {})
     };
-    const id = eventId('achievement', challengeId, userId, key);
     const linkage = publication ? { achievementPublicationId: publication.id } : {};
     let next = store;
     if (!alreadyShared) {
+      // Rejoining can earn the same achievement again. An old notice must never address the new one.
+      const id = eventId('achievement', challengeId, userId, key, store.seq + 1);
       next = append({ id, kind: 'achievement', challengeId, actorId: userId, achievement: key, createdAt: now(), ...linkage }, store);
     } else if (!previous && publication) {
       // Opting into the mural can attach a retained legacy notice. The original audience, timestamp and cursor stay in place.
-      next = { ...store, events: store.events.map(event => event.id === id ? { ...event, ...linkage } : event) };
+      next = { ...store, events: store.events.map(event =>
+        isAchievementNotice(event, challengeId, userId, key) ? { ...event, ...linkage } : event) };
     }
     commit(withPolicy(next, updated));
     return publication;
@@ -396,8 +400,7 @@ export function createChallengeAlerts({
     const publication = policy?.mural?.find(row => row.id === publicationId);
     if (!publication) return false;
     const store = state();
-    const noticeId = eventId('achievement', challengeId, userId, publication.key);
-    const events = store.events.filter(event => event.id !== noticeId);
+    const events = store.events.filter(event => !isAchievementNotice(event, challengeId, userId, publication.key));
     const mural = policy.mural.map(row => row === publication ? { key: row.key } : row);
     commit(withPolicy({ ...store, events }, { ...policy, mural }));
     return true;

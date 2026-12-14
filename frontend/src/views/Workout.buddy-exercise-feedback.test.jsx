@@ -73,6 +73,26 @@ describe('Buddy feedback during workout', () => {
     expect(summaries(container)).toHaveLength(2)
   })
 
+  it('shows completed cardio distance without a duration and removes it when the set is unchecked', async () => {
+    mount([
+      makeEntry(CARDIO, [{ km: 2.5, done: false }], { target: { mode: 'cardio' } }),
+      makeEntry(BENCH, [set(8, false)]),
+    ])
+    const tick = () => container.querySelector('[data-tour="tick"]')
+    expect(summaries(container)).toEqual([])
+
+    await act(async () => tick().click())
+    const cardio = useStore.getState().S.active.entries[0].sets[0]
+    expect(cardio).toMatchObject({ km: 2.5, done: true })
+    expect(cardio.min).toBeUndefined()
+    expect(summaries(container)).toEqual([expect.stringContaining('1 set · 2.5 km')])
+    expect(container.querySelector('.buddy-exercise-summary-comparison')).toBeNull()
+
+    await act(async () => tick().click())
+    expect(useStore.getState().S.active.entries[0].sets[0].done).toBe(false)
+    expect(summaries(container)).toEqual([])
+  })
+
   it.each(['cards', 'focus'])('retains a completed exercise after moving in %s view', workoutView => {
     mount([
       makeEntry(CARDIO, [{ min: 15, km: 2.5, done: true, at: 1 }], { target: { mode: 'cardio' } }),

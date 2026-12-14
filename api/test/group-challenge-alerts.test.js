@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createServer } from 'node:http';
 import os from 'node:os';
@@ -14,6 +15,18 @@ const members = new Set(['ana', 'bia', 'caio']);
 const allPushKinds = ['checkin-approved', 'achievement', 'reaction', 'comment'];
 const milestoneKind = 'collective-milestone';
 const at = hhmm => Date.parse(`${testDay}T${hhmm}:00Z`);
+
+function restoreLegacyAchievementId(fixture, authorId, achievement) {
+  const file = path.join(fixture.dataDir, 'challenges', 'activity-alerts.json');
+  const diary = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const notice = diary.events.find(event =>
+    event.kind === 'achievement' && event.challengeId === group && event.actorId === authorId && event.achievement === achievement);
+  assert.ok(notice);
+  notice.id = createHash('sha256').update(JSON.stringify(['achievement', group, authorId, achievement])).digest('base64url');
+  fs.writeFileSync(file, JSON.stringify(diary));
+  fixture.restart();
+  return notice.id;
+}
 
 async function fixture(t, { groups = [group], extraUsers = [], timeZone = 'UTC', trackNotices = false } = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'challenge-alerts-'));
@@ -216,9 +229,11 @@ test('a legacy achievement remains in the inbox until its author opts into the w
   assert.equal((await f.wall({ uid: 'ana', body: { achievement: 'forged' } })).status, 400);
   assert.equal((await f.wall({ uid: 'ana', body: { achievement: 'days7' }, headers: { 'x-revoke': '1' } })).status, 401);
   await f.call('/share', { uid: 'ana', body: { achievement: 'days7' } });
+  const legacyId = restoreLegacyAchievementId(f, 'ana', 'days7');
   const readInbox = async () => (await f.call()).data.items;
   const [legacy] = await readInbox();
   assert.equal(legacy.kind, 'achievement');
+  assert.equal(legacy.id, legacyId);
   assert.ok(!Object.hasOwn(legacy, 'achievementPublicationId'));
   assert.deepEqual((await f.wall()).data.items, []);
   assert.deepEqual((await f.wall({ uid: 'ana' })).data.ownAchievements, [
@@ -253,7 +268,8 @@ test('withdrawal removes the notice and pending push, and republishing never reu
   await f.call('/preference', { method: 'PATCH', body: { delivery: 'daily' } });
   const publish = () => f.wall({ uid: 'ana', body: { achievement: 'days7' } });
   const firstId = (await publish()).data.item.id;
-  const oldAlert = (await f.call()).data.items[0].id;
+  const oldAlert = restoreLegacyAchievementId(f, 'ana', 'days7');
+  assert.equal((await f.call()).data.items[0].id, oldAlert);
   assert.equal((await f.wall({ method: 'DELETE', uid: 'ana', params: { publicationId: firstId } })).status, 200);
   f.restart();
   f.advance('19:00');

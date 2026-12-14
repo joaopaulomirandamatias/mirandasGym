@@ -443,6 +443,65 @@ test('the achievement wall honors explicit publication, current membership and w
   assert.equal((await f.call(`/alerts?id=${id}`, { actor: 'bob' })).data.items.some(row => row.kind === 'achievement'), false);
 });
 
+test('an old mural notice cannot mark a newly earned publication after the author rejoins', async t => {
+  const f = await fixture(t, { withInbox: true });
+  const { id, code } = await create(f.call, { ...challenge, endDate: '2026-08-10', collectiveGoalDays: 2, individualGoalDays: 1 });
+  const join = actor => f.call('/join', { actor, body: { code } });
+  for (const actor of ['alice', 'bob']) assert.equal((await join(actor)).status, 200);
+  const preferences = (actor, options) => f.call('/alerts/preference', { actor, method: 'PATCH', body: { id, ...options } });
+  assert.equal((await preferences('bob', { newsAudience: 'group', delivery: 'immediate', pushKinds: ['achievement'] })).status, 200);
+  assert.equal((await preferences('organizer', { newsAudience: 'group' })).status, 200);
+  const wall = publicationId => f.call(`/achievements?id=${id}&publicationId=${publicationId}`, { actor: 'bob' });
+  const inbox = async (actor = 'bob') => (await f.call(`/alerts?id=${id}`, { actor })).data.items.filter(row => row.kind === 'achievement');
+  const read = alertId => f.call('/alerts/read', { actor: 'bob', body: { id, alertId } });
+  const earnAndPublish = async () => {
+    const entry = await f.call('/checkin', { actor: 'alice', body: { id, photo: file, shareWithGroup: false } });
+    assert.equal(entry.status, 201);
+    assert.equal((await f.call('/review', { body: { id, checkinId: entry.data.checkin.id, status: 'approved' } })).status, 200);
+    const published = await f.call('/achievements', { actor: 'alice', body: { id, achievement: 'individual-goal' } });
+    assert.equal(published.status, 200);
+    return published.data.item.id;
+  };
+
+  const firstId = await earnAndPublish();
+  const [oldNotice] = await inbox();
+  assert.equal(oldNotice.achievementPublicationId, firstId);
+  assert.equal(oldNotice.read, false);
+  assert.equal((await inbox('organizer'))[0].id, oldNotice.id);
+  const block = operation => f.call('/relationship', { actor: 'bob', body: { id, userId: 'alice', operation } });
+  assert.equal((await block('block')).status, 200);
+  assert.equal((await wall(firstId)).status, 404);
+  assert.equal((await read(oldNotice.id)).status, 404);
+  await f.tickAlerts();
+  assert.deepEqual(f.sends, []);
+  assert.equal((await block('unblock')).status, 200);
+  assert.equal((await wall(firstId)).status, 200);
+  assert.deepEqual(await inbox(), []);
+  await f.tickAlerts();
+  assert.deepEqual(f.sends, []);
+
+  assert.equal((await f.call('/leave', { actor: 'alice', body: { id } })).status, 200);
+  assert.equal((await wall(firstId)).status, 404);
+  assert.equal((await read(oldNotice.id)).status, 404);
+  assert.equal((await preferences('organizer', { newsAudience: 'interactions' })).status, 200);
+  assert.equal((await join('alice')).status, 200);
+  f.setTime('2026-08-01T23:10:00Z');
+  const nextId = await earnAndPublish();
+  assert.notEqual(nextId, firstId);
+  f.restart();
+  const [freshNotice] = await inbox();
+  assert.equal(freshNotice.achievementPublicationId, nextId);
+  assert.equal(freshNotice.read, false);
+  assert.deepEqual(await inbox('organizer'), []);
+  assert.equal((await wall(firstId)).status, 404);
+  assert.equal((await wall(nextId)).status, 200);
+  const staleStatus = (await read(oldNotice.id)).status;
+  const unreadAfterClick = !(await inbox())[0].read;
+  await f.tickAlerts();
+  assert.deepEqual({ staleStatus, idReused: freshNotice.id === oldNotice.id, unreadAfterClick, recipients: f.sends.map(row => row.uid) },
+    { staleStatus: 404, idReused: false, unreadAfterClick: true, recipients: ['bob'] });
+});
+
 test('weekly highlights page through all visible source publications independently of the inbox', async t => {
   const f = await fixture(t, { withInbox: true });
   const { id, code } = await create(f.call, { ...challenge, endDate: '2026-10-20' });

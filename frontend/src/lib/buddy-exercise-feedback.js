@@ -30,7 +30,7 @@ export function buddyExerciseFeedback(entry, last, { formula } = {}) {
   const minutes = mode === 'cardio' ? sum(row => row.min) : 0
   const km = mode === 'cardio' ? sum(distanceKmOf) : 0
   const metres = mode === 'distance' ? sum(row => row.m) : 0
-  if (!(reps || seconds || minutes || metres)) return null
+  if (!(reps || seconds || minutes || km || metres)) return null
 
   const previous = last?.sets?.[0]
   const lastConfig = { ...last?.target, id: entry.id }
