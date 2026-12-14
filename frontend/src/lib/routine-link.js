@@ -24,13 +24,13 @@ import { buildPlanBundle, parsePlan, mergePlan } from './plan-share.js'
 import { t } from './i18n-core.js'
 import { appBase } from './app-base.js'
 import { BUD_BRANDING, BUDBOOST_ORIGIN } from './brand.js'
+import { budboostAppLink, ROUTINE_PAYLOAD_LIMIT, validRoutinePayload } from './budboost-app-links.js'
 
 export const LINK_FMT = 1
 export const LINK_BASE = 'https://opengym.ch/r'
 // Past this a link starts breaking in chat apps and SMS: the share falls back to a plan file.
 export const MAX_LINK = 2000
 // What a link may hold at all, before and after inflating: far past any real routine.
-const MAX_PAYLOAD = 16000
 const MAX_JSON = 256 * 1024
 export const FROM_MAX = 40
 
@@ -143,7 +143,7 @@ export async function encodePayload(bundle, { compress = true } = {}) {
 export async function decodePayload(payload) {
   if (typeof payload !== 'string') throw linkError('bad-link')
   const p = payload.trim()
-  if (p.length > MAX_PAYLOAD) throw linkError('too-big')
+  if (p.length > ROUTINE_PAYLOAD_LIMIT) throw linkError('too-big')
   const m = /^(\d{1,4})\.([a-z])\.([A-Za-z0-9_-]+)$/.exec(p)
   if (!m) throw linkError('bad-link')
   if (Number(m[1]) > LINK_FMT) throw linkError('too-new')
@@ -163,6 +163,8 @@ export async function decodePayload(payload) {
 /** A link for the payload. Hosted apps can provide their address, including any subpath. */
 export function linkFor(payload, server = '') {
   const app = server || (BUD_BRANDING ? `${BUDBOOST_ORIGIN}/` : '')
+  const publicLink = BUD_BRANDING && [BUDBOOST_ORIGIN, `${BUDBOOST_ORIGIN}/`].includes(app) ? budboostAppLink('routine', payload) : null
+  if (publicLink) return publicLink
   return app ? `${app}#/r/${payload}` : `${LINK_BASE}#${payload}`
 }
 
@@ -195,8 +197,7 @@ export async function routineLink(S, routine, opts = {}) {
 
 /* ------------------------------- reading a link ------------------------------- */
 
-const PAYLOAD_RE = /^\d{1,4}\.[a-z]\.[A-Za-z0-9_-]+$/
-export const validRoutinePayload = value => typeof value === 'string' && value.length <= MAX_PAYLOAD && PAYLOAD_RE.test(value)
+export { validRoutinePayload }
 
 /**
  * The payload of a routine link, or null for anything else. Never throws. Reads
@@ -205,7 +206,7 @@ export const validRoutinePayload = value => typeof value === 'string' && value.l
  *   any web app's  .../#/r/P  (the hash route the website's "Open in the web app" uses)
  */
 export function routinePayloadFromUrl(raw) {
-  if (typeof raw !== 'string' || raw.length > MAX_PAYLOAD + 512) return null
+  if (typeof raw !== 'string' || raw.length > ROUTINE_PAYLOAD_LIMIT + 512) return null
   let u
   try { u = new URL(raw.trim()) } catch { return null }
   const hash = (u.hash || '').replace(/^#/, '')
@@ -224,6 +225,23 @@ export function routinePayloadFromUrl(raw) {
   const rest = u.pathname.replace(/^\/+/, '').replace(/\/+$/, '')
   if (host !== 'r' || rest) return null
   return ok(hash)
+}
+
+/** Legacy native links use only the two known origins or the old opengym scheme. */
+export function legacyNativeRoutinePayload(raw) {
+  if (typeof raw !== 'string' || raw.length > ROUTINE_PAYLOAD_LIMIT + 512) return null
+  let url
+  try { url = new URL(raw) } catch { return null }
+  if (url.username || url.password || url.search || url.port) return null
+  if (url.origin === BUDBOOST_ORIGIN && url.pathname === '/' && url.hash.startsWith('#/r/')) {
+    const value = url.hash.slice(4)
+    return validRoutinePayload(value) ? value : null
+  }
+  const site = url.protocol === 'https:' && ['opengym.ch', 'www.opengym.ch'].includes(url.hostname) &&
+    ['/r', '/r/', '/r/index.html'].includes(url.pathname)
+  const custom = url.protocol === 'opengym:' && url.hostname === 'r' && ['', '/'].includes(url.pathname)
+  const value = url.hash.slice(1)
+  return (site || custom) && validRoutinePayload(value) ? value : null
 }
 
 /**

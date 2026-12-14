@@ -15,8 +15,9 @@ import { MOBILE, shareExport } from '../lib/mobile.js'
 import { DEMO } from '../lib/demo.js'
 import { copyText } from '../lib/clipboard.js'
 import { APP_NAME, BUD_BRANDING } from '../lib/brand.js'
+import { budboostAppLinkFromUrl, listenForAppLinks } from '../lib/budboost-app-links.js'
 import { clearSharedLink, pendingSharedLink, rememberSharedLink } from '../lib/shared-link-intent.js'
-import { routineLink, routinePayloadFromUrl, ownPayloadFromLocation, ownServer, decodePayload, readRoutineBundle, importRoutineLink, validRoutinePayload, FROM_MAX } from '../lib/routine-link.js'
+import { routineLink, routinePayloadFromUrl, legacyNativeRoutinePayload, ownPayloadFromLocation, ownServer, decodePayload, readRoutineBundle, importRoutineLink, validRoutinePayload, FROM_MAX } from '../lib/routine-link.js'
 import { libraryLinkFromUrl } from '../lib/library-link.js'
 import { openLibraryLink } from './LibraryLink.jsx'
 import { Button, Switch } from './ui.jsx'
@@ -187,8 +188,8 @@ const BOOT = (() => {
 const libraryIndex = () => import('../lib/routine-library.js').then(m => m.indexUrl()).catch(() => null)
 
 /** What an incoming link asks for: a friend's routine ({ payload }), a library one ({ link }), or null. */
-export function incomingLink(url, indexAddress = null) {
-  const payload = routinePayloadFromUrl(url)
+export function incomingLink(url, indexAddress = null, native = false) {
+  const payload = native && BUD_BRANDING ? legacyNativeRoutinePayload(url) : routinePayloadFromUrl(url)
   if (payload) return { payload }
   const link = libraryLinkFromUrl(url, indexAddress)
   return link ? { link } : null
@@ -201,13 +202,14 @@ const openIncoming = item => (item.payload ? openRoutinePayload(item.payload) : 
  * plus a whole library routine, https://opengym.ch/routines/<slug>/ (lib/library-link.js).
  * One that arrives before the app is set up waits until it is.
  */
-export function useRoutineLinks(ready) {
-  const readyRef = useRef(ready)
+export function useRoutineLinks(ready, openChallengeInvite) {
+  const lifecycle = useRef({ ready, openChallengeInvite })
   const pending = useRef(BUD_BRANDING ? null : BOOT)
-  readyRef.current = ready
+  lifecycle.current = { ready, openChallengeInvite }
+  const canOpen = () => lifecycle.current.ready && (!BUD_BRANDING || !useStore.getState().sync?.held)
   useEffect(() => {
     const take = item => {
-      if (readyRef.current) {
+      if (canOpen()) {
         pending.current = null
         if (BUD_BRANDING) clearSharedLink('routine')
         openIncoming(item)
@@ -219,11 +221,25 @@ export function useRoutineLinks(ready) {
         if (BUD_BRANDING) clearSharedLink('routine')
       }
     }
-    const got = url => {
-      const item = incomingLink(url)
-      if (item) { take(item); return !!item.payload }
+    let gone = false
+    const got = (url, native = false) => {
+      if (native && BUD_BRANDING) {
+        const shared = budboostAppLinkFromUrl(url)
+        if (shared?.kind === 'challenge') {
+          lifecycle.current.openChallengeInvite?.(shared.code)
+          return true
+        }
+        if (shared?.kind === 'routine') {
+          take({ payload: shared.payload })
+          return true
+        }
+      }
+      const item = incomingLink(url, null, native)
+      if (item) { take(item); return native || !!item.payload }
       // Not opengym.ch's library: maybe the one this instance's Coach reads.
-      if (MOBILE && /^https?:/i.test(url)) libraryIndex().then(at => { const it = at && incomingLink(url, at); if (it) take(it) })
+      if (MOBILE && /^https?:/i.test(url)) {
+        libraryIndex().then(at => { const it = !gone && at && incomingLink(url, at, native); if (it) take(it) })
+      }
       return false
     }
     const onHash = () => {
@@ -231,24 +247,22 @@ export function useRoutineLinks(ready) {
       if (own ? (take({ payload: own }), true) : got(location.href)) { try { history.replaceState(history.state, '', location.pathname + location.search + '#/plan') } catch { /* fine */ } }
     }
     window.addEventListener('hashchange', onHash)
-    const handles = []
-    let gone = false
+    let stop
     if (MOBILE) {
       import('@capacitor/app').then(({ App }) => {
-        Promise.resolve(App.addListener('appUrlOpen', e => { if (e?.url) got(String(e.url)) }))
-          .then(h => { if (gone) h?.remove?.(); else handles.push(h) }).catch(() => {})
-        Promise.resolve(App.getLaunchUrl?.()).then(r => { if (!gone && r?.url) got(String(r.url)) }).catch(() => {})
+        if (!gone) stop = listenForAppLinks(App, url => got(url, true))
       }).catch(() => {})
     }
     return () => {
       gone = true
       window.removeEventListener('hashchange', onHash)
-      handles.splice(0).forEach(h => { try { h?.remove?.() } catch { /* gone already */ } })
+      stop?.()
     }
   }, [])
   useEffect(() => {
     if (!ready) return
     const timer = setTimeout(() => {
+      if (!canOpen()) return
       const payload = BUD_BRANDING ? pendingSharedLink('routine') : null
       const item = pending.current || (validRoutinePayload(payload) ? { payload } : null)
       pending.current = null

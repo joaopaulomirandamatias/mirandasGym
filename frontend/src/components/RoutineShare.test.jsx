@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const m = vi.hoisted(() => {
-  const state = { S: null, sheets: [], toasts: [], navs: [], user: null }
+  const state = { S: null, sheets: [], toasts: [], navs: [], user: null, sync: null, native: {} }
   state.store = () => ({
-    S: state.S, user: state.user,
+    S: state.S, user: state.user, sync: state.sync,
     update: mut => { const next = structuredClone(state.S); mut(next); state.S = next },
   })
   return state
@@ -29,6 +29,10 @@ vi.mock('../store/useUI.js', () => {
   return { useUI }
 })
 vi.mock('../lib/nav.js', () => ({ nav: to => m.navs.push(to) }))
+vi.mock('@capacitor/app', () => ({ App: {
+  addListener: async (_name, callback) => { m.native.notify = callback; return { remove: m.native.remove } },
+  getLaunchUrl: () => new Promise(resolve => { m.native.launch = resolve }),
+} }))
 
 import { shareRoutineSheet, openRoutinePayload, incomingLink, _resetRoutineLinksForTests } from './RoutineShare.jsx'
 import { routinePayloadFromUrl, decodePayload, encodePayload, routineLinkBundle } from '../lib/routine-link.js'
@@ -46,6 +50,7 @@ const push = { id: 'r1', name: 'Push Day', ex: [{ id: BENCH, sets: 3, reps: 8, w
 beforeEach(() => {
   m.S = { unit: 'kg', routines: [push], week: {}, customEx: [], workouts: [] }
   m.sheets = []; m.toasts = []; m.navs = []; m.user = { name: 'Alex' }
+  m.sync = null; m.native = { remove: vi.fn() }
   sessionStorage.clear()
   _resetRoutineLinksForTests()
   host = document.createElement('div')
@@ -182,6 +187,42 @@ describe('an incoming routine link', () => {
 })
 
 describe('links that open the app', () => {
+  it('opens one native invite and waits for profile adoption before previewing a native routine', async () => {
+    vi.stubEnv('VITE_BUDBOOST_BRAND', '1')
+    vi.stubEnv('VITE_MOBILE', '1')
+    vi.resetModules()
+    try {
+      const { useRoutineLinks } = await import('./RoutineShare.jsx')
+      const onInvite = vi.fn()
+      const code = 'A'.repeat(22)
+      const challenge = 'https://budboost.com.br/abrir/desafios#/desafios?convite=' + code
+      const payload = await encodePayload(routineLinkBundle(m.S, push), { compress: false })
+      const routine = 'https://budboost.com.br/abrir/rotina#/r/' + payload
+      const Listener = ({ ready }) => { useRoutineLinks(ready, onInvite); return null }
+
+      m.sync = { held: true }
+      await render(<Listener ready={false} />)
+      await vi.waitFor(() => expect(m.native.launch).toEqual(expect.any(Function)))
+      m.native.notify({ url: challenge })
+      m.native.launch({ url: challenge })
+      expect(onInvite).toHaveBeenCalledExactlyOnceWith(code)
+      m.native.notify({ url: 'https://elsewhere.test/#/r/' + payload })
+      m.native.notify({ url: routine })
+      await flush()
+      expect(m.sheets).toHaveLength(0)
+
+      m.sync = { held: false }
+      await render(<Listener ready />)
+      await vi.waitFor(() => expect(m.sheets).toHaveLength(1))
+      expect(m.S.routines).toEqual([push])
+      expect(onInvite).toHaveBeenCalledTimes(1)
+      await render(null)
+      await vi.waitFor(() => expect(m.native.remove).toHaveBeenCalledTimes(1))
+    } finally {
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
+  })
   it('tells a friend’s routine from a whole library routine', () => {
     expect(incomingLink('https://opengym.ch/r#1.j.e30')).toEqual({ payload: '1.j.e30' })
     expect(incomingLink('https://opengym.ch/routines/bar-and-floor/')).toMatchObject({ link: { kind: 'routine', slug: 'bar-and-floor' } })

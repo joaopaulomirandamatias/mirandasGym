@@ -35,6 +35,17 @@ async function connect(appAccess = free) {
   api.mockClear()
 }
 
+async function bootWithoutConfig() {
+  api.mockRejectedValueOnce(new Error('config unavailable'))
+    .mockResolvedValueOnce({ user: owner })
+    .mockResolvedValueOnce({ rev: revision.rev,
+      state: { ...structuredClone(DEF), _ts: 100, _wid: revision.wid, workouts: [retained] } })
+  await useStore.getState().boot()
+  expect(useStore.getState()).toMatchObject({ ready: true, user: owner, config: null })
+  expect(JSON.parse(localStorage.getItem('gym_sync'))).toEqual({ ...revision, ts: 100 })
+  api.mockClear()
+}
+
 function poll() {
   window.dispatchEvent(new Event('online'))
   return vi.advanceTimersByTimeAsync(0)
@@ -50,6 +61,71 @@ afterEach(() => {
   useStore.setState({ config: null, ready: false, S: structuredClone(DEF) })
   localStorage.clear()
   vi.useRealTimers()
+})
+
+it('recovers the missing opening config through sync, coalescing concurrent retries without changing the workout revision', async () => {
+  await bootWithoutConfig()
+  expect(currentAppAccess(useStore.getState())).toBeNull()
+
+  api.mockResolvedValueOnce(revision).mockRejectedValueOnce(new Error('config still unavailable'))
+  await poll()
+  expect(api.mock.calls).toEqual([['/api/data/rev'], ['/api/config']])
+  expect(useStore.getState()).toMatchObject({ user: owner, config: null })
+
+  api.mockClear()
+  const recovery = defer()
+  api.mockImplementation(async route => route === '/api/config' ? recovery.promise : revision)
+  window.dispatchEvent(new Event('online'))
+  window.dispatchEvent(new Event('online'))
+  await vi.advanceTimersByTimeAsync(0)
+  expect(api.mock.calls.filter(([route]) => route === '/api/config')).toHaveLength(1)
+  recovery.resolve({ ...config, appAccess: essential })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(currentAppAccess(useStore.getState())).toEqual(essential)
+  expect(useStore.getState().S.workouts).toEqual([retained])
+  expect(JSON.parse(localStorage.getItem('gym_sync'))).toEqual({ ...revision, ts: 100 })
+
+  api.mockReset()
+  api.mockResolvedValueOnce(serveAccess(essential))
+  await poll()
+  expect(api.mock.calls).toEqual([[revisionPath]])
+})
+
+it('ignores a delayed recovery from the previous account and separates its workout history', async () => {
+  await bootWithoutConfig()
+  const recovery = defer()
+  api.mockResolvedValueOnce(revision).mockReturnValueOnce(recovery.promise)
+  await poll()
+  expect(api.mock.calls).toEqual([['/api/data/rev'], ['/api/config']])
+
+  useStore.getState().setUser(null)
+  const nextOwner = { id: 'account-b', name: 'Caio' }
+  useStore.getState().setUser(nextOwner, { refresh: false })
+  api.mockResolvedValueOnce(config)
+  await useStore.getState().refreshConfig()
+  recovery.resolve({ ...config, appAccess: essential })
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(useStore.getState()).toMatchObject({ user: nextOwner, config, storedAppAccess: null })
+  expect(useStore.getState().config).not.toHaveProperty('appAccess')
+  expect(useStore.getState().S.workouts).toEqual([])
+  expect(currentAppAccess(useStore.getState())).toBeNull()
+  expect(localStorage.getItem('budboost_app_access_v1')).toBeNull()
+})
+
+it('clears a cached paid plan when the recovered config omits access for the same signed-in account', async () => {
+  await connect(essential)
+  useStore.getState().setUser(null)
+  useStore.setState({ config: null, ready: false })
+  await bootWithoutConfig()
+  expect(currentAppAccess(useStore.getState())).toEqual(essential)
+
+  api.mockResolvedValueOnce(revision).mockResolvedValueOnce(config)
+  await poll()
+  expect(api.mock.calls).toEqual([[revisionPath], ['/api/config']])
+  expect(useStore.getState().user).toEqual(owner)
+  expect(currentAppAccess(useStore.getState())).toBeNull()
+  expect(localStorage.getItem('budboost_app_access_v1')).toBeNull()
 })
 
 it('sees payment, reversal and renewal in the same session with the same workout revision', async () => {

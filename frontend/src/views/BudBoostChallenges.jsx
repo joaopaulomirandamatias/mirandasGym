@@ -4,6 +4,8 @@ import { Button, Row, Section, TextArea, TextField } from '../components/ui.jsx'
 import Icon from '../components/Icon.jsx'
 import { CommunityRulesButton, publishWithRules } from '../components/CommunityRules.jsx'
 import { api, apiBlob, appBase, remoteAuth } from '../lib/api.js'
+import { budboostAppLink, challengeInvitePath } from '../lib/budboost-app-links.js'
+import { BUDBOOST_ORIGIN } from '../lib/brand.js'
 import { effortLabel, effortLabels } from '../lib/challenge-effort.js'
 import { prepareChallengePhoto } from '../lib/challenge-photo.js'
 import { copyText } from '../lib/clipboard.js'
@@ -256,8 +258,9 @@ function ChallengeIndex({ index, open, preview, retry }) {
 }
 
 function inviteLink(code) {
-  const server = remoteAuth()?.base || location.origin + appBase()
-  return server.replace(/\/+$/, '') + '/#' + PAGE + '?' + new URLSearchParams({ convite: code })
+  const server = (remoteAuth()?.base || location.origin + appBase()).replace(/\/+$/, '')
+  const publicLink = server === BUDBOOST_ORIGIN ? budboostAppLink('challenge', code) : null
+  return publicLink || server + '/#' + challengeInvitePath(encodeURIComponent(code))
 }
 
 function InviteTools({ challenge, invite, save, notify, busy }) {

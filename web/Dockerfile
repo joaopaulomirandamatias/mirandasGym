@@ -93,6 +93,9 @@ RUN sed -i 's/\r$//' /docker-entrypoint.d/18-configure-resolver.envsh
 # and loses its line, so this one (30) adds it back after.
 COPY --chmod=755 web/30-listen-on-ipv6.sh /docker-entrypoint.d/
 RUN sed -i 's/\r$//' /docker-entrypoint.d/30-listen-on-ipv6.sh
+COPY --chmod=755 web/35-budboost-app-links.sh /docker-entrypoint.d/
+COPY frontend/android/budboost-retired-release-certificate.sha256 /etc/nginx/budboost-retired-release-certificate.sha256
+RUN sed -i 's/\r$//' /docker-entrypoint.d/35-budboost-app-links.sh
 USER 101
 COPY --from=build /app/frontend/dist /usr/share/nginx/html
 

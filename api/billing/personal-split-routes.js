@@ -20,7 +20,8 @@ const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']
 const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED',
   'PAYMENT_REFUND_IN_PROGRESS', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE',
   'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
-const CONFIRMATIONS = new Set(['CHECKOUT_PAID', 'PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
+const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
+const CONFIRMATIONS = new Set(['CHECKOUT_PAID', ...RECEIPTS]);
 const CHARGEBACK_STATES = new Set(['CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
 const SPLIT_AWAITING_SETTLEMENT = new Set(['PENDING', 'PROCESSING', 'AWAITING_CREDIT']);
 const SETTLED_SPLIT = new Set(['DONE', 'REFUNDED']);
@@ -54,6 +55,15 @@ function reversalConfirmed(event, charge, payment) {
   if (event.type === 'PAYMENT_REFUND_IN_PROGRESS') return ['REFUND_REQUESTED', 'REFUND_IN_PROGRESS'].includes(charge.status) ||
     (Array.isArray(payment.refunds) && payment.refunds.some(item => item.status === 'PENDING'));
   return CHARGEBACK_STATES.has(charge.status);
+}
+
+function matchesChargebackReceipt(notice, order, charge) {
+  return notice?.id === charge.paymentId && !notice.invalidLink && !notice.invalidReference &&
+    (notice.reference == null || notice.reference === order.id) &&
+    (notice.checkoutId == null || notice.checkoutId === order.checkoutId) &&
+    (notice.subscriptionId == null || notice.subscriptionId === order.subscriptionId) &&
+    (notice.amountCents == null || notice.amountCents === order.amountCents) &&
+    (notice.billingType == null || notice.billingType === 'CREDIT_CARD');
 }
 
 function finalRefundRequirement(event, prior, pending) {
@@ -383,6 +393,22 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       if (older && finalRefundConfirmed(finalRefund, prior)) return;
       holdPayment(order, paymentId, event, seen, finalRefund);
       throw retry();
+    }
+    const previouslyHeld = CHARGEBACK_STATES.has(prior?.status);
+    const stillHeld = CHARGEBACK_STATES.has(projected.status);
+    const awaitingReceipt = event.type === 'PAYMENT_RECEIVED' && projected.status === 'CONFIRMED' &&
+      (previouslyHeld || pendingSince?.eventId === event.id);
+    if (prior && RECEIPTS.has(event.type) && !prior.customerRefundedCents && !projected.customerRefundedCents &&
+        (previouslyHeld || PAID.has(prior.status)) && (stillHeld || awaitingReceipt || (previouslyHeld && PAID.has(projected.status)))) {
+      const restoresSameCharge = event.at && !older && (!seen || event.at > seen) &&
+        matchesChargebackReceipt(event.payment, order, projected) && projected.grossCents === order.amountCents &&
+        projected.dueDate === prior.dueDate;
+      if (previouslyHeld && !restoresSameCharge) return;
+      if (restoresSameCharge && (stillHeld || awaitingReceipt)) {
+        // The receipt can precede the updated charge lookup. Keep the last ledger entry and its observed date.
+        holdPayment(order, paymentId, event, seen);
+        throw retry();
+      }
     }
     const settlement = await settledSplit(scope, payment, projected, prior, event, older, pendingSince);
     if (settlement) {

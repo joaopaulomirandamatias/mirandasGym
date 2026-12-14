@@ -1,5 +1,20 @@
 # Compras do Buddy pelas lojas
 
+## Links de Desafios e Rotinas nos apps instalados
+
+Os novos links de `budboost.com.br` usam `/abrir/desafios` e `/abrir/rotina`. O convite ou a rotina fica no fragmento. Quando o aparelho entrega o link ao app, o BudBoost mostra a prévia e aguarda a confirmação da pessoa. No navegador, o endereço redireciona para a mesma prévia. Os links antigos continuam utilizáveis no navegador.
+
+Configure os identificadores públicos no **serviço web** do Railway. Cada documento é publicado na raiz de `.well-known` após o deploy do serviço quando o respectivo valor é válido.
+
+| Variável | Valor esperado |
+| --- | --- |
+| `BUDBOOST_ANDROID_APP_LINK_SHA256` | SHA-256 do certificado que assina o app distribuído com o pacote `com.mirandastech.budboost`. Use o certificado de assinatura do Play para a instalação pela loja. Para uma distribuição direta autorizada, use o certificado do APK distribuído. Separe fingerprints com vírgula e preserve os dois-pontos de cada SHA-256. |
+| `BUDBOOST_IOS_APP_LINK_IDENTIFIER` | Valor completo de `application-identifier` do BudBoost assinado, incluindo o prefixo antes de `com.mirandastech.budboost`. O perfil precisa incluir `applinks:budboost.com.br` nos domínios associados. |
+
+No domínio HTTPS, confira `/.well-known/assetlinks.json` e `/.well-known/apple-app-site-association`. Cada arquivo configurado deve responder `200` com `application/json` no próprio endereço. Na homologação, abra um convite e uma rotina em um aparelho com a versão assinada, com o app fechado e já aberto. Confira a prévia antes e depois do login. Repita em um aparelho sem o app para validar o caminho pelo navegador. [Verificar Android App Links](https://developer.android.com/training/app-links/verify-applinks) · [Domínios associados no iPhone](https://developer.apple.com/documentation/xcode/supporting-associated-domains)
+
+Os endereços HTTPS antigos do domínio `opengym.ch` seguem para o site de origem. Para abrir diretamente no BudBoost, use um link compartilhado pelo próprio BudBoost.
+
 ## Piloto Android
 
 O BudBoost aceita recargas consumíveis individuais de teste do Google Play. A tela exige uma sessão de app pareado, permissão no piloto e a variante Play. A distribuição padrão exige uma instalação pela loja. O piloto inicia desligado. O aceite de ponta a ponta com uma conta licenciada para testes continua pendente.

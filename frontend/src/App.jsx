@@ -5,6 +5,7 @@ import { offlineBuild } from './lib/build-caps.js'
 import { hideBoot } from './lib/boot.js'
 import { oidcRegistrationOn } from './lib/oidc.js'
 import { useChallengeInvite } from './lib/challenge-invite.js'
+import { challengeInvitePath } from './lib/budboost-app-links.js'
 import { HashRouter, Routes, Route, Navigate, useNavigate, useLocation, useNavigationType } from 'react-router-dom'
 import { useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
@@ -413,7 +414,10 @@ function Shell() {
   // A tapped NFC sticker (components/Nfc.jsx): one that opened the app waits for the setup.
   useNfcTagLinks(setupDone)
   // A friend's routine link (components/RoutineShare.jsx): the same wait for the setup.
-  useRoutineLinks(setupDone && !profileHeld)
+  useRoutineLinks(setupDone && !profileHeld, code => {
+    const target = challengeInvitePath(code)
+    if (loc.pathname + loc.search !== target) navigate(target)
+  })
   useTourOffer(setupDone, loadTour)
   // The boot screen in index.html covers the start; it goes once there is something to show.
   useEffect(() => { if (ready || authed) hideBoot() }, [ready, authed])

@@ -182,6 +182,14 @@ server {
         return 302 ${BASE_PATH}/$is_args$args;
     }
 
+    # The mobile platforms fetch these documents from the domain root.
+    location ~ ^/\.well-known/(assetlinks\.json|apple-app-site-association)$ {
+        root /tmp/budboost-app-links;
+        default_type application/json;
+        expires -1;
+        try_files $uri =404;
+    }
+
     # The build's chunks and stylesheets carry a hash of their content in the name (Vite's
     # assets/<name>-<hash>.js), so a new build is new names: cache them hard, no revalidation.
     # Before the shell rule below, since the first matching regex location wins. (No {8} for the

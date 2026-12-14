@@ -512,6 +512,89 @@ test('a stale receipt does not clear a verified refund hold, and a verified newe
   assert.equal((await f.call(learner)).body.orders[0].status, 'active');
 });
 
+test('a later chargeback receipt waits for the bound charge and restores the same trainer entry after restart', async t => {
+  const f = fixture(t);
+  assert.equal((await f.create()).status, 201);
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries;
+  const [original] = await statement();
+  assert.equal(original.trainerNetCents, 4800);
+  const held = f.pay('pay_first', { ...paid, status: 'AWAITING_CHARGEBACK_REVERSAL' });
+  const notice = (id, event, time, payment = paid) => normalizeAsaasWebhook({ id, event, payment,
+    dateCreated: '2027-01-20 ' + time });
+  const hold = notice('evt_a4_hold', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL', '10:00:00', held);
+  let inbox = f.openInbox();
+  inbox.accept(hold);
+  assert.equal(await inbox.run(), 1);
+  const [suspended] = await statement();
+  assert.equal(suspended.status, 'AWAITING_CHARGEBACK_REVERSAL');
+  assert.equal(suspended.trainerNetCents, null);
+
+  f.pay('pay_first', paid);
+  for (const other of [
+    notice('evt_a4_old_receipt', 'PAYMENT_RECEIVED', '09:59:00'),
+    notice('evt_a4_other_checkout', 'PAYMENT_RECEIVED', '10:01:00', { ...paid, checkoutSession: 'other_checkout' }),
+    notice('evt_a4_invalid_subscription', 'PAYMENT_RECEIVED', '10:02:00', { ...paid, subscription: 42 }),
+  ]) inbox.accept(other);
+  assert.equal(await inbox.run(), 3);
+  assert.deepEqual(await statement(), [suspended]);
+  assert.equal(f.savedOrder().observedAt.pay_first, hold.at);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+
+  f.pay('pay_first', held);
+  const restored = notice('evt_a4_restored', 'PAYMENT_RECEIVED', '11:00:00');
+  inbox.accept(restored);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks.pay_first.eventId, restored.id);
+  assert.equal(f.savedOrder().observedAt.pay_first, hold.at);
+  assert.deepEqual(await statement(), [{ ...suspended, issues: ['verification-pending'] }]);
+
+  f.pay('pay_first', { ...paid, status: 'CONFIRMED' });
+  f.restart([]);
+  f.setTime('2027-01-20T12:00:05Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks.pay_first.eventId, restored.id);
+  assert.deepEqual(await statement(), [{ ...suspended, issues: ['verification-pending'] }]);
+
+  f.pay('pay_first', paid);
+  f.setTime('2027-01-20T12:00:15Z');
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(restored), false);
+  assert.equal(f.savedOrder().observedAt.pay_first, restored.at);
+  assert.equal(f.savedOrder().pendingChecks.pay_first, undefined);
+  assert.deepEqual(await statement(), [original]);
+  assert.equal((await f.call(learner)).body.orders[0].status, 'active');
+
+  const refunded = f.pay('pay_first', { ...paid, status: 'REFUNDED', split: [{ ...paid.split[0], status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] });
+  inbox.accept(notice('evt_a4_final_refund', 'PAYMENT_REFUNDED', '11:15:00', refunded));
+  assert.equal(await inbox.run(), 1);
+  const [settled] = await statement();
+  assert.deepEqual([settled.status, settled.trainerNetCents], ['REFUNDED', 0]);
+  assert.equal(inbox.accept(restored), false);
+  assert.deepEqual(await statement(), [settled]);
+  assert.equal(f.requests.filter(({ method, pathname }) => method === 'POST' && pathname === '/checkouts').length, 1);
+});
+
+test('a chargeback receipt with a stale lookup withholds the last paid entry even before the adverse notice', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const readEntry = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const original = await readEntry();
+  f.pay('pay_first', { ...paid, status: 'AWAITING_CHARGEBACK_REVERSAL' });
+  const received = () => f.send('PAYMENT_CONFIRMED', { payment: paid }, '2027-01-20 10:00:00', 'evt_a4_receipt_first');
+  await assert.rejects(received(), /verification pending/);
+  assert.deepEqual(await readEntry(), { ...original, trainerNetCents: null, issuerNetCents: null, issues: ['verification-pending'] });
+  f.pay('pay_first', paid);
+  f.restart([]);
+  await received();
+  assert.deepEqual(await readEntry(), original);
+});
+
 test('a final split refund keeps the balance withheld through lookup failure, restart and later receipts', async t => {
   const f = fixture(t);
   await f.create();

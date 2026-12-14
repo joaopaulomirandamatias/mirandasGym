@@ -75,11 +75,13 @@ function blocksOf(conf) {
 // `expires` adds a Cache-Control of its own (and an Expires header) beside it.
 describe('the cache lifetime nginx gives an image', () => {
   it('is said once, by the explicit header, with no expires beside it', () => {
-    expect(NGINX.replace(/#.*$/gm, '')).not.toMatch(/\bexpires\b/)
-    // the exercise media's own block and every other image's
+    // The exercise media's own block and every other image's.
     const media = blocksOf(NGINX).filter(b => /\bimmutable\b/.test(b) && !/31536000/.test(b))
     expect(media.length).toBe(2)
-    for (const b of media) expect(b).toMatch(/\badd_header\s+Cache-Control\s+"public, max-age=2592000, immutable"\s*;/)
+    for (const b of media) {
+      expect(b).not.toMatch(/\bexpires\b/)
+      expect(b).toMatch(/\badd_header\s+Cache-Control\s+"public, max-age=2592000, immutable"\s*;/)
+    }
   })
 })
 

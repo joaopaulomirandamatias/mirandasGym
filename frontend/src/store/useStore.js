@@ -465,6 +465,7 @@ export const useStore = create((set, get) => {
   let pushAgain = false    // a push asked for while one was in flight — run once more after it
   let pulling = null       // the GET in flight, so two resume signals make one request
   let configFetch = null   // the /api/config in flight for one account and server session
+  let openingConfigSession = null // a signed-in boot that could not load configuration
   let appAccessRequest = 0
   let lastAppAccess = null // the newest plan response accepted for this account and server
   let configServer = null  // where the cached config was read, including the phone's public origin
@@ -673,6 +674,7 @@ export const useStore = create((set, get) => {
   // The requests in flight belong to the session that is over: nobody waits on them any more.
   const openSession = () => {
     syncSession = { uid: get()?.user?.id ?? null, server: serverBase() }
+    openingConfigSession = null
     lastAppAccess = null
     pushing = null
     pushAgain = false
@@ -718,6 +720,10 @@ export const useStore = create((set, get) => {
     if (changedAccount || (config && !('coach' in config)) || (!config && configFetch && !isCurrent(configFetch.session))) {
       get().refreshConfig()
     }
+  }
+
+  const recoverOpeningConfig = () => {
+    if (openingConfigSession && isCurrent(openingConfigSession)) void get().refreshConfig()
   }
 
   const sameBlockedWorkouts = () => {
@@ -1034,6 +1040,8 @@ export const useStore = create((set, get) => {
   }
   // Boot's last step: from here on changes push, and one made during boot goes now.
   const finishBoot = (extra = {}) => {
+    const session = currentSession()
+    if (session.uid && session.server && !get().config) openingConfigSession = session
     set({ ready: true, ...extra })
     if (pushPending && get().user) {
       clearTimeout(pushTm)
@@ -1065,6 +1073,7 @@ export const useStore = create((set, get) => {
       const result = await api(syncAccess ? '/api/data/rev?appAccess=1' : '/api/data/rev')
       if (!isCurrent(tok)) return
       if (syncAccess) receiveAppAccess(tok, version, result)
+      recoverOpeningConfig()
       const { base } = metaOf()
       const blocked = sameBlockedWorkouts()
       if (!base || (owes() && !blocked)) return get().pullState()
@@ -2137,6 +2146,7 @@ export const useStore = create((set, get) => {
           let c = publicServer ? await serverConfig(publicServer) : await api('/api/config')
           if (!isCurrent(session)) return null
           if (c) {
+            if (openingConfigSession === session) openingConfigSession = null
             if (session.uid && !recordAppAccess(request.version, c.appAccess ?? null, c.buddyProgressAnalysis)) {
               // Keep the plan from a later revision poll without dropping the other settings.
               c = configWithAppAccess(c, lastAppAccess.appAccess, lastAppAccess.buddyProgressAnalysis)
@@ -2268,6 +2278,7 @@ export const useStore = create((set, get) => {
           const res = await api('/api/data')
           // Read for an account or a server this device has left: dropped, whatever it holds.
           if (!isCurrent(tok)) return
+          recoverOpeningConfig()
           lastCheck = Date.now()
           reached()
           const { state, rev } = res

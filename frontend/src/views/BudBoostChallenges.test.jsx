@@ -664,8 +664,10 @@ describe('desafios em grupo', () => {
     expect(host.textContent).toContain('Você saiu do desafio.')
   })
 
-  it('monta o convite com a URL do servidor emparelhado', async () => {
-    const base = 'https://treino.example/app'
+  it.each([
+    ['https://treino.example/app', '/#/desafios?convite='],
+    ['https://budboost.com.br', '/abrir/desafios#/desafios?convite='],
+  ])('monta o convite com a URL do servidor emparelhado em %s', async (base, invitePath) => {
     const code = '1000123456789012345678'
     const invite = { code, expiresAt: Date.parse('2026-12-06T01:00:00Z') }
     mocks.remote = { base: base + '/', headers: { Authorization: 'Bearer exemplo' } }
@@ -678,7 +680,7 @@ describe('desafios em grupo', () => {
     await click('Gerar novo convite')
     await act(async () => mocks.confirm.mock.calls[0][0].onConfirm())
     expect(sent('/api/challenges/invite')).toEqual([{ id: group.id }])
-    expect(host.textContent).toContain(`${base}/#/desafios?convite=${code}`)
+    expect(host.textContent).toContain(`${base}${invitePath}${code}`)
     expect(host.textContent).not.toContain('Bearer')
   })
 })
