@@ -37,7 +37,7 @@ O workflow [BudBoost iOS Device Archive QA](../.github/workflows/budboost-ios-de
 
 ### Preservação de treino offline durante uma atualização
 
-A etapa de atualização instala a versão 84 em um Simulator descartável e registra pela interface um treino com uma série de 37 kg e 13 repetições e uma nota de teste. O XCTest confere o texto do campo antes de salvar. O script verifica o treino gravado e instala a versão 85 sobre a anterior. A etapa compara o arquivo local antes de abrir a versão nova, confirma o mesmo identificador após a abertura e verifica as exclusões de backup. [Script da atualização](../frontend/ios/ci/check-offline-upgrade.sh)
+A etapa de atualização instala a versão 84 em um Simulator descartável e registra pela interface um treino com uma série de 37 kg e 13 repetições e uma nota de teste. O XCTest confere o texto antes de salvar e abre a ficha do treino no histórico. Se o primeiro toque apenas fechar o teclado, o teste pode tocar em **Salvar** novamente com o formulário ainda aberto. O script verifica o treino gravado e instala a versão 85 sobre a anterior. A etapa compara o arquivo local antes de abrir a versão nova, confirma o mesmo identificador após a abertura e verifica as exclusões de backup. [Script da atualização](../frontend/ios/ci/check-offline-upgrade.sh)
 
 O artefato `budboost-ios-offline-upgrade` reúne o `qa.log` e os resultados do XCTest. No caso de falha, confira primeiro a última versão instalada no log. Se a falha ocorrer na entrada de texto, o diagnóstico registra o valor que chegou ao campo. Uma falha dessa etapa deixa a preservação do treino em aberto.
 

@@ -513,23 +513,30 @@ final class OpenGymUITests: XCTestCase {
         }
 
         let keyboard = app.keyboards.firstMatch
-        if keyboard.exists {
-            let done = app.toolbars.buttons["Done"].firstMatch
-            if done.exists && done.isHittable {
-                done.tap()
-            } else {
-                // The first tap can dismiss the keyboard without submitting the form.
-                reveal(save)
-                tap(save, "Save workout with the keyboard open")
-            }
-            XCTAssertTrue(waitUntilGone(keyboard, timeout: 10), "The keyboard stayed open")
+        let done = app.toolbars.buttons["Done"].firstMatch
+        if keyboard.exists && done.exists && done.isHittable {
+            done.tap()
         }
 
-        if !waitUntilGone(save, timeout: 2) {
-            reveal(save)
-            tap(save, "Save workout after keyboard dismissal")
+        // The first tap can dismiss the keyboard without submitting. Wait for the form
+        // before retrying so a slow save never gets a second tap on the history screen.
+        var attempts = 0
+        for _ in 0..<2 {
+            guard save.exists else { break }
+            if !save.isHittable { reveal(save) }
+            guard save.exists && save.isEnabled && save.isHittable else { break }
+            let frame = save.frame
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard !frame.isEmpty && app.frame.contains(center) else { break }
+            guard !keyboard.exists || !keyboard.frame.contains(center) else { break }
+            attempts += 1
+            save.tap()
+            if waitUntilGone(save, timeout: 10) { break }
         }
-        XCTAssertTrue(waitUntilGone(save, timeout: 10), "The workout form stayed open after saving")
+        if save.exists {
+            shot("Offline workout form did not close")
+            XCTFail("The workout form stayed open after \(attempts) Save taps. Save enabled: \(save.isEnabled), hittable: \(save.isHittable), keyboard present: \(keyboard.exists).")
+        }
         verifyUpgradeWorkout("Workout details before upgrade")
     }
 
