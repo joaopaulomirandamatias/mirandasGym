@@ -8529,11 +8529,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <div class="ptab">
   <div class="prow rrow">
     <span class="r-code s2">200</span>
-    <span class="p-desc">The account's offers and orders in the Asaas Sandbox.<span class="r-sig"><a href="#schema-PersonalSplitBilling">PersonalSplitBilling</a></span></span>
+    <span class="p-desc">The account's offers and orders in the Asaas Sandbox. Owners can see their recorded orders while provider credentials are unavailable.<span class="r-sig"><a href="#schema-PersonalSplitBilling">PersonalSplitBilling</a></span></span>
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox billing and recovery are unavailable or the account has no offers or existing orders.</span>
+    <span class="p-desc">The request lacks an eligible browser session or the account has neither eligible offers nor existing orders.</span>
   </div>
     </div>
   </div>
@@ -8621,11 +8621,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox billing and recovery are unavailable or the account does not own the order.</span>
+    <span class="p-desc">The request lacks an eligible browser session or the account does not own the order.</span>
   </div>
   <div class="prow rrow">
     <span class="r-code s5">503</span>
-    <span class="p-desc">Provider cancellation is unconfirmed and the request remains recorded.</span>
+    <span class="p-desc">Provider cancellation is unconfirmed or the provider credentials are unavailable. Without credentials no new cancellation is queued.</span>
   </div>
     </div>
   </div>
@@ -8639,7 +8639,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="ep-sum">Read the trainer's reconciled Sandbox coaching charges</span>
   </summary>
   <div class="ep-body">
-<p>The trainer may read their own statement while new checkouts are paused and Sandbox recovery is configured. Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.</p>
+<p>The trainer may read their own statement when new checkouts are paused or provider credentials are unavailable. The statement reflects the last verified records. Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.</p>
     <p class="ep-auth"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg><span>Requires a session: the cookie set at sign-in, or <code>Authorization: Bearer &lt;token&gt;</code> from mobile-app pairing.</span></p>
 
 
@@ -8651,7 +8651,7 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   </div>
   <div class="prow rrow">
     <span class="r-code s4">404</span>
-    <span class="p-desc">Sandbox billing and recovery are unavailable or the account has no trainer offers or existing orders.</span>
+    <span class="p-desc">The request lacks an eligible browser session or the account has neither trainer offers nor existing orders as the recipient.</span>
   </div>
     </div>
   </div>
@@ -13583,6 +13583,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc"></span>
   </div>
   <div class="prow">
+    <span class="p-name">providerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc">Whether the Sandbox provider is configured for requests. When false the account can only view recorded orders and its statement.</span>
+  </div>
+  <div class="prow">
     <span class="p-name">canViewStatement<em class="p-req" title="required">required</em></span>
     <span class="p-type">boolean</span>
     <span class="p-desc"></span>
@@ -13681,6 +13686,11 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
     <span class="p-desc"></span>
   </div>
   <div class="prow">
+    <span class="p-name">providerAvailable<em class="p-req" title="required">required</em></span>
+    <span class="p-type">boolean</span>
+    <span class="p-desc">Whether the Sandbox provider is configured. When false the statement shows the last recorded entries.</span>
+  </div>
+  <div class="prow">
     <span class="p-name">entries<em class="p-req" title="required">required</em></span>
     <span class="p-type">object[]</span>
     <span class="p-desc"></span>
@@ -13713,12 +13723,12 @@ main.api-main .lead { color: var(--fg-2); max-width: 58ch; margin: 14px 0 0; fon
   <div class="prow">
     <span class="p-name">entries[].status<em class="p-req" title="required">required</em></span>
     <span class="p-type">string</span>
-    <span class="p-desc">Current provider charge status.</span>
+    <span class="p-desc">Latest recorded provider charge status.</span>
   </div>
   <div class="prow">
     <span class="p-name">entries[].splitStatus<em class="p-req" title="required">required</em></span>
     <span class="p-type">string | null</span>
-    <span class="p-desc">Current provider split status.</span>
+    <span class="p-desc">Latest recorded provider split status.</span>
   </div>
   <div class="prow">
     <span class="p-name">entries[].grossCents<em class="p-req" title="required">required</em></span>

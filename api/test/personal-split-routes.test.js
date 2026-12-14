@@ -33,6 +33,7 @@ function fixture(t) {
   const cfg = personalSplitConfig(env, 'https://budboost.example');
   const requests = [];
   const payments = new Map();
+  const missingUsers = new Set();
   let paidSplit = null;
   let now = Date.parse('2027-01-20T12:00:00Z');
   let activeLink = 'grant_fixture';
@@ -81,16 +82,17 @@ function fixture(t) {
     assert.fail('Unexpected Sandbox request in fixture');
   } });
   let app;
-  function restart(offers) {
+  function restart(offers, { providerAvailable = true } = {}) {
     app?.stop();
     let active = cfg;
     if (offers) active = offers.length ? personalSplitConfig({ ...env, ASAAS_PERSONAL_SPLIT_SANDBOX_OFFERS: JSON.stringify(offers) },
       'https://budboost.example') : null;
-    app = createPersonalSplitRoutes({ cfg: active, recoveryCfg: active || cfg, provider, ordersFile, ledgerFile: path.join(directory, 'ledger'),
-      readSession: req => req.uid ? { id: req.uid } : null, readBody: req => req.body,
+    app = createPersonalSplitRoutes({ cfg: active, recoveryCfg: providerAvailable ? active || cfg : null,
+      provider: providerAvailable ? provider : undefined, ordersFile, ledgerFile: path.join(directory, 'ledger'),
+      readSession: req => req.uid && !missingUsers.has(req.uid) ? { id: req.uid } : null, readBody: req => req.body,
       json: (_res, status, body) => ({ status, body }), now: () => now,
-      userById: uid => ({ id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' }),
-      linkFor: (uid, grantee) => uid === learner && grantee === trainer ? activeLink : null,
+      userById: uid => missingUsers.has(uid) ? null : { id: uid, name: uid === learner ? 'Aluna de teste' : 'Personal de teste' },
+      linkFor: (uid, grantee) => uid === learner && grantee === trainer && !missingUsers.has(uid) && !missingUsers.has(grantee) ? activeLink : null,
     });
   }
   restart();
@@ -115,6 +117,7 @@ function fixture(t) {
     now: () => now, process: notice => app.handleWebhook(notice) });
   return { call, create, pay, send, openInbox, confirmCheckout, requests, restart, retryPaymentChecks: () => app.retryPaymentChecks(),
     get orderId() { return orderId; },
+    hideUser(uid) { missingUsers.add(uid); return () => missingUsers.delete(uid); },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
     setTime(value) { now = Date.parse(value); }, setCheckoutWait(fn) { credit = fn; },
     setPaidSplit(value) { paidSplit = value; }, setCheckoutCancel(fn) { checkoutCancel = fn; },
@@ -541,6 +544,33 @@ test('a final split refund keeps the balance withheld through lookup failure, re
   assert.deepEqual([saved.status, saved.trainerNetCents, saved.customerRefundedCents, saved.issues], ['REFUNDED', 0, 10000, []]);
   await f.send('PAYMENT_PARTIALLY_REFUNDED', { payment: paid }, '2027-01-20 11:04:00', 'evt_partial_delayed');
   assert.deepEqual(await row(), saved);
+});
+
+test('read-only projections hide cached names from legacy orders with a missing account', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.pay();
+  await f.confirmCheckout();
+  const before = f.savedOrder();
+  const calls = f.requests.length;
+  f.restart([], { providerAvailable: false });
+
+  const restoreLearner = f.hideUser(learner);
+  const statement = await f.call(trainer, 'GET', '/statement');
+  assert.equal(statement.status, 200);
+  assert.equal(statement.body.providerAvailable, false);
+  assert.equal(statement.body.entries[0].learnerName, 'Conta indisponível');
+  assert.equal(statement.body.entries[0].trainerNetCents, 4800);
+
+  restoreLearner();
+  f.hideUser(trainer);
+  const order = await f.call(learner);
+  assert.equal(order.status, 200);
+  assert.equal(order.body.providerAvailable, false);
+  assert.equal(order.body.orders[0].trainerName, 'Conta indisponível');
+  assert.equal(order.body.orders[0].checkoutUrl, undefined);
+  assert.deepEqual(f.savedOrder(), before);
+  assert.equal(f.requests.length, calls);
 });
 
 test('the refund hold requires the reported cumulative partial refund amount', async t => {

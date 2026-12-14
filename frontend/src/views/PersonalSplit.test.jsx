@@ -21,6 +21,8 @@ const received = { orderId: order.id, label: offer.label, learnerName: 'Larissa'
   expectedTrainerCents: 6050, expectedIssuerCents: 6050, reportedSplitCents: 6050, customerRefundedCents: 0,
   trainerRefundedCents: 0, trainerNetCents: 6050, issuerNetCents: 6050, issues: [] }
 const statement = (...entries) => ({ mode: 'sandbox', entries })
+const retained = { ...received, paymentId: 'pay_retained', splitStatus: 'BLOCKED_BY_VALUE_DIVERGENCE',
+  reportedSplitCents: null, trainerNetCents: null, issuerNetCents: null, issues: ['subscription-split-mismatch'] }
 let host, root
 
 beforeEach(() => {
@@ -111,6 +113,121 @@ it('shows money in reais and keeps collected, transferred, refunded and provisio
   expect(values('Mauro')).toMatchObject({ 'Repasse previsto': 'R$ 60,50',
     'Líquido do personal': 'Em conciliação', 'Líquido da conta emissora': 'Em conciliação' })
   expect(entry('Mauro').querySelector('time').dateTime).toBe('2027-02-20')
+})
+
+it('shows an existing order in read-only mode without offers or external actions', async () => {
+  api.mockResolvedValueOnce(billing({ providerAvailable: false, offers: [offer], orders: [order] }))
+  await render()
+  expect(normalized()).toContain('Você pode consultar os pedidos registrados.')
+  expect(normalized()).toContain('Compras e cancelamentos estão temporariamente indisponíveis.')
+  expect(normalized()).toContain('Checkout em andamento.')
+  expect(normalized()).toContain('R$ 125,50')
+  expect(button('Criar checkout de teste')).toBeUndefined()
+  expect(button('Cancelar checkout')).toBeUndefined()
+  expect(checkout()).toBeUndefined()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([endpoint])
+})
+
+it('shows a retained transfer in the statement when both endpoints are read-only', async () => {
+  api.mockResolvedValueOnce(billing({ providerAvailable: false, canViewStatement: true }))
+    .mockResolvedValueOnce({ ...statement(retained), providerAvailable: false })
+  await render()
+  expect(normalized()).toContain('Você pode consultar os pedidos e repasses registrados.')
+  expect(normalized()).toContain('Larissa')
+  expect(normalized()).toContain('Bloqueado para conferência')
+  expect(normalized()).toContain('R$ 60,50')
+  expect(normalized().match(/Em conciliação/g)).toHaveLength(2)
+  expect(button('Atualizar extrato')).toBeDefined()
+})
+
+it.each([true, false])('keeps provider actions hidden when only one endpoint is available (billing: %s)', async billingAvailable => {
+  api.mockResolvedValueOnce(billing({ providerAvailable: billingAvailable, canViewStatement: true, orders: [order] }))
+    .mockResolvedValueOnce({ ...statement(received), providerAvailable: !billingAvailable })
+  await render()
+  expect(normalized()).toContain('Compras e cancelamentos estão temporariamente indisponíveis.')
+  expect(normalized()).toContain('Larissa')
+  expect(checkout()).toBeUndefined()
+  expect(button('Cancelar checkout')).toBeUndefined()
+})
+
+it('requires a new billing consultation after the statement confirms provider availability again', async () => {
+  const open = billing({ providerAvailable: true, canViewStatement: true, orders: [order] })
+  api.mockResolvedValueOnce(open).mockResolvedValueOnce({ ...statement(received), providerAvailable: false })
+    .mockResolvedValueOnce({ ...statement(received), providerAvailable: true })
+    .mockResolvedValueOnce({ ...open })
+  await render()
+
+  await click(button('Atualizar extrato'))
+  expect(normalized()).toContain('Larissa')
+  expect(normalized()).toContain('Atualize os dados para verificar a disponibilidade')
+  expect(checkout()).toBeUndefined()
+  expect(button('Cancelar checkout')).toBeUndefined()
+
+  await click(button('Atualizar assinaturas'))
+  expect(checkout()?.href).toBe(order.checkoutUrl)
+  expect(button('Cancelar checkout')).toBeDefined()
+})
+
+it('does not restore payment from a billing request that was already in flight when the statement reported a pause', async () => {
+  const open = billing({ providerAvailable: true, canViewStatement: true, orders: [order] })
+  const older = Promise.withResolvers()
+  api.mockResolvedValueOnce(open).mockResolvedValueOnce({ ...statement(received), providerAvailable: true })
+    .mockReturnValueOnce(older.promise)
+    .mockResolvedValueOnce({ ...statement(retained), providerAvailable: false })
+    .mockResolvedValueOnce({ ...statement(received), providerAvailable: true })
+    .mockResolvedValueOnce({ ...open })
+  await render()
+  await click(button('Atualizar assinaturas'))
+  await click(button('Atualizar extrato'))
+  expect(normalized()).toContain('Bloqueado para conferência')
+  await act(async () => older.resolve({ ...open }))
+  await click(button('Atualizar extrato'))
+  expect(checkout()).toBeUndefined()
+  expect(button('Cancelar checkout')).toBeUndefined()
+
+  await click(button('Atualizar assinaturas'))
+  expect(checkout()?.href).toBe(order.checkoutUrl)
+  expect(button('Cancelar checkout')).toBeDefined()
+})
+
+it('keeps the order and statement on a failed cancellation and discards the old confirmation', async () => {
+  const open = billing({ providerAvailable: true, canViewStatement: true, orders: [order] })
+  api.mockResolvedValueOnce(open).mockResolvedValueOnce({ ...statement(retained), providerAvailable: true })
+    .mockRejectedValueOnce({ status: 503, data: { code: 'billing-provider-unavailable' } })
+    .mockResolvedValueOnce({ ...open })
+  await render()
+  await click(button('Cancelar checkout'))
+  const confirm = confirmSheet.mock.calls[0][0].onConfirm
+  await act(async () => confirm())
+  expect(normalized()).toContain('Checkout em andamento.')
+  expect(normalized()).toContain('Bloqueado para conferência')
+  expect(normalized()).toContain('R$ 60,50')
+  expect(normalized()).toContain('Não foi possível confirmar a situação no Asaas.')
+  expect(checkout()).toBeUndefined()
+  expect(button('Cancelar checkout')).toBeUndefined()
+  await act(async () => confirm())
+  expect(api.mock.calls.map(([url]) => url)).toEqual([endpoint, statementEndpoint, endpoint + '/cancel'])
+
+  await click(button('Atualizar assinaturas'))
+  expect(button('Cancelar checkout')).toBeDefined()
+  await act(async () => confirm())
+  expect(api.mock.calls.map(([url]) => url)).toEqual([endpoint, statementEndpoint, endpoint + '/cancel', endpoint])
+})
+
+it('preserves the statement and invalidates an open confirmation after a 503 refreshing the statement', async () => {
+  const open = billing({ providerAvailable: true, canViewStatement: true, orders: [order] })
+  api.mockResolvedValueOnce(open).mockResolvedValueOnce({ ...statement(retained), providerAvailable: true })
+    .mockRejectedValueOnce({ status: 503, data: { code: 'billing-provider-unavailable' } })
+  await render()
+  await click(button('Cancelar checkout'))
+  const confirm = confirmSheet.mock.calls[0][0].onConfirm
+  await click(button('Atualizar extrato'))
+  expect(normalized()).toContain('Bloqueado para conferência')
+  expect(normalized()).toContain('Checkout em andamento.')
+  await act(async () => confirm())
+  expect(api.mock.calls.map(([url]) => url)).toEqual([endpoint, statementEndpoint, statementEndpoint])
+  expect(checkout()).toBeUndefined()
+  expect(button('Cancelar checkout')).toBeUndefined()
 })
 
 it('updates the statement independently and discards its rows when access is revoked', async () => {

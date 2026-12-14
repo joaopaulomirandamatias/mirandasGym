@@ -3056,9 +3056,10 @@ let splitConfig;
 try { splitConfig = personalSplitConfig(process.env, ORIGIN); }
 catch { console.warn('Personal split sandbox configuration is invalid'); }
 const splitOrdersFile = path.join(DATA, 'billing', 'personal-split-orders-sandbox.json');
-const splitRecoveryConfig = splitConfig || (fs.existsSync(splitOrdersFile) ? personalSplitRecoveryConfig(process.env) : null);
+const existingSplitJournal = fs.existsSync(splitOrdersFile) ? splitOrdersFile : null;
+const splitRecoveryConfig = splitConfig || (existingSplitJournal ? personalSplitRecoveryConfig(process.env) : null);
 const personalSplit = createPersonalSplitRoutes({
-  cfg: splitConfig, recoveryCfg: splitRecoveryConfig, ordersFile: splitOrdersFile,
+  cfg: splitConfig, recoveryCfg: splitRecoveryConfig, ordersFile: splitConfig ? splitOrdersFile : existingSplitJournal,
   ledgerFile: path.join(DATA, 'billing', 'personal-split-ledger-sandbox.json'),
   json, readBody, userById,
   readSession: readBillingBrowserSession,
@@ -3071,6 +3072,7 @@ const personalSplit = createPersonalSplitRoutes({
   },
   onError: message => console.error(message)
 });
+void personalSplit.retryCancellations();
 void personalSplit.retryPaymentChecks();
 const personalBilling = createPersonalBilling({
   cfg: billingConfig, pilotAccounts: billingConfig?.accounts || personalBillingAccounts(process.env),

@@ -9477,11 +9477,11 @@ paths:
       security: [{ cookieAuth: [] }]
       responses:
         '200':
-          description: The account's offers and orders in the Asaas Sandbox.
+          description: The account's offers and orders in the Asaas Sandbox. Owners can see their recorded orders while provider credentials are unavailable.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
-        '404': { description: Sandbox billing and recovery are unavailable or the account has no offers or existing orders. }
+        '404': { description: The request lacks an eligible browser session or the account has neither eligible offers nor existing orders. }
 
   /api/billing/personal-split/checkout:
     post:
@@ -9541,15 +9541,15 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/PersonalSplitBilling' }
         '400': { description: Invalid order selection. }
-        '404': { description: Sandbox billing and recovery are unavailable or the account does not own the order. }
-        '503': { description: Provider cancellation is unconfirmed and the request remains recorded. }
+        '404': { description: The request lacks an eligible browser session or the account does not own the order. }
+        '503': { description: Provider cancellation is unconfirmed or the provider credentials are unavailable. Without credentials no new cancellation is queued. }
 
   /api/billing/personal-split/statement:
     get:
       tags: [trainers]
       operationId: sandboxPersonalSplitStatement
       summary: Read the trainer's reconciled Sandbox coaching charges
-      description: The trainer may read their own statement while new checkouts are paused and Sandbox recovery is configured. Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.
+      description: The trainer may read their own statement when new checkouts are paused or provider credentials are unavailable. The statement reflects the last verified records. Amounts are integer BRL cents. Nullable net balances stay blank when the Asaas evidence is incomplete. The statement excludes payment credentials and wallet IDs.
       security: [{ cookieAuth: [] }]
       responses:
         '200':
@@ -9557,7 +9557,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PersonalSplitStatement' }
-        '404': { description: Sandbox billing and recovery are unavailable or the account has no trainer offers or existing orders. }
+        '404': { description: The request lacks an eligible browser session or the account has neither trainer offers nor existing orders as the recipient. }
 
   /api/billing/store/google-play:
     get:
@@ -10220,9 +10220,10 @@ components:
 
     PersonalSplitBilling:
       type: object
-      required: [mode, offers, orders, canViewStatement]
+      required: [mode, providerAvailable, offers, orders, canViewStatement]
       properties:
         mode: { type: string, const: sandbox }
+        providerAvailable: { type: boolean, description: Whether the Sandbox provider is configured for requests. When false the account can only view recorded orders and its statement. }
         canViewStatement: { type: boolean }
         offers:
           type: array
@@ -10251,9 +10252,10 @@ components:
               checkoutUrl: { type: string, format: uri, description: Hosted Sandbox link while the order can be paid. }
     PersonalSplitStatement:
       type: object
-      required: [mode, entries]
+      required: [mode, providerAvailable, entries]
       properties:
         mode: { type: string, const: sandbox }
+        providerAvailable: { type: boolean, description: Whether the Sandbox provider is configured. When false the statement shows the last recorded entries. }
         entries:
           type: array
           items:
@@ -10265,8 +10267,8 @@ components:
               learnerName: { type: string }
               paymentId: { type: string }
               dueDate: { type: string, format: date }
-              status: { type: string, description: Current provider charge status. }
-              splitStatus: { type: [string, 'null'], description: Current provider split status. }
+              status: { type: string, description: Latest recorded provider charge status. }
+              splitStatus: { type: [string, 'null'], description: Latest recorded provider split status. }
               grossCents: { type: integer }
               feesCents: { type: [integer, 'null'] }
               netCents: { type: [integer, 'null'] }

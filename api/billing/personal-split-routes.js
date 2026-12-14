@@ -70,19 +70,20 @@ function finalRefundConfirmed(expected, charge) {
 
 export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, ledgerFile, readSession, readBody, json, linkFor, userById,
   now = Date.now, provider, onError = () => {} }) {
-  if (!recoveryCfg) return { routes: {}, available: () => false, handleWebhook: async () => false, removeUser() {},
-    async retryPaymentChecks() {}, stop() {} };
-  const asaas = provider || createAsaasSandbox(recoveryCfg);
+  if (!ordersFile) return { routes: {}, available: () => false, handleWebhook: async () => false, removeUser() {},
+    async retryCancellations() {}, async retryPaymentChecks() {}, stop() {} };
+  // Confirmed orders and their statement stay readable independently of the provider client.
+  const asaas = recoveryCfg && (provider || createAsaasSandbox(recoveryCfg));
   const orders = createBillingStore(ordersFile);
   const ledger = createPersonalSplitStore(ledgerFile);
-  const offers = cfg?.offers || new Map();
+  const offers = (asaas && cfg?.offers) || new Map();
   const catalog = [...offers.values()];
-  const budgets = createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 },
+  const budgets = asaas && createBudgets({ budgets: { checkout: { max: 8, windowMs: 2 * 60 * 60_000 },
     checkoutCancel: { max: 8, windowMs: CANCELLATION_SWEEP_MS } }, now });
   const cancellations = new Map();
   const readOrders = () => orders.read().orders;
   const orderBy = id => readOrders().find(order => order.id === id);
-  const activeLink = order => !!order.learnerId && !!order.trainerId &&
+  const activeLink = order => !!order.learnerId && !!order.trainerId && !!order.linkId &&
     linkFor(order.learnerId, order.trainerId) === order.linkId;
   const stillOpen = order => !order.cancelled && !order.closed && (!!order.subscriptionId || OPEN.has(order.status));
   const hasCurrentPayment = order => ledger.chargesOf(order.id).some(charge => {
@@ -111,7 +112,10 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
   }
   const actor = (req, allowed = available) => { const user = readSession(req); return user && allowed(user.id) ? user : null; };
   const fail = (res, status, code) => json(res, status, { error: code, code });
-  const nameOf = uid => (uid && userById(uid)?.name) || defaultName;
+  function nameOf(uid, recordedName) {
+    const user = uid && userById(uid);
+    return user ? recordedName || user.name || defaultName : defaultName;
+  }
 
   function edit(id, fn) {
     return orders.write(db => {
@@ -141,13 +145,13 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
 
   function snapshot(uid) {
     return {
-      mode: 'sandbox',
+      mode: 'sandbox', providerAvailable: !!asaas,
       offers: catalog.filter(offer => offer.learnerId === uid && linkFor(uid, offer.trainerId))
         .map(offer => ({ id: offer.id, label: offer.label, trainerName: nameOf(offer.trainerId),
           amountCents: offer.amountCents, canStartCheckout: !matchingOrder(offer) })),
       orders: openOrderFor(uid).map(order => ({
         id: order.id, offerId: order.offerId, label: order.label, amountCents: order.amountCents,
-        trainerName: order.trainerName || defaultName, status: displayStatus(order), canCancel: stillOpen(order),
+        trainerName: nameOf(order.trainerId, order.trainerName), status: displayStatus(order), canCancel: !!asaas && stillOpen(order),
         ...(checkoutVisible(order) ? { checkoutUrl: order.checkoutUrl } : {}),
       })),
       canViewStatement: canViewStatement(uid),
@@ -164,11 +168,12 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         amounts.issuerNetCents = null;
       }
       if (order.templateMismatch) issues.push('subscription-split-mismatch');
-      return { orderId: order.id, label: order.label, learnerName: order.learnerName || defaultName,
+      return { orderId: order.id, label: order.label, learnerName: nameOf(order.learnerId, order.learnerName),
         paymentId: charge.paymentId, dueDate: charge.dueDate, status: charge.status, splitStatus: charge.splitStatus,
         ...amounts, issues };
     }));
-    return { mode: 'sandbox', entries: entries.sort((a, b) => b.dueDate.localeCompare(a.dueDate) || a.paymentId.localeCompare(b.paymentId)) };
+    return { mode: 'sandbox', providerAvailable: !!asaas,
+      entries: entries.sort((a, b) => b.dueDate.localeCompare(a.dueDate) || a.paymentId.localeCompare(b.paymentId)) };
   }
 
   function cancelled(order) {
@@ -453,15 +458,21 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
   async function handleWebhook(event) {
     const { checkout, payment, subscription } = event;
     const reference = (checkout || payment || subscription)?.reference;
-    if (reference && !reference.startsWith(PREFIX)) return false;
+    const tagged = reference?.startsWith(PREFIX) === true;
+    if (reference && !tagged) return false;
     const checkoutId = checkout?.id || payment?.checkoutId;
     const subscriptionId = subscription?.id || payment?.subscriptionId;
     const snapshot = readOrders();
-    if (!snapshot.length) return reference?.startsWith(PREFIX) === true;
+    if (!snapshot.length) {
+      if (!asaas && tagged) throw retry();
+      return tagged;
+    }
     const fromPayment = payment && ledger.referenceOf(payment.id);
     const matches = snapshot.filter(order => order.id === reference || order.id === fromPayment ||
       (checkoutId && order.checkoutId === checkoutId) || (subscriptionId && order.subscriptionId === subscriptionId));
-    if (!matches.length) return reference?.startsWith(PREFIX) === true;
+    // Leave recognized events in the shared inbox until canonical verification is available.
+    if (!asaas && (tagged || matches.length)) throw retry();
+    if (!matches.length) return tagged;
     if (matches.length !== 1) return true;
     const [order] = matches;
     if (processing) throw retry();
@@ -555,6 +566,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       const order = orderBy(body.orderId);
       if (order?.learnerId !== user.id) return fail(res, 404, 'billing-order-unavailable');
       if (stillOpen(order)) {
+        if (!asaas) return fail(res, 503, 'billing-provider-unavailable');
         edit(order.id, draft => { draft.cancelRequested = true; delete draft.checkoutUrl; });
         try { await finishCancellation(order.id); }
         catch { return fail(res, 503, 'billing-provider-unavailable'); }
@@ -564,13 +576,14 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
   };
 
   function removeUser(uid) {
-    if (!readOrders().some(order => order.learnerId === uid || order.trainerId === uid)) return;
+    if (!uid || !readOrders().some(order => order.learnerId === uid || order.trainerId === uid)) return;
     orders.write(db => {
       for (const order of db.orders) {
         if (order.learnerId !== uid && order.trainerId !== uid) continue;
         if (order.learnerId === uid) { order.learnerId = null; delete order.learnerName; }
         if (order.trainerId === uid) { order.trainerId = null; delete order.trainerName; }
         if (stillOpen(order)) order.cancelRequested = true;
+        delete order.linkId;
         delete order.checkoutUrl;
       }
     });
@@ -579,7 +592,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
 
   let sweeping = false;
   async function retryCancellations() {
-    if (sweeping) return;
+    if (!asaas || sweeping) return;
     sweeping = true;
     try {
       for (const order of readOrders().filter(stillOpen)) {
@@ -634,14 +647,15 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     } catch { onError('Could not read pending Personal Sandbox payments.'); }
   }
   async function retryPaymentChecks() {
+    if (!asaas) return;
     return (paymentSweep ||= sweepPaymentChecks().finally(() => { paymentSweep = null; }));
   }
 
-  const sweep = setInterval(() => {
+  const sweep = asaas && setInterval(() => {
     void retryCancellations();
     void retryPaymentChecks();
-  }, CANCELLATION_SWEEP_MS);
-  sweep.unref?.();
+  }, CANCELLATION_SWEEP_MS).unref();
 
-  return { routes, available, handleWebhook, removeUser, retryPaymentChecks, stop() { clearInterval(sweep); budgets.stop(); } };
+  return { routes, available, handleWebhook, removeUser, retryCancellations, retryPaymentChecks,
+    stop() { clearInterval(sweep); budgets?.stop(); } };
 }
