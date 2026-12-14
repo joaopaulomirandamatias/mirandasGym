@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually } from './helpers.mjs';
 
 const base = '/api/buddy/progress/whatsapp';
 const webhook = base + '/webhook';
@@ -28,6 +28,7 @@ const blockExternalFetch = 'globalThis.fetch = async () => { throw new Error("Un
 const controlledWorker = `
   const realInterval = globalThis.setInterval;
   let scheduled;
+  let finishNotice;
   globalThis.setInterval = (callback, delay, ...args) => {
     const timer = realInterval(callback, delay, ...args);
     if (callback.name === 'tick' && delay === 60_000) {
@@ -38,6 +39,13 @@ const controlledWorker = `
     return timer;
   };
   process.on('message', async command => {
+    if (command.completeNotice) {
+      const finish = finishNotice;
+      finishNotice = undefined;
+      finish?.();
+      process.send({ completeNotice: !!finish });
+      return;
+    }
     if (!command.progressTick) return;
     if (scheduled) await scheduled();
     process.send({ progressTick: !!scheduled });
@@ -48,7 +56,11 @@ const controlledWorker = `
     if (String(url) !== endpoint) throw new Error('Unexpected provider origin');
     process.send({ notice: { method: options.method, body: JSON.parse(options.body) } });
     const id = ${JSON.stringify(messageId)} + (instance === ${JSON.stringify(evolutionInstance)} ? '' : '_OTHER');
-    return Response.json({ key: { id } }, { status: 201 });
+    const response = Response.json({ key: { id } }, { status: 201 });
+    if (process.env.FIXTURE_HOLD_WHATSAPP_NOTICE !== '1') return response;
+    options.signal.addEventListener('abort', () => process.send({ noticeAborted: true }), { once: true });
+    // Evolution can already have accepted a message while the API is still awaiting its response.
+    return new Promise(resolve => { finishNotice = () => resolve(response); });
   };
 `;
 
@@ -64,6 +76,7 @@ async function start(t, options = {}) {
   let clock = options.clock;
   const controlled = clock !== undefined;
   const notices = [];
+  let aborted = 0;
   function exchange(command) {
     const [field] = Object.keys(command);
     const running = child;
@@ -107,6 +120,7 @@ async function start(t, options = {}) {
       BUDDY_PROGRESS_WHATSAPP_EVOLUTION_API_KEY: 'fixture-only',
       BUDDY_PROGRESS_WHATSAPP_TEMPLATE: 'budboost_resumo',
       BUDDY_PROGRESS_WHATSAPP_LANGUAGE: 'pt_BR',
+      FIXTURE_HOLD_WHATSAPP_NOTICE: options.holdNotice ? '1' : '0',
     };
     if (!webhookConfigured) {
       delete env.BUDDY_PROGRESS_WHATSAPP_META_WABA_ID;
@@ -124,7 +138,10 @@ async function start(t, options = {}) {
     let log = '';
     child.stdout.on('data', part => log += String(part));
     child.stderr.on('data', part => log += String(part));
-    if (controlled) child.on('message', message => { if (message.notice) notices.push(message.notice); });
+    if (controlled) child.on('message', message => {
+      if (message.notice) notices.push(message.notice);
+      if (message.noticeAborted) aborted++;
+    });
     url = 'http://127.0.0.1:' + await boundPort(child, () => log);
     if (controlled) assert.equal(await exchange({ now: clock }), clock);
   }
@@ -154,6 +171,8 @@ async function start(t, options = {}) {
   return {
     call, dataDir, restart, notices,
     tick: () => exchange({ progressTick: true }),
+    completeNotice: () => exchange({ completeNotice: true }),
+    aborted: () => aborted,
     async at(now) {
       assert.equal(await exchange({ now }), now);
       clock = now;
@@ -389,6 +408,57 @@ test('the scheduled worker sends once across a restart and accepts signed receip
   assert.equal(await tick(), true);
   assert.equal(notices.length, 1);
 });
+
+for (const change of ['add monthly', 'remove weekly', 'SAIR']) {
+  test(`an in-flight weekly WhatsApp notice respects ${change}`, { timeout: 15_000 }, async t => {
+    const enrollment = Date.parse('2026-05-30T15:00:00Z');
+    const opens = Date.parse('2026-06-01T21:00:00Z');
+    const { call, dataDir, notices, tick, at, aborted, completeNotice, restart } = await start(t, { clock: enrollment, holdNotice: true });
+    const signed = body => call('POST', webhook, { body, signature: sign(body) });
+    const preference = cadence => call('PUT', base, { uid: pilot, body: { cadence, timeZone: 'America/Sao_Paulo' } });
+    const journal = path.join(dataDir, 'buddy-progress-whatsapp-deliveries.json');
+    const row = () => new Map(JSON.parse(fs.readFileSync(journal, 'utf8')).accounts).get(pilot);
+    const issued = await call('POST', base + '/verify/request', { uid: pilot, body: { phone: recipient } });
+    assert.equal(issued.status, 202);
+    const code = new URL(issued.data.challenge.url).searchParams.get('text');
+    assert.equal((await signed(metaMessage(code, undefined, enrollment))).status, 200);
+    assert.equal((await preference('weekly')).status, 200);
+    assert.equal((await call('PUT', '/api/data', { uid: pilot, body: { baseRev: 0,
+      state: { weekStart: 1, workouts: [{ id: 'summary-during-preference-edit', d: '2026-05-29' }] },
+    } })).status, 200);
+
+    await at(opens);
+    const sending = tick();
+    await eventually(() => notices.length === 1);
+    assert.equal(row().attempts[0].status, 'ambiguous');
+    const modified = change === 'SAIR' ? await signed(metaMessage('SAIR', undefined, opens))
+      : await preference(change === 'add monthly' ? 'both' : 'monthly');
+    assert.equal(modified.status, 200);
+    assert.deepEqual(await signed(metaReceipt(messageId, 'delivered')), { status: 200, data: { ok: true } });
+    assert.equal(await completeNotice(), true);
+    assert.equal(await sending, true);
+    assert.equal(aborted(), change === 'add monthly' ? 0 : 1);
+    const afterSend = row().attempts;
+    if (change === 'add monthly') assert.equal(afterSend[0].status, 'delivered');
+
+    await restart({ enabled: false });
+    assert.deepEqual(await signed(metaReceipt(messageId, 'read')), { status: 200, data: { ok: true } });
+    if (change === 'add monthly') {
+      assert.equal(row().attempts[0].status, 'read');
+      assert.match(row().attempts[0].message, /^[a-f0-9]{64}$/);
+    } else if (change === 'remove weekly') {
+      assert.equal(row().attempts[0].status, 'ambiguous');
+      assert.equal(row().attempts[0].message, null);
+      assert.deepEqual(row().attempts, afterSend);
+    } else {
+      assert.deepEqual(row().attempts, []);
+    }
+    assert.deepEqual(row().attemptedThrough, { week: '2026-05-31', month: null });
+    await restart();
+    assert.equal(await tick(), true);
+    assert.equal(notices.length, 1);
+  });
+}
 
 test('SAIR keeps receipts from the prior confirmation unbound even after failed cleanup and the same number reconnects', { timeout: 15_000 }, async t => {
   const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');

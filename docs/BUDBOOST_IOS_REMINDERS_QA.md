@@ -43,6 +43,10 @@ O artefato `budboost-ios-offline-upgrade` reúne o `qa.log` e os resultados do X
 
 A rodada de 14 de dezembro de 2026 passou na atualização e nas verificações de exclusão de backup no simulador. O aceite dos lembretes na tela bloqueada segue no roteiro de aparelho. [Execução no GitHub Actions](https://github.com/joaopaulomirandamatias/mirandasGym/actions/runs/49199486281) · [Evidência da atualização](https://github.com/joaopaulomirandamatias/mirandasGym/actions/runs/49199486281/artifacts/16714639793)
 
+### Inscrições de push do navegador
+
+Os testes da API confirmam que uma recusa atrasada do serviço de push preserva a inscrição renovada no mesmo endereço. Se o navegador cancelar a inscrição enquanto o aviso aguarda na fila, a API deixa de iniciar aquele envio. A entrega na tela bloqueada é conferida no aparelho.
+
 ## Aceite em aparelho
 
 ### Teste rápido com a tela bloqueada

@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWrite, syncDir } from '../../durable.js';
+import { atomicWrite, syncDir, syncFile } from '../../durable.js';
 import { deriveKey, open, seal } from '../../integrations/crypto.js';
 import { createSettlementProofs, cycleIdentity } from './sponsor-store.js';
 import { BuddyStorageError, RESERVATION_MS } from './store.js';
@@ -25,6 +25,80 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
   const ownerDir = uid => path.join(dir, hash(uid));
   const location = scope => path.join(ownerDir(scope.ownerId), hash(binding(scope)) + '.enc');
   const memberKey = (scope, uid) => createHmac('sha256', secret).update(JSON.stringify([binding(scope), uid])).digest('base64url');
+  const receiptRoot = path.join(path.dirname(dir), 'shared-topup-receipts');
+  const receiptOwnerDir = uid => path.join(receiptRoot, createHmac('sha256', key).update(uid).digest('hex'));
+  const receiptDir = scope => path.join(receiptOwnerDir(scope.ownerId), hash(binding(scope)));
+  const receiptName = (scope, hold) => createHmac('sha256', key)
+    .update(JSON.stringify([binding(scope), hold.cycleOwnerId, hold.startsAt, hold.orderId, hold.uid, hold.requestId]))
+    .digest('hex') + '.enc';
+
+  function readProof(file, name) {
+    try {
+      const proof = open(key, fs.readFileSync(file, 'utf8'), name);
+      if (!proof) throw new Error('invalid shared Buddy settlement proof');
+      return proof;
+    } catch (cause) {
+      if (cause.code === 'ENOENT') return null;
+      throw new BuddyStorageError(cause);
+    }
+  }
+
+  function preserveReceipt(sponsor, uid, requestId) {
+    const { scope, orderId } = sponsor.extra;
+    const folder = receiptDir(scope);
+    const name = receiptName(scope, { cycleOwnerId: sponsor.ownerId, startsAt: sponsor.startsAt, orderId, uid, requestId });
+    const file = path.join(folder, name);
+    const { proofKey } = proofs.reserve(sponsor, uid, requestId, now());
+    try {
+      if (fs.mkdirSync(folder, { recursive: true, mode: 0o700 })) {
+        syncDir(receiptOwnerDir(scope.ownerId));
+        syncDir(receiptRoot);
+        syncDir(path.dirname(dir));
+      }
+      atomicWrite(file, seal(key, proofKey, name), 0o600);
+    } catch (cause) {
+      // A rename can fail after the encrypted proof reached the staging file.
+      try {
+        if (readProof(file + '.tmp', name) === proofKey) {
+          syncFile(file + '.tmp');
+          syncDir(folder);
+          return;
+        }
+      } catch { /* keep the original storage error */ }
+      throw new BuddyStorageError(cause);
+    }
+  }
+
+  function preservedReceipt(scope, hold) {
+    const name = receiptName(scope, hold);
+    const file = path.join(receiptDir(scope), name);
+    const proof = readProof(file, name) ?? readProof(file + '.tmp', name);
+    // Older reservations predate the per-grant proof; their filename still binds the exact hold.
+    return !hold.proofKey || hold.proofKey === proof ? proof : null;
+  }
+
+  function pruneReceipts(scope, state) {
+    if (!state.settlements) return;
+    const folder = receiptDir(scope);
+    try {
+      const files = fs.readdirSync(folder);
+      const retained = new Set(state.holds.map(hold => receiptName(scope, hold)));
+      let removed = false;
+      for (const file of files) {
+        const name = file.replace(/\.tmp$/, '');
+        if (!/^[a-f0-9]{64}\.enc$/.test(name) || retained.has(name)) continue;
+        const location = path.join(folder, file);
+        const proof = readProof(location, name);
+        if (proof && state.settlements[proof]?.status === 'charged') {
+          fs.rmSync(location, { force: true });
+          removed = true;
+        }
+      }
+      if (removed) syncDir(folder);
+    } catch (cause) {
+      if (cause.code !== 'ENOENT') console.error('Could not prune shared Buddy settlement proofs');
+    }
+  }
 
   function read(scope) {
     try {
@@ -48,6 +122,7 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
       }
       atomicWrite(location(scope), seal(key, JSON.stringify(state), binding(scope)), 0o600);
     } catch (cause) { throw new BuddyStorageError(cause); }
+    pruneReceipts(scope, state);
   }
 
   function debit(scope, state, hold) {
@@ -71,10 +146,12 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
         retained.push(hold);
         continue;
       }
-      const receipt = readReceipt(hold.uid);
-      const charged = sameReceipt(receipt, hold, scope) && proofs.owns(hold, receipt);
+      const archivedProof = preservedReceipt(scope, hold);
+      const receipt = archivedProof ? null : readReceipt(hold.uid);
+      const charged = archivedProof || (sameReceipt(receipt, hold, scope) && proofs.owns(hold, receipt));
       const credits = charged ? debit(scope, state, hold) : 0;
-      proofs.finish(state, hold, credits, time);
+      const provenHold = archivedProof && !hold.proofKey ? { ...hold, proofKey: archivedProof } : hold;
+      proofs.finish(state, provenHold, credits, time);
     }
     if (retained.length === state.holds.length) return false;
     state.holds = retained;
@@ -84,6 +161,7 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
   function summary(scope, cycle) {
     const state = read(scope);
     if (reconcile(scope, state)) write(scope, state);
+    else pruneReceipts(scope, state);
     const byLot = new Map(), pending = new Map();
     for (const hold of state.holds) {
       byLot.set(hold.orderId, (byLot.get(hold.orderId) || 0) + 1);
@@ -166,10 +244,12 @@ export function createSharedTopupStore({ dir, secret, now, readReceipt }) {
   function removeOwner(uid) {
     try {
       fs.rmSync(ownerDir(uid), { recursive: true, force: true });
+      fs.rmSync(receiptOwnerDir(uid), { recursive: true, force: true });
       syncDir(dir);
+      syncDir(receiptRoot);
     } catch (cause) { throw new BuddyStorageError(cause); }
   }
 
   const readSettlements = sponsor => proofs.snapshot(read(sponsor.extra.scope), sponsor);
-  return { summary, setGrant, reserve, canSettle, settle, removeOwner, readSettlements };
+  return { summary, setGrant, reserve, canSettle, settle, preserveReceipt, removeOwner, readSettlements };
 }

@@ -318,6 +318,28 @@ test('opt-out aborts an in-flight call, clears recipient correlation, and keeps 
   assert.deepEqual(observed, ['attempted']);
 });
 
+test('changing the destination, confirmation or time zone stops the in-flight request even when prior attempts are kept', async t => {
+  for (const [reason, change] of [['recipient', { to: other }], ['confirmation', { receiptGeneration: 'b'.repeat(64) }],
+    ['time zone', { timeZone: 'UTC' }]]) {
+    await t.test(reason, async sub => {
+      const f = fixture(sub);
+      f.contacts.set('ana', destination({ cadence: 'weekly' }));
+      let finish;
+      f.send(() => new Promise(resolve => { finish = resolve; }));
+      const pending = f.queue.tick();
+      assert.equal(f.calls.length, 1);
+      f.contacts.set('ana', { ...f.contacts.get('ana'), ...change });
+      f.queue.invalidate('ana', { preserveAttempts: true });
+      assert.equal(f.calls[0].signal.aborted, true);
+      finish(accepted);
+      await pending;
+      assert.equal(f.row().attempts[0].status, 'ambiguous');
+      await f.make().tick();
+      assert.equal(f.calls.length, 1);
+    });
+  }
+});
+
 test('account removal leaves no retained status even if the in-flight request returns after deletion', async t => {
   const f = fixture(t);
   let finish;

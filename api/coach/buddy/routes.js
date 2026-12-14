@@ -851,7 +851,12 @@ export function createBuddyRoutes({
       // Preserve a completed billing debit even when the student deletes their chat and account.
       try {
         const state = store.readPersisted(uid);
-        settleReceipt(uid, state);
+        try { settleReceipt(uid, state); }
+        catch (error) {
+          const receipt = state.sponsorReceipt;
+          if (!(error instanceof BuddyStorageError) || !receipt?.extra) throw error;
+          sharedTopups.preserveReceipt(receipt, uid, receipt.requestId);
+        }
         for (const { sponsor, id } of state.requests.filter(isPending)) {
           if (sponsor?.extra) sharedTopups.settle(sponsor, uid, id, false);
         }

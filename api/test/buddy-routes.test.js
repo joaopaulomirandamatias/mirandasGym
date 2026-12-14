@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { deriveKey, open } from '../integrations/crypto.js';
 import { answerBuddy } from '../coach/buddy/index.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
 import { createBuddyStore } from '../coach/buddy/store.js';
@@ -1413,6 +1414,118 @@ test('group quotas respect Sandbox eligibility, preserve cycle usage on re-link 
   s.api.removeUser('caio');
   assert.equal((await get()).used, 2);
   assert.deepEqual((await get()).members.map(row => row.userId), ['dora']);
+});
+
+test('shared top-up settlement survives deleting a recipient during a storage failure', async t => {
+  const scenarios = [
+    { source: 'group', completed: true, failProofRename: true },
+    { source: 'trainer', completed: true, failProofRename: false },
+    { source: 'group', completed: false, failProofRename: false },
+  ];
+  for (const { source, completed, failProofRename } of scenarios) await t.test(`${source}, completed ${completed}`, async t => {
+    const ownerId = 'ana';
+    const memberId = 'caio';
+    const cycle = { ownerId, startsAt: 5, expiresAt: 9e12, buddyCredits: 1 };
+    const links = new Map([[memberId, 'caio-link'], ['dora', 'dora-link']]);
+    const routes = source === 'trainer' ? {
+      ownerCycle: uid => uid === ownerId ? cycle : null,
+      memberCycle: uid => uid === ownerId ? cycle : links.has(uid) ? { ...cycle, grantId: links.get(uid) } : null,
+      personalMembers: uid => uid === ownerId ? [...links].map(([member, grantId]) => ({ uid: member, grantId })) : [],
+    } : {};
+    let respond = async () => answer;
+    const s = setup(t, { routes, answer: () => respond() });
+    s.users.set('dora', { id: 'dora' });
+    let group;
+    if (source === 'group') {
+      const opened = await s.call('PUT /api/admin/buddy/friends', 'admin', { ownerId, action: 'start', revision: null,
+        limit: 1, expiresAt: s.now() + DAY, memberIds: [ownerId, memberId, 'dora'] });
+      assert.equal(opened.status, 200);
+      group = opened.body.group;
+    }
+    const [target] = s.api.wallet.sharedTopupTargets(ownerId);
+    const lot = { userId: ownerId, target, active: true, credits: 2, orderId: 'original-shared-lot' };
+    assert.equal(s.api.wallet.setSharedGrant(lot), true);
+    assert.equal((await s.consent({}, memberId)).status, 200);
+    const send = async () => s.chat({ funding: source, fundingKey: (await s.status(memberId)).fundingKey }, memberId);
+    assert.equal((await send()).status, 200);
+    assert.equal((await s.status(memberId)).fundingOptions[0].extraCredits, 2);
+    const started = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    respond = () => { started.resolve(); return reply.promise; };
+    const pending = send();
+    await started.promise;
+
+    const filesystemError = Object.assign(new Error('simulated credit storage interruption'), { code: 'EIO' });
+    const rename = fs.renameSync;
+    let blockLedger = true;
+    const failure = t.mock.method(fs, 'renameSync', (from, to) => {
+      if ((blockLedger && to.includes(path.sep + 'shared-topups' + path.sep)) ||
+          (failProofRename && to.includes(path.sep + 'shared-topup-receipts' + path.sep))) throw filesystemError;
+      return rename(from, to);
+    });
+    try {
+      reply.resolve(completed ? answer : { code: 'provider-error' });
+      assert.equal((await pending).status, 503);
+      assert.equal((await s.status(memberId)).history.length, completed ? 2 : 1);
+      if (group) {
+        assert.equal((await s.call('DELETE /api/buddy/friends/members', ownerId,
+          { memberId, revision: group.revision })).status, 200);
+      } else links.delete(memberId);
+      assert.equal((await s.status(memberId)).access, false);
+      s.users.delete(memberId);
+      s.api.removeUser(memberId);
+      assert.equal((await s.call('GET /api/buddy', memberId)).status, 401);
+      const removed = createBuddyStore({ dir: s.dir, secret: 'test-secret-for-encryption' }).readPersisted(memberId);
+      assert.deepEqual(removed.history, []);
+      assert.equal(removed.sponsorReceipt, undefined);
+
+      const proofFiles = () => fs.readdirSync(s.dir, { recursive: true }).filter(file =>
+        file.startsWith('shared-topup-receipts' + path.sep) && /\.enc(?:\.tmp)?$/.test(file));
+      const files = proofFiles();
+      assert.equal(files.length, completed ? 1 : 0);
+      if (completed) {
+        const filename = path.basename(files[0]);
+        assert.equal(filename.endsWith('.tmp'), failProofRename);
+        const key = deriveKey('budboost-buddy-shared-topups:test-secret-for-encryption');
+        const proof = open(key, fs.readFileSync(path.join(s.dir, files[0]), 'utf8'), filename.replace(/\.tmp$/, ''));
+        assert.match(proof, /^[\w-]{43}$/);
+      }
+
+      s.advance(31_000);
+      const reopened = s.make(routes);
+      const call = s.on(reopened);
+      const url = source === 'group' ? '/api/buddy/friends/allocations' : '/api/buddy/personal-credits/allocations';
+      const get = () => call('GET ' + url, ownerId);
+      assert.equal((await get()).status, 503);
+      assert.deepEqual(proofFiles(), files);
+      blockLedger = false;
+      if (failProofRename) {
+        const file = path.join(s.dir, files[0]);
+        const intact = fs.readFileSync(file);
+        fs.writeFileSync(file, intact.subarray(0, 8));
+        assert.equal((await get()).status, 503);
+        assert.deepEqual(proofFiles(), files);
+        fs.writeFileSync(file, intact);
+      }
+      const pool = (await get()).body;
+      const remaining = completed ? 1 : 2;
+      assert.deepEqual([pool.used, pool.available, pool.extraCredits], [completed ? 2 : 1, remaining, remaining]);
+      assert.deepEqual(proofFiles(), []);
+      assert.equal((await call('PUT ' + url, ownerId, {
+        revision: pool.revision, allocations: [{ userId: 'dora', limit: 2 }],
+      })).status, completed ? 409 : 200);
+      assert.equal(reopened.wallet.setSharedGrant(lot), true);
+      assert.equal(reopened.wallet.setSharedGrant({ ...lot, active: false }), true);
+      assert.deepEqual([(await get()).body.used, (await get()).body.extraCredits], [pool.used, 0]);
+      assert.equal(reopened.wallet.setSharedGrant(lot), true);
+      assert.deepEqual([(await get()).body.used, (await get()).body.extraCredits], [pool.used, remaining]);
+      s.users.delete(ownerId);
+      reopened.removeUser(ownerId);
+      assert.deepEqual(proofFiles(), []);
+      const receiptRoot = path.join(s.dir, 'shared-topup-receipts');
+      if (fs.existsSync(receiptRoot)) assert.deepEqual(fs.readdirSync(receiptRoot), []);
+    } finally { failure.mock.restore(); }
+  });
 });
 
 test('group credits stay with the original scope across invoice changes and expiration, and block closure', async t => {

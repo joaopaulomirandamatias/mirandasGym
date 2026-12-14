@@ -451,7 +451,8 @@ if (Array.isArray(db.subs)) {
 // client re-sends its subscription with its id on every boot, so an id that changed heals there.
 // Scheduled reminders with an explicit browser choice use its latest subscription only.
 async function sendPush(userId, payload, deviceId, ttl, preferred = false, onDelivery) {
-  let subs = db.subs.filter(s => s.userId === userId);
+  const subscriptions = db.subs;
+  let subs = subscriptions.filter(s => s.userId === userId);
   let prevented = 0;
   if (preferred) {
     const latest = deviceId && subs.findLast(s => s.deviceId === deviceId);
@@ -468,15 +469,25 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false, onDel
   let sameBrowser = 0;
   let dirty = false;
   let next = 0;
+  const removeFailedSubscription = sub => {
+    const active = db.subs.filter(row => row !== sub);
+    if (active.length === db.subs.length) return;
+    db.subs = active;
+    dirty = true;
+  };
   const worker = async () => {
     while (next < subs.length) {
-      const sub = subs[next++];
+      const queued = subs[next++];
+      // Other sends may have freed a worker after this browser unsubscribed or changed accounts.
+      const sub = db.subs === subscriptions ? queued : db.subs.find(row =>
+        row.endpoint === queued.endpoint && row.userId === userId && row.deviceId === queued.deviceId);
+      if (!sub) continue;
       // Re-judged before every send: PUSH_AGENT never sees a literal address, so an endpoint
       // that is private (however it got into db.json) is dropped here rather than connected to.
       const bad = pushEndpointError(sub.endpoint);
       if (bad) {
         console.error('push endpoint refused', userId, bad);
-        db.subs = db.subs.filter(s => s.endpoint !== sub.endpoint); dirty = true;
+        removeFailedSubscription(sub);
         continue;
       }
       // urgency 'high' is the one lever we have over delivery speed — iOS/Android throttle
@@ -498,7 +509,8 @@ async function sendPush(userId, payload, deviceId, ttl, preferred = false, onDel
         // regenerated). Neither will ever deliver again; keeping them only hides the fact from the
         // Settings toggle, which reads the browser's side. The client re-subscribes on its next boot.
         if (e.statusCode === 404 || e.statusCode === 410 || e.statusCode === 403) {
-          db.subs = db.subs.filter(s => s.endpoint !== sub.endpoint); dirty = true;
+          // A delayed provider refusal applies to the attempted registration, not its replacement.
+          removeFailedSubscription(sub);
         }
       }
     }

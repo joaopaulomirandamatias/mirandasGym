@@ -102,8 +102,15 @@ export function createBuddyProgressWhatsAppDelivery({
   }
 
   function invalidate(uid, { preserveAttempts = false } = {}) {
+    if (preserveAttempts) {
+      if (inFlight?.uid === uid) {
+        let authorized = false;
+        try { authorized = inFlight.stillAuthorized(); }
+        finally { if (!authorized) stopFlight(uid); }
+      }
+      return;
+    }
     stopFlight(uid);
-    if (preserveAttempts) return;
     const row = accounts().get(uid);
     if (row?.attempts.length) commit(uid, { ...row, attempts: [] });
   }
@@ -141,7 +148,8 @@ export function createBuddyProgressWhatsAppDelivery({
     commit(uid, { attemptedThrough, attempts });
 
     const controller = new AbortController();
-    const flight = { uid, attempt, controller, early: new Map() };
+    const stillAuthorized = () => sendPreferenceUnchanged(currentDestination(uid), current, eligible);
+    const flight = { uid, attempt, controller, stillAuthorized, early: new Map() };
     inFlight = flight;
     observe(uid, attempt, 'attempted', eligible.map(({ period, start, through }) => ({ period, start, through })));
     let result;
@@ -151,8 +159,7 @@ export function createBuddyProgressWhatsAppDelivery({
 
     try {
       const row = accounts().get(uid);
-      if (controller.signal.aborted || !row?.attempts.includes(attempt) ||
-          !sendPreferenceUnchanged(currentDestination(uid), current, eligible)) return true;
+      if (controller.signal.aborted || !row?.attempts.includes(attempt) || !stillAuthorized()) return true;
 
       let receipt;
       if (result?.outcome === 'accepted' && validWhatsAppMessageId(result.messageId)) {

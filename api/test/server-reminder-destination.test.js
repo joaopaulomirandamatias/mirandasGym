@@ -34,10 +34,16 @@ const pwa = name => ({ ...chosen, endpoint: `https://push.example/${name}` });
 const controlledPush = `
   import { createRequire } from 'node:module';
   const webpush = createRequire(process.cwd() + '/package.json')('web-push');
-  webpush.sendNotification = async ({ endpoint }) => {
+  const heldPushes = [];
+  webpush.sendNotification = async ({ endpoint, keys }) => {
     console.log('push-attempt ' + endpoint);
+    if (endpoint.includes('/waiting/') && keys.auth === 'a') {
+      await new Promise(resolve => heldPushes.push(resolve));
+    }
     const statusCode = Number(endpoint.split('/').at(-1));
-    if (statusCode === 404 || statusCode === 410) throw Object.assign(new Error('Gone test subscription'), { statusCode });
+    if (keys.auth === 'a' && (statusCode === 404 || statusCode === 410)) {
+      throw Object.assign(new Error('Gone test subscription'), { statusCode });
+    }
   };
   const setTimer = globalThis.setInterval;
   let reminderTick;
@@ -54,6 +60,10 @@ const controlledPush = `
     if (command.tick === true && reminderTick) {
       reminderTick();
       setImmediate(() => process.send({ tick: true }));
+    }
+    if (command.releasePushes === true) {
+      for (const release of heldPushes.splice(0)) release();
+      setImmediate(() => process.send({ releasePushes: true }));
     }
   });
 `;
@@ -111,6 +121,11 @@ async function server(t, subs, { manual = false } = {}) {
       const reply = once(child, 'message');
       child.send({ tick: true });
       assert.deepEqual((await reply)[0], { tick: true });
+    },
+    async releasePushes() {
+      const reply = once(child, 'message');
+      child.send({ releasePushes: true });
+      assert.deepEqual((await reply)[0], { releasePushes: true });
     },
     async nativeCancellation(date, time) {
       const params = new URLSearchParams({ date, timeZone: 'UTC', workoutAt: time, nudgeAt: time, checkinAt: time });
@@ -252,6 +267,41 @@ test('an already attempted push stays settled after a 404 or 410 and a replaceme
     assert.deepEqual(h.attempts(), attempts);
     await h.unsubscribe(replacement);
   }
+});
+
+test('a delayed 410 does not remove a renewed subscription at the same endpoint', async t => {
+  const old = pwa('waiting/410');
+  const renewed = { ...old, keys: { p256dh: 'new-public-key', auth: 'new-auth' } };
+  const h = await server(t, [other, old], { manual: true });
+  h.write(due('workout', { preferredBrowserId }));
+  await h.at(`${DAY}T20:02:00Z`);
+  await h.tick();
+  assert.deepEqual(h.attempts(), [old.endpoint]);
+
+  await h.subscribe(renewed);
+  await h.releasePushes();
+  assert.deepEqual(h.read(), [other.endpoint, renewed.endpoint]);
+  await h.tick();
+  assert.deepEqual(h.attempts(), [old.endpoint]);
+
+  await h.at('2026-06-09T20:02:00Z');
+  await h.tick();
+  assert.deepEqual(h.attempts(), [old.endpoint, renewed.endpoint]);
+  assert.equal(h.recorded('lastReminder'), '2026-06-09');
+});
+
+test('does not start a queued push after its browser unsubscribes', async t => {
+  const held = Array.from({ length: 6 }, (_, i) => ({ ...pwa(`waiting/${i}`), deviceId: `browser-${i}` }));
+  const removed = pwa('removed-before-send');
+  const h = await server(t, [...held, removed], { manual: true });
+  h.write(due('workout', {}));
+  await h.at(`${DAY}T20:02:00Z`);
+  await h.tick();
+  assert.deepEqual(h.attempts(), held.map(row => row.endpoint));
+
+  await h.unsubscribe(removed);
+  await h.releasePushes();
+  assert.deepEqual(h.attempts(), held.map(row => row.endpoint));
 });
 
 test('a changed browser choice wins, and a policy skip stays settled even when the destination comes back', async t => {
