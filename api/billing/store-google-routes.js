@@ -150,7 +150,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
       return { status: 'revoked' };
     }
     const data = canonical || await provider.lookupPurchase(token);
-    // Account deletion is allowed while the Publisher request is in flight.
+    // A cancellation or account deletion can arrive while the Publisher request is in flight.
     existing = journal.byToken(tokenKey);
     if (existing?.status === 'revoked' && !existing.userId) return { status: 'revoked' };
     if (!existing && !canDeliver(uid)) throw new StoreError('store-unavailable', 404);
@@ -197,6 +197,7 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
     if (!purchase.consumed) await provider.consumePurchase(product.productId, token);
     const final = journal.byToken(tokenKey);
     if (final?.status !== 'settling' || final.userId !== uid || !canDeliver(uid)) throw new StoreError('store-unavailable', 404);
+    if (final.cancellationPending) throw unavailable();
     const { token: consumedToken, ...settled } = final;
     journal.save({ ...settled, status: 'granted' });
     return { status: 'granted', credits: settled.credits };
@@ -254,6 +255,16 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
           typeof item.sku !== 'string' || !PLAY_PRODUCT.test(item.sku)) throw new StoreError('store-notice-invalid', 400);
       const token = item.purchaseToken;
       const tokenKey = tokenHash(token);
+      const requireRevocation = item.notificationType === ONE_TIME_PRODUCT_CANCELED;
+      if (requireRevocation) {
+        // Record the authenticated cancellation while Publisher is in flight for this
+        // purchase. Unknown tokens still need a canonical lookup before they can be linked.
+        const known = journal.byToken(tokenKey);
+        if (known?.userId && known.productId === item.sku && known.status !== 'revoked' &&
+            (!known.cancellationPending || known.token !== token)) {
+          journal.save({ ...known, cancellationPending: true, token });
+        }
+      }
       await locked(tokenKey, async () => {
         const existing = journal.byToken(tokenKey);
         if (existing?.status === 'revoked') {
@@ -263,12 +274,6 @@ export function createGooglePlayBilling({ cfg, recoveryPackageName, file, secret
         if (existing && existing.productId !== item.sku) return;
         const product = existing ? { productId: existing.productId, credits: existing.credits } : productOf(item.sku);
         if (!product) return;
-        const requireRevocation = item.notificationType === ONE_TIME_PRODUCT_CANCELED;
-        // A previously verified token and SKU can hold this cancellation even if Publisher
-        // is unavailable. New tokens still need a canonical lookup before recording anything.
-        if (requireRevocation && existing?.userId && (!existing.cancellationPending || existing.token !== token)) {
-          journal.save({ ...existing, cancellationPending: true, token });
-        }
         const data = await provider.lookupPurchase(token);
         if (!data) throw unavailable();
         if (data.testPurchaseContext?.fopType !== 'TEST') return;

@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { deriveKey, open } from '../integrations/crypto.js';
-import { boundPort, eventually } from './helpers.mjs';
+import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
 test('the recurring-only pilot exposes the catalog to eligible web sessions and authenticates the common webhook', async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-recurring-server-'));
@@ -309,7 +309,7 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   assert.equal(await credits(), 0);
 });
 
-test('verified Essencial and group cycles survive missing provider credentials across API restarts', async t => {
+function recurringPlansFixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'buddy-verified-without-provider-'));
   const secret = randomBytes(32).toString('hex');
   const token = randomBytes(32).toString('hex');
@@ -360,7 +360,7 @@ test('verified Essencial and group cycles survive missing provider credentials a
         assert.ok(match);
         return Response.json({ data: [read('payment_' + match[1])], hasMore: false });
       }
-      if (options.method === 'GET' && /^\\/v3\\/(payments|subscriptions)\\/(payment|sub)_(individual|group)$/.test(url.pathname)) {
+      if (options.method === 'GET' && /^\\/v3\\/(payments|subscriptions)\\/(payment|sub)_(individual|group|group_renewal)$/.test(url.pathname)) {
         return Response.json(read(url.pathname.split('/').at(-1)));
       }
       throw new Error('Unexpected request in the local Asaas fixture');
@@ -415,7 +415,16 @@ test('verified Essencial and group cycles survive missing provider credentials a
   const notify = (payment, event = 'PAYMENT_CONFIRMED', date = firstDay) => call('POST', '/api/billing/asaas/webhook',
     { 'asaas-access-token': token }, { id: `notice_${payment.subscription}_${event}`, event, dateCreated: date + 'T12:00:00', payment });
   const confirmed = { status: 200, body: { ok: true } };
+  const pending = id => pendingAsaasEvents(dir, secret).find(row => row.event.id === id);
+  const post = (id, event, resource, payload, dateCreated) => call('POST', '/api/billing/asaas/webhook',
+    { 'asaas-access-token': token }, { id, event, dateCreated, [resource]: payload });
+  return { dir, ledger, start, stop, orders, providerCalls, firstDay, plans, paymentFile, paymentOf,
+    call, web, device, subscriptions, config, owner, buddy, group, notify, confirmed, pending, post };
+}
 
+test('verified Essencial and group cycles survive missing provider credentials across API restarts', async t => {
+  const { start, stop, ledger, orders, providerCalls, firstDay, plans, paymentFile, paymentOf,
+    call, web, device, subscriptions, config, owner, buddy, group, notify, confirmed } = recurringPlansFixture(t);
   await start(firstDay, { key: true, webhook: true });
   const setup = await group({ action: 'start', revision: null, memberIds: ['ana', 'caio'], limit: 0,
     expiresAt: Date.parse(firstDay + 'T14:00:00Z') });
@@ -514,4 +523,87 @@ test('verified Essencial and group cycles survive missing provider credentials a
   assert.equal(damaged.status, 503);
   assert.equal(damaged.body.code, 'app-access-unavailable');
   assert.equal(providerCalls(), afterReversal);
+});
+
+test('a new group cycle waits for canonical reactivation after an inactivation notice outruns the lookup', async t => {
+  for (const confirmation of ['observed inactivation', 'verified activation notice']) await t.test(confirmation, async t => {
+    const { dir, start, orders, providerCalls, firstDay, plans, paymentFile, paymentOf,
+      call, web, subscriptions, owner, buddy, group, notify, confirmed, pending, post } = recurringPlansFixture(t);
+    const credentials = { key: true, webhook: true };
+    const plan = plans.find(item => item.kind === 'group');
+    await start(firstDay, credentials);
+    const opened = await group({ action: 'start', revision: null, memberIds: ['ana', 'caio'], limit: 0,
+      expiresAt: Date.parse(firstDay + 'T14:00:00Z') });
+    assert.equal(opened.status, 200);
+    assert.equal((await call('POST', subscriptions, web('ana'), { planId: plan.id })).status, 201);
+    const first = paymentOf('group');
+    assert.deepEqual(await notify(first), confirmed);
+    const initial = await eventually(async () => {
+      const member = await buddy('caio');
+      return member.credits === plan.credits && member;
+    });
+    const anchor = orders().find(order => order.plan.kind === 'group').groupId;
+    const persisted = () => orders().find(order => order.groupId === anchor);
+    const subscriptionFile = path.join(dir, 'sub_group.json');
+    const subscribed = JSON.parse(fs.readFileSync(subscriptionFile, 'utf8'));
+    const inactive = { ...subscribed, status: 'INACTIVE' };
+    const inactivation = (id, status, minute) => post(id, 'SUBSCRIPTION_INACTIVATED', 'subscription', status, `${firstDay}T13:${minute}:00`);
+    assert.deepEqual(await inactivation('different-group', { ...inactive, externalReference: 'unrelated-order' }, '00'), confirmed);
+    await eventually(() => !pending('different-group'));
+    assert.equal((await buddy('caio')).fundingKey, initial.fundingKey);
+    assert.deepEqual(await inactivation('inactive-first', inactive, '01'), confirmed);
+    await eventually(() => !pending('inactive-first') || pending('inactive-first')?.attempts > 0);
+    const inactivationIsPending = !!pending('inactive-first');
+    assert.equal((await buddy('caio')).credits, plan.credits);
+    assert.equal((await owner()).body.subscriptions.group.status, 'active');
+
+    const renewalDay = '2027-01-05';
+    await start(renewalDay, credentials);
+    assert.equal((await buddy('caio')).access, false);
+    const renewalFile = paymentFile('group_renewal');
+    const renewal = { ...first, id: 'payment_group_renewal', checkoutSession: null, status: 'AWAITING_CHARGEBACK_REVERSAL',
+      dueDate: renewalDay, paymentDate: renewalDay };
+    fs.writeFileSync(renewalFile, JSON.stringify(renewal));
+    assert.deepEqual(await post('renewal-contested', 'PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'payment', renewal, renewalDay + 'T10:00:00'), confirmed);
+    await eventually(() => persisted().payments.some(payment => payment.id === renewal.id && payment.status === 'suspended'));
+    const restored = { ...renewal, status: 'RECEIVED' };
+    fs.writeFileSync(renewalFile, JSON.stringify(restored));
+    const receipt = () => post('renewal-restored', 'PAYMENT_RECEIVED', 'payment', restored, renewalDay + 'T10:01:00');
+    assert.deepEqual(await receipt(), confirmed);
+    await eventually(() => !pending('renewal-restored') || pending('renewal-restored')?.attempts > 0);
+    assert.equal((await buddy('caio')).credits, 0);
+    assert.equal(inactivationIsPending, true);
+    assert.ok(pending('renewal-restored')?.attempts > 0);
+    assert.equal(persisted().payments.find(payment => payment.id === renewal.id).status, 'suspended');
+
+    if (confirmation === 'observed inactivation') {
+      fs.writeFileSync(subscriptionFile, JSON.stringify(inactive));
+      assert.deepEqual(await post('renewal-confirmed', 'PAYMENT_CONFIRMED', 'payment', restored, renewalDay + 'T10:02:00'), confirmed);
+      await eventually(() => pending('renewal-confirmed')?.attempts > 0);
+      assert.equal(persisted().providerInactive, true);
+      assert.equal(persisted().inactivationPendingAt, undefined);
+      await start('2027-01-06', credentials);
+      await eventually(() => !pending('inactive-first') && pending('renewal-restored')?.attempts > 1);
+      assert.equal((await buddy('caio')).access, false);
+      fs.writeFileSync(subscriptionFile, JSON.stringify(subscribed));
+    } else {
+      assert.deepEqual(await post('reactivated', 'SUBSCRIPTION_UPDATED', 'subscription', subscribed, renewalDay + 'T11:00:00'), confirmed);
+      await eventually(() => !pending('reactivated'));
+    }
+    await start('2027-01-07', credentials);
+    const renewed = await eventually(async () => {
+      const member = await buddy('caio');
+      return member.credits === plan.credits && !pending('inactive-first') &&
+        !pending('renewal-restored') && !pending('renewal-confirmed') && member;
+    });
+    assert.notEqual(renewed.fundingKey, initial.fundingKey);
+    assert.equal((await buddy('dora')).access, false);
+    const lookupsAfterRenewal = providerCalls();
+    assert.deepEqual(await inactivation('inactive-delivered-late', inactive, '02'), confirmed);
+    await eventually(() => !pending('inactive-delivered-late'));
+    assert.equal(providerCalls(), lookupsAfterRenewal);
+    assert.deepEqual(await receipt(), confirmed);
+    assert.equal((await buddy('caio')).fundingKey, renewed.fundingKey);
+    assert.deepEqual(persisted().payments.map(({ id, status }) => [id, status]), [[first.id, 'paid'], [renewal.id, 'paid']]);
+  });
 });

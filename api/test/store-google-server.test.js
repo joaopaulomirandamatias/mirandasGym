@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { test } from 'node:test';
 import { createGooglePurchaseJournal } from '../billing/store-google-journal.js';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually } from './helpers.mjs';
 
 const PACKAGE = 'com.example.budboost.fixture';
 const PRODUCT = 'buddy.test.recarga';
@@ -25,11 +25,16 @@ const KEY_ID = 'google-mock-key';
 // A durable mock records calls across restarts so the startup reconciler is exercised over HTTP.
 const preload = `
   import fs from 'node:fs';
+  import http from 'node:http';
+  import { setTimeout as delay } from 'node:timers/promises';
   const mockFile = process.env.BUDBOOST_TEST_GOOGLE_FIXTURE;
+  const holdFile = mockFile + '.hold';
+  const listen = http.Server.prototype.listen;
+  http.Server.prototype.listen = function (port, callback) { return listen.call(this, port, '127.0.0.1', callback); };
   globalThis.fetch = async (input, options = {}) => {
     const url = new URL(input);
     const state = JSON.parse(fs.readFileSync(mockFile, 'utf8'));
-    let result;
+    let result, operation;
     if (url.href === 'https://oauth2.googleapis.com/token' && options.method === 'POST') {
       state.calls.push('oauth');
       result = Response.json({ access_token: 'publisher-access-test-fixture', token_type: 'Bearer', expires_in: 3600 });
@@ -41,6 +46,7 @@ const preload = `
       const parts = url.pathname.split('/');
       const token = decodeURIComponent(parts.at(-1)).replace(/:consume$/, '');
       if (url.pathname.includes('/productsv2/') && options.method === 'GET') {
+        operation = 'lookup:' + token;
         state.calls.push('lookup');
         result = state.lookupStatus ? new Response(null, { status: state.lookupStatus }) :
           state.receipts[token] ? Response.json(state.receipts[token]) : new Response(null, { status: 404 });
@@ -49,6 +55,7 @@ const preload = `
         state.calls.push('voided');
         result = Response.json({ voidedPurchases: state.voidedPurchases || [] });
       } else if (url.pathname.endsWith(':consume') && options.method === 'POST' && !options.body) {
+        operation = 'consume:' + token;
         state.calls.push('consume');
         const target = state.receipts[token];
         if (state.failConsume) {
@@ -65,6 +72,10 @@ const preload = `
     if (!result) state.calls.push('blocked');
     fs.writeFileSync(mockFile, JSON.stringify(state));
     if (!result) throw new Error('Outbound call blocked by test fixture');
+    if (operation && fs.existsSync(holdFile) && fs.readFileSync(holdFile, 'utf8') === operation) {
+      fs.writeFileSync(mockFile + '.waiting', operation);
+      while (fs.existsSync(holdFile)) await delay(5, undefined, { signal: options.signal });
+    }
     return result;
   };
 `;
@@ -125,15 +136,16 @@ function fixture(t) {
   const web = uid => ({ Cookie: `__Host-gymsid=${credential(uid, 'c')}` });
   const bearer = (uid, kind = 'b') => ({ Authorization: `Bearer ${credential(uid, kind)}` });
   async function call(url, { headers, body, method = body ? 'POST' : 'GET' } = {}) {
-    const response = await fetch(address + url, { method, headers: { Origin: ORIGIN, 'Content-Type': 'application/json', ...headers },
+    const response = await fetch(address + url, { method, signal: AbortSignal.timeout(8_000),
+      headers: { Origin: ORIGIN, 'Content-Type': 'application/json', ...headers },
       body: body && JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   }
-  function putReceipt(token, obfuscatedExternalAccountId, orderId, { failConsume = false } = {}) {
+  function putReceipt(token, obfuscatedExternalAccountId, orderId, { failConsume = false, purchaseState = 'PURCHASED' } = {}) {
     const current = state();
     current.failConsume = failConsume;
     current.receipts[token] = { obfuscatedExternalAccountId, orderId, testPurchaseContext: { fopType: 'TEST' },
-      purchaseStateContext: { purchaseState: 'PURCHASED' }, purchaseCompletionTime: new Date(Date.now() - 60_000).toISOString(),
+      purchaseStateContext: { purchaseState }, purchaseCompletionTime: new Date(Date.now() - 60_000).toISOString(),
       acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING', productLineItem: [{ productId: PRODUCT,
         productOfferDetails: { quantity: 1, refundableQuantity: 1, consumptionState: 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED' } }] };
     write(current);
@@ -160,7 +172,10 @@ function fixture(t) {
   const journalFile = path.join(dir, 'billing', 'google-play', PACKAGE + '.enc');
   const readJournal = () => createGooglePurchaseJournal({ file: journalFile, secret, packageName: PACKAGE });
   const tokenKey = token => createHmac('sha256', secret).update(JSON.stringify(['buddy-google-play', PACKAGE, 'purchase-token', token])).digest('base64url');
-  return { start, stop, call, web, bearer, putReceipt, putVoid, markFullyRefunded, lookupStatus, state, googleToken, readJournal, tokenKey, logs: () => logs };
+  return { start, stop, call, web, bearer, putReceipt, putVoid, markFullyRefunded, lookupStatus, state, googleToken, readJournal, tokenKey,
+    holdRequest: (operation, token) => fs.writeFileSync(mockFile + '.hold', `${operation}:${token}`),
+    requestWaiting: () => fs.existsSync(mockFile + '.waiting'),
+    releaseRequest: () => fs.rmSync(mockFile + '.hold', { force: true }), logs: () => logs };
 }
 
 test('Google Play pilot stays quiescent with the flag off or invalid push identity', async t => {
@@ -284,6 +299,63 @@ test('a paired Play account recovers its closed purchase over HTTP after restart
   assert.equal(await balance(), 0);
   assert.equal(f.state().calls.filter(call => call === 'consume').length, 1);
 });
+
+for (const operation of ['lookup', 'consume']) {
+  test(`an authenticated cancellation survives a concurrent Play ${operation} and the API restart`, async t => {
+    const f = fixture(t);
+    await f.start('1');
+    const headers = f.bearer('ana');
+    assert.equal((await f.call('/api/admin/buddy/access', { headers: f.web('admin'),
+      body: { userId: 'ana', plan: 'buddy', credits: 0 } })).status, 200);
+    const { body: offer } = await f.call(BASE, { headers });
+    const token = 'fixture-bound-while-cancellation-arrives';
+    const order = 'GPA.1111-1111-1125';
+    const record = () => f.readJournal().byToken(f.tokenKey(token));
+    const balance = () => f.call('/api/buddy', { headers }).then(reply => reply.body.credits);
+    const submit = () => f.call(BASE + '/purchases', { headers, body: { productId: PRODUCT, purchaseToken: token } });
+    const messageId = 'fixture-concurrent-cancellation';
+    const cancel = (sku = PRODUCT, jwt = f.googleToken()) => f.call(BASE + '/rtdn', {
+      headers: { Authorization: `Bearer ${jwt}` },
+      body: { subscription: SUBSCRIPTION, message: { messageId, data: Buffer.from(JSON.stringify({ packageName: PACKAGE,
+        oneTimeProductNotification: { notificationType: 2, purchaseToken: token, sku } })).toString('base64') } },
+    });
+    f.putReceipt(token, offer.obfuscatedAccountId, order, { purchaseState: 'PENDING' });
+    assert.deepEqual(await submit(), { status: 202, body: { status: 'pending' } });
+    assert.equal(await balance(), 0);
+    f.putReceipt(token, offer.obfuscatedAccountId, order);
+    f.holdRequest(operation, token);
+    const inFlight = submit();
+    let delivered;
+    try {
+      await eventually(f.requestWaiting);
+      assert.equal((await cancel(PRODUCT, f.googleToken({ aud: 'wrong-audience' }))).status, 401);
+      await cancel('different.sku');
+      assert.equal(record().cancellationPending, undefined);
+      assert.equal((await cancel()).status, 503);
+      assert.equal(record().cancellationPending, true);
+      assert.equal(f.readJournal().noticeSeen(messageId), false);
+    } finally {
+      f.releaseRequest();
+      delivered = await inFlight;
+    }
+    assert.equal(delivered.status, 503);
+    assert.equal(record().status, operation === 'lookup' ? 'pending' : 'settling');
+    assert.equal(record().token, token);
+    assert.equal(record().cancellationPending, true);
+    assert.equal(await balance(), operation === 'lookup' ? 0 : 7);
+
+    await f.stop();
+    f.putReceipt(token, offer.obfuscatedAccountId, order, { purchaseState: 'CANCELLED' });
+    await f.start('0');
+    await eventually(() => record().status === 'revoked' && !record().revocationPending);
+    assert.equal(Object.hasOwn(record(), 'token'), false);
+    assert.equal(await balance(), 0);
+    assert.equal((await cancel()).status, 200);
+    assert.equal(await balance(), 0);
+    assert.equal(f.state().calls.filter(call => call === 'consume').length, operation === 'lookup' ? 0 : 1);
+    assert.equal(f.state().calls.includes('blocked'), false);
+  });
+}
 
 test('the paused startup job recovers a missed void with configured credentials and no product lookup', async t => {
   const f = fixture(t);

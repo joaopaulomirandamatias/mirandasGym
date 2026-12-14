@@ -21,7 +21,8 @@ const subscriptionOpen = order => !!order.subscriptionId && !order.cancelledAt;
 const paidUntil = order => Math.max(0, ...order.payments.filter(payment => payment.status !== 'pending').map(payment => payment.expiresAt));
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.status === 'paid' && payment.expiresAt > at);
 const reserved = (order, at) => open(order) || subscriptionOpen(order) || hasPaidPeriod(order, at);
-const requiresReactivation = (order, payment) => order.providerInactive && payment?.status !== 'refunded' && !paymentHadPaidCycle(payment);
+const requiresReactivation = (order, payment) => !order.cancelledAt && payment?.status !== 'refunded' && !paymentHadPaidCycle(payment) &&
+  (order.providerInactive || (order.plan.kind === 'group' && (order.inactivationPendingAt || payment?.status === 'suspended')));
 const checkoutMatches = (order, id, resource) => !!id && !resource.invalidReference &&
   (!order.checkoutId || order.checkoutId === id) && (resource.reference ? resource.reference === order.id : order.checkoutId === id);
 const candidateMatches = (order, payment) => !payment.invalidReference && !payment.invalidLink && !payment.installmentLinked &&
@@ -141,6 +142,20 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     order.checkoutStatus = 'cancelled';
     delete order.cancelRequested;
     delete order.providerInactive;
+    delete order.inactivationPendingAt;
+    order.revision = randomUUID();
+  }
+
+  function recordProviderStatus(order, status, at) {
+    if (status !== 'ACTIVE' && status !== 'INACTIVE') return;
+    const inactive = status === 'INACTIVE';
+    if (order.plan.kind === 'group') {
+      if (at && order.providerStatusAt && at < order.providerStatusAt) return;
+      if (at) order.providerStatusAt = at;
+      if (inactive) delete order.inactivationPendingAt;
+    }
+    if (!!order.providerInactive === inactive) return;
+    order.providerInactive = inactive;
     order.revision = randomUUID();
   }
 
@@ -329,7 +344,13 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       const observation = observePayment(draft, current, payment, event, period);
       if (!observation) return;
       if (observation.payment?.status === 'paid' && current?.status !== 'paid') {
-        if (requiresReactivation(draft, current) && observedSubscription?.status !== 'ACTIVE') return RETRY;
+        if (requiresReactivation(draft, current)) {
+          if (draft.inactivationPendingAt && observedSubscription?.status === 'INACTIVE' && !observedSubscription.deleted) {
+            recordProviderStatus(draft, 'INACTIVE', draft.inactivationPendingAt);
+          }
+          // An ACTIVE response can still show the state before inactivation.
+          if (draft.inactivationPendingAt || observedSubscription?.status !== 'ACTIVE' || observedSubscription.deleted) return RETRY;
+        }
         if (draft.payments.some(row => row.id !== paymentId && row.status !== 'pending' &&
             period.startsAt < row.expiresAt && row.startsAt < period.expiresAt)) {
           recordPaymentReview(draft, paymentId);
@@ -357,7 +378,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         }
         if (observedSubscription && !draft.cancelledAt) {
           if (observedSubscription.deleted || observedSubscription.status === 'EXPIRED') recordCancellation(draft);
-          else draft.providerInactive = observedSubscription.status === 'INACTIVE';
+          else recordProviderStatus(draft, observedSubscription.status, event.at);
         }
         draft.revision = randomUUID();
       }
@@ -461,6 +482,37 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     if (closeRemovedCheckout) void retryCancellations();
   }
 
+  async function reconcileSubscription(order, event) {
+    const { subscription, type, at } = event;
+    if (order.cancelledAt || subscription.invalidReference || (subscription.reference && subscription.reference !== order.id)) return;
+    const deletion = type === 'SUBSCRIPTION_DELETED';
+    if (!deletion && at && order.providerStatusAt && at < order.providerStatusAt) return;
+    const current = await asaas.lookupSubscription(order.subscriptionId);
+    if (!current && !deletion) throw retry();
+    if (current && (current.id !== order.subscriptionId || current.invalidReference ||
+        (current.reference && current.reference !== order.id))) return;
+    const linked = subscription.reference === order.id || current?.reference === order.id;
+    if (!current || current.deleted || current.status === 'EXPIRED') {
+      update(order.id, draft => { if (!draft.cancelledAt) recordCancellation(draft); }, event);
+    } else if (deletion) throw retry();
+    else if (order.plan.kind === 'group' && type === 'SUBSCRIPTION_INACTIVATED' && current.status !== 'INACTIVE') {
+      if (linked && at && (!order.providerStatusAt || at > order.providerStatusAt) &&
+          (!order.inactivationPendingAt || at > order.inactivationPendingAt)) {
+        update(order.id, draft => { if (!draft.cancelledAt) draft.inactivationPendingAt = at; });
+      }
+      throw retry();
+    } else if (current.status === 'ACTIVE' || current.status === 'INACTIVE') {
+      const activation = type === 'SUBSCRIPTION_UPDATED' && subscription.status === 'ACTIVE' && linked &&
+        at && at > order.inactivationPendingAt;
+      if (current.status === 'ACTIVE' && order.inactivationPendingAt && !activation) throw retry();
+      update(order.id, draft => {
+        if (draft.cancelledAt) return;
+        if (activation) delete draft.inactivationPendingAt;
+        recordProviderStatus(draft, current.status, at);
+      }, event);
+    }
+  }
+
   async function handleWebhook(event) {
     const order = findOrder(event);
     const matchesSubscription = tagged(event.checkout || event.payment || event.subscription);
@@ -477,18 +529,7 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       if (event.checkout) await reconcileCheckout(order, event);
       else if (event.payment && SUBSCRIPTION_PAYMENT_EVENTS.has(event.type)) await reconcilePayment(order, event, event.payment.id);
       else if (event.subscription?.id && event.subscription.id === order.subscriptionId) {
-        const current = await asaas.lookupSubscription(order.subscriptionId);
-        if (!current && event.type !== 'SUBSCRIPTION_DELETED') throw retry();
-        if (!current || current.deleted || current.status === 'EXPIRED') {
-          update(order.id, draft => { if (!draft.cancelledAt) recordCancellation(draft); }, event);
-        } else if (event.type === 'SUBSCRIPTION_DELETED') throw retry();
-        else if (current.status === 'ACTIVE' || current.status === 'INACTIVE') {
-          update(order.id, draft => {
-            if (draft.cancelledAt || !!draft.providerInactive === (current.status === 'INACTIVE')) return;
-            draft.providerInactive = current.status === 'INACTIVE';
-            draft.revision = randomUUID();
-          }, event);
-        }
+        await reconcileSubscription(order, event);
       }
       return true;
     } finally { processingEvent = false; }

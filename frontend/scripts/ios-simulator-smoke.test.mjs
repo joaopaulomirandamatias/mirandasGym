@@ -24,8 +24,10 @@ function record(kind, outcome) { appendFileSync(trace, kind + ':' + outcome + '\
 function hang() { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0) }
 
 if (tool === 'node') {
-  // Exercise the real timeout wrapper without waiting 45 or 60 seconds for the hanging tool.
-  const kind = args[3] === 'xcrun' && args[5] === 'io' ? 'capture' : args[3]?.endsWith('/check-entry') ? 'ocr' : null
+  // Exercise the real timeout wrapper without waiting for the hanging tool.
+  const operation = args[3] === 'xcrun' ? args[5] : null
+  const kind = operation === 'launch' ? 'launch' : operation === 'io' ? 'capture' :
+    args[3]?.endsWith('/check-entry') ? 'ocr' : null
   if (kind && next(kind) === 'timeout') args[2] = '0.75'
   process.exit(spawnSync(process.env.SMOKE_REAL_NODE, args, { stdio: 'inherit' }).status ?? 1)
 }
@@ -39,6 +41,12 @@ if (tool === 'xcrun') {
   }] }))
   if (operation === 'create') console.log('qa-device')
   if (operation === 'spawn') console.log('probe-installed\ndebug content outside the probe\nroot-rendered\nroot-rendered')
+  if (operation === 'launch' && plan.launch) {
+    const outcome = next('launch')
+    record('launch', outcome)
+    if (outcome === 'timeout') hang()
+    if (outcome === 'error') process.exit(3)
+  }
   if (operation === 'io') {
     const outcome = next('capture')
     record('capture', outcome)
@@ -125,5 +133,26 @@ it('never verifies a screenshot that predates the current simulator run', () => 
   const result = fixture({ capture: ['invalid'] }, { previousScreenshot: true })
   expect(result.status, result.stderr).toBe(1)
   expect(result.calls).toEqual(Array(12).fill('capture:invalid'))
+  expect(result.screenshot).toBeNull()
+}, 30_000)
+
+it('retries an unacknowledged launch and verifies a new screenshot', () => {
+  const result = fixture({ launch: ['timeout', 'ok'] })
+  expect(result.status, result.stderr).toBe(0)
+  expect(result.calls).toEqual(['launch:timeout', 'launch:ok', 'capture:ok', 'ocr:ok'])
+  expect(result.screenshot).toBe(png)
+}, 30_000)
+
+it('requires fresh visible sign-in evidence even if both launch attempts time out', () => {
+  const result = fixture({ launch: ['timeout'], capture: ['invalid'] }, { previousScreenshot: true })
+  expect(result.status, result.stderr).toBe(1)
+  expect(result.calls.slice(0, 3)).toEqual(['launch:timeout', 'launch:timeout', 'capture:invalid'])
+  expect(result.screenshot).toBeNull()
+}, 30_000)
+
+it('reports a simulator launch error without retrying or attempting to read the screen', () => {
+  const result = fixture({ launch: ['error'] })
+  expect(result.status, result.stderr).toBe(3)
+  expect(result.calls).toEqual(['launch:error'])
   expect(result.screenshot).toBeNull()
 }, 30_000)

@@ -139,7 +139,19 @@ xcrun simctl spawn "$device" log stream --style compact \
   --predicate "$predicate" \
   > "$evidence/entry-startup.log" 2>&1 &
 diagnostics=$!
-run_bounded 120 xcrun simctl launch "$device" "$bundle" -BudBoostEntrySmoke
+echo 'Launching the Release app.'
+launch_status=0
+run_bounded 120 xcrun simctl launch "$device" "$bundle" -BudBoostEntrySmoke || launch_status=$?
+if [ "$launch_status" -eq 124 ]; then
+  echo 'The simulator did not acknowledge launch. Retrying once.'
+  launch_status=0
+  run_bounded 120 xcrun simctl launch "$device" "$bundle" -BudBoostEntrySmoke || launch_status=$?
+fi
+case "$launch_status" in
+  0) ;;
+  124) echo 'Launch is unconfirmed. Checking the actual simulator screen.' ;;
+  *) echo "Simulator launch failed with exit $launch_status." >&2; exit "$launch_status" ;;
+esac
 
 started=$SECONDS
 deadline=$((started + 270))
@@ -182,7 +194,7 @@ for ((attempt = 1; attempt <= 12 && SECONDS < deadline; attempt++)); do
     check_entry || ocr_status=$?
   fi
   if "$review_pending" && [ "$ocr_status" -eq 0 ]; then
-    echo "Sign-in verified in $((SECONDS - started)) seconds after launch."
+    echo "Sign-in verified in $((SECONDS - started)) seconds of screen checks."
     exit 0
   fi
   case "$ocr_status" in
