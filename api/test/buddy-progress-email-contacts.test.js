@@ -286,6 +286,14 @@ test('persists code digest and limits before calling sender and omits plaintext 
   const result = await start(f);
   assert.equal(result.status, 202);
   assert.deepEqual(result.body, { ...OFF_STATUS, expiresAt: START + 15 * 60_000 });
+  f.restart();
+  assert.deepEqual((await f.call()).body, result.body);
+  f.emails.set('bia', EMAIL);
+  assert.deepEqual((await f.call(undefined, { uid: 'bia' })).body, OFF_STATUS);
+  f.emails.set('ana', OTHER);
+  assert.equal(Object.hasOwn((await f.call()).body, 'expiresAt'), false);
+  f.emails.set('ana', EMAIL);
+  f.advance(15 * 60_000);
   assert.deepEqual((await f.call()).body, OFF_STATUS);
 });
 
@@ -502,14 +510,18 @@ test('removeUser cancels pending proof and removes the account record but keeps 
   assert.equal((await confirm(f, code, { uid: 'bia' })).status, 400);
 });
 
-test('failed send is sanitized and consumes its cooldown without unsolicited retry', async t => {
+test('failed send preserves the pending proof and cooldown after restart without unsolicited retry', async t => {
   const f = fixture(t, { send: (_h, delivery) => { throw new Error(`${delivery.email} · ${delivery.code}`); } });
   assert.equal((await start(f)).status, 503);
   assert.deepEqual(f.errors, [['send']]);
   f.restart();
   assert.equal((await start(f)).status, 429);
   assert.equal(f.deliveries.length, 1);
+  assert.deepEqual((await f.call()).body, { ...OFF_STATUS, expiresAt: START + 15 * 60_000 });
+  assert.equal((await off(f)).status, 200);
+  f.restart();
   assert.deepEqual((await f.call()).body, OFF_STATUS);
+  assert.equal((await confirm(f, lastCode(f))).status, 400);
 });
 
 test('an opt-out racing with the sender leaves no valid challenge', async t => {

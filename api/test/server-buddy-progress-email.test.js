@@ -152,6 +152,28 @@ test('hide the email channel when the sender configuration is incomplete', async
   assert.equal((await callback('{}')).status, 404);
 });
 
+test('the owner can reload and cancel a pending email verification after restarting the API', async t => {
+  const { request, restart, message, messages } = await startServer(t, { pilotAccounts: `${PILOT.id},${OUTSIDE.id}` });
+  const mail = message();
+  const issued = await request(ENDPOINT + '/verify/request', { body: {} });
+  assert.equal(issued.status, 202);
+  const expected = await issued.json();
+  assert.ok(Number.isSafeInteger(expected.expiresAt));
+  const code = /Código de confirmação do BudBoost: ([A-Za-z0-9_-]{22})/.exec((await mail).text)?.[1];
+  assert.ok(code);
+
+  await restart();
+  assert.equal((await request(ENDPOINT, { session: false })).status, 401);
+  assert.equal(Object.hasOwn(await (await request(ENDPOINT, { uid: OUTSIDE.id })).json(), 'expiresAt'), false);
+  assert.deepEqual(await (await request(ENDPOINT)).json(), expected);
+  const cancelled = await request(ENDPOINT, { method: 'DELETE' });
+  assert.equal(cancelled.status, 200);
+  const { expiresAt, ...cleared } = expected;
+  assert.deepEqual(await cancelled.json(), cleared);
+  assert.equal((await request(ENDPOINT + '/verify/confirm', { body: { code } })).status, 400);
+  assert.equal(messages.length, 1);
+});
+
 test('the authenticated owner can unsubscribe after a restart with the sender entirely unconfigured', async t => {
   const { request, restart, message, messages } = await startServer(t, { pilotAccounts: PILOT.id });
   const config = async options => (await request('/api/config', options)).json();

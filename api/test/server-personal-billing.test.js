@@ -48,7 +48,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
         if (order.chargeTypes.join() !== 'RECURRENT' || order.billingTypes.join() !== 'CREDIT_CARD' ||
             order.items[0].value !== ${plan.amountCents / 100}) throw Error('Checkout mismatch.');
         writeFileSync(checkoutFile, JSON.stringify(order), { flag: 'wx' });
-        return Response.json({ id: checkoutId });
+        return new Response(null, { status: 503 });
       }
       if (options.method !== 'GET') throw Error('Unexpected provider mutation.');
       const order = JSON.parse(readFileSync(checkoutFile, 'utf8'));
@@ -123,9 +123,27 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   }
 
   await start('1');
+  assert.equal((await buy()).status, 503);
+  assert.equal((await buy()).body.code, 'billing-checkout-pending');
+  const { externalReference } = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
+  const created = { id: 'evt_personal_checkout_active', event: 'CHECKOUT_CREATED',
+    checkout: { id: checkoutId, externalReference, status: 'ACTIVE', chargeTypes: ['RECURRENT'] } };
+  const notify = body => call(webhook, { body, headers: { 'asaas-access-token': token } });
+  await start('1', { key: false });
+  assert.equal((await notify(created)).status, 200);
+  assert.ok(pendingAsaasEvents(dir, secret).some(row => row.event.id === created.id && row.attempts === 0));
+  assert.equal((await call(route, owner)).body.checkout.url, undefined);
+
+  await start('1');
+  await eventually(() => journal().orders[0].status === 'ready');
+  assert.equal((await notify(created)).status, 200);
   const order = await buy();
-  assert.equal(order.status, 201);
+  assert.equal(order.status, 200);
   assert.equal(order.body.checkout.status, 'ready');
+  assert.equal(order.body.checkout.orderId, externalReference);
+  assert.equal(order.body.checkout.url, `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}`);
+  assert.equal(order.body.plan.limit, 0);
+  assert.equal(providerCalls().split('\n').filter(line => line === 'POST /v3/checkouts').length, 1);
   const checkoutBefore = journalBytes();
   const callsBefore = providerCalls();
   await start('1', { key: false });
@@ -145,7 +163,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
 
   const notice = { id: 'evt_personal_paid', event: 'CHECKOUT_PAID',
     checkout: { id: checkoutId, status: 'PAID', chargeTypes: ['RECURRENT'] } };
-  const paid = (body = notice) => call(webhook, { body, headers: { 'asaas-access-token': token } });
+  const paid = (body = notice) => notify(body);
   const pendingEvent = id => pendingAsaasEvents(dir, secret).find(row => row.event.id === id && row.attempts > 0);
   assert.deepEqual(await paid(), { status: 200, body: { ok: true } });
   await eventually(() => pendingEvent(notice.id));
@@ -153,7 +171,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.equal(pending.checkout.status, 'reconciling');
   assert.equal(pending.plan.limit, 0);
   assert.equal(journal().orders[0].checkoutPaid, true);
-  assert.deepEqual(journal().events, []);
+  assert.deepEqual(journal().events, [created.id]);
 
   fs.writeFileSync(linked, '');
   const detailNotice = { ...notice, id: 'evt_personal_waiting_detail' };
@@ -167,7 +185,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.equal(awaitingDetail.plan.limit, 0);
   assert.equal(awaitingDetail.plan.buddyCredits ?? 0, 0);
   assert.deepEqual(journal().orders[0].payments, []);
-  assert.deepEqual(journal().events, []);
+  assert.deepEqual(journal().events, [created.id]);
 
   await stop();
   fs.writeFileSync(detailConfirmed, '');
@@ -187,7 +205,7 @@ test('a pending Personal checkout activates the original paid cycle on a paused 
   assert.equal((await call(route, { uid: 'caio' })).status, 404);
 
   const settled = journal();
-  assert.deepEqual(settled.events, []);
+  assert.deepEqual(settled.events, [created.id]);
   assert.equal(settled.orders[0].subscriptionId, subscriptionId);
   assert.deepEqual(settled.orders[0].payments.map(({ id, paid }) => [id, paid]), [[paymentId, true]]);
   const cycleBefore = journalBytes();

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
-import { createAsaasSandbox, createAsaasWebhookVerifier, normalizeAsaasWebhook } from './asaas.js';
+import { asaasSandboxCheckoutUrl, createAsaasSandbox, createAsaasWebhookVerifier, normalizeAsaasWebhook } from './asaas.js';
 import { createAsaasInbox } from './asaas-inbox.js';
 import { billingCycle, billingDay, createBillingStore, seatCycle } from './store.js';
 
@@ -161,11 +161,18 @@ export function createPersonalBilling({
       (!order.checkoutId && order.id === checkout.reference));
   }
 
-  function updateCheckoutStatus(order, id, status, eventId = null) {
+  function updateCheckoutStatus(order, id, status, eventId = null, verifiedActive = false) {
     return updateOrder(order.id, eventId, (draft, orders) => {
       if ((draft.checkoutId && draft.checkoutId !== id) || orders.some(item => item.id !== draft.id && item.checkoutId === id)) return false;
       draft.checkoutId ||= id;
       if (draft.subscriptionId || draft.checkoutPaid) return true;
+      if (status === 'ACTIVE') {
+        if (verifiedActive && draft.userId && draft.status === 'creating' && !draft.checkoutCancelRequested && draft.checkoutUntil > now()) {
+          draft.checkoutUrl = asaasSandboxCheckoutUrl(id);
+          draft.status = 'ready';
+        }
+        return true;
+      }
       if (status === 'PAID') {
         draft.checkoutPaid = true;
         draft.status = 'review';
@@ -405,8 +412,9 @@ export function createPersonalBilling({
       if (!order || !status || (checkout.status && checkout.status !== status) || checkout.invalidReference ||
           (checkout.reference && checkout.reference !== order.id) ||
           (checkout.chargeTypes.length && (checkout.chargeTypes.length !== 1 || checkout.chargeTypes[0] !== 'RECURRENT'))) return;
+      const verifiedActive = checkout.status === 'ACTIVE' && checkout.reference === order.id && checkout.chargeTypes.length === 1;
       const eventId = status === 'PAID' || (!order.userId && status === 'ACTIVE') ? null : event.id;
-      if (!updateCheckoutStatus(order, checkout.id, status, eventId)) return;
+      if (!updateCheckoutStatus(order, checkout.id, status, eventId, verifiedActive)) return;
       const bound = orderBy(order.id);
       if (!bound) return;
       if (!bound.userId) {

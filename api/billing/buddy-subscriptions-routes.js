@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createBudgets } from '../budgets.js';
-import { createAsaasSandbox } from './asaas.js';
+import { asaasSandboxCheckoutUrl, createAsaasSandbox } from './asaas.js';
 import { appAccessForCycle } from './app-access.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
 import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, datesForPayment, FINAL_REFUNDS, observePayment,
@@ -23,6 +23,8 @@ const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.stat
 const reserved = (order, at) => open(order) || subscriptionOpen(order) || hasPaidPeriod(order, at);
 const checkoutMatches = (order, id, resource) => !!id && !resource.invalidReference &&
   (!order.checkoutId || order.checkoutId === id) && (resource.reference ? resource.reference === order.id : order.checkoutId === id);
+const samePlan = (ordered, offered) => ordered.id === offered.id && ordered.kind === offered.kind &&
+  ordered.amountCents === offered.amountCents && ordered.credits === offered.credits;
 
 /** The shared Asaas webhook authenticates and normalizes events before dispatching here. */
 export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSession, readBody, json, groupTarget = () => null,
@@ -50,7 +52,8 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     return user && allowed(user.id) ? user : null;
   };
   const ordersOf = (uid, kind) => store.read().orders.filter(order => order.userId === uid && order.plan.kind === kind);
-  const visibleCheckout = order => !order.checkoutCancelRequested && order.checkoutStatus === 'ready' && order.checkoutUntil > now();
+  const visibleCheckout = order => order.checkoutUrl && !order.checkoutCancelRequested &&
+    order.checkoutStatus === 'ready' && order.checkoutUntil > now();
   const fail = (res, status, code) => json(res, status, { code, error: code });
 
   function cycle(uid, kind, groupId) {
@@ -72,11 +75,11 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     return ordersOf(uid, 'group').some(order => order.groupId === groupId && reserved(order, now()));
   }
 
-  function publicPlan(uid, kind, target, offered) {
+  function publicPlan(uid, kind, target, offers) {
     const at = now();
     const orders = ordersOf(uid, kind);
     const order = orders.findLast(item => reserved(item, at)) || orders.at(-1);
-    const canStartCheckout = canCheckout() && offered && !orders.some(item => reserved(item, at));
+    const canStartCheckout = offers.length > 0 && !orders.some(item => reserved(item, at));
     if (!order) return { status: 'none', canStartCheckout, canCancel: false, revision: null };
     const paid = currentPaidCycle([order], at);
     const lastExpiry = paidUntil(order);
@@ -96,14 +99,15 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     return { status, canStartCheckout, canCancel: !!asaas && subscriptionOpen(order), revision: order.revision, planId: order.plan.id,
       ...(asaas && canCancelCheckout(order) ? { canCancelCheckout: true } : {}),
       ...(paid || lastExpiry ? { expiresAt: paid?.payment.expiresAt || lastExpiry } : {}),
-      ...(offered && status === 'ready' && visibleCheckout(order) && groupMatches ? { checkoutUrl: order.checkoutUrl } : {}) };
+      ...(status === 'ready' && visibleCheckout(order) && groupMatches && offers.some(offer => samePlan(order.plan, offer))
+        ? { checkoutUrl: order.checkoutUrl } : {}) };
   }
 
   function snapshot(uid) {
     const target = groupTarget(uid);
-    const plans = available(uid) ? cfg.catalog.filter(plan => plan.kind === 'individual' || !!target) : [];
+    const plans = available(uid) ? cfg.catalog.filter(plan => (plan.kind === 'individual' || !!target) && canCheckout(uid, plan)) : [];
     const subscriptions = Object.fromEntries(BUDDY_SUBSCRIPTION_KINDS.map(kind =>
-      [kind, publicPlan(uid, kind, target, plans.some(plan => plan.kind === kind))]));
+      [kind, publicPlan(uid, kind, target, plans.filter(plan => plan.kind === kind))]));
     return { mode: 'sandbox', providerAvailable: !!asaas, plans, subscriptions };
   }
 
@@ -322,9 +326,17 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       if (!canCancelCheckout(draft)) return;
       if (event.type === 'CHECKOUT_EXPIRED') recordCheckoutOutcome(draft, 'EXPIRED');
       if (event.type === 'CHECKOUT_CANCELED') recordCheckoutOutcome(draft, 'CANCELED');
-      if (event.type === 'CHECKOUT_CREATED' && draft.deleted) {
-        draft.checkoutCancelRequested = true;
-        return true;
+      if (event.type === 'CHECKOUT_CREATED') {
+        if (draft.deleted) {
+          draft.checkoutCancelRequested = true;
+          return true;
+        }
+        if (checkout.status === 'ACTIVE' && checkout.reference === draft.id && draft.userId &&
+            draft.checkoutStatus === 'creating' && !draft.checkoutCancelRequested && draft.checkoutUntil > now()) {
+          draft.checkoutUrl = asaasSandboxCheckoutUrl(checkout.id);
+          draft.checkoutStatus = 'ready';
+          draft.revision = randomUUID();
+        }
       }
     }, event);
     if (closeRemovedCheckout) void retryCancellations();
@@ -372,14 +384,15 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       const user = actor(req, available);
       if (!user) return fail(res, 404, 'billing-unavailable');
       const { planId } = await readBody(req, { limit: 8192 }) || {};
-      if (actor(req, available)?.id !== user.id || !canCheckout()) return fail(res, 404, 'billing-unavailable');
+      if (actor(req, available)?.id !== user.id) return fail(res, 404, 'billing-unavailable');
       const plan = cfg.catalog.find(item => item.id === planId);
       const target = plan?.kind === 'group' ? groupTarget(user.id) : null;
       if (!plan || (plan.kind === 'group' && !target)) return fail(res, 400, 'billing-plan-invalid');
+      if (!canCheckout(user.id, plan)) return fail(res, 404, 'billing-unavailable');
       const orders = ordersOf(user.id, plan.kind);
       const existing = orders.find(item => reserved(item, now()));
       if (existing) {
-        if (existing.plan.id === planId && visibleCheckout(existing) && existing.groupId === target) return json(res, 200, snapshot(user.id));
+        if (samePlan(existing.plan, plan) && visibleCheckout(existing) && existing.groupId === target) return json(res, 200, snapshot(user.id));
         return fail(res, 409, subscriptionOpen(existing) || hasPaidPeriod(existing, now())
           ? 'billing-active-subscription' : 'billing-checkout-pending');
       }

@@ -103,7 +103,7 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
         assert.equal(checkout.subscription.cycle, 'MONTHLY');
         assert.equal(checkout.items[0].value, ${plan.amountCents / 100});
         writeFileSync(checkoutFile, JSON.stringify(checkout), { flag: 'wx' });
-        return Response.json({ id: checkoutId });
+        return new Response(null, { status: 503 });
       }
       if (options.method === 'GET' && url.pathname.startsWith('/v3/payments/')) {
         const payment = JSON.parse(readFileSync(paymentFile, 'utf8'));
@@ -190,7 +190,30 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   }
 
   await start('2026-12-05', 'ana');
-  assert.equal((await call(subscriptions, owner, { planId: plan.id })).status, 201);
+  const begin = () => call(subscriptions, owner, { planId: plan.id });
+  assert.equal((await begin()).status, 503);
+  assert.equal((await begin()).body.code, 'billing-checkout-pending');
+  const checkout = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
+  const webhook = '/api/billing/asaas/webhook';
+  const activeCheckout = { id: 'evt_active_checkout', event: 'CHECKOUT_CREATED', dateCreated: '2026-12-05T12:00:00',
+    checkout: { id: checkoutId, externalReference: checkout.externalReference, status: 'ACTIVE', chargeTypes: ['RECURRENT'] } };
+  assert.equal((await call(webhook, { 'asaas-access-token': 'invalid' }, activeCheckout)).status, 401);
+  assert.equal((await get(owner)).body.subscriptions.individual.checkoutUrl, undefined);
+  const notify = body => call(webhook, { 'asaas-access-token': token }, body);
+  const incomplete = { ...activeCheckout, id: 'evt_checkout_without_status', checkout: { ...activeCheckout.checkout, status: undefined } };
+  assert.equal((await notify(incomplete)).status, 200);
+  await eventually(() => inbox().completed.includes(incomplete.id));
+  assert.equal((await get(owner)).body.subscriptions.individual.checkoutUrl, undefined);
+
+  assert.equal((await notify(activeCheckout)).status, 200);
+  await eventually(() => inbox().completed.includes(activeCheckout.id));
+  await start('2026-12-05', 'ana');
+  assert.equal((await notify(activeCheckout)).status, 200);
+  const resumed = await begin();
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.subscriptions.individual.status, 'ready');
+  assert.equal(resumed.body.subscriptions.individual.checkoutUrl, `https://sandbox.asaas.com/checkoutSession/show?id=${checkoutId}`);
+  assert.equal((await get(web('dora'))).status, 404);
   assert.equal((await access(owner)).tier, 'free');
   const unlinked = await pay('2026-12-05', { first: true, awaitingCheckoutLink: true });
   assert.deepEqual(unlinked, { status: 200, body: { ok: true } });
@@ -198,10 +221,9 @@ test('an existing subscription survives allowlist changes and a sandbox checkout
   assert.equal((await access(owner)).tier, 'free');
   assert.equal(await credits(), 0);
 
-  const checkout = JSON.parse(fs.readFileSync(checkoutFile, 'utf8'));
   const paidCheckout = { id: 'evt_paid_checkout', event: 'CHECKOUT_PAID', dateCreated: '2026-12-05T12:00:00',
     checkout: { id: checkoutId, externalReference: checkout.externalReference, status: 'PAID', chargeTypes: ['RECURRENT'] } };
-  const notified = await call('/api/billing/asaas/webhook', { 'asaas-access-token': token }, paidCheckout);
+  const notified = await notify(paidCheckout);
   assert.deepEqual(notified, { status: 200, body: { ok: true } });
   await eventually(() => retried(paidCheckout.id));
   const linked = { ...JSON.parse(fs.readFileSync(paymentFile, 'utf8')), checkoutSession: checkoutId };

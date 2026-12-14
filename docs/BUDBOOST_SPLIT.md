@@ -136,6 +136,8 @@ O A4 também confere se alguma carteira recebedora do catálogo pertence à cont
 
 Para conferir a configuração do Essencial antes do ciclo, selecione a checagem dedicada. Ela usa os mesmos eventos de assinatura do A3 e também exige um plano individual Essencial com zero créditos e ao menos uma conta de teste presente nas duas listas. `appAccess.sharedAccounts` informa apenas a quantidade de contas em comum. O preflight verifica a configuração candidata mesmo com as flags desligadas. O aceite do ciclo exige pagar no Sandbox, confirmar a liberação no BudBoost e verificar a sincronização no aparelho.
 
+Com a IA desligada, a conta presente nas duas listas pode contratar o Essencial individual de zero créditos em **Configurações → Conta → Meu plano**. A confirmação no Asaas libera o catálogo completo e o histórico no navegador e no dispositivo pareado. Os planos com créditos de IA ficam indisponíveis para novas compras enquanto o Buddy estiver desligado.
+
 ```sh
 node api/billing/asaas-preflight.js https://budboost.com.br ESSENCIAL
 ```
@@ -164,6 +166,8 @@ Para verificar a recuperação, mantenha pendente o vínculo da cobrança quando
 Para homologar a exclusão da conta em A2 e A6, use uma conta descartável e abra o checkout antes de excluí-la. Confira no Sandbox se o checkout conhecido foi encerrado. Se o pagamento for confirmado durante a exclusão, confira a referência do pedido no diário interno e o estado `payment-review`. O diário perde o vínculo com a conta BudBoost, o destino e a URL. Reentregar o aviso mantém uma única conferência, sem conceder créditos ou iniciar estorno automático. A limpeza local também funciona com o piloto desligado.
 
 ### Assinaturas Individual e Grupo do Buddy
+
+Nas assinaturas A1 e A3, a confirmação autenticada de criação pode recuperar o checkout ativo quando a resposta original se perde. Reinicie a API, reentregue o aviso e confira que a mesma compra pode ser retomada. No A3, se a oferta sair do catálogo ou mudar de valor ou créditos, o link anterior fica indisponível. O titular pode cancelar o checkout existente antes de abrir outro. Uma confirmação que chegar para o pedido anterior segue os termos registrados naquele pedido.
 
 Para testar a retomada do A3, faça o primeiro aviso de checkout pago chegar antes da associação da cobrança. Assim que a associação estiver disponível no Asaas, reinicie a API e confira a assinatura antes de reenviar o aviso. A conferência roda na inicialização e nas verificações periódicas. No Essencial, confirme também o acesso da conta pareada pelo celular.
 

@@ -6926,7 +6926,7 @@ paths:
       summary: Read the account's personal progress email settings
       responses:
         '200':
-          description: Masked login address, verification status and current consent.
+          description: Masked login address, verification status, expiry of an active verification and current consent.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BuddyProgressEmailSettings' }
@@ -10539,6 +10539,7 @@ components:
       properties:
         emailMasked: { type: [string, 'null'] }
         verified: { type: boolean }
+        expiresAt: { type: integer, description: UTC milliseconds for the active verification of this account's current address, when one exists. }
         cadence: { type: string, enum: ['off', weekly, monthly, both] }
         timeZone: { type: [string, 'null'] }
         includeTotals:

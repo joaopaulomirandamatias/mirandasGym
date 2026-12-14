@@ -71,6 +71,17 @@ it('starts checkout for the selected group plan and uses the server status after
   expect(checkout()).toBeUndefined()
 })
 
+it('preserves cancellation of an open checkout whose link is no longer offered', async () => {
+  api.mockResolvedValue(payload({ individual: {
+    status: 'ready', planId: 'individual-test', canStartCheckout: false, canCancelCheckout: true, revision: 'old-checkout',
+  }, group: none }))
+  await render()
+  const pending = card('Individual')
+  expect(pending.querySelector('[role="status"]').textContent).toBe('Checkout em andamento.')
+  expect(pending.querySelector('button').textContent).toBe('Cancelar checkout')
+  expect(checkout()).toBeUndefined()
+})
+
 it('requires cancellation confirmation and sends the current revision', async () => {
   api.mockResolvedValueOnce(payload({ individual: none, group: active }))
     .mockResolvedValueOnce(payload({ individual: none, group: { ...active, status: 'cancelled', canCancel: false } }))

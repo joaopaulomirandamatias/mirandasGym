@@ -207,6 +207,58 @@ test('a replaced checkout offer cannot be resumed at stale terms', async t => {
   assert.equal((await f.cancelCheckout(original.orderId)).status, 200);
 });
 
+test('an authenticated active checkout recovers the original link after creation times out', async t => {
+  const f = fixture(t);
+  f.setCreateWait(() => { throw new Error('lost checkout response'); });
+  assert.equal((await f.start()).status, 503);
+  assert.equal((await f.start()).status, 409);
+  const active = { ...f.checkout(), status: 'ACTIVE' };
+  const notice = (id, checkout = active, token) => f.event('CHECKOUT_CREATED', id, 'checkout', checkout, token);
+  assert.equal((await notice('wrong-token', active, 'other-token')).status, 401);
+  for (const [name, differences] of [
+    ['wrong-reference', { externalReference: 'another-order' }],
+    ['wrong-mode', { chargeTypes: ['DETACHED'] }],
+    ['wrong-state', { status: 'PAID' }],
+    ['missing-mode', { chargeTypes: [] }],
+    ['missing-status', { status: undefined }],
+  ]) {
+    await notice(name, { ...active, ...differences });
+    assert.equal((await f.status()).body.checkout.url, undefined);
+  }
+
+  assert.equal((await notice('verified-active')).status, 200);
+  f.boot();
+  assert.equal((await notice('verified-active')).status, 200);
+  const resumed = await f.start();
+  assert.equal(resumed.status, 200);
+  assert.equal(resumed.body.checkout.orderId, active.externalReference);
+  assert.equal(resumed.body.checkout.status, 'ready');
+  assert.equal(resumed.body.checkout.url, `https://sandbox.asaas.com/checkoutSession/show?id=${active.id}`);
+  assert.equal(resumed.body.plan.limit, 0);
+  assert.equal((await f.status('u_other')).status, 404);
+  assert.equal(f.createCalls.length, 1);
+
+  const cancelled = await f.cancelCheckout(active.externalReference);
+  assert.equal(cancelled.status, 200);
+  assert.equal((await notice('active-after-cancellation')).status, 200);
+  const { checkout } = (await f.status()).body;
+  assert.equal(checkout.status, 'cancelled');
+  assert.equal(checkout.url, undefined);
+});
+
+test('an active notice after the checkout window keeps the Personal order in reconciliation', async t => {
+  const f = fixture(t);
+  f.setCreateWait(() => { throw new Error('lost checkout response'); });
+  assert.equal((await f.start()).status, 503);
+  f.setTime('2026-01-31T13:23:00Z');
+  assert.equal((await f.event('CHECKOUT_CREATED', 'late-active', 'checkout', { ...f.checkout(), status: 'ACTIVE' })).status, 200);
+  const { checkout } = (await f.status()).body;
+  assert.equal(checkout.status, 'reconciling');
+  assert.equal(checkout.url, undefined);
+  assert.equal((await f.start()).status, 409);
+  assert.equal(f.createCalls.length, 1);
+});
+
 test('a recognizable first payment waits for canonical checkout and subscription linkage', async t => {
   const f = fixture(t);
   await f.start();

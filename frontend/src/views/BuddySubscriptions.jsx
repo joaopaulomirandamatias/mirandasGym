@@ -40,8 +40,9 @@ const providerAvailable = data => data.providerAvailable === true || !Object.has
 function SubscriptionCard({ kind, subscription, plans, busy, canManage, onStart, onCancel }) {
   const id = useId()
   const plan = plans.find(offer => offer.id === subscription.planId)
-  const link = canManage && !busy && subscription.status === 'ready' && asaasSandboxLink(subscription.checkoutUrl)
-  const status = subscription.status === 'ready' && (!canManage || !plans.length)
+  const checkoutUrl = asaasSandboxLink(subscription.checkoutUrl)
+  const link = canManage && !busy && subscription.status === 'ready' && checkoutUrl
+  const status = subscription.status === 'ready' && (!canManage || !checkoutUrl)
     ? 'Checkout em andamento.'
     : Object.hasOwn(statuses, subscription.status) ? statuses[subscription.status] : null
   const expires = Number.isFinite(subscription.expiresAt) && new Date(subscription.expiresAt)
@@ -162,7 +163,7 @@ export default function BuddySubscriptions() {
       <h1>Assinaturas de teste do Buddy</h1>
     </header>
     <section className="card buddy-subscription">
-      {canManage && data.plans.length > 0 && <p>Use apenas dados de teste no Asaas Sandbox. Os créditos são liberados após a confirmação da cobrança.</p>}
+      {canManage && data.plans.length > 0 && <p>Use apenas dados de teste no Asaas Sandbox. Os benefícios do plano são liberados após a confirmação da cobrança.</p>}
       {readOnly ? <p>Você pode consultar suas assinaturas. Os benefícios dos ciclos pagos confirmados continuam disponíveis até o vencimento. Compras e cancelamentos estão temporariamente indisponíveis.</p>
         : data && !data.plans.length && <p>Novas assinaturas estão indisponíveis para esta conta.</p>}
       {error && <p role="alert">{error}</p>}

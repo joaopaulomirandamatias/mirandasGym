@@ -72,9 +72,10 @@ function setup(t, overrides = {}) {
     paidGroupLocked: (uid, groupId) => subs.groupLocked(uid, groupId),
     answer: overrides.answer || (async () => ({ ok: true, answer: 'Resposta de teste.', sources: [] }))
   });
-  function initialize(accounts = cfg.accounts) {
+  function initialize(accounts = cfg.accounts, nextCatalog = cfg.catalog) {
     subs?.stop();
-    subs = createBuddySubscriptions({ cfg: { ...cfg, accounts }, file: path.join(dir, 'subscriptions.json'), json, readBody, readSession, provider, now,
+    subs = createBuddySubscriptions({ cfg: { ...cfg, accounts, catalog: nextCatalog }, file: path.join(dir, 'subscriptions.json'),
+      json, readBody, readSession, provider, now, canCheckout: overrides.canCheckout,
       groupTarget: overrides.groupTarget || buddy.groupSubscriptionTarget, ownsGroup: overrides.ownsGroup || buddy.ownsGroupSubscription });
   }
   initialize();
@@ -107,7 +108,9 @@ function setup(t, overrides = {}) {
   }
   let nextEvent = 0;
   function checkoutHook(type = 'CHECKOUT_PAID', checkout = created[0], key = `evt_${++nextEvent}`) {
-    return subs.handleWebhook({ id: key, type, checkout: { id: checkout.id, reference: checkout.reference, chargeTypes: ['RECURRENT'] } });
+    return subs.handleWebhook({ id: key, type, checkout: {
+      id: checkout.id, reference: checkout.reference, status: checkout.status, chargeTypes: checkout.chargeTypes || ['RECURRENT'],
+    } });
   }
   function paymentHook(type, payment, at = '2026-01-31T12:00:00', key = `evt_${++nextEvent}`) {
     return subs.handleWebhook({ id: key, type, at, payment });
@@ -296,6 +299,70 @@ test('checkout is browser-account scoped and pending/duplicate/expired checkouts
   assert.equal(await s.checkoutHook('CHECKOUT_EXPIRED'), true);
   assert.equal((await s.get()).subscriptions.individual.canStartCheckout, true);
   assert.equal((await s.start()).status, 201);
+});
+
+test('a pending subscription cannot resume with changed terms but accepts its original verified payment', async t => {
+  const s = setup(t);
+  const original = (await s.start()).body.subscriptions.individual;
+  const offer = catalog[0];
+  for (const replacement of [{ ...offer, amountCents: 4800 }, { ...offer, credits: 7 }, { ...offer, id: 'replacement' }]) {
+    s.initialize(undefined, [replacement]);
+    const { plans, subscriptions } = await s.get();
+    assert.deepEqual(plans, [replacement]);
+    assert.equal(subscriptions.individual.checkoutUrl, undefined);
+    assert.equal(subscriptions.individual.canCancelCheckout, true);
+    assert.equal(subscriptions.individual.canStartCheckout, false);
+    assert.equal((await s.start(replacement.id)).body.code, 'billing-checkout-pending');
+  }
+  s.initialize(undefined, [{ ...offer, label: 'Nome atualizado' }]);
+  assert.equal((await s.start()).body.subscriptions.individual.checkoutUrl, original.checkoutUrl);
+
+  s.initialize(undefined, [{ ...offer, amountCents: 4800, credits: 7 }]);
+  await s.paymentHook('PAYMENT_CONFIRMED', s.canonical());
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, offer.credits);
+  assert.equal(s.created.length, 1);
+});
+
+test('checkout eligibility applies to the exact account and offer without hiding management', async t => {
+  const essential = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  let essentialEnabled = true;
+  const s = setup(t, { catalog: [...catalog, essential], canCheckout: (uid, plan) =>
+    essentialEnabled && uid === 'ana' && plan.id === essential.id });
+  assert.deepEqual((await s.get()).plans, [essential]);
+  assert.deepEqual((await s.get('caio')).plans, []);
+  assert.equal((await s.get('caio')).subscriptions.individual.canStartCheckout, false);
+  assert.equal((await s.start()).status, 404);
+  assert.equal((await s.start(essential.id, 'caio')).status, 404);
+  const result = await s.start(essential.id);
+  assert.equal(result.status, 201);
+  const ready = result.body.subscriptions.individual;
+  assert.ok(ready.checkoutUrl);
+  essentialEnabled = false;
+  const pending = (await s.get()).subscriptions.individual;
+  assert.equal(pending.checkoutUrl, undefined);
+  assert.equal(pending.canCancelCheckout, true);
+  assert.equal((await s.start(essential.id)).status, 404);
+  assert.equal((await s.cancel('individual', ready.revision, 'ana', 'checkout')).status, 200);
+  assert.equal(s.created.length, 1);
+});
+
+test('a late active event cannot reopen a terminal or elapsed subscription checkout', async t => {
+  for (const exit of ['cancelled', 'elapsed']) {
+    await t.test(exit, async t => {
+      const s = setup(t, { createCheckout() { throw new Error('lost checkout response'); } });
+      assert.equal((await s.start()).status, 503);
+      const checkout = s.created[0];
+      if (exit === 'cancelled') await s.checkoutHook('CHECKOUT_CANCELED', { ...checkout, status: 'CANCELED' });
+      else s.advance(23 * 60_000);
+      await s.checkoutHook('CHECKOUT_CREATED', { ...checkout, status: 'ACTIVE' });
+      const pending = (await s.get()).subscriptions.individual;
+      assert.equal(pending.status, exit === 'cancelled' ? 'checkout-cancelled' : 'reconciling');
+      assert.equal(pending.checkoutUrl, undefined);
+      assert.equal(s.appAccess('ana').tier, 'free');
+      assert.equal(s.created.length, 1);
+    });
+  }
 });
 
 test('individual credits require canonical payment and reset once each verified monthly cycle', async t => {

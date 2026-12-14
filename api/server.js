@@ -33,7 +33,7 @@ import { buddyTopupAccounts, buddyTopupConfig, buddyTopupRecoveryConfig } from '
 import { createBuddyTopups } from './billing/topups-routes.js';
 import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from './billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
-import { appAccessPilotAccounts } from './billing/app-access.js';
+import { appAccessPilotAccounts, isEssencialPlanId } from './billing/app-access.js';
 import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
 import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createTrainingMetrics } from './training-metrics.js';
@@ -3141,7 +3141,8 @@ const buddySubscriptions = createBuddySubscriptions({
   file: subscriptionConfig ? subscriptionFile : existingSubscriptionJournal, readBody, json,
   readSession: readBillingBrowserSession,
   groupTarget: buddyApi.groupSubscriptionTarget, ownsGroup: buddyApi.ownsGroupSubscription,
-  canCheckout: () => BUDDY_ENABLED,
+  canCheckout: (uid, plan) => BUDDY_ENABLED || (APP_ACCESS_ACCOUNTS.has(uid) &&
+    plan.kind === 'individual' && isEssencialPlanId(plan.id) && plan.credits === 0),
   onError: message => console.error(message)
 });
 void buddySubscriptions.retryCancellations();

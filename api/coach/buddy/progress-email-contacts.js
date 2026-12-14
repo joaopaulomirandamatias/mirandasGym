@@ -89,13 +89,6 @@ function currentContact(context, store) {
   return context.address && record?.address === context.address ? record : null;
 }
 
-function contactStatus({ email }, record) {
-  const verified = validEpoch(record?.verifiedAt);
-  const preference = verified ? record.preference : null;
-  const { cadence, timeZone } = preference || OFF;
-  return { emailMasked: email ? maskEmail(email) : null, verified, cadence, timeZone, includeTotals: !!preference?.totalsConsent };
-}
-
 /** The login address identifies a destination. Only a completed inbox challenge verifies it. */
 export function createBuddyProgressEmailContacts({
   dataDir, json, readBody, readSession, userById, emailFor, sendVerification, digestKey,
@@ -132,6 +125,15 @@ export function createBuddyProgressEmailContacts({
     const source = emailFor(uid);
     const email = typeof source === 'string' && !CONTROL.test(source) ? normalizeEmail(source) : null;
     return { uid, email, address: email ? digest('address', email) : null };
+  }
+
+  function contactStatus({ email }, record) {
+    const verified = validEpoch(record?.verifiedAt);
+    const preference = verified ? record.preference : null;
+    const { cadence, timeZone } = preference || OFF;
+    const expiresAt = record?.pending?.expiresAt;
+    return { emailMasked: email ? maskEmail(email) : null, verified, cadence, timeZone,
+      includeTotals: !!preference?.totalsConsent, ...(expiresAt > now() ? { expiresAt } : {}) };
   }
 
   function owner(req, res) {
@@ -303,9 +305,8 @@ export function createBuddyProgressEmailContacts({
         await sendVerification({ uid, email, code, expiresAt, idempotencyKey: digest('send', uid, address, at) });
       } catch { return unavailable(res, 'send'); }
       if (!sameOwner(req, res, context, true)) return;
-      const latest = currentContact(context, store());
-      if (latest?.pending?.expiresAt !== expiresAt) return json(res, 200, contactStatus(context, latest));
-      return json(res, 202, { ...contactStatus(context, latest), expiresAt });
+      const status = contactStatus(context, currentContact(context, store()));
+      return json(res, status.expiresAt === expiresAt ? 202 : 200, status);
     },
     'POST /api/buddy/progress/email/verify/confirm': async (req, res) => {
       const context = owner(req, res);

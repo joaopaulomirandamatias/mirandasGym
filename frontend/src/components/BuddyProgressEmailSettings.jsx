@@ -16,7 +16,7 @@ const CADENCES = {
 }
 const CODE = /^[A-Za-z0-9_-]{22}$/
 const MASKED = /^.…@.…$/u
-const EMPTY = { settings: null, cadence: 'weekly', includeTotals: false, code: '', expiresAt: null, busy: false, problem: '' }
+const EMPTY = { settings: null, cadence: 'weekly', includeTotals: false, code: '', busy: false, problem: '' }
 const REBIND_ERRORS = new Set([
   'buddy-progress-email-required', 'buddy-progress-email-changed', 'buddy-progress-email-verification-required',
 ])
@@ -30,14 +30,12 @@ function readSettings(value) {
     throw new Error('Invalid progress email settings')
   }
   const { emailMasked, verified, cadence, timeZone, includeTotals } = value
+  const expiresAt = value.expiresAt
   return {
     emailMasked, verified, cadence, timeZone,
+    ...(!verified && emailMasked && Number.isSafeInteger(expiresAt) && expiresAt > 0 && expiresAt <= 8.64e15 && { expiresAt }),
     ...(typeof includeTotals === 'boolean' && { includeTotals: verified && cadence !== 'off' && includeTotals }),
   }
-}
-
-function verificationExpiry(value, settings) {
-  return !settings.verified && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15 ? value : null
 }
 
 export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed = true, onUnavailable }) {
@@ -50,9 +48,12 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
   const [revision, reload] = useState(0)
   const [view, setView] = useState(EMPTY)
   const ownsView = Boolean(userId) && account === userId && view.userId === userId && view.server === server
-  const { settings, cadence, includeTotals, code, expiresAt, busy, problem } = ownsView ? view : EMPTY
+  const { settings, cadence, includeTotals, code, busy, problem } = ownsView ? view : EMPTY
+  const expiresAt = settings?.expiresAt
   const session = useRef(null)
   const pending = useRef(null)
+  const requestButton = useRef(null)
+  const focusRequestAfterCancel = useRef(false)
   const label = key => CADENCES[key][pt ? 0 : 1]
   const statusLabel = cadence => {
     if (!monthlyAllowed && cadence === 'monthly') return pt ? 'Mensal pausado no plano Grátis' : 'Monthly delivery paused on the Free plan'
@@ -94,6 +95,12 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
     return () => { active = false; unsubscribe() }
   }, [userId, server, revision, onUnavailable])
 
+  useEffect(() => {
+    if (busy || !focusRequestAfterCancel.current) return
+    focusRequestAfterCancel.current = false
+    requestButton.current?.focus()
+  }, [busy])
+
   async function save(action, method, path = ENDPOINT, body) {
     const isCurrent = session.current
     if (!settings || !isCurrent?.() || pending.current === isCurrent) return
@@ -103,19 +110,19 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
       const response = await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) })
       if (!isCurrent()) return
       const result = readSettings(response)
+      if (action === 'clear' && !result.verified && !result.expiresAt) focusRequestAfterCancel.current = true
       change({
         settings: result,
         cadence: result.cadence === 'off' ? cadence : result.cadence,
         includeTotals: result.includeTotals === true,
         code: '',
-        expiresAt: action === 'request' ? verificationExpiry(response.expiresAt, result) : null,
       })
     } catch (error) {
       if (!isCurrent()) return
       if (emailUnavailable(error)) onUnavailable?.()
       const reason = error?.data?.code
       if (REBIND_ERRORS.has(reason)) {
-        change({ settings: null, includeTotals: false, code: '', expiresAt: null })
+        change({ settings: null, includeTotals: false, code: '' })
         try {
           const result = readSettings(await api(ENDPOINT))
           if (isCurrent()) change({
@@ -131,7 +138,15 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
           }
         }
       } else if (error?.status === 401) {
-        change({ settings: null, includeTotals: false, code: '', expiresAt: null, problem: 'sign-in' })
+        change({ settings: null, includeTotals: false, code: '', problem: 'sign-in' })
+      } else if (action === 'request' && (!error?.status || error.status >= 500)) {
+        change({ problem: 'request' })
+        try {
+          const result = readSettings(await api(ENDPOINT))
+          if (isCurrent()) change({ settings: result, problem: result.verified ? '' : 'request' })
+        } catch (readError) {
+          if (isCurrent() && emailUnavailable(readError)) onUnavailable?.()
+        }
       } else {
         change({ problem: error?.status === 429 ? 'throttle'
           : reason === 'buddy-progress-email-code-invalid' ? 'code'
@@ -145,7 +160,9 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
 
   const errors = {
     load: pt ? 'Não foi possível carregar a preferência de e-mail.' : 'Could not load your email preference.',
-    request: pt ? 'Não foi possível enviar o código. Tente novamente.' : 'Could not send the code. Try again.',
+    request: expiresAt
+      ? (pt ? 'Não foi possível confirmar o envio. Se você recebeu o código, ainda pode usá-lo.' : 'We could not confirm that the email was sent. If you received the code, you can still use it.')
+      : (pt ? 'Não foi possível enviar o código. Tente novamente.' : 'Could not send the code. Try again.'),
     confirm: pt ? 'Não foi possível confirmar o e-mail. Tente novamente.' : 'Could not confirm the email. Try again.',
     code: pt ? 'Código inválido ou expirado. Confira o último código que recebeu ou solicite outro.' : 'Invalid or expired code. Check the last code you received or request another.',
     throttle: pt ? 'Aguarde um pouco antes de pedir outro código.' : 'Wait before requesting another code.',
@@ -207,9 +224,9 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
         </div>
       </div> : <>
         {expiryLabel && <p className="small" role="status">{pt
-          ? `Código enviado. Válido até ${expiryLabel}.`
-          : `Code sent. Valid until ${expiryLabel}.`}</p>}
-        <Button type="button" size="sm" variant="tinted" disabled={busy}
+          ? `Código válido até ${expiryLabel}.`
+          : `Code valid until ${expiryLabel}.`}</p>}
+        <Button ref={requestButton} type="button" size="sm" variant="tinted" disabled={busy}
           onClick={() => save('request', 'POST', ENDPOINT + '/verify/request', {})}>
           {expiresAt ? (pt ? 'Enviar outro código' : 'Send another code') : (pt ? 'Enviar código' : 'Send code')}
         </Button>

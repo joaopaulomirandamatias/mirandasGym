@@ -77,7 +77,7 @@ describe('Buddy progress email preferences', () => {
     api.mockResolvedValueOnce({ ...OFF, expiresAt: Date.now() + 15 * 60000 })
     await click('Enviar código')
     expect(writes()).toEqual([sent(ENDPOINT + '/verify/request', 'POST', {})])
-    expect(container.textContent).toContain('Código enviado. Válido até')
+    expect(container.textContent).toContain('Código válido até')
     expect(find('Confirmar código').disabled).toBe(true)
 
     api.mockResolvedValueOnce(VERIFIED)
@@ -104,6 +104,34 @@ describe('Buddy progress email preferences', () => {
     api.mockResolvedValueOnce(VERIFIED)
     await click('Confirmar código')
     expect(writes()).toEqual([sent(ENDPOINT + '/verify/confirm', 'POST', { code: CODE })])
+  })
+
+  it('restores the pending verification after reload and focuses the request button after cancellation', async () => {
+    api.mockResolvedValueOnce({ ...OFF, expiresAt: Date.now() + 60000 })
+    await mount()
+    expect(api.mock.calls).toEqual([[ENDPOINT]])
+    expect(container.textContent).toContain('Código válido até')
+    expect(container.textContent).not.toContain('Código enviado')
+    find('Cancelar verificação').focus()
+    await click('Cancelar verificação')
+    expect(writes()).toEqual([sent(ENDPOINT, 'DELETE')])
+    expect(find('Cancelar verificação')).toBeUndefined()
+    expect(document.activeElement).toBe(find('Enviar código'))
+  })
+
+  it('rechecks a lost request response without resending, claiming delivery, or clearing typed code', async () => {
+    await mount()
+    typeCode()
+    api.mockRejectedValueOnce({ status: 503 })
+    api.mockResolvedValueOnce({ ...OFF, expiresAt: Date.now() + 60000 })
+    await click('Enviar código')
+    expect(api.mock.calls.at(-1)).toEqual([ENDPOINT])
+    expect(writes()).toEqual([sent(ENDPOINT + '/verify/request', 'POST', {})])
+    expect(container.querySelector('[role="alert"]').textContent).toContain('Não foi possível confirmar o envio')
+    expect(container.textContent).not.toContain('Código enviado')
+    expect(container.querySelector('input').value).toBe(CODE)
+    expect(find('Cancelar verificação')).toBeTruthy()
+    expect(find('Confirmar código').disabled).toBe(false)
   })
 
   it('deactivates notifications and clears proof', async () => {
