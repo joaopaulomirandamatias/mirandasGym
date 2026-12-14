@@ -122,9 +122,13 @@ export function createBuddyProgressEmailContacts({
     state = { contacts, rates };
   }
 
-  function contextFor(uid) {
+  function activeUser(uid) {
     const user = uid && userById(uid);
-    if (!user || user.disabled) return null;
+    return !!user && !user.disabled;
+  }
+
+  function contextFor(uid) {
+    if (!activeUser(uid)) return null;
     const source = emailFor(uid);
     const email = typeof source === 'string' && !CONTROL.test(source) ? normalizeEmail(source) : null;
     return { uid, email, address: email ? digest('address', email) : null };
@@ -149,8 +153,12 @@ export function createBuddyProgressEmailContacts({
     return true;
   }
 
+  function reportError(area) {
+    try { onError(area); } catch { /* Reporting cannot change a consent decision. */ }
+  }
+
   function unavailable(res, area = 'store') {
-    onError(area);
+    reportError(area);
     return json(res, 503, { code: 'buddy-progress-email-unavailable' });
   }
 
@@ -162,14 +170,26 @@ export function createBuddyProgressEmailContacts({
     commit({ ...previous, contacts }, at);
   }
 
-  function invalidate(uid, { recordOptOut = false } = {}) {
+  function unlinkContact(uid, recordOptOut) {
     const wasActive = recordOptOut && !!store().contacts.get(uid)?.preference;
     updateContact(uid, null, now());
     if (wasActive) {
       try { void Promise.resolve(onOptOut(uid)).catch(() => {}); }
       catch { /* Revoking consent cannot depend on metrics. */ }
     }
+  }
+
+  function invalidate(uid, { recordOptOut = false } = {}) {
+    unlinkContact(uid, recordOptOut);
     onPreferenceChange(uid);
+  }
+
+  function canRevoke(uid) {
+    if (!activeUser(uid)) return false;
+    try {
+      const contact = store().contacts.get(uid);
+      return validEpoch(contact?.verifiedAt) || contact?.pending?.expiresAt > now();
+    } catch { reportError('store'); return false; }
   }
 
   function removeUser(uid) {
@@ -239,6 +259,16 @@ export function createBuddyProgressEmailContacts({
         return json(res, 200, contactStatus(context, null));
       } catch { return unavailable(res); }
     },
+    'DELETE /api/buddy/progress/email/subscription': async (req, res) => {
+      const uid = readSession(req)?.id;
+      if (!activeUser(uid)) return json(res, 401, { error: 'not signed in' });
+      try { unlinkContact(uid, true); }
+      catch { return unavailable(res); }
+      // The destination is already gone. Retry queue cleanup on repeat requests if needed.
+      try { void Promise.resolve(onPreferenceChange(uid)).catch(() => reportError('invalidate')); }
+      catch { reportError('invalidate'); }
+      return json(res, 200, { ok: true });
+    },
     'POST /api/buddy/progress/email/verify/request': async (req, res) => {
       const context = owner(req, res);
       if (!context) return;
@@ -304,5 +334,5 @@ export function createBuddyProgressEmailContacts({
     },
   };
 
-  return { routes, destinationFor, invalidate, removeUser };
+  return { routes, destinationFor, canRevoke, invalidate, removeUser };
 }

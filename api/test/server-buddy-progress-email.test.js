@@ -14,6 +14,7 @@ const API = path.dirname(fileURLToPath(new URL('../server.js', import.meta.url))
 const ORIGIN = 'https://budboost.example.test';
 const ENDPOINT = '/api/buddy/progress/email';
 const RECEIPT_ENDPOINT = ENDPOINT + '/webhook';
+const SUBSCRIPTION_ENDPOINT = ENDPOINT + '/subscription';
 const PASSWORD = 'Fixture-Training-6849';
 const PILOT = { id: 'email-pilot', name: 'Pilot', email: 'pilot@example.test' };
 const OUTSIDE = { id: 'email-outside', name: 'Outside', email: 'outside@example.test' };
@@ -48,30 +49,37 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
       users: [PILOT, OUTSIDE], creds: [], subs: [], invites: [],
     }));
   }
-  const child = spawn(process.execPath,
-    ['--import', 'data:text/javascript,' + encodeURIComponent(intercept), 'server.js'],
-    { cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env },
-  );
-  let stderr = '';
   const messages = [];
-  child.on('message', mail => messages.push(mail));
-  child.stderr.on('data', chunk => { stderr += chunk; });
+  let child, port;
+  async function stop() {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return;
+    const stopped = once(child, 'exit');
+    child.kill();
+    await stopped;
+  }
+  async function restart(overrides = {}) {
+    await stop();
+    let stderr = '';
+    child = spawn(process.execPath,
+      ['--import', 'data:text/javascript,' + encodeURIComponent(intercept), 'server.js'],
+      { cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: { ...env, ...overrides } },
+    );
+    child.on('message', mail => messages.push(mail));
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    port = await boundPort(child, () => stderr);
+  }
   t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      const stopped = once(child, 'exit');
-      child.kill();
-      await stopped;
-    }
+    await stop();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const port = await boundPort(child, () => stderr);
+  await restart();
   let cookie;
-  function fixtureSession(uid = PILOT.id) {
-    const payload = uid + ':' + (Date.now() + 3_600_000) + ':0';
+  function fixtureSession(uid = PILOT.id, version) {
+    const payload = `${uid}:${Date.now() + 3_600_000}:${version}`;
     return '__Host-gymsid=' + payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
   }
-  function request(route, { body, method = body ? 'POST' : 'GET', session = true, uid } = {}) {
-    const activeCookie = pilotAccounts === undefined ? cookie : fixtureSession(uid);
+  function request(route, { body, method = body ? 'POST' : 'GET', session = true, uid, version = 0 } = {}) {
+    const activeCookie = pilotAccounts === undefined ? cookie : fixtureSession(uid, version);
     return fetch(`http://127.0.0.1:${port}${route}`, { method, headers: {
       Origin: ORIGIN,
       ...(session && activeCookie ? { Cookie: activeCookie } : {}),
@@ -91,7 +99,7 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
     cookie = registration.headers.get('set-cookie')?.split(';')[0];
     assert.ok(cookie);
   }
-  return { request, callback, deliveryFile, messages, message: () => once(child, 'message').then(([mail]) => mail) };
+  return { request, callback, deliveryFile, messages, restart, message: () => once(child, 'message').then(([mail]) => mail) };
 }
 
 test('hooks up authenticated confirmation, explicit opt-in, and revocation when the login address changes', async t => {
@@ -142,6 +150,55 @@ test('hide the email channel when the sender configuration is incomplete', async
   assert.equal((await (await request('/api/config')).json()).buddyProgressEmail, undefined);
   assert.equal((await request(ENDPOINT)).status, 404);
   assert.equal((await callback('{}')).status, 404);
+});
+
+test('the authenticated owner can unsubscribe after a restart with the sender entirely unconfigured', async t => {
+  const { request, restart, message, messages } = await startServer(t, { pilotAccounts: PILOT.id });
+  const config = async options => (await request('/api/config', options)).json();
+  const revoke = options => request(SUBSCRIPTION_ENDPOINT, { ...options, method: 'DELETE' });
+  const pending = message();
+  assert.equal((await request(ENDPOINT + '/verify/request', { body: {} })).status, 202);
+  const code = /Código de confirmação do BudBoost: ([A-Za-z0-9_-]{22})/.exec((await pending).text)?.[1];
+  assert.ok(code);
+  assert.equal((await request(ENDPOINT + '/verify/confirm', { body: { code } })).status, 200);
+  assert.equal((await request(ENDPOINT, { method: 'PUT', body: WEEKLY })).status, 200);
+
+  await restart({
+    BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_EMAIL_FROM: '', RESEND_API_KEY: '',
+    BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: OUTSIDE.id,
+  });
+  const paused = await config();
+  assert.equal(paused.buddyProgressEmail, undefined);
+  assert.equal(paused.buddyProgressEmailCanRevoke, true);
+  assert.equal((await config({ session: false })).buddyProgressEmailCanRevoke, undefined);
+  assert.equal((await config({ uid: OUTSIDE.id })).buddyProgressEmailCanRevoke, undefined);
+  const outside = await revoke({ uid: OUTSIDE.id });
+  assert.equal(outside.status, 200);
+  assert.deepEqual(await outside.json(), { ok: true });
+  assert.equal((await config()).buddyProgressEmailCanRevoke, true);
+  assert.equal((await revoke({ session: false })).status, 401);
+  assert.equal((await request('/api/logout/all', { method: 'POST' })).status, 200);
+  assert.equal((await revoke()).status, 401, 'the revoked session cannot remove the subscription');
+
+  const current = { version: 1 };
+  assert.equal((await request(ENDPOINT, current)).status, 404);
+  assert.equal((await request(ENDPOINT, { ...current, method: 'PUT', body: WEEKLY })).status, 404);
+  assert.equal((await request(ENDPOINT + '/verify/request', { ...current, body: {} })).status, 404);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = await revoke(current);
+    assert.equal(result.status, 200);
+    assert.deepEqual(await result.json(), { ok: true });
+    assert.equal((await config(current)).buddyProgressEmailCanRevoke, undefined);
+  }
+
+  await restart();
+  const resumed = await config(current);
+  assert.equal(resumed.buddyProgressEmail, true);
+  assert.equal(resumed.buddyProgressEmailCanRevoke, undefined);
+  const { cadence, verified } = await (await request(ENDPOINT, current)).json();
+  assert.deepEqual({ cadence, verified }, { cadence: 'off', verified: false });
+  assert.equal((await request(ENDPOINT + '/verify/confirm', { ...current, body: { code } })).status, 400);
+  assert.equal(messages.length, 1, 'no extra verification or summary was sent');
 });
 
 test('reconciles a signed HTTP receipt when outgoing email is paused, without exposing callback details', async t => {

@@ -63,6 +63,7 @@ export function createBuddyProgressWhatsApp({
   return {
     enabled,
     available,
+    canRevoke: contacts.canRevoke,
     tick: delivery.tick,
     routes: { ...contacts.routes, ...webhook },
     removeUser(uid) {

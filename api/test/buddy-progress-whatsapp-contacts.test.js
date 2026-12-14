@@ -12,6 +12,7 @@ const BUSINESS = '+15550100003';
 const ZONE = 'America/Sao_Paulo';
 const BASE = '/api/buddy/progress/whatsapp';
 const REQUEST = BASE + '/verify/request';
+const SUBSCRIPTION = BASE + '/subscription';
 const OFF = { cadence: 'off', timeZone: null, verified: false, phoneMasked: null, verificationPending: false };
 const VERIFIED = { ...OFF, verified: true, phoneMasked: '•••• 0001' };
 const PENDING = { ...OFF, verificationPending: true };
@@ -59,6 +60,7 @@ function setup(t) {
   return {
     call, request, codeOf, verify, save, destination, optOut, reload,
     remove: uid => api.removeUser(uid), get: uid => call('GET', BASE, uid), reset: uid => call('DELETE', BASE, uid),
+    canRevoke: uid => api.canRevoke(uid), revoke: uid => call('DELETE', SUBSCRIPTION, uid),
     users, allowed, issues, now: options.now, advance: elapsed => { at += elapsed; },
     file: path.join(dataDir, 'buddy-progress-whatsapp-contacts.json'),
   };
@@ -113,6 +115,56 @@ test('verification uses the authenticated WhatsApp sender and consent is a separ
   assert.deepEqual((await h.call('PUT', BASE, 'ana', { cadence: 'off' })).body, OFF);
   assert.equal(h.destination('ana'), null);
   assert.equal(h.verify(PHONE, code), false);
+});
+
+test('revocation is offered for a valid pending or verified link across pilot changes', async t => {
+  const h = setup(t);
+  assert.equal(h.canRevoke('ana'), false);
+  assert.equal(h.canRevoke(undefined), false);
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.equal(h.canRevoke('ana'), true);
+  const pending = h.codeOf(await h.request('bia', OTHER_PHONE));
+  h.allowed.clear();
+  assert.equal(h.canRevoke('ana'), true);
+  assert.equal(h.canRevoke('bia'), true);
+  h.advance(15 * MINUTE);
+  assert.equal(h.canRevoke('bia'), false);
+  h.allowed.add('bia');
+  assert.equal(h.verify(OTHER_PHONE, pending), false);
+  h.users.get('ana').disabled = true;
+  assert.equal(h.canRevoke('ana'), false);
+  assert.equal((await h.revoke('ana')).status, 401);
+});
+
+test('revocation cancels only the authenticated subscription and is idempotent while paused', async t => {
+  const h = setup(t);
+  const optOuts = [];
+  h.reload({ onOptOut: uid => optOuts.push(uid) });
+  assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
+  assert.equal((await h.save('weekly')).status, 200);
+  const pending = h.codeOf(await h.request('bia', OTHER_PHONE));
+  h.allowed.clear();
+
+  assert.equal((await h.revoke(null)).status, 401);
+  assert.equal((await h.reset('ana')).status, 404);
+  const revoked = await h.call('DELETE', SUBSCRIPTION, 'ana', { uid: 'bia' }, () => {
+    assert.fail('Subscription revocation must not read the body');
+  });
+  assert.equal(revoked.status, 200);
+  assert.deepEqual(revoked.body, { ok: true });
+  assert.equal(revoked.headers.get('Cache-Control'), 'no-store');
+  assert.equal(h.canRevoke('ana'), false);
+  assert.equal(h.canRevoke('bia'), true);
+  assert.deepEqual((await h.revoke('ana')).body, { ok: true });
+  assert.deepEqual(optOuts, ['ana']);
+  assert.deepEqual((await h.revoke('bia')).body, { ok: true });
+  assert.equal(h.canRevoke('bia'), false);
+  assert.deepEqual(optOuts, ['ana']);
+
+  h.allowed.add('ana');
+  h.allowed.add('bia');
+  assert.equal(h.destination('ana'), null);
+  assert.equal(h.verify(OTHER_PHONE, pending), false);
 });
 
 test('invalid, disabled, deleted and changed sessions cannot start or update another account', async t => {
@@ -239,11 +291,18 @@ test('tampered ciphertext and unreadable stores fail closed using bounded errors
   assert.equal(h.destination('ana'), null);
   assert.deepEqual((await h.get()).body, { code: 'buddy-progress-whatsapp-unavailable' });
   assert.equal((await h.save('monthly')).status, 503);
+  assert.equal(h.canRevoke('ana'), true);
+  assert.deepEqual((await h.revoke('ana')).body, { ok: true });
+  assert.equal(h.canRevoke('ana'), false);
   fs.writeFileSync(h.file, '{broken store with a sensitive detail}');
   h.reload();
   const result = await h.get();
   assert.equal(result.status, 503);
   assert.deepEqual(result.body, { code: 'buddy-progress-whatsapp-unavailable' });
+  assert.equal(h.canRevoke('ana'), false);
+  const revoke = await h.revoke('ana');
+  assert.equal(revoke.status, 503);
+  assert.deepEqual(revoke.body, result.body);
   assert.throws(() => h.optOut(PHONE), { message: 'Buddy WhatsApp contact persistence unavailable' });
   assert.throws(() => h.verify(PHONE, 'A'.repeat(22)), { message: 'Buddy WhatsApp contact persistence unavailable' });
   assert.ok(h.issues.every(issue => issue === 'store'));
@@ -366,7 +425,10 @@ test('an uncommitted opt-out does not emit an observation', async t => {
   const dataDir = path.dirname(h.file);
   const moved = dataDir + '-moved';
   fs.renameSync(dataDir, moved);
-  try { assert.equal((await h.save('off', 'ana', null)).status, 503); }
+  try {
+    assert.equal((await h.save('off', 'ana', null)).status, 503);
+    assert.equal((await h.revoke('ana')).status, 503);
+  }
   finally { fs.renameSync(moved, dataDir); }
 
   assert.equal(h.destination('ana')?.cadence, 'weekly');

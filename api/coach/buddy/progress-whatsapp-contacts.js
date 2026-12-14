@@ -160,13 +160,19 @@ export function createBuddyProgressWhatsAppContacts({
     return !!user && !user.disabled;
   }
 
-  function owner(req, res, expectedUid) {
+  function authenticatedOwner(req, res, expectedUid) {
     res.setHeader?.('Cache-Control', 'no-store');
     const uid = readSession(req)?.id;
     if (!activeUser(uid) || (expectedUid && uid !== expectedUid)) {
       json(res, 401, { error: 'not signed in' });
       return null;
     }
+    return uid;
+  }
+
+  function owner(req, res, expectedUid) {
+    const uid = authenticatedOwner(req, res, expectedUid);
+    if (!uid) return null;
     if (!enabled(uid)) {
       json(res, 404, { code: UNAVAILABLE });
       return null;
@@ -191,6 +197,14 @@ export function createBuddyProgressWhatsAppContacts({
   function unavailable(res) {
     reportError();
     return json(res, 503, { code: UNAVAILABLE });
+  }
+
+  function canRevoke(uid) {
+    if (!activeUser(uid)) return false;
+    try {
+      const contact = store().contacts.get(uid);
+      return validEpoch(contact?.verifiedAt) || (contact?.pending?.expiresAt ?? 0) > now();
+    } catch { reportError(); return false; }
   }
 
   function contactStatus(uid, contact, at) {
@@ -326,6 +340,14 @@ export function createBuddyProgressWhatsAppContacts({
         return json(res, 200, OFF);
       } catch { return unavailable(res); }
     },
+    'DELETE /api/buddy/progress/whatsapp/subscription': (req, res) => {
+      const uid = authenticatedOwner(req, res);
+      if (!uid) return;
+      try {
+        updateContact(uid, null, now(), { trackOptOut: true });
+        return json(res, 200, { ok: true });
+      } catch { return unavailable(res); }
+    },
     'POST /api/buddy/progress/whatsapp/verify/request': async (req, res) => {
       const uid = owner(req, res);
       if (!uid) return;
@@ -363,5 +385,5 @@ export function createBuddyProgressWhatsAppContacts({
     },
   };
 
-  return { routes, destinationFor, acceptVerification, optOut, removeUser };
+  return { routes, destinationFor, canRevoke, acceptVerification, optOut, removeUser };
 }

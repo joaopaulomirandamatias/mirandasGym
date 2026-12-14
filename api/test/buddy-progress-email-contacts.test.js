@@ -34,6 +34,7 @@ function fixture(t, { send, accountAllowed, onPreferenceChange, onOptOut } = {})
     restart: () => { service = createBuddyProgressEmailContacts(dependencies); },
     invalidate: uid => service.invalidate(uid),
     remove: uid => service.removeUser(uid),
+    canRevoke: (uid = 'ana') => service.canRevoke(uid),
     destination: (uid = 'ana') => service.destinationFor(uid),
     async call(route = 'GET ' + PATH, { uid = 'ana', body = {}, duringRead } = {}) {
       const req = { uid, body };
@@ -71,6 +72,7 @@ const start = (f, options) => f.call('POST ' + PATH + '/verify/request', options
 const confirm = (f, code, options) => f.call('POST ' + PATH + '/verify/confirm', { ...options, body: { code } });
 const put = (f, body = WEEKLY, options) => f.call('PUT ' + PATH, { ...options, body });
 const off = (f, options) => f.call('DELETE ' + PATH, options);
+const revoke = (f, options) => f.call('DELETE ' + PATH + '/subscription', options);
 const lastCode = f => f.deliveries.at(-1).code;
 
 test('preference updates notify the queue after persisting consent and opt-out', async t => {
@@ -146,6 +148,109 @@ test('GET requires owner, sends nothing and defaults to off with no on-disk reco
   f.flag(false);
   assert.equal((await f.call()).status, 404);
   assert.equal((await start(f)).status, 404);
+});
+
+test('the owner can permanently turn off a stored subscription with no transport, pilot access, or login mailbox', async t => {
+  const allow = new Set(['ana', 'bia']);
+  const optOuts = [];
+  const rechecks = [];
+  const f = fixture(t, {
+    accountAllowed: uid => allow.has(uid),
+    onOptOut(h, uid) { optOuts.push([uid, JSON.parse(h.read()).contacts.map(([id]) => id)]); },
+    onPreferenceChange(h, uid) { rechecks.push([uid, h.destination(uid)]); },
+  });
+  for (const uid of allow) {
+    assert.equal((await start(f, { uid })).status, 202);
+    assert.equal((await confirm(f, lastCode(f), { uid })).status, 200);
+    assert.equal(f.canRevoke(uid), true, 'verification alone can be revoked');
+    assert.equal((await put(f, WEEKLY, { uid })).status, 200);
+  }
+  rechecks.length = 0;
+  f.flag(false);
+  allow.delete('ana');
+  f.emails.delete('ana');
+  f.restart();
+  assert.equal(f.canRevoke(), true);
+  assert.equal(f.canRevoke(null), false);
+  assert.equal((await off(f)).status, 404);
+  assert.equal((await revoke(f, { uid: null })).status, 401);
+  assert.equal((await revoke(f, { uid: 'removed' })).status, 401);
+  f.users.get('ana').disabled = true;
+  assert.equal(f.canRevoke(), false);
+  assert.equal((await revoke(f)).status, 401);
+  f.users.get('ana').disabled = false;
+
+  for (let i = 0; i < 2; i++) {
+    const result = await revoke(f, { body: { uid: 'bia', email: OTHER } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { ok: true });
+    assert.equal(f.canRevoke(), false);
+  }
+  assert.equal(f.canRevoke('bia'), true);
+  assert.deepEqual(optOuts, [['ana', ['bia']]]);
+  assert.deepEqual(rechecks, [['ana', null], ['ana', null]]);
+
+  f.emails.set('ana', EMAIL);
+  allow.add('ana');
+  f.flag(true);
+  f.restart();
+  assert.deepEqual((await f.call()).body, OFF_STATUS);
+  assert.equal((await put(f)).status, 409);
+  assert.equal(f.destination(), null);
+  assert.equal(f.destination('bia')?.email, f.emails.get('bia'));
+  assert.equal(f.deliveries.length, 2);
+});
+
+test('revocation removes an outstanding proof even when it races the sender or a confirmation', async t => {
+  let revokeDuringSend = true;
+  const f = fixture(t, { async send(h) {
+    if (revokeDuringSend) {
+      assert.equal(h.canRevoke(), true);
+      assert.equal((await revoke(h)).status, 200);
+    }
+  } });
+  const sent = await start(f);
+  assert.equal(sent.status, 200);
+  assert.equal(Object.hasOwn(sent.body, 'expiresAt'), false);
+  assert.equal(f.canRevoke(), false);
+  assert.equal((await confirm(f, lastCode(f))).status, 400);
+  assert.equal((await start(f)).status, 429, 'revocation preserves the resend budget');
+
+  f.advance(60_000);
+  revokeDuringSend = false;
+  assert.equal((await start(f)).status, 202);
+  const code = lastCode(f);
+  let revoked;
+  const delivered = await confirm(f, code, { duringRead: h => { revoked = revoke(h); } });
+  assert.equal((await revoked).status, 200);
+  assert.equal(delivered.status, 400);
+  f.restart();
+  assert.equal((await confirm(f, code)).status, 400);
+  assert.equal(f.destination(), null);
+
+  f.advance(60_000);
+  assert.equal((await start(f)).status, 202);
+  assert.equal(f.canRevoke(), true);
+  f.advance(15 * 60_000);
+  assert.equal(f.canRevoke(), false, 'expired challenges need no management control');
+  assert.equal((await revoke(f)).status, 200);
+  assert.deepEqual(JSON.parse(f.read()).contacts, []);
+});
+
+test('the new route distinguishes a failed durable revocation from failed queue cleanup', async t => {
+  const f = fixture(t, { onPreferenceChange(_h, _uid) { return Promise.reject(new Error('queue unavailable')); } });
+  assert.equal((await start(f)).status, 202);
+  const staging = f.file + '.tmp';
+  fs.mkdirSync(staging);
+  assert.equal((await revoke(f)).status, 503);
+  assert.equal(f.canRevoke(), true);
+  assert.deepEqual(f.errors, [['store']]);
+  fs.rmdirSync(staging);
+  assert.equal((await revoke(f)).status, 200);
+  assert.equal(f.canRevoke(), false);
+  assert.deepEqual(f.errors, [['store'], ['invalidate']]);
+  f.restart();
+  assert.equal((await confirm(f, lastCode(f))).status, 400);
 });
 
 test('requests can only use the normalized current login mailbox', async t => {

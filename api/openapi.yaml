@@ -332,6 +332,14 @@ paths:
                     type: boolean
                     const: true
                     description: Present for an eligible signed-in account when personal progress WhatsApp is configured and enabled.
+                  buddyProgressEmailCanRevoke:
+                    type: boolean
+                    const: true
+                    description: Present only for the signed-in owner of a revocable email contact or confirmation, even when sending is paused.
+                  buddyProgressWhatsAppCanRevoke:
+                    type: boolean
+                    const: true
+                    description: Present only for the signed-in owner of a revocable WhatsApp contact or confirmation, even when sending is paused.
                   buddyProgressAnalysis:
                     type: boolean
                     const: true
@@ -6975,6 +6983,27 @@ paths:
         '404': { description: Progress email is unavailable on this server. }
         '503': { description: Settings storage is unavailable. }
 
+  /api/buddy/progress/email/subscription:
+    delete:
+      tags: [coach]
+      operationId: withdrawBuddyProgressEmailSubscription
+      summary: Withdraw email consent and clear the account's contact verification
+      description: Available to the signed-in owner even when progress email or the pilot is paused. A later subscription requires confirmation and explicit opt-in.
+      responses:
+        '200':
+          description: Consent and pending verification cleared, or no existing subscription.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                additionalProperties: false
+                properties:
+                  ok: { type: boolean, const: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Request not made from the account's permitted origin. }
+        '503': { description: Settings storage is unavailable. }
+
   /api/buddy/progress/email/verify/request:
     post:
       tags: [coach]
@@ -7110,6 +7139,27 @@ paths:
               schema: { $ref: '#/components/schemas/BuddyProgressWhatsAppSettings' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Progress WhatsApp is unavailable. }
+        '503': { description: Settings storage is unavailable. }
+
+  /api/buddy/progress/whatsapp/subscription:
+    delete:
+      tags: [coach]
+      operationId: withdrawBuddyProgressWhatsAppSubscription
+      summary: Withdraw WhatsApp consent and unlink the account's number
+      description: Available to the signed-in owner even when progress WhatsApp or the pilot is paused. A later subscription requires confirmation and explicit opt-in.
+      responses:
+        '200':
+          description: Consent and pending verification cleared, or no existing subscription.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok]
+                additionalProperties: false
+                properties:
+                  ok: { type: boolean, const: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Request not made from the account's permitted origin. }
         '503': { description: Settings storage is unavailable. }
 
   /api/buddy/progress/whatsapp/verify/request:

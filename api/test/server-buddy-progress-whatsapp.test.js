@@ -10,6 +10,7 @@ import { boundPort } from './helpers.mjs';
 
 const base = '/api/buddy/progress/whatsapp';
 const webhook = base + '/webhook';
+const subscription = base + '/subscription';
 const origin = 'https://budboost.test';
 const business = '+12025550100';
 const recipient = '+12025550112';
@@ -87,7 +88,7 @@ async function start(t, options = {}) {
       await stopped;
     }
   }
-  async function restart({ enabled = true, pilotAccounts } = {}) {
+  async function restart({ enabled = true, pilotAccounts, webhookConfigured = true } = {}) {
     await stop();
     const env = {
       ...process.env, DATA_DIR: dataDir, PORT: '0', ORIGIN: origin,
@@ -104,6 +105,12 @@ async function start(t, options = {}) {
       BUDDY_PROGRESS_WHATSAPP_TEMPLATE: 'budboost_resumo',
       BUDDY_PROGRESS_WHATSAPP_LANGUAGE: 'pt_BR',
     };
+    if (!webhookConfigured) {
+      delete env.BUDDY_PROGRESS_WHATSAPP_META_WABA_ID;
+      delete env.BUDDY_PROGRESS_WHATSAPP_META_NUMBER_ID;
+      delete env.BUDDY_PROGRESS_WHATSAPP_META_APP_SECRET;
+      delete env.BUDDY_PROGRESS_WHATSAPP_META_VERIFY_TOKEN;
+    }
     delete env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS;
     if (pilotAccounts !== undefined) env.BUDDY_PROGRESS_WHATSAPP_PILOT_ACCOUNTS = pilotAccounts;
     const support = controlled ? ['--import', './test/fake-clock.mjs'] : [];
@@ -125,18 +132,17 @@ async function start(t, options = {}) {
   await restart(options);
   function session(uid) {
     const payload = uid + ':' + ((clock ?? Date.now()) + 3_600_000) + ':0';
-    return '__Host-gymsid=' + payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
+    return payload + '.' + createHmac('sha256', secret).update(payload).digest('base64url');
   }
-  async function call(method, route, { uid, body, signature, callerOrigin = origin } = {}) {
+  async function call(method, route, { uid, body, signature, callerOrigin = origin, bearer = false } = {}) {
     const bytes = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
+    const headers = { Origin: callerOrigin };
+    if (uid && bearer) headers.Authorization = 'Bearer ' + session(uid);
+    else if (uid) headers.Cookie = '__Host-gymsid=' + session(uid);
+    if (bytes !== undefined) headers['Content-Type'] = 'application/json';
+    if (signature) headers['X-Hub-Signature-256'] = signature;
     const response = await fetch(url + route, {
-      method,
-      headers: {
-        Origin: callerOrigin, ...(uid ? { Cookie: session(uid) } : {}),
-        ...(bytes !== undefined ? { 'Content-Type': 'application/json' } : {}),
-        ...(signature ? { 'X-Hub-Signature-256': signature } : {}),
-      },
-      body: bytes,
+      method, headers, body: bytes,
     });
     const data = response.headers.get('Content-Type')?.includes('application/json')
       ? await response.json() : await response.text();
@@ -227,6 +233,71 @@ test('pausing outgoing notices preserves the configured Meta callback for opt-ou
   assert.equal((await call('GET', base, { uid })).status, 404);
   const optOut = metaMessage('SAIR');
   assert.deepEqual(await call('POST', webhook, { body: optOut, signature: sign(optOut) }), { status: 200, data: { ok: true } });
+});
+
+test('the app revokes subscriptions outside the pilot and with delivery and the webhook offline', { timeout: 15_000 }, async t => {
+  const enrollmentAt = Date.parse('2026-05-30T15:00:00Z');
+  const deliveryOpens = Date.parse('2026-06-01T21:00:00Z');
+  const { call, restart, notices, tick, at } = await start(t, { clock: enrollmentAt });
+  const webhookEvent = body => call('POST', webhook, { body, signature: sign(body) });
+  const revoke = uid => call('DELETE', subscription, { uid });
+  const config = async uid => (await call('GET', '/api/config', { uid })).data;
+  const issue = async (uid, phone) => {
+    const issued = await call('POST', base + '/verify/request', { uid, body: { phone } });
+    assert.equal(issued.status, 202);
+    return new URL(issued.data.challenge.url).searchParams.get('text');
+  };
+  const revoked = { status: 200, data: { ok: true } };
+  const outsidePhone = '+12025550113';
+  const pendingCode = await issue(outside, outsidePhone);
+  const pilotCode = await issue(pilot, recipient);
+  assert.equal((await webhookEvent(metaMessage(pilotCode, undefined, enrollmentAt))).status, 200);
+  assert.equal((await call('PUT', base, { uid: pilot, body: { cadence: 'weekly', timeZone: 'America/Sao_Paulo' } })).status, 200);
+  const profile = { weekStart: 1, workouts: [{ id: 'w1', d: '2026-05-29' }] };
+  assert.equal((await call('PUT', '/api/data', { uid: pilot, body: { state: profile, baseRev: 0 } })).status, 200);
+
+  await restart({ pilotAccounts: pilot });
+  const excluded = await config(outside);
+  assert.equal(excluded.buddyProgressWhatsApp, undefined);
+  assert.equal(excluded.buddyProgressWhatsAppCanRevoke, true);
+  assert.equal((await call('DELETE', base, { uid: outside })).status, 404);
+  assert.deepEqual(await revoke(outside), revoked);
+  assert.equal((await config(outside)).buddyProgressWhatsAppCanRevoke, undefined);
+  assert.equal((await config(pilot)).buddyProgressWhatsAppCanRevoke, true);
+
+  await restart({ enabled: false, webhookConfigured: false });
+  const paused = await config(pilot);
+  assert.equal(paused.buddyProgressWhatsApp, undefined);
+  assert.equal(paused.buddyProgressWhatsAppCanRevoke, true);
+  assert.equal((await config()).buddyProgressWhatsAppCanRevoke, undefined);
+  assert.deepEqual(await revoke(), { status: 401, data: { error: 'not signed in' } });
+  assert.equal((await call('DELETE', base, { uid: pilot })).status, 404);
+  assert.equal((await call('DELETE', subscription, { uid: pilot, callerOrigin: 'https://unrelated.example' })).status, 403);
+  assert.equal((await config(pilot)).buddyProgressWhatsAppCanRevoke, true);
+  assert.deepEqual(await call('DELETE', subscription, { uid: pilot, callerOrigin: 'capacitor://localhost', bearer: true }), revoked);
+  assert.deepEqual(await revoke(pilot), revoked);
+  assert.equal((await config(pilot)).buddyProgressWhatsAppCanRevoke, undefined);
+  assert.equal(await tick(), false);
+
+  await restart();
+  assert.equal((await webhookEvent(metaMessage(pendingCode, outsidePhone.slice(1), enrollmentAt))).status, 200);
+  for (const uid of [pilot, outside]) {
+    const state = (await call('GET', base, { uid })).data;
+    assert.equal(state.verified, false);
+    assert.equal(state.verificationPending, false);
+    assert.equal(state.cadence, 'off');
+  }
+  await at(deliveryOpens);
+  assert.equal(await tick(), true);
+  assert.deepEqual(notices, []);
+});
+
+test('revocation returns the bounded persistence error when its store is unreadable', async t => {
+  const { call, dataDir } = await start(t, { enabled: false, webhookConfigured: false });
+  fs.writeFileSync(path.join(dataDir, 'buddy-progress-whatsapp-contacts.json'), '{invalid');
+  assert.deepEqual(await call('DELETE', subscription, { uid: pilot }), {
+    status: 503, data: { code: 'buddy-progress-whatsapp-unavailable' },
+  });
 });
 
 test('the scheduled worker sends once across a restart and accepts signed receipts while paused', { timeout: 15_000 }, async t => {

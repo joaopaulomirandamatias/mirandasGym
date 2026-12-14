@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { validProgressDay } from '../../../api/coach/core/progress-periods.js'
 import { useStore } from '../store/useStore.js'
@@ -18,6 +18,7 @@ import Buddy from '../components/Buddy.jsx'
 import BuddyReturn from '../components/BuddyReturn.jsx'
 import BuddyProgressEmailSettings from '../components/BuddyProgressEmailSettings.jsx'
 import BuddyProgressNotificationSettings from '../components/BuddyProgressNotificationSettings.jsx'
+import BuddyProgressPausedSubscription, { buddyProgressContactOwner } from '../components/BuddyProgressPausedSubscription.jsx'
 import BuddyProgressWhatsAppSettings from '../components/BuddyProgressWhatsAppSettings.jsx'
 import BuddyProgressReport from '../components/BuddyProgressReport.jsx'
 import BuddyRoutineReview from '../components/BuddyRoutineReview.jsx'
@@ -147,8 +148,27 @@ export default function BudBoostWeek() {
   const appAccess = useStore(currentAppAccess)
   const monthlyAllowed = appAccess?.tier !== 'free'
   const progressNoticeUser = useStore(state => state.config?.buddyProgressPush === true ? state.user?.id : null)
-  const progressEmailUser = useStore(state => state.config?.buddyProgressEmail === true ? state.user?.id : null)
-  const progressWhatsAppUser = useStore(state => state.config?.buddyProgressWhatsApp === true ? state.user?.id : null)
+  const progressContactUser = useStore(buddyProgressContactOwner)
+  const progressContactServer = useStore(state => state.sync?.server)
+  const progressEmailAvailable = useStore(state => state.config?.buddyProgressEmail === true)
+  const progressWhatsAppAvailable = useStore(state => state.config?.buddyProgressWhatsApp === true)
+  const triedUnavailable = useRef(false)
+  const entryConfigRequest = useRef(null)
+  const refreshContactConfig = useCallback(() => {
+    const store = useStore.getState()
+    if (progressContactUser && buddyProgressContactOwner(store) === progressContactUser &&
+        store.sync.server === progressContactServer) return store.refreshConfig?.()
+  }, [progressContactUser, progressContactServer])
+  useEffect(() => {
+    triedUnavailable.current = false
+    entryConfigRequest.current = refreshContactConfig()
+  }, [refreshContactConfig])
+  const onProgressUnavailable = useCallback(() => {
+    if (triedUnavailable.current) return
+    triedUnavailable.current = true
+    // A config request already in flight may predate the channel's 404.
+    void Promise.resolve(entryConfigRequest.current).then(refreshContactConfig)
+  }, [refreshContactConfig])
   const nav = useNavigate()
   const [params] = useSearchParams()
   const noticePeriod = params.get('period')
@@ -233,8 +253,14 @@ export default function BudBoostWeek() {
     <BuddyProgressReport key={`${noticePeriod}:${noticeStart}`} S={S} today={today} pt={pt}
       noticePeriod={noticePeriod} noticeStart={noticeStart} />
     {progressNoticeUser && <BuddyProgressNotificationSettings key={'push:' + progressNoticeUser} userId={progressNoticeUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
-    {progressEmailUser && <BuddyProgressEmailSettings key={'email:' + progressEmailUser} userId={progressEmailUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
-    {progressWhatsAppUser && <BuddyProgressWhatsAppSettings key={'whatsapp:' + progressWhatsAppUser} userId={progressWhatsAppUser} pt={pt} monthlyAllowed={monthlyAllowed} />}
+    {progressContactUser && (progressEmailAvailable
+      ? <BuddyProgressEmailSettings key={JSON.stringify(['email', progressContactUser, progressContactServer])}
+        userId={progressContactUser} pt={pt} monthlyAllowed={monthlyAllowed} onUnavailable={onProgressUnavailable} />
+      : <BuddyProgressPausedSubscription channel="email" pt={pt} />)}
+    {progressContactUser && (progressWhatsAppAvailable
+      ? <BuddyProgressWhatsAppSettings key={JSON.stringify(['whatsapp', progressContactUser, progressContactServer])}
+        userId={progressContactUser} pt={pt} monthlyAllowed={monthlyAllowed} onUnavailable={onProgressUnavailable} />
+      : <BuddyProgressPausedSubscription channel="whatsapp" pt={pt} />)}
     <section className="card">
       <CardHead icon="bell" title={t('Reminders')}
         sub={<span role="status">{reminderText(S, now, validPause, pt)}</span>} />

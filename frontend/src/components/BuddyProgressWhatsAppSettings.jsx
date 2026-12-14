@@ -42,8 +42,9 @@ function readChallenge(value) {
 }
 
 const RECHECK = new Set(['buddy-progress-whatsapp-already-verified', 'buddy-progress-whatsapp-verification-required'])
+const whatsappUnavailable = error => error?.status === 404 && error.data?.code === 'buddy-progress-whatsapp-unavailable'
 
-export default function BuddyProgressWhatsAppSettings({ userId, pt, monthlyAllowed = true }) {
+export default function BuddyProgressWhatsAppSettings({ userId, pt, monthlyAllowed = true, onUnavailable }) {
   const heading = useId()
   const field = useId()
   const help = useId()
@@ -84,9 +85,13 @@ export default function BuddyProgressWhatsAppSettings({ userId, pt, monthlyAllow
     setView({ ...EMPTY, userId, server })
     if (isCurrent()) api(ENDPOINT).then(readSettings).then(result => {
       if (isCurrent()) change({ settings: result, cadence: result.cadence === 'off' ? 'weekly' : result.cadence })
-    }).catch(() => { if (isCurrent()) change({ problem: 'load' }) })
+    }).catch(error => {
+      if (!isCurrent()) return
+      change({ problem: 'load' })
+      if (whatsappUnavailable(error)) onUnavailable?.()
+    })
     return () => { active = false; unsubscribe() }
-  }, [userId, server, revision])
+  }, [userId, server, revision, onUnavailable])
 
   useEffect(() => {
     if (!challenge) return
@@ -125,12 +130,18 @@ export default function BuddyProgressWhatsAppSettings({ userId, pt, monthlyAllow
       }))
     } catch (error) {
       if (!isCurrent()) return
+      if (whatsappUnavailable(error)) onUnavailable?.()
       if (RECHECK.has(error?.data?.code)) {
         change({ phone: '', challenge: null })
         try {
           const current = readSettings(await api(ENDPOINT))
           if (isCurrent()) change({ settings: current, cadence: current.cadence === 'off' ? 'weekly' : current.cadence, problem: 'recheck' })
-        } catch { if (isCurrent()) change({ settings: null, problem: 'load' }) }
+        } catch (readError) {
+          if (isCurrent()) {
+            change({ settings: null, problem: 'load' })
+            if (whatsappUnavailable(readError)) onUnavailable?.()
+          }
+        }
       } else if (error?.status === 401) {
         change({ settings: null, phone: '', challenge: null, problem: 'sign-in' })
       } else {

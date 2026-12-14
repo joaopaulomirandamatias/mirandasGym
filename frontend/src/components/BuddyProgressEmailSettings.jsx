@@ -20,6 +20,7 @@ const EMPTY = { settings: null, cadence: 'weekly', includeTotals: false, code: '
 const REBIND_ERRORS = new Set([
   'buddy-progress-email-required', 'buddy-progress-email-changed', 'buddy-progress-email-verification-required',
 ])
+const emailUnavailable = error => error?.status === 404 && error.data?.code === 'buddy-progress-email-unavailable'
 
 function readSettings(value) {
   if (typeof value?.verified !== 'boolean' || typeof value.cadence !== 'string' || !Object.hasOwn(CADENCES, value.cadence) ||
@@ -39,7 +40,7 @@ function verificationExpiry(value, settings) {
   return !settings.verified && Number.isSafeInteger(value) && value > 0 && value <= 8.64e15 ? value : null
 }
 
-export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed = true }) {
+export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed = true, onUnavailable }) {
   const heading = useId()
   const field = useId()
   const totalsLabel = useId()
@@ -85,9 +86,13 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
         ...initial, settings: result, cadence: result.cadence === 'off' ? 'weekly' : result.cadence,
         includeTotals: result.includeTotals === true,
       })
-    }).catch(() => { if (isCurrent()) setView({ ...initial, problem: 'load' }) })
+    }).catch(error => {
+      if (!isCurrent()) return
+      setView({ ...initial, problem: 'load' })
+      if (emailUnavailable(error)) onUnavailable?.()
+    })
     return () => { active = false; unsubscribe() }
-  }, [userId, server, revision])
+  }, [userId, server, revision, onUnavailable])
 
   async function save(action, method, path = ENDPOINT, body) {
     const isCurrent = session.current
@@ -107,6 +112,7 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
       })
     } catch (error) {
       if (!isCurrent()) return
+      if (emailUnavailable(error)) onUnavailable?.()
       const reason = error?.data?.code
       if (REBIND_ERRORS.has(reason)) {
         change({ settings: null, includeTotals: false, code: '', expiresAt: null })
@@ -118,7 +124,12 @@ export default function BuddyProgressEmailSettings({ userId, pt, monthlyAllowed 
             includeTotals: result.includeTotals === true,
             problem: result.emailMasked ? 'rebind' : '',
           })
-        } catch { if (isCurrent()) change({ settings: null, problem: 'load' }) }
+        } catch (readError) {
+          if (isCurrent()) {
+            change({ settings: null, problem: 'load' })
+            if (emailUnavailable(readError)) onUnavailable?.()
+          }
+        }
       } else if (error?.status === 401) {
         change({ settings: null, includeTotals: false, code: '', expiresAt: null, problem: 'sign-in' })
       } else {

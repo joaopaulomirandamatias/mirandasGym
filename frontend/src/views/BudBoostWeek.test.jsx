@@ -8,11 +8,12 @@ import { setLang } from '../lib/i18n.js'
 import { useStore } from '../store/useStore.js'
 import BudBoostWeek, { weekOverview } from './BudBoostWeek.jsx'
 
-const actions = vi.hoisted(() => ({ preview: vi.fn(), start: vi.fn(), pull: vi.fn() }))
+const actions = vi.hoisted(() => ({ preview: vi.fn(), start: vi.fn(), pull: vi.fn(), api: vi.fn(), refresh: vi.fn() }))
 vi.mock('../components/StartSheets.jsx', () => ({ previewSheet: actions.preview, startOrPreview: actions.start }))
+vi.mock('../lib/api.js', async importOriginal => ({ ...await importOriginal(), api: actions.api }))
 vi.mock('../store/useStore.js', async () => {
   const { create } = await import('zustand')
-  return { useStore: create(() => ({ S: {}, pullState: actions.pull })) }
+  return { useStore: create(() => ({ S: {}, pullState: actions.pull, refreshConfig: actions.refresh })) }
 })
 
 const routines = [
@@ -21,6 +22,7 @@ const routines = [
   { id: 'draft', name: 'Draft', ex: [] },
 ]
 const today = '2026-12-04'
+const contactSync = { server: 'https://app.test', status: 'ok' }
 const plan = extra => ({
   routines, workouts: [], dayPlan: {}, week: { 5: ['A', 'B'], 6: ['draft'], 0: ['B'] },
   weekStart: 1, ...extra,
@@ -75,6 +77,8 @@ describe('next step on the weekly screen', () => {
     actions.preview.mockClear()
     actions.start.mockClear()
     actions.pull.mockReset().mockResolvedValue(undefined)
+    actions.api.mockReset()
+    actions.refresh.mockReset().mockResolvedValue(undefined)
     await setLang('pt-BR')
     host = document.createElement('div')
     document.body.append(host)
@@ -87,8 +91,8 @@ describe('next step on the weekly screen', () => {
     vi.useRealTimers()
   })
 
-  function render(S, query = '', config = null) {
-    useStore.setState({ S, user: config ? { id: 'ana' } : null, config, ready: true })
+  function render(S, query = '', config = null, session = {}) {
+    useStore.setState({ S, user: config ? { id: 'ana' } : null, config, ready: true, sync: null, tourSandbox: false, ...session })
     return act(async () => root.render(<MemoryRouter initialEntries={['/central' + query]}>
       <Routes>
         <Route path="/central" element={<BudBoostWeek />} />
@@ -101,6 +105,118 @@ describe('next step on the weekly screen', () => {
   }
   const byButton = text => [...host.querySelectorAll('button')].find(element => element.textContent.trim() === text)
   const click = text => act(async () => byButton(text).click())
+  const contactCard = title => [...host.querySelectorAll('h2')].find(h => h.textContent === title)?.closest('section')
+  const removeContact = card => act(async () => card.querySelector('button').click())
+
+  it('lets the owner revoke paused email and WhatsApp summaries without requesting a destination', async () => {
+    let config = { signed_in: true, buddyProgressEmailCanRevoke: true, buddyProgressWhatsAppCanRevoke: true }
+    actions.refresh.mockImplementation(async () => {
+      useStore.setState({ config })
+      return config
+    })
+    actions.api.mockImplementation(async path => {
+      const field = path.includes('/email/') ? 'buddyProgressEmailCanRevoke' : 'buddyProgressWhatsAppCanRevoke'
+      config = { ...config, [field]: false }
+      return { ok: true }
+    })
+    await render(plan(), '', config, { sync: contactSync })
+    const email = contactCard('Resumos por e-mail')
+    const whatsapp = contactCard('Resumos por WhatsApp')
+    for (const card of [email, whatsapp]) {
+      expect(card.textContent).toContain('O envio está pausado.')
+      expect(card.querySelector('input, form, a')).toBeNull()
+    }
+    expect(actions.api).not.toHaveBeenCalled()
+
+    await removeContact(email)
+    expect(email.querySelector('[role=status]').textContent).toContain('Vínculo de resumos por e-mail removido.')
+    expect(email.querySelector('button')).toBeNull()
+    expect(whatsapp.querySelector('button').textContent).toContain('Cancelar recebimento')
+    await removeContact(whatsapp)
+    expect(whatsapp.querySelector('[role=status]').textContent).toContain('Vínculo de resumos por WhatsApp removido.')
+    expect(actions.api.mock.calls).toEqual([
+      ['/api/buddy/progress/email/subscription', { method: 'DELETE' }],
+      ['/api/buddy/progress/whatsapp/subscription', { method: 'DELETE' }],
+    ])
+    expect(actions.refresh).toHaveBeenCalledTimes(3)
+  })
+
+  it('refreshes configuration once when both previously available channels report a pause', async () => {
+    const config = { signed_in: true, buddyProgressEmail: true, buddyProgressWhatsApp: true,
+      buddyProgressEmailCanRevoke: true, buddyProgressWhatsAppCanRevoke: true }
+    const paused = { signed_in: true, buddyProgressEmailCanRevoke: true, buddyProgressWhatsAppCanRevoke: true }
+    const failures = []
+    actions.api.mockImplementation(path => new Promise((_, reject) => {
+      const channel = path.split('/').at(-1)
+      failures.push(() => reject({ status: 404, data: { code: `buddy-progress-${channel}-unavailable` } }))
+    }))
+    let finishEntry
+    actions.refresh.mockImplementationOnce(() => new Promise(resolve => { finishEntry = resolve })).mockImplementation(async () => {
+      useStore.setState({ config: paused })
+      return paused
+    })
+    await render(plan(), '', config, { sync: contactSync })
+    expect(host.querySelector('.buddy-progress-email')).not.toBeNull()
+    expect(host.querySelector('.buddy-progress-whatsapp')).not.toBeNull()
+    expect(byButton('Cancelar recebimento')).toBeUndefined()
+    expect(actions.refresh).toHaveBeenCalledOnce()
+
+    await act(async () => { failures.forEach(fail => fail()) })
+    expect(actions.refresh).toHaveBeenCalledOnce()
+    await act(async () => { finishEntry(config) })
+    expect(actions.refresh).toHaveBeenCalledTimes(2)
+    expect(host.querySelector('.buddy-progress-email')).toBeNull()
+    expect(host.querySelector('.buddy-progress-whatsapp')).toBeNull()
+    expect(contactCard('Resumos por e-mail').textContent).toContain('Cancelar recebimento')
+    expect(contactCard('Resumos por WhatsApp').textContent).toContain('Cancelar recebimento')
+  })
+
+  it('clears only the confirmed channel in the existing config when its refresh fails', async () => {
+    const config = { signed_in: true, buddyProgressEmailCanRevoke: true, buddyProgressWhatsAppCanRevoke: true, otherCapability: true }
+    actions.api.mockResolvedValue({ ok: true })
+    actions.refresh.mockResolvedValueOnce(config).mockResolvedValueOnce(null)
+    await render(plan(), '', config, { sync: contactSync })
+    await removeContact(contactCard('Resumos por e-mail'))
+    expect(useStore.getState().config).toEqual({ ...config, buddyProgressEmailCanRevoke: false })
+    expect(contactCard('Resumos por e-mail').textContent).toContain('removido.')
+    expect(contactCard('Resumos por WhatsApp').textContent).toContain('Cancelar recebimento')
+  })
+
+  it('keeps cancellation retryable after failure and ignores a success received after changing server or account', async () => {
+    const config = { signed_in: true, buddyProgressEmailCanRevoke: true }
+    actions.api.mockRejectedValueOnce({ status: 503, data: { email: 'test@example.test' } })
+    let complete
+    actions.api.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    await render(plan(), '', config, { sync: contactSync })
+    const email = contactCard('Resumos por e-mail')
+    await removeContact(email)
+    expect(email.querySelector('[role=alert]').textContent).toContain('Tente novamente')
+    expect(email.textContent).not.toContain('test@example.test')
+
+    await removeContact(email)
+    expect(email.querySelector('button').disabled).toBe(true)
+    await act(async () => useStore.setState({ user: { id: 'bia' }, sync: { ...contactSync, server: 'https://other.test' }, config }))
+    await act(async () => { complete({ ok: true }) })
+    expect(contactCard('Resumos por e-mail').textContent).not.toContain('removido.')
+    expect(contactCard('Resumos por e-mail').querySelector('button').disabled).toBe(false)
+    expect(actions.refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps paused controls off without a signed-in owner and during restored-copy or authentication gates', async () => {
+    const config = { signed_in: false, buddyProgressEmailCanRevoke: true, buddyProgressWhatsAppCanRevoke: true }
+    await render(plan(), '', config, { sync: contactSync })
+    const signed = { ...config, signed_in: true }
+    expect(byButton('Cancelar recebimento')).toBeUndefined()
+    for (const state of [
+      { user: null }, { user: { id: 'ana' }, sync: { ...contactSync, held: true, status: 'offline' } },
+      { sync: { ...contactSync, auth: true, status: 'error' } }, { sync: contactSync, tourSandbox: true },
+    ]) {
+      await act(async () => useStore.setState({ config: signed, ...state }))
+      expect(byButton('Cancelar recebimento')).toBeUndefined()
+    }
+    expect(actions.api).not.toHaveBeenCalled()
+    expect(actions.refresh).not.toHaveBeenCalled()
+  })
 
   it('shows actual sessions and the real goal separately, then starts only the pending routine', async () => {
     const workouts = [

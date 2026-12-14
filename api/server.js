@@ -3259,6 +3259,9 @@ const routes = {
       ...(BUDDY_PROGRESS_PUSH && readSession(req) ? { buddyProgressPush: true } : {}),
       ...(buddyEmailEnabled() && buddyEmailAccountAllowed(uid) ? { buddyProgressEmail: true } : {}),
       ...(buddyProgressWhatsApp.available(uid) ? { buddyProgressWhatsApp: true } : {}),
+      // Existing contacts can withdraw consent even if sending or the pilot is paused.
+      ...(uid && buddyProgressEmailContacts.canRevoke(uid) ? { buddyProgressEmailCanRevoke: true } : {}),
+      ...(uid && buddyProgressWhatsApp.canRevoke(uid) ? { buddyProgressWhatsAppCanRevoke: true } : {}),
       ...(GROUP_CHALLENGES && readSession(req) ? { challenges: { enabled: true } } : {}),
       ...(personalSandbox || personalRenewal || personalCheckout || personalActiveCycle || buddySubscriptionsSandbox || personalSplitSandbox || googlePlayStorePilot || appleStorePilot ? { billing: {
         ...(personalSandbox ? { personalSandbox: true } : {}), ...(personalRenewal ? { personalRenewal: true } : {}),
