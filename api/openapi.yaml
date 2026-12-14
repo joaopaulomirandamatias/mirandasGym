@@ -3516,18 +3516,34 @@ paths:
     parameters:
       - in: query
         name: id
-        description: Required for GET or DELETE. Use the opaque identifier returned when scheduling the test.
+        description: Required for DELETE. For GET, use this opaque test ID or deviceId.
         schema: { type: string }
     get:
       tags: [push]
       operationId: getLockedPushTest
       summary: Read the test status for the browser session that scheduled it
+      parameters:
+        - in: query
+          name: deviceId
+          description: Look up the latest test for this subscribed browser in the current session. Use without id.
+          schema: { type: string, minLength: 8, maxLength: 64, pattern: '^[A-Za-z0-9_-]{8,64}$' }
       responses:
         '200':
-          description: Current test status. An accepted subscription request does not prove display on the device.
+          description: A snapshot for id, or the latest matching snapshot in test when queried by deviceId. Acceptance by the push service does not prove display on the device.
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/LockedPushTest' }
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/LockedPushTest'
+                  - type: object
+                    required: [test]
+                    additionalProperties: false
+                    properties:
+                      test:
+                        oneOf:
+                          - $ref: '#/components/schemas/LockedPushTest'
+                          - type: 'null'
+        '400': { description: Invalid device ID or both selectors were used. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: The test does not exist, has expired, or belongs to another session. }
     delete:

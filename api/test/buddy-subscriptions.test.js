@@ -115,10 +115,13 @@ function setup(t, overrides = {}) {
   function paymentHook(type, payment, at = '2026-01-31T12:00:00', key = `evt_${++nextEvent}`) {
     return subs.handleWebhook({ id: key, type, at, payment });
   }
+  function subscriptionHook(subscription) {
+    return subs.handleWebhook({ id: `evt_${++nextEvent}`, type: 'SUBSCRIPTION_UPDATED', subscription });
+  }
   const openInbox = () => createAsaasInbox({ file: path.join(dir, 'inbox.enc'), secret: 'subscription-inbox-test-fixture',
     now, process: notice => subs.handleWebhook(notice) });
   return { call, get, start, cancel, consent, account, chat, setGroup, created, cancelled, cancelledCheckouts, payments, variants,
-    canonical, checkoutHook, paymentHook, openInbox, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
+    canonical, checkoutHook, paymentHook, subscriptionHook, openInbox, initialize, buddy, now, users, advanceTo: date => { time = iso(date); },
     cycle: (...args) => subs.cycle(...args), appAccess: uid => subs.appAccess(uid),
     advance: ms => { time += ms; }, removeUser: uid => subs.removeUser(uid),
     retryCancellations: () => subs.retryCancellations() };
@@ -487,6 +490,30 @@ test('a known payment day after cancellation does not restore Essencial for an e
   assert.equal(s.cycle('ana', 'individual'), null);
 });
 
+test('a rescheduled payment received after cancellation still needs proof it was paid before cancellation', async t => {
+  for (const [day, tier] of [['2026-03-30', 'essential'], ['2026-03-31', 'free']]) {
+    await t.test(day, async t => {
+      const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+      const s = setup(t, { catalog: [plan] });
+      await s.start(plan.id);
+      s.canonical();
+      await s.checkoutHook();
+      s.advanceTo('2026-03-30');
+      const payment = s.canonical({ first: false, date: '2026-03-30', paymentDate: day });
+      const { revision } = (await s.get()).subscriptions.individual;
+      assert.equal((await s.cancel('individual', revision)).status, 200);
+      assert.equal(s.variants.has(payment.subscriptionId), false);
+
+      s.initialize();
+      s.advanceTo('2026-03-31');
+      const late = await s.paymentHook('PAYMENT_CONFIRMED', payment, '2026-03-31T13:00:00');
+      assert.equal(late, true);
+      assert.equal(s.appAccess('ana').tier, tier);
+      assert.equal(s.created.length, 1);
+    });
+  }
+});
+
 test('chargebacks suspend a cycle while Asaas catches up and late receipts cannot undo a refund', async t => {
   const s = setup(t);
   await s.start();
@@ -613,7 +640,142 @@ test('an inactive recurrence preserves the paid cycle and needs canonical reacti
   assert.equal((await s.account()).credits, 3);
 });
 
-test('payment on an unrecognized date is sent to review without issuing credits for a different cycle', async t => {
+test('a known pending renewal needs canonical reactivation before it can grant a cycle', async t => {
+  const s = setup(t);
+  await s.start();
+  const first = s.canonical();
+  await s.checkoutHook();
+  const subscription = s.variants.get(first.subscriptionId);
+  const pending = s.canonical({ date: '2026-02-28', first: false, status: 'PENDING', paymentDate: null });
+  await s.paymentHook('PAYMENT_CREATED', pending, '2026-02-21T13:00:00');
+  const inactive = { ...subscription, status: 'INACTIVE' };
+  s.variants.set(inactive.id, inactive);
+  await s.subscriptionHook(inactive);
+
+  s.advanceTo('2026-02-28');
+  const renewed = { ...pending, status: 'CONFIRMED', paymentDate: '2026-02-28' };
+  s.payments.set(renewed.id, renewed);
+  const confirm = () => s.paymentHook('PAYMENT_CONFIRMED', renewed, '2026-02-28T13:00:00', 'pending-then-paid');
+  await assert.rejects(confirm(), /requires verification/);
+  assert.equal(s.cycle('ana', 'individual'), null);
+  s.payments.set(first.id, { ...first, status: 'REFUNDED', refundedAmountCents: first.amountCents });
+  assert.equal(await s.paymentHook('PAYMENT_REFUNDED', first, '2026-02-28T13:01:00'), true);
+
+  s.initialize();
+  s.variants.set(subscription.id, subscription);
+  assert.equal(await confirm(), true);
+  const paidCycle = s.cycle('ana', 'individual');
+  assert.equal(paidCycle?.startsAt, Date.parse('2026-02-28T03:00:00Z'));
+  s.variants.set(inactive.id, inactive);
+  await s.subscriptionHook(inactive);
+  assert.equal(await s.paymentHook('PAYMENT_RECEIVED', renewed, '2026-02-28T14:00:00'), true);
+  assert.deepEqual(s.cycle('ana', 'individual'), paidCycle);
+});
+
+test('a verified Essencial reactivation renews on the changed date across restarts', async t => {
+  const plan = { ...catalog[0], id: 'essencial', label: 'Essencial', credits: 0 };
+  const s = setup(t, { catalog: [plan] });
+  assert.equal((await s.start(plan.id)).status, 201);
+  const first = s.canonical();
+  await s.checkoutHook();
+  assert.equal(s.appAccess('ana').expiresAt, Date.parse('2026-02-28T03:00:00Z'));
+  const subscription = s.variants.get(first.subscriptionId);
+  const inactive = { ...subscription, status: 'INACTIVE' };
+  s.variants.set(inactive.id, inactive);
+  await s.subscriptionHook(inactive);
+  s.advanceTo('2026-03-30');
+  assert.equal(s.appAccess('ana').tier, 'free');
+  const renewal = s.canonical({ date: '2026-03-30', first: false });
+  await assert.rejects(s.paymentHook('PAYMENT_CONFIRMED', renewal, '2026-03-30T12:00:00'), /requires verification/);
+
+  const reactivated = { ...subscription, nextDueDate: '2026-03-30' };
+  s.variants.set(reactivated.id, reactivated);
+  await s.subscriptionHook(reactivated);
+  await s.paymentHook('PAYMENT_CONFIRMED', renewal, '2026-03-30T13:00:00');
+  s.initialize();
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal(s.appAccess('ana').tier, 'essential');
+  assert.equal(s.appAccess('ana').expiresAt, Date.parse('2026-04-30T03:00:00Z'));
+  assert.equal(s.appAccess('caio').tier, 'free');
+  assert.equal(s.cycle('ana', 'individual').buddyCredits, 0);
+  assert.equal(s.created.length, 1);
+
+  s.payments.set(renewal.id, { ...renewal, status: 'REFUNDED', refundedAmountCents: plan.amountCents });
+  await s.paymentHook('PAYMENT_REFUNDED', renewal, '2026-03-30T14:00:00');
+  s.initialize();
+  assert.equal(s.appAccess('ana').tier, 'free');
+
+  for (const [date, next] of [['2026-04-30', '2026-05-30'], ['2026-05-30', '2026-06-30']]) {
+    s.advanceTo(date);
+    assert.equal(s.appAccess('ana').tier, 'free');
+    const payment = s.canonical({ date, first: false });
+    const confirm = () => s.paymentHook('PAYMENT_CONFIRMED', payment, `${date}T13:00:00`, `renewal-${date}`);
+    await confirm();
+    s.initialize();
+    await confirm();
+    assert.equal(s.appAccess('ana').tier, 'essential');
+    assert.equal(s.appAccess('ana').expiresAt, Date.parse(next + 'T03:00:00Z'));
+  }
+});
+
+test('a pending charge on the old day cannot block the verified new day or grant a second overlapping period', async t => {
+  const s = setup(t);
+  await s.start();
+  s.canonical();
+  await s.checkoutHook();
+  const pending = s.canonical({ date: '2026-03-31', first: false, status: 'PENDING', paymentDate: null });
+  await s.paymentHook('PAYMENT_CREATED', pending, '2026-03-20T13:00:00');
+  s.advanceTo('2026-03-30');
+  const rescheduled = s.canonical({ date: '2026-03-30', first: false });
+  await s.paymentHook('PAYMENT_CONFIRMED', rescheduled, '2026-03-30T13:00:00');
+  s.initialize();
+  const renewed = s.cycle('ana', 'individual');
+  assert.equal(renewed?.startsAt, Date.parse('2026-03-30T03:00:00Z'));
+
+  s.advanceTo('2026-03-31');
+  const competing = { ...pending, status: 'CONFIRMED', paymentDate: '2026-03-31' };
+  s.payments.set(competing.id, competing);
+  await s.paymentHook('PAYMENT_CONFIRMED', competing, '2026-03-31T13:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'review');
+  assert.deepEqual(s.cycle('ana', 'individual'), renewed);
+});
+
+test('the verified next due date resolves a short month when the changed-day payment arrives out of order', async t => {
+  const s = setup(t);
+  await s.start();
+  const first = s.canonical();
+  await s.checkoutHook();
+  const subscription = s.variants.get(first.subscriptionId);
+  const inactive = { ...subscription, status: 'INACTIVE' };
+  s.variants.set(inactive.id, inactive);
+  await s.subscriptionHook(inactive);
+
+  s.advanceTo('2026-04-30');
+  const reactivated = { ...subscription, nextDueDate: '2026-05-30' };
+  s.variants.set(reactivated.id, reactivated);
+  await s.subscriptionHook(reactivated);
+  for (const date of ['2026-04-30', '2026-03-30']) {
+    await s.paymentHook('PAYMENT_CONFIRMED', s.canonical({ date, first: false }), date + 'T13:00:00');
+  }
+  s.initialize();
+  assert.equal(s.cycle('ana', 'individual').expiresAt, Date.parse('2026-05-30T03:00:00Z'));
+  s.advanceTo('2026-05-30');
+  await s.paymentHook('PAYMENT_CONFIRMED', s.canonical({ date: '2026-05-30', first: false }), '2026-05-30T13:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'active');
+  assert.equal(s.cycle('ana', 'individual').expiresAt, Date.parse('2026-06-30T03:00:00Z'));
+});
+
+test('a first payment with an incompatible due date cannot change the subscription schedule', async t => {
+  const s = setup(t);
+  await s.start();
+  s.advanceTo('2026-02-01');
+  const payment = s.canonical({ date: '2026-02-01' });
+  await s.paymentHook('PAYMENT_CONFIRMED', payment, '2026-02-01T13:00:00');
+  assert.equal((await s.get()).subscriptions.individual.status, 'review');
+  assert.equal(s.appAccess('ana').tier, 'free');
+});
+
+test('a rescheduled renewal that overlaps an existing cycle stays in review without granting access', async t => {
   const s = setup(t);
   await s.start();
   const paid = s.canonical();

@@ -21,6 +21,7 @@ const subscriptionOpen = order => !!order.subscriptionId && !order.cancelledAt;
 const paidUntil = order => Math.max(0, ...order.payments.filter(payment => payment.status !== 'pending').map(payment => payment.expiresAt));
 const hasPaidPeriod = (order, at) => order.payments.some(payment => payment.status === 'paid' && payment.expiresAt > at);
 const reserved = (order, at) => open(order) || subscriptionOpen(order) || hasPaidPeriod(order, at);
+const requiresReactivation = (order, payment) => order.providerInactive && (!payment || payment.status === 'pending');
 const checkoutMatches = (order, id, resource) => !!id && !resource.invalidReference &&
   (!order.checkoutId || order.checkoutId === id) && (resource.reference ? resource.reference === order.id : order.checkoutId === id);
 const samePlan = (ordered, offered) => ordered.id === offered.id && ordered.kind === offered.kind &&
@@ -204,6 +205,13 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     return true;
   }
 
+  function recordPaymentReview(order, paymentId) {
+    if (!order.subscriptionId) order.checkoutStatus = 'review';
+    delete order.checkoutPaymentPending;
+    order.reviewPaymentId = paymentId;
+    order.revision = randomUUID();
+  }
+
   async function reconcilePayment(order, event, paymentId, checkoutId) {
     const known = order.payments.find(row => row.id === paymentId);
     let payment, lookupError;
@@ -228,47 +236,51 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
       return;
     }
     if (!order.subscriptionId && !checkoutMatches(order, payment.checkoutId, payment)) return;
-    const markReview = () => update(order.id, draft => {
-      if (!draft.subscriptionId) draft.checkoutStatus = 'review';
-      delete draft.checkoutPaymentPending;
-      draft.reviewPaymentId = paymentId;
-      draft.revision = randomUUID();
-    });
+    const markReview = () => update(order.id, draft => recordPaymentReview(draft, paymentId));
     if (!known || !ADVERSE_PAYMENT.has(event.type)) {
       if (payment.billingType !== 'CREDIT_CARD' || payment.amountCents !== order.plan.amountCents) {
         markReview();
         return;
       }
     }
-    const period = known ? { startsAt: known.startsAt, expiresAt: known.expiresAt } : datesForPayment(order, payment);
-    if (!period) { markReview(); return; }
+    const recheckPending = known?.status === 'pending' && (payment.originalDueDate || payment.dueDate);
+    let cycle = known && !recheckPending ? { startsAt: known.startsAt, expiresAt: known.expiresAt, anchorDay: known.anchorDay }
+      : datesForPayment(order, payment);
+    if (!cycle) { markReview(); return; }
     let observedSubscription;
-    if (!order.subscriptionId || (order.providerInactive && !known && !ADVERSE_PAYMENT.has(event.type))) {
+    if (!order.subscriptionId || ((cycle.changedAnchor || cycle.ambiguousAnchor) && !order.cancelledAt) ||
+        (requiresReactivation(order, known) && !ADVERSE_PAYMENT.has(event.type))) {
       const subscription = await asaas.lookupSubscription(payment.subscriptionId);
       if (!subscription) throw retry();
       if (subscription.id !== payment.subscriptionId || subscription.amountCents !== order.plan.amountCents ||
           subscription.cycle !== 'MONTHLY' || subscription.billingType !== 'CREDIT_CARD' ||
           (subscription.reference && subscription.reference !== order.id)) { markReview(); return; }
       observedSubscription = subscription;
+      if (cycle.ambiguousAnchor && subscription.status === 'ACTIVE') {
+        cycle = datesForPayment(order, payment, subscription.nextDueDate);
+      }
     }
+    const { changedAnchor, ambiguousAnchor, ...period } = cycle;
 
     const result = update(order.id, (draft, orders) => {
       if ((draft.subscriptionId && draft.subscriptionId !== payment.subscriptionId) ||
           (draft.checkoutId && payment.checkoutId && draft.checkoutId !== payment.checkoutId)) return;
       const current = draft.payments.find(row => row.id === payment.id);
       if (orders.some(other => other.id !== draft.id && (other.subscriptionId === payment.subscriptionId ||
-          (payment.checkoutId && other.checkoutId === payment.checkoutId) || other.payments.some(row => row.id === payment.id))) ||
-          draft.payments.some(row => row.startsAt === period.startsAt && row.id !== payment.id)) {
+          (payment.checkoutId && other.checkoutId === payment.checkoutId) || other.payments.some(row => row.id === payment.id)))) {
         if (!draft.subscriptionId) draft.checkoutStatus = 'review';
         return;
       }
-      if (draft.subscriptionId && draft.providerInactive && !current && observedSubscription?.status !== 'ACTIVE') {
-        // An inactive subscription can be reactivated with the same ID. Its existing confirmed
-        // period survives, but it cannot open another period without canonical reactivation.
-        return RETRY;
-      }
       const observation = observePayment(draft, current, payment, event, period);
       if (!observation) return;
+      if (observation.payment?.status === 'paid' && current?.status !== 'paid') {
+        if (requiresReactivation(draft, current) && observedSubscription?.status !== 'ACTIVE') return RETRY;
+        if (draft.payments.some(row => row.id !== paymentId && row.status !== 'pending' &&
+            period.startsAt < row.expiresAt && row.startsAt < period.expiresAt)) {
+          recordPaymentReview(draft, paymentId);
+          return;
+        }
+      }
       if (observation.payment) {
         draft.checkoutId ||= payment.checkoutId;
         draft.subscriptionId ||= payment.subscriptionId;

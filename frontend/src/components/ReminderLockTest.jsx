@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { api } from '../lib/api.js'
 import { currentPushTestDevice } from '../lib/push.js'
 import { useStore } from '../store/useStore.js'
@@ -11,6 +11,8 @@ const STATES = ['scheduled', 'sending', 'accepted', 'not-accepted', 'cancelled']
 const pending = test => test?.state === 'scheduled' || test?.state === 'sending'
 const visible = () => document.visibilityState !== 'hidden'
 const testUrl = id => `${ENDPOINT}?id=${encodeURIComponent(id)}`
+const deviceTestUrl = id => `${ENDPOINT}?deviceId=${encodeURIComponent(id)}`
+const testReadOptions = { timeout: MAX_REQUEST_MS, cache: 'no-store' }
 const touchTarget = { minHeight: 44, maxWidth: '100%' }
 
 function readTest(response, expectedId) {
@@ -50,10 +52,18 @@ function LockTest({ native, userId, server, disabled }) {
   const scope = useRef(null)
   const action = useRef(null)
   const revision = useRef(0)
+  const lastRead = useRef(-Infinity)
+  const knownTest = useRef(null)
+  const updateTest = useCallback(next => {
+    knownTest.current = next
+    setTest(next)
+  }, [])
 
   useEffect(() => {
     let active = true
     let check = 0
+    let deviceId
+    let lastLookupAt = -Infinity
     const owns = store => store.user?.id === userId && store.sync?.server === server &&
       !store.tourSandbox && (native || store.config?.pushLockScreenTest === true)
     const current = () => active && owns(useStore.getState())
@@ -63,7 +73,31 @@ function LockTest({ native, userId, server, disabled }) {
       if (native || !visible() || !current()) return
       const seq = ++check
       const device = await currentPushTestDevice().catch(() => null)
-      if (current() && seq === check) setSubscribed(!!device)
+      if (!current() || seq !== check) return
+      setSubscribed(!!device)
+      if (deviceId !== device?.deviceId) lastLookupAt = -Infinity
+      deviceId = device?.deviceId
+      if (!deviceId || !visible() || knownTest.current || action.current || Date.now() - lastLookupAt < 1000) return
+
+      lastLookupAt = Date.now()
+      const lookup = { deviceId }
+      action.current = lookup
+      const accepts = () => current() && deviceId === lookup.deviceId && !knownTest.current
+      setBusy(true)
+      try {
+        const response = await api(deviceTestUrl(lookup.deviceId), testReadOptions)
+        if (accepts()) {
+          const next = response?.test === null ? null : readTest(response?.test)
+          if (next) lastRead.current = Date.now()
+          updateTest(next)
+          setProblem('')
+        }
+      } catch (error) {
+        if (accepts()) setProblem(error?.status === 404 ? '' : problemOf(error))
+      } finally {
+        if (action.current === lookup) action.current = null
+        if (current()) setBusy(false)
+      }
     }
     void refreshDevice()
     document.addEventListener('visibilitychange', refreshDevice)
@@ -74,7 +108,7 @@ function LockTest({ native, userId, server, disabled }) {
       document.removeEventListener('visibilitychange', refreshDevice)
       window.removeEventListener('focus', refreshDevice)
     }
-  }, [native, userId, server])
+  }, [native, userId, server, updateTest])
 
   const id = test?.id
   const polling = !native && pending(test)
@@ -82,7 +116,6 @@ function LockTest({ native, userId, server, disabled }) {
     if (!polling || !id) return
     let active = true
     let reading = false
-    let lastRead = 0
     let timer
     const isCurrent = scope.current
 
@@ -93,18 +126,18 @@ function LockTest({ native, userId, server, disabled }) {
 
     async function refresh() {
       if (!active || !visible() || !isCurrent?.() || reading) return
-      if (action.current || Date.now() - lastRead < 1000) { arm(); return }
+      if (action.current || Date.now() - lastRead.current < 1000) { arm(); return }
       clearTimeout(timer)
-      lastRead = Date.now()
+      lastRead.current = Date.now()
       reading = true
       const version = revision.current
       const accepts = () => active && isCurrent() && version === revision.current
       try {
-        const next = readTest(await api(testUrl(id), { timeout: MAX_REQUEST_MS, cache: 'no-store' }), id)
-        if (accepts()) { setTest(next); setProblem('') }
+        const next = readTest(await api(testUrl(id), testReadOptions), id)
+        if (accepts()) { updateTest(next); setProblem('') }
       } catch (error) {
         if (accepts()) {
-          if (error?.status === 404 || error?.status === 409) setTest(null)
+          if (error?.status === 404 || error?.status === 409) updateTest(null)
           setProblem(problemOf(error))
         }
       } finally {
@@ -127,7 +160,7 @@ function LockTest({ native, userId, server, disabled }) {
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('focus', wake)
     }
-  }, [id, polling])
+  }, [id, polling, updateTest])
 
   async function change(cancel = false) {
     const isCurrent = scope.current
@@ -156,10 +189,10 @@ function LockTest({ native, userId, server, disabled }) {
         if (!device) { setProblem(problemOf({ code: 'push-test-subscription' })); return }
         next = readTest(await api(ENDPOINT, { method: 'POST', body: JSON.stringify(device), timeout: MAX_REQUEST_MS }))
       }
-      if (isCurrent()) setTest(next)
+      if (isCurrent()) updateTest(next)
     } catch (error) {
       if (isCurrent()) {
-        if (error?.status === 404 || error?.status === 409) setTest(null)
+        if (error?.status === 404 || error?.status === 409) updateTest(null)
         setProblem(problemOf(error, native))
       }
     } finally {

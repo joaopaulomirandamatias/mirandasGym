@@ -43,6 +43,8 @@ Abra **Configurações → Lembretes → Notificações → Testar com tela bloq
 
 No app instalado, o próprio aparelho agenda o aviso. No navegador, o servidor envia apenas para a inscrição que estava ativa nesse navegador ao agendar. Ao reabrir, o estado **Aceito pelo serviço** confirma o envio pelo Web Push. A chegada na tela bloqueada é conferida no aparelho. O botão **Cancelar teste** retira um teste que ainda está agendado. O teste não muda o destino preferido, o horário, a pausa ou os avisos de treino já agendados.
 
+Para verificar a retomada na PWA, agende o teste, feche o site instalado e reabra pelo mesmo ícone dentro de cinco minutos. Abra a tela de notificações com a mesma sessão e confira o estado do teste antes de agendar outro. Se ainda estiver pendente, confira que **Cancelar teste** continua disponível. Repita sem cancelar e compare o estado do serviço com o aviso que apareceu na tela bloqueada.
+
 Registre o aparelho, a versão do BudBoost, se era app instalado ou site adicionado à Tela de Início e o que apareceu na tela bloqueada. Depois, execute os cenários de treino, incentivo e check-in abaixo para validar as regras de agendamento e destino.
 
 ### Instalação e regras de entrega

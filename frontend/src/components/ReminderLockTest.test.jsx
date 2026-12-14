@@ -20,6 +20,7 @@ vi.mock('../store/useStore.js', async () => {
 
 const PATH = '/api/push/test-device/locked'
 const DEVICE = { deviceId: 'push-device-fixture', endpoint: 'https://push.example/active-subscription' }
+const LOOKUP = `${PATH}?deviceId=${DEVICE.deviceId}`
 const DUE = Date.parse('2026-12-13T18:00:20Z')
 const snapshot = state => ({ id: 'test-fixture', scheduledAt: DUE, state })
 const mount = (root, props) => act(async () => root.render(<ReminderLockTest {...props} />))
@@ -34,7 +35,7 @@ beforeEach(() => {
   visibility = 'visible'
   useStore.setState({ user: { id: 'owner' }, sync: { server: 'https://gym.test' }, config: { pushLockScreenTest: true }, tourSandbox: false })
   vi.mocked(currentPushTestDevice).mockResolvedValue(DEVICE)
-  vi.mocked(api).mockResolvedValue(snapshot('scheduled'))
+  vi.mocked(api).mockImplementation(async url => url === LOOKUP ? { test: null } : snapshot('scheduled'))
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
 })
@@ -53,6 +54,7 @@ const button = label => [...host.querySelectorAll('button')].find(node => node.t
 const click = label => act(async () => button(label).click())
 const status = () => host.querySelector('[role="status"]')?.textContent || ''
 const alert = () => host.querySelector('[role="alert"]')?.textContent || ''
+const posts = () => vi.mocked(api).mock.calls.filter(([, options]) => options?.method === 'POST')
 const foreground = () => act(async () => window.dispatchEvent(new Event('focus')))
 const changeVisibility = status => act(async () => {
   visibility = status
@@ -85,25 +87,81 @@ describe('teste de lembrete no navegador', () => {
   it('agenda para o endpoint atual, consulta só com a tela visível e confirma o aceite ao voltar', async () => {
     await mount(root)
     await act(async () => { button(start).click(); button(start).click() })
-    expect(api).toHaveBeenCalledExactlyOnceWith(PATH, expect.objectContaining({ method: 'POST', body: JSON.stringify(DEVICE) }))
+    expect(posts()).toEqual([[PATH, expect.objectContaining({ method: 'POST', body: JSON.stringify(DEVICE) })]])
     expect(status()).toMatch(/agendado.*bloqueie/i)
     expect(button(start).disabled).toBe(true)
 
     await act(async () => vi.advanceTimersByTimeAsync(4000))
-    expect(api).toHaveBeenCalledTimes(2)
+    expect(api).toHaveBeenCalledTimes(3)
     await changeVisibility('hidden')
     await act(async () => vi.advanceTimersByTimeAsync(25_000))
-    expect(api).toHaveBeenCalledTimes(2)
+    expect(api).toHaveBeenCalledTimes(3)
     vi.mocked(api).mockResolvedValue(snapshot('accepted'))
     await changeVisibility('visible')
     await foreground()
-    expect(api).toHaveBeenCalledTimes(3)
+    expect(api).toHaveBeenCalledTimes(4)
     expect(api).toHaveBeenLastCalledWith(`${PATH}?id=test-fixture`, expect.objectContaining({ cache: 'no-store' }))
     expect(status()).toMatch(/serviço.*aceitou.*confira/i)
     expect(status()).not.toMatch(/notificação foi entregue/i)
     expect(button(cancel)).toBeUndefined()
     await act(async () => vi.advanceTimersByTimeAsync(40_000))
+    expect(api).toHaveBeenCalledTimes(4)
+  })
+
+  it('recupera e cancela o teste em uma montagem nova ao voltar à tela, sem agendar outro', async () => {
+    await mount(root)
+    await click(start)
+    await changeVisibility('hidden')
+    act(() => root.unmount())
+    root = createRoot(host)
+    await mount(root)
+    expect(api).toHaveBeenCalledTimes(2)
+
+    vi.mocked(api).mockResolvedValueOnce({ test: snapshot('scheduled') })
+    await changeVisibility('visible')
+    await foreground()
     expect(api).toHaveBeenCalledTimes(3)
+    expect(api).toHaveBeenLastCalledWith(LOOKUP, expect.objectContaining({ cache: 'no-store' }))
+    expect(status()).toMatch(/agendado.*bloqueie/i)
+
+    vi.mocked(api).mockResolvedValueOnce(snapshot('cancelled'))
+    await click(cancel)
+    expect(api).toHaveBeenLastCalledWith(`${PATH}?id=test-fixture`, expect.objectContaining({ method: 'DELETE' }))
+    expect(posts()).toHaveLength(1)
+    expect(status()).toContain('cancelado')
+  })
+
+  it('mostra o aceite em uma abertura nova sem inferir que o aviso apareceu', async () => {
+    vi.mocked(api).mockResolvedValueOnce({ test: snapshot('accepted') })
+    await mount(root)
+    await act(async () => vi.advanceTimersByTimeAsync(40_000))
+    expect(api).toHaveBeenCalledExactlyOnceWith(LOOKUP, expect.objectContaining({ cache: 'no-store' }))
+    expect(status()).toMatch(/serviço.*aceitou.*confira/i)
+    expect(button(cancel)).toBeUndefined()
+  })
+
+  it('deixa agendar quando a API ainda não oferece retomada', async () => {
+    vi.mocked(api).mockRejectedValueOnce({ status: 404 })
+    await mount(root)
+    expect(alert()).toBe('')
+    await click(start)
+    expect(posts()).toHaveLength(1)
+    expect(status()).toMatch(/agendado/i)
+  })
+
+  it('tenta recuperar em novo foco após uma falha temporária, sem enviar', async () => {
+    vi.mocked(api).mockRejectedValueOnce({ status: 503 })
+    await mount(root)
+    expect(alert()).toMatch(/não foi possível atualizar/i)
+    await foreground()
+    expect(api).toHaveBeenCalledTimes(1)
+    await act(async () => vi.advanceTimersByTimeAsync(1000))
+    vi.mocked(api).mockResolvedValueOnce({ test: snapshot('accepted') })
+    await foreground()
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(posts()).toHaveLength(0)
+    expect(alert()).toBe('')
+    expect(status()).toMatch(/serviço.*aceitou/i)
   })
 
   it('cancela explicitamente e ignora uma resposta atrasada da consulta anterior', async () => {
@@ -151,8 +209,27 @@ describe('teste de lembrete no navegador', () => {
       await click(start)
       await act(async () => useStore.setState(next))
       await act(async () => resolveDevice(DEVICE))
-      expect(api).not.toHaveBeenCalled()
+      expect(posts()).toHaveLength(0)
       expect(status()).toBe('')
+    },
+  )
+
+  it.each([{ user: { id: 'another' } }, { sync: { server: 'https://other.example' } }])(
+    'ignora a retomada anterior quando a conta ou o servidor muda (%j)', async next => {
+      let finishLookup
+      vi.mocked(api).mockReturnValueOnce(new Promise(resolve => { finishLookup = resolve }))
+      await mount(root)
+      await foreground()
+      expect(api).toHaveBeenCalledTimes(1)
+      expect(button(start).disabled).toBe(true)
+
+      await act(async () => useStore.setState(next))
+      await act(async () => finishLookup({ test: snapshot('scheduled') }))
+      expect(api).toHaveBeenCalledTimes(2)
+      expect(posts()).toHaveLength(0)
+      expect(status()).toBe('')
+      expect(button(cancel)).toBeUndefined()
+      expect(button(start).disabled).toBe(false)
     },
   )
 })

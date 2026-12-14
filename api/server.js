@@ -2561,8 +2561,17 @@ const pushLockTarget = (uid, deviceId) => db.subs.findLast(sub => sub.userId ===
 function pushLockTestStatus(req, res, cancel = false) {
   const caller = pushLockCaller(req);
   if (!caller) return json(res, 401, { error: 'not signed in' });
-  const id = new URL(req.url, 'http://localhost').searchParams.get('id');
-  const query = { uid: caller.uid, sessionKey: caller.sessionKey, id };
+  const params = new URL(req.url, 'http://localhost').searchParams;
+  const owner = { uid: caller.uid, sessionKey: caller.sessionKey };
+  if (!cancel && params.has('deviceId')) {
+    const deviceId = deviceIdOf(params.get('deviceId'));
+    if (!deviceId || params.has('id')) {
+      return json(res, 400, { code: 'push-lock-test-invalid', error: 'Use the test ID or the browser device ID.' });
+    }
+    const test = pushLockTarget(owner.uid, deviceId) ? pushLockTests.readLatest({ ...owner, deviceId }) : null;
+    return json(res, 200, { test });
+  }
+  const query = { ...owner, id: params.get('id') };
   const result = cancel ? pushLockTests.stop(query) : pushLockTests.read(query);
   if (!result) return json(res, 404, { code: 'push-lock-test-missing', error: 'Test not found.' });
   return json(res, 200, result);

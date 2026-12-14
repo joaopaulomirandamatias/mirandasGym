@@ -19,14 +19,32 @@ function paymentStatus(payment) {
   return 'pending';
 }
 
-export function datesForPayment(order, payment) {
+export function datesForPayment(order, payment, nextDueDate) {
   const due = payment.originalDueDate || payment.dueDate;
-  const anchor = Number(order.day.slice(-2));
-  const period = billingCycle(due, anchor);
+  const period = billingCycle(due);
   if (!period || period.startsAt < billingCycle(order.day).startsAt) return null;
+  let previous;
+  for (const recorded of order.payments) {
+    if (recorded.anchorDay && recorded.startsAt < period.startsAt &&
+        (!previous || recorded.startsAt > previous.startsAt)) previous = recorded;
+  }
   const [year, month, day] = due.split('-').map(Number);
+  const anchorDay = previous?.anchorDay ?? Number(order.day.slice(-2));
   const monthEnd = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  return day === Math.min(anchor, monthEnd) ? period : null;
+  const linkedRenewal = !!order.subscriptionId && payment.subscriptionId === order.subscriptionId;
+  if (day === Math.min(anchorDay, monthEnd)) {
+    const anchored = { ...billingCycle(due, anchorDay), anchorDay };
+    if (!linkedRenewal || day === anchorDay) return anchored;
+    // A short month can hide a schedule change if its charge arrives before the previous month's notice.
+    const nextDay = Number(nextDueDate?.slice(-2));
+    if (nextDay >= day && nextDay < anchorDay) {
+      const adjusted = billingCycle(due, nextDay);
+      if (nextDueDate === billingDay(adjusted.expiresAt)) return { ...adjusted, anchorDay: nextDay };
+    }
+    return { ...anchored, ambiguousAnchor: true };
+  }
+  // The original schedule still applies when linking the first charge to the checkout.
+  return linkedRenewal ? { ...period, anchorDay: day, changedAnchor: true } : null;
 }
 
 export function currentPaidCycle(orders, at) {
@@ -71,7 +89,10 @@ export function observePayment(order, known, payment, event, period) {
     }
   }
   const observedAt = event.at && (!known?.observedAt || event.at > known.observedAt) ? event.at : known?.observedAt;
-  return { retry: awaitingReversal, payment: { id: payment.id, ...period, status,
+  const { anchorDay, ...dates } = period;
+  const paidAnchor = status === 'paid' ? anchorDay : known?.anchorDay;
+  return { retry: awaitingReversal, payment: { id: payment.id, ...dates, status,
+    ...(paidAnchor ? { anchorDay: paidAnchor } : {}),
     ...(observedAt ? { observedAt } : {}), ...(awaitingReversal ? { awaitingReversal: true } : {}),
     ...(finalRefundPending ? { finalRefundPending: true } : {}) } };
 }

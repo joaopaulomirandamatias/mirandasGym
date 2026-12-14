@@ -133,6 +133,8 @@ test('a delayed lock-screen test uses the original browser subscription and expo
   const send = (sub, auth = cookie) => post(h, route, { deviceId: sub.deviceId, endpoint: sub.endpoint }, auth);
   const read = (id, headers = cookie, method = 'GET') =>
     fetch(h.api + route + '?id=' + encodeURIComponent(id), { method, headers });
+  const latest = (deviceId, headers = cookie, method = 'GET') =>
+    fetch(h.api + route + '?deviceId=' + encodeURIComponent(deviceId), { method, headers });
   const deliveries = () => h.log.split('\n').filter(line => line.startsWith('push-fixture '))
     .map(line => JSON.parse(line.slice('push-fixture '.length)));
 
@@ -146,6 +148,10 @@ test('a delayed lock-screen test uses the original browser subscription and expo
   assert.equal((await send(stale)).status, 409);
   assert.equal((await send(current, other)).status, 409);
   assert.equal((await post(h, route, { deviceId: current.deviceId, endpoint: current.endpoint, delay: 0 })).status, 400);
+  assert.deepEqual(await (await latest(current.deviceId)).json(), { test: null });
+  assert.equal((await latest('bad!')).status, 400);
+  assert.equal((await latest(current.deviceId, {})).status, 401);
+  assert.equal((await latest(current.deviceId, { Authorization: 'Bearer ' + mintSession('u_test_1') })).status, 401);
 
   const before = Date.now();
   const queued = await send(current);
@@ -155,6 +161,15 @@ test('a delayed lock-screen test uses the original browser subscription and expo
   assert.ok(job.scheduledAt >= before + 20_000 && job.scheduledAt <= Date.now() + 20_000);
   assert.deepEqual(Object.keys(job).sort(), ['id', 'scheduledAt', 'state']);
   assert.deepEqual(await (await send(current)).json(), job);
+  const restored = await latest(current.deviceId);
+  assert.equal(restored.status, 200);
+  assert.match(restored.headers.get('cache-control'), /no-store/);
+  assert.deepEqual(await restored.json(), { test: job });
+  assert.deepEqual(await (await latest(unaccepted.deviceId)).json(), { test: null });
+  assert.deepEqual(await (await latest(current.deviceId, other)).json(), { test: null });
+  assert.deepEqual(await (await latest(current.deviceId, sameAccountElsewhere)).json(), { test: null });
+  assert.equal((await fetch(h.api + route + `?deviceId=${current.deviceId}&id=${job.id}`, { headers: cookie })).status, 400);
+  assert.equal((await latest(current.deviceId, cookie, 'DELETE')).status, 404);
   assert.equal((await read(job.id, other)).status, 404);
   assert.equal((await read(job.id, sameAccountElsewhere)).status, 404);
   assert.equal((await read(job.id, sameAccountElsewhere, 'DELETE')).status, 404);
@@ -162,12 +177,14 @@ test('a delayed lock-screen test uses the original browser subscription and expo
   assert.deepEqual(deliveries(), []);
   await h.advanceLockTest();
   assert.deepEqual(await (await read(job.id)).json(), { ...job, state: 'accepted' });
+  assert.deepEqual(await (await latest(current.deviceId)).json(), { test: { ...job, state: 'accepted' } });
   assert.deepEqual(deliveries(), [{
     endpoint: current.endpoint,
     body: { title: 'BudBoost', body: 'Lembrete de teste do BudBoost.', tag: 'budboost-lock-test' },
   }]);
 
   const pending = await (await send(current)).json();
+  assert.deepEqual(await (await latest(current.deviceId)).json(), { test: pending });
   assert.equal((await read(pending.id, cookie, 'DELETE')).status, 200);
   const failed = await (await send(unaccepted)).json();
   await h.advanceLockTest();

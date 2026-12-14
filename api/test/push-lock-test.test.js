@@ -69,6 +69,27 @@ test('waits exactly 20 seconds, rechecks the target and deduplicates a request f
   assert.deepEqual(h.read(query), { id, state: 'accepted', scheduledAt: T0 + DELAY_MS });
 });
 
+test('finds the newest unexpired test for exactly one session and browser without scheduling anything', () => {
+  const h = fixture();
+  let delivered = 0;
+  const original = h.start(ANA, { deliver: () => { delivered++; return true; } });
+  h.stop({ ...ANA, id: original.id });
+  const newest = h.start(ANA, { deliver: () => { delivered++; return true; } });
+  assert.notEqual(newest.id, original.id);
+  const timers = h.timers.size;
+  assert.deepEqual(h.readLatest(ANA), newest);
+  assert.equal(h.readLatest(SECOND_SESSION), null);
+  assert.equal(h.readLatest({ ...ANA, deviceId: 'browser-two' }), null);
+  assert.equal(h.readLatest({ ...ANA, uid: 'bia' }), null);
+  assert.equal(h.timers.size, timers);
+  assert.equal(delivered, 0);
+  assert.equal(h.stop({ ...ANA, id: newest.id }).state, 'cancelled');
+  assert.deepEqual(h.readLatest(ANA), { ...newest, state: 'cancelled' });
+  h.advance(LIFETIME_MS);
+  assert.equal(h.readLatest(ANA), null);
+  assert.equal(delivered, 0);
+});
+
 test('cancels scheduled diagnostics within the chosen session or account', async () => {
   const h = fixture();
   const delivered = [];

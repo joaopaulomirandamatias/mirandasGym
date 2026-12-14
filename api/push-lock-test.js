@@ -93,6 +93,17 @@ export function createPushLockTests({ now = Date.now, schedule = setTimeout, can
     return job ? snapshot(job) : null;
   }
 
+  function readLatest({ uid, sessionKey, deviceId }) {
+    const at = now();
+    let latest = null;
+    for (const job of jobs.values()) {
+      if (job.uid === uid && job.sessionKey === sessionKey && job.deviceId === deviceId && job.expiresAt > at) {
+        latest = job;
+      }
+    }
+    return latest ? snapshot(latest) : null;
+  }
+
   function stop(query) {
     const job = ownJob(query);
     if (!job) return null;
@@ -110,5 +121,5 @@ export function createPushLockTests({ now = Date.now, schedule = setTimeout, can
     for (const job of jobs.values()) if (job.uid === uid) stopScheduled(job);
   }
 
-  return { start, read, stop, stopSession, stopUser };
+  return { start, read, readLatest, stop, stopSession, stopUser };
 }
