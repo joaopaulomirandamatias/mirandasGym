@@ -1,21 +1,20 @@
 import { pathToFileURL } from 'node:url';
 import { appAccessPilotAccounts, isEssencialPlanId } from './app-access.js';
 import { AsaasError, asaasBillingWebhookEvents, createAsaasSandbox } from './asaas.js';
-import { BUDDY_SUBSCRIPTION_KINDS, buddySubscriptionConfig } from './buddy-subscriptions-config.js';
-import { personalBillingConfig } from './config.js';
-import { personalSplitConfig } from './personal-split-config.js';
-import { buddyTopupConfig } from './topups-config.js';
+import { BUDDY_SUBSCRIPTION_KINDS, buddySubscriptionCatalog } from './buddy-subscriptions-config.js';
+import { personalBillingCatalog } from './config.js';
+import { personalSplitCatalog } from './personal-split-config.js';
+import { buddyTopupCatalog } from './topups-config.js';
 
 const PATH = '/api/billing/asaas/webhook';
 const PASS = 'conferido';
-const TOPUPS = { flag: 'ASAAS_BUDDY_TOPUPS_SANDBOX', read: buddyTopupConfig };
-const SUBSCRIPTIONS = { flag: 'ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX', read: buddySubscriptionConfig, recurring: true };
+const SUBSCRIPTIONS = { read: buddySubscriptionCatalog, recurring: true };
 const PILOTS = {
-  A1: { flag: 'ASAAS_PERSONAL_SANDBOX', read: personalBillingConfig, recurring: true },
-  A2: { ...TOPUPS, sources: ['individual'] },
+  A1: { read: personalBillingCatalog, recurring: true },
+  A2: { read: buddyTopupCatalog, sources: ['individual'] },
   A3: { ...SUBSCRIPTIONS, kinds: BUDDY_SUBSCRIPTION_KINDS },
-  A4: { flag: 'ASAAS_PERSONAL_SPLIT_SANDBOX', read: personalSplitConfig, recurring: true, split: true },
-  A6: { ...TOPUPS, sources: ['group', 'trainer'] },
+  A4: { read: personalSplitCatalog, recurring: true, split: true },
+  A6: { read: buddyTopupCatalog, sources: ['group', 'trainer'] },
   ESSENCIAL: { ...SUBSCRIPTIONS, appAccess: true },
 };
 
@@ -88,12 +87,12 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
   const keyStatus = !apiKey ? 'ausente' : /^\$aact_prod_/i.test(apiKey) ? 'chave-de-producao' : /\s/.test(apiKey) ? 'formato-invalido' : 'presente';
   const tokenStatus = !webhookToken ? 'ausente' : /^[^\r\n]{32,4096}$/.test(webhookToken) ? 'presente' : 'formato-invalido';
   const report = { ready: false, credentials: { apiKey: keyStatus, webhookToken: tokenStatus }, pilots: {} };
-  const configs = new Map();
+  const catalogs = new Map();
   for (const name of chosen) {
     const pilot = PILOTS[name];
-    try { configs.set(name, pilot.read({ ...env, [pilot.flag]: '1' }, site.origin)); }
+    try { catalogs.set(name, pilot.read(env, site.origin)); }
     catch { /* The parser is shared with the server. Keep provider and catalog data out of the report. */ }
-    const config = configs.get(name);
+    const config = catalogs.get(name);
     const catalogSources = config && pilot.sources && new Set(config.catalog.flatMap(pack => pack.sources ?? ['individual']));
     const missingSources = catalogSources ? pilot.sources.filter(source => !catalogSources.has(source)) : [];
     report.pilots[name] = { catalog: !config ? 'ausente-ou-invalido' : missingSources.length ? 'destinos-ausentes' : 'valido',
@@ -129,7 +128,7 @@ export async function runAsaasPreflight({ origin, pilots, env = process.env, fet
   }
 
   if (report.pilots.A4) {
-    const offers = configs.get('A4')?.offers;
+    const offers = catalogs.get('A4')?.offers;
     const offer = offers?.values().next().value;
     let status = 'nao-verificada';
     let recipientWallets = 'nao-verificadas';

@@ -1,6 +1,7 @@
 const ACCOUNT = /^[\w-]{1,64}$/;
 const PACK = /^[a-z0-9-]{1,36}$/;
 const SOURCES = new Set(['individual', 'group', 'trainer']);
+const INVALID_CONFIG = 'invalid Buddy top-up sandbox configuration';
 
 export function buddyTopupRecoveryConfig(env) {
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
@@ -15,16 +16,14 @@ export function buddyTopupAccounts(env) {
   return new Set(accounts);
 }
 
-export function buddyTopupConfig(env, origin) {
-  if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
-  const credentials = buddyTopupRecoveryConfig(env);
+export function buddyTopupCatalog(env, origin) {
   const accounts = buddyTopupAccounts(env);
   const packs = JSON.parse(env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS || '[]');
   const site = URL.parse(origin);
-  if (!site || site.protocol !== 'https:' || site.username || site.password || !credentials ||
+  if (!site || site.protocol !== 'https:' || site.username || site.password ||
       !accounts.size ||
       !Array.isArray(packs) || !packs.length || packs.length > 8) {
-    throw new Error('invalid Buddy top-up sandbox configuration');
+    throw new Error(INVALID_CONFIG);
   }
   const catalog = packs.map(pack => {
     if (!pack || typeof pack.id !== 'string' || !PACK.test(pack.id) || typeof pack.label !== 'string' ||
@@ -40,6 +39,13 @@ export function buddyTopupConfig(env, origin) {
       ...(pack.sources === undefined ? {} : { sources: pack.sources }) };
   });
   if (new Set(catalog.map(pack => pack.id)).size !== catalog.length) throw new Error('duplicate Buddy top-up sandbox pack');
-  return { ...credentials, accounts, catalog, pixEnabled: env.ASAAS_BUDDY_TOPUPS_SANDBOX_PIX === '1',
+  return { accounts, catalog, pixEnabled: env.ASAAS_BUDDY_TOPUPS_SANDBOX_PIX === '1',
     returnUrl: new URL('/#/buddy/credits', site).href };
+}
+
+export function buddyTopupConfig(env, origin) {
+  if (env.ASAAS_BUDDY_TOPUPS_SANDBOX !== '1') return null;
+  const credentials = buddyTopupRecoveryConfig(env);
+  if (!credentials) throw new Error(INVALID_CONFIG);
+  return { ...credentials, ...buddyTopupCatalog(env, origin) };
 }

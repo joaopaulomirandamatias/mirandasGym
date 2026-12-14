@@ -1,5 +1,6 @@
 const ACCOUNT = /^[\w-]{1,64}$/;
 const PLAN = /^[a-z0-9-]{1,36}$/;
+const INVALID_CONFIG = 'invalid personal billing sandbox configuration';
 
 export function personalBillingRecoveryConfig(env) {
   const apiKey = env.ASAAS_SANDBOX_API_KEY?.trim();
@@ -13,17 +14,15 @@ export function personalBillingAccounts(env) {
   return accounts.length <= 25 && accounts.every(uid => ACCOUNT.test(uid)) ? new Set(accounts) : new Set();
 }
 
-export function personalBillingConfig(env, origin) {
-  if (env.ASAAS_PERSONAL_SANDBOX !== '1') return null;
-  const credentials = personalBillingRecoveryConfig(env);
+export function personalBillingCatalog(env, origin) {
   const accounts = personalBillingAccounts(env);
   const plans = JSON.parse(env.ASAAS_PERSONAL_SANDBOX_PLANS || '[]');
   const site = new URL(origin);
   if (site.protocol !== 'https:' ||
-      site.username || site.password || !credentials ||
+      site.username || site.password ||
       accounts.size === 0 ||
       !Array.isArray(plans) || plans.length === 0 || plans.length > 8) {
-    throw new Error('invalid personal billing sandbox configuration');
+    throw new Error(INVALID_CONFIG);
   }
   const catalog = plans.map(plan => {
     if (!plan || typeof plan.id !== 'string' || !PLAN.test(plan.id) || typeof plan.label !== 'string' ||
@@ -36,5 +35,12 @@ export function personalBillingConfig(env, origin) {
     return { id, label: label.trim(), seats, amountCents, ...(buddyCredits === undefined ? {} : { buddyCredits }) };
   });
   if (new Set(catalog.map(plan => plan.id)).size !== catalog.length) throw new Error('duplicate sandbox billing plan');
-  return { ...credentials, accounts, catalog, returnUrl: new URL('/#/trainer/billing', site).href };
+  return { accounts, catalog, returnUrl: new URL('/#/trainer/billing', site).href };
+}
+
+export function personalBillingConfig(env, origin) {
+  if (env.ASAAS_PERSONAL_SANDBOX !== '1') return null;
+  const credentials = personalBillingRecoveryConfig(env);
+  if (!credentials) throw new Error(INVALID_CONFIG);
+  return { ...credentials, ...personalBillingCatalog(env, origin) };
 }

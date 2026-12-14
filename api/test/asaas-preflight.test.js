@@ -135,6 +135,48 @@ test('the catalog preflight distinguishes individual packs from both shared dest
 
 const essentialPlan = { id: 'essencial', label: 'Essencial de teste', kind: 'individual', credits: 0, amountCents: 990 };
 
+test('catalog validation works before Sandbox credentials or flags are configured for every pilot', async () => {
+  const candidate = {
+    ...env, ASAAS_SANDBOX_API_KEY: undefined, ASAAS_SANDBOX_WEBHOOK_TOKEN: undefined,
+    ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: JSON.stringify([
+      ...JSON.parse(env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS),
+      { id: 'shared', label: 'Recarga compartilhada', credits: 20, amountCents: 900, sources: ['group', 'trainer'] },
+    ]),
+    ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([individualPlan, groupPlan, essentialPlan]),
+    BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'learner_fixture',
+  };
+  let requests = 0;
+  const options = { origin, pilots: ['A1', 'A2', 'A3', 'A4', 'A6', 'ESSENCIAL'], fetchImpl() {
+    requests++;
+    throw new Error('The credential gate must prevent this request');
+  } };
+  const local = await runAsaasPreflight({ ...options, env: candidate });
+  assert.equal(local.ready, false);
+  assert.deepEqual(local.credentials, { apiKey: 'ausente', webhookToken: 'ausente' });
+  for (const entry of Object.values(local.pilots)) {
+    assert.equal(entry.catalog, 'valido');
+    assert.equal(entry.webhook, 'nao-verificado');
+  }
+  assert.deepEqual(local.pilots.ESSENCIAL.appAccess, { status: 'conferido', sharedAccounts: 1 });
+
+  const incomplete = await runAsaasPreflight({ ...options, env: {
+    ...candidate,
+    ASAAS_PERSONAL_SANDBOX_PLANS: 'not-json',
+    ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS: env.ASAAS_BUDDY_TOPUPS_SANDBOX_PACKS,
+    ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify([individualPlan]),
+  } });
+  assert.equal(incomplete.pilots.A1.catalog, 'ausente-ou-invalido');
+  assert.equal(incomplete.pilots.A2.catalog, 'valido');
+  assert.deepEqual(incomplete.pilots.A3.missingKinds, ['group']);
+  assert.deepEqual(incomplete.pilots.A6.missingSources, ['group', 'trainer']);
+  assert.equal(incomplete.pilots.ESSENCIAL.catalog, 'plano-essencial-sem-creditos-ausente');
+  assert.equal(incomplete.ready, false);
+  assert.equal(requests, 0);
+  for (const privateValue of [issuer, receiver, customer, 'learner_fixture', 'trainer_fixture']) {
+    assert.ok(!JSON.stringify(local).includes(privateValue));
+  }
+});
+
 test('the full A3 check requires both individual and group subscriptions', async () => {
   const options = { origin, pilots: ['A3'], fetchImpl: sandboxFixture([registration(allEvents)]) };
   for (const [configured, missing] of [[groupPlan, 'individual'], [individualPlan, 'group']]) {
@@ -337,6 +379,7 @@ test('no provider request is made for malformed input, missing credentials or a 
   assert.equal(missing.credentials.apiKey, 'ausente');
   const production = await runAsaasPreflight({ ...options, env: { ...env, ASAAS_SANDBOX_API_KEY: '$aact_prod_fixture' } });
   assert.equal(production.credentials.apiKey, 'chave-de-producao');
+  assert.equal(production.pilots.A1.catalog, 'valido');
   assert.equal(production.pilots.A1.webhook, 'nao-verificado');
   const invalidToken = await runAsaasPreflight({ ...options, env: { ...env, ASAAS_SANDBOX_WEBHOOK_TOKEN: 'a'.repeat(4097) } });
   assert.equal(invalidToken.credentials.webhookToken, 'formato-invalido');
