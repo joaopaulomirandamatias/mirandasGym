@@ -625,6 +625,61 @@ test('during a pause a reversal cannot create a lot where the wallet grant never
   assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
 });
 
+test('a full refund before the first wallet write cannot leave a lot for a later reversal to activate', async t => {
+  const f = setup(t);
+  const purchase = f.receipt('alice');
+  const refund = f.receipt('alice', { revocationDate: NOW - 20_000 });
+  const refundNotice = f.notification('REFUND', refund, { signedDate: NOW - 1000 });
+  const reversal = f.notification('REFUND_REVERSED', purchase);
+  const recorded = () => {
+    const journal = createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
+    return journal.byKey(journal.purchaseKey(ID));
+  };
+
+  f.failWallet('before');
+  assert.equal((await f.buy('alice', purchase)).status, 503);
+  assert.deepEqual([recorded().credits, recorded().pending], [24, true]);
+  assert.deepEqual(f.lots(), []);
+  f.failWallet(null);
+  assert.equal((await f.notify(refundNotice)).status, 200);
+  assert.deepEqual([recorded().decision.percentage, recorded().pending], [100_000, false]);
+
+  const paused = { ...f.cfg, products: [], accounts: new Set() };
+  f.restart({ cfg: paused });
+  assert.equal((await f.buy('alice', purchase)).body.status, 'revoked');
+  assert.equal((await f.notify(reversal)).status, 200);
+  assert.equal((await f.notify(refundNotice)).status, 200);
+  assert.deepEqual(f.restart({ cfg: paused }).retryUnfinished(), { attempted: 1, failed: 1 });
+  assert.deepEqual([recorded().decision.percentage, recorded().pending], [0, true]);
+  assert.deepEqual(f.lots(), []);
+
+  const eligible = f.restart();
+  assert.deepEqual(eligible.retryUnfinished(), { attempted: 1, failed: 0 });
+  assert.deepEqual(eligible.retryUnfinished(), { attempted: 0, failed: 0 });
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+});
+
+test('a confirmed purchase can finish its interrupted grant when sales pause and its owner is still eligible', async t => {
+  for (const percentage of [0, 25_000]) await t.test(percentage ? 'partial refund' : 'full balance', async t => {
+    const f = setup(t);
+    const purchase = f.receipt('alice');
+    const partial = f.receipt('alice', { revocationDate: NOW - 20_000, revocationType: 'REFUND_PRORATED', revocationPercentage: percentage });
+    f.failWallet('before');
+    assert.equal((await f.buy('alice', purchase)).status, 503);
+    f.failWallet(null);
+    const paused = f.restart({ cfg: { ...f.cfg, products: [] } });
+    assert.equal(paused.available('alice'), false);
+    assert.deepEqual(f.products('alice').body.products, []);
+    if (percentage) assert.equal((await f.notify(f.notification('REFUND', partial))).status, 200);
+    else assert.deepEqual(paused.retryUnfinished(), { attempted: 1, failed: 0 });
+    assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
+    const [lot] = f.lots();
+    assert.equal(lot.active, true);
+    assert.equal(lot.credits - (lot.refundedCredits ?? 0), percentage ? 18 : 24);
+    assert.equal(f.lots().length, 1);
+  });
+});
+
 test('retry after lost wallet acknowledgements restores grant and refund without duplicating credits', async t => {
   const f = setup(t);
   const purchase = f.receipt('alice');
