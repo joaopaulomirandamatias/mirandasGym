@@ -228,6 +228,11 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
 
   async function reconcilePayment(order, event, paymentId, checkoutId, candidate) {
     const known = order.payments.find(row => row.id === paymentId);
+    const matchingPendingRefund = event.type === 'PAYMENT_REFUND_IN_PROGRESS' && order.subscriptionId &&
+      (known?.status === 'paid' || known?.status === 'suspended') && !known.finalRefundPending && event.at &&
+      matchesBoundPaymentNotice(order, paymentId, event.payment);
+    const canHoldPendingRefund = matchingPendingRefund && (!known.observedAt || event.at > known.observedAt);
+    const recordedIdentity = { id: paymentId, subscriptionId: order.subscriptionId };
     let payment = candidate?.payment;
     let lookupError;
     if (!payment) {
@@ -236,10 +241,10 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
     }
     if (payment && payment.id !== paymentId) return;
     if (!payment) {
-      if (known && FINAL_REFUNDS.has(event.type)) {
-        payment = { id: paymentId, subscriptionId: order.subscriptionId };
+      if ((known && FINAL_REFUNDS.has(event.type)) || (lookupError && canHoldPendingRefund)) {
+        payment = recordedIdentity;
       } else if (known && event.type === 'PAYMENT_DELETED' && !lookupError) {
-        payment = { id: paymentId, deleted: true, subscriptionId: order.subscriptionId };
+        payment = { ...recordedIdentity, deleted: true };
       } else throw lookupError || retry();
     }
     if (!order.subscriptionId && payment.installmentLinked) return;
@@ -262,9 +267,11 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         (subscriptionMissing || termsMissing || (!known && dueDateMissing)) &&
         candidateMatches(order, payment) && matchesBoundPaymentNotice(order, paymentId, event.payment)) {
       if (CONFIRM_PAYMENT.has(event.type)) throw retry();
-      if (subscriptionMissing && known && FINAL_REFUNDS.has(event.type)) {
+      if (subscriptionMissing && ((known && FINAL_REFUNDS.has(event.type)) || canHoldPendingRefund)) {
         // Hold the existing cycle while waiting for the refund detail to carry its verified link.
-        payment = { id: paymentId, subscriptionId: order.subscriptionId };
+        payment = recordedIdentity;
+      } else if (subscriptionMissing && matchingPendingRefund && known.awaitingReversal && event.at === known.observedAt) {
+        throw retry();
       }
     }
     const initialTermsMissing = !order.subscriptionId && (termsMissing || dueDateMissing);

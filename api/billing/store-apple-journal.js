@@ -14,6 +14,10 @@ function validOfferedProducts(keys) {
     keys.every(value => typeof value === 'string' && PRODUCT_KEY.test(value)) && new Set(keys).size === keys.length);
 }
 
+function validQuotedCredits(credits) {
+  return credits === undefined || (Number.isSafeInteger(credits) && credits > 0 && credits <= 100_000);
+}
+
 /** The pilot uses the same single API writer as the Buddy wallet. */
 export function createApplePurchaseJournal({ file, secret, bundleId }) {
   const key = deriveKey('budboost-apple-checkout:' + secret);
@@ -25,7 +29,8 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
     try {
       const data = JSON.parse(open(key, fs.readFileSync(file, 'utf8'), aad));
       if (data?.v !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.purchases) ||
-          data.accounts.some(item => !validOfferedProducts(item?.offeredProducts))) throw new Error();
+          data.accounts.some(item => !validOfferedProducts(item?.offeredProducts)) ||
+          data.purchases.some(item => !validQuotedCredits(item?.quotedCredits))) throw new Error();
       cached = data;
     } catch (error) {
       if (error.code !== 'ENOENT') throw new Error('Apple purchase journal unavailable');
@@ -87,7 +92,7 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
 
   const pending = () => read().purchases.filter(row => row.pending).map(row => row.id);
   const recoverableProductIds = userId => new Set(read().purchases
-    .filter(row => row.userId === userId && (row.credits || appleRefundPercentage(row.decision) === APPLE_FULL_REFUND))
+    .filter(row => row.userId === userId && (row.credits || row.quotedCredits || appleRefundPercentage(row.decision) === APPLE_FULL_REFUND))
     .map(row => row.productId).reverse());
   return { accountToken, accountByUser, accountByToken, wasOffered, purchaseKey, byKey, save, pending, removeUser, recoverableProductIds };
 }

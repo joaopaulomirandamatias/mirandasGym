@@ -74,8 +74,8 @@ function reversalConfirmed(event, charge, payment) {
   return CHARGEBACK_STATES.has(charge.status);
 }
 
-function matchesChargebackReceipt(notice, order, charge) {
-  return notice?.id === charge.paymentId && !notice.invalidLink && !notice.invalidReference &&
+function matchesPaymentNotice(notice, order, paymentId) {
+  return notice?.id === paymentId && !notice.invalidLink && !notice.invalidReference &&
     (notice.reference == null || notice.reference === order.id) &&
     (notice.checkoutId == null || notice.checkoutId === order.checkoutId) &&
     (notice.subscriptionId == null || notice.subscriptionId === order.subscriptionId) &&
@@ -429,9 +429,23 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         value: prior.grossCents / 100, netValue: prior.netCents == null ? null : prior.netCents / 100 };
     }
     if (payment.id !== paymentId || !sameReference(payment, order.id) ||
-        ((order.subscriptionId || payment.customer != null) && payment.customer !== order.customerId) ||
-        (order.subscriptionId && order.subscriptionId !== payment.subscription) ||
+        (payment.customer != null && payment.customer !== order.customerId) ||
+        (order.subscriptionId && payment.subscription != null && order.subscriptionId !== payment.subscription) ||
         (payment.checkoutSession && order.checkoutId && payment.checkoutSession !== order.checkoutId)) return;
+    if (order.subscriptionId && (payment.customer == null || payment.subscription == null)) {
+      if (!matchesPaymentNotice(event.payment, order, paymentId) || contradictsInitialTerms(order, payment)) return;
+      if (!prior && RECEIPTS.has(event.type) &&
+          (event.payment.subscriptionId === order.subscriptionId || event.payment.reference === order.id) &&
+          (payment.subscription === order.subscriptionId ||
+            (payment.customer === order.customerId && payment.externalReference === order.id))) throw retry();
+      if (!prior || !FINAL_REFUNDS.has(event.type)) return;
+      const seen = order.observedAt?.[paymentId];
+      const finalRefund = finalRefundRequirement(event, prior, pending);
+      if (event.at && seen && event.at < seen && finalRefundConfirmed(finalRefund, prior)) return;
+      // Preserve the review until the lookup can confirm the existing charge's customer and subscription.
+      holdPayment(order, paymentId, event, seen, finalRefund);
+      throw retry();
+    }
     if (!order.subscriptionId) {
       if (contradictsInitialTerms(order, payment)) return;
       const checkoutId = checkoutProof || payment.checkoutSession;
@@ -500,7 +514,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     if (prior && RECEIPTS.has(event.type) && !prior.customerRefundedCents && !projected.customerRefundedCents &&
         (previouslyHeld || PAID.has(prior.status)) && (stillHeld || awaitingReceipt || (previouslyHeld && PAID.has(projected.status)))) {
       const restoresSameCharge = event.at && !older && (!seen || event.at > seen) &&
-        matchesChargebackReceipt(event.payment, order, projected) && projected.grossCents === order.amountCents &&
+        matchesPaymentNotice(event.payment, order, paymentId) && projected.grossCents === order.amountCents &&
         projected.dueDate === prior.dueDate;
       if (previouslyHeld && !restoresSameCharge) return;
       if (restoresSameCharge && (stillHeld || awaitingReceipt)) {

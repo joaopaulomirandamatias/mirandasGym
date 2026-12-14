@@ -16,6 +16,7 @@ class StoreError extends Error {
 
 const invalid = () => new StoreError(400, 'apple-purchase-invalid');
 const unavailable = () => new StoreError(404, 'apple-store-unavailable');
+const temporarilyUnavailable = () => new StoreError(503, 'apple-store-temporarily-unavailable');
 const asUuid = value => typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null;
 const transactionId = value => typeof value === 'string' && DIGITS.test(value);
 const timestamp = (value, end) => Number.isSafeInteger(value) && value > 0 && value <= end;
@@ -59,7 +60,8 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
   let retryCursor = 0;
 
   const canRestore = uid => cfg.accounts.has(uid) && accountExists(uid);
-  const available = uid => cfg.products.length > 0 && canRestore(uid) && wallet.eligible(uid);
+  const canGrant = uid => canRestore(uid) && wallet.eligible(uid);
+  const available = uid => cfg.products.length > 0 && canGrant(uid);
   function canRecover(uid) {
     if (!uid || !accountExists(uid)) return false;
     try { return !!journal.accountByUser(uid) && journal.recoverableProductIds(uid).size > 0; }
@@ -74,7 +76,8 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
   const fullyRefunded = row => appleRefundPercentage(row.decision) === APPLE_FULL_REFUND;
   function productOf(productId, row) {
     if (typeof productId !== 'string') return undefined;
-    if (row?.productId === productId && row.credits) return { productId, credits: row.credits };
+    const credits = row?.credits || row?.quotedCredits;
+    if (row?.productId === productId && credits) return { productId, credits };
     return cfg.products.find(product => product.productId === productId) ||
       (row?.productId === productId && fullyRefunded(row) ? { productId } : undefined);
   }
@@ -118,7 +121,7 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
       if (signed.transactionId !== transactionId || current.productId !== purchase.productId || current.token !== purchase.token) throw invalid();
       return current.refund;
     } catch {
-      throw new StoreError(503, 'apple-store-temporarily-unavailable');
+      throw temporarilyUnavailable();
     }
   }
 
@@ -126,7 +129,8 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     const id = idOf(data);
     const prior = id && journal.byKey(id);
     if (!prior && !available(uid)) throw unavailable();
-    if (!productOf(data?.productId, prior)) throw invalid();
+    const product = productOf(data?.productId, prior);
+    if (!product) throw invalid();
     const purchase = canonicalTransaction(data, cfg.bundleId, now());
     if (journal.accountByToken(purchase.token)?.userId !== uid) throw invalid();
     let row = attributed(id, prior, uid, purchase);
@@ -136,8 +140,16 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
       settle(row);
       return { status: 'revoked' };
     }
-    if (!row.credits && lookupTransaction) {
-      if (!available(uid)) throw unavailable();
+    if (!row.credits && !product.credits) throw invalid();
+    if (!row.credits && (lookupTransaction || row.quotedCredits)) {
+      if (!canGrant(uid)) throw unavailable();
+      if (!lookupTransaction) throw temporarilyUnavailable();
+      if (!row.quotedCredits) {
+        // Record the verified owner and original offer before awaiting Apple. The wallet
+        // reconciler sees this purchase only after Apple's lookup has allowed a grant.
+        row = { ...row, quotedCredits: product.credits };
+        journal.save(row);
+      }
       let refund, lookupError;
       try { refund = await lookupRefund(data.transactionId, purchase); }
       catch (error) { lookupError = error; }
@@ -151,10 +163,10 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
       if (lookupError && !row.credits) throw lookupError;
     }
     if (!row.credits) {
-      if (!available(uid)) throw unavailable();
-      const product = productOf(purchase.productId, row);
-      if (!product?.credits) throw invalid();
-      row = { ...row, credits: product.credits, pending: true };
+      if (!canGrant(uid)) throw unavailable();
+      const { quotedCredits, ...confirmed } = row;
+      const credits = quotedCredits ?? product.credits;
+      row = { ...confirmed, credits, pending: true };
       journal.save(row);
     }
     if (!settle(row)) throw unavailable();

@@ -820,6 +820,93 @@ test('a final split refund keeps the balance withheld through lookup failure, re
   assert.deepEqual(await row(), saved);
 });
 
+test('a final split refund waits when a known charge lookup omits the customer or subscription', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const row = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const original = await row();
+  assert.equal(original.trainerNetCents, 4800);
+  const refunded = { ...paid, status: 'REFUNDED', split: [{ ...paid.split[0], status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] };
+  const notice = (id, payment = refunded, time = '11:05:00') => normalizeAsaasWebhook({ id, event: 'PAYMENT_REFUNDED', payment,
+    dateCreated: `2027-01-20 ${time}` });
+  let inbox = f.openInbox();
+
+  f.pay('pay_first', { ...refunded, customer: 'other_customer', subscription: undefined });
+  inbox.accept(notice('evt_conflicting_split_link'));
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(await row(), original);
+
+  f.pay('pay_first', { ...refunded, value: 110, subscription: undefined });
+  inbox.accept(notice('evt_conflicting_split_amount'));
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(await row(), original);
+
+  f.pay('pay_first', { ...refunded, customer: undefined, subscription: undefined });
+  const refund = notice('evt_incomplete_split_link');
+  inbox.accept(notice('evt_conflicting_split_notice', { ...refunded, subscription: 'sub_elsewhere' }));
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(await row(), original);
+  inbox.accept(refund);
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(f.savedOrder().pendingChecks?.pay_first?.finalRefund, { full: true });
+  assert.equal((await row()).trainerNetCents, null);
+
+  f.restart([]);
+  inbox = f.openInbox();
+  f.pay('pay_first', { ...refunded, customer: undefined });
+  f.setTime('2027-01-20T12:00:05Z');
+  assert.equal(await inbox.run(), 1);
+  assert.equal((await row()).trainerNetCents, null);
+
+  f.pay('pay_first', refunded);
+  f.setTime('2027-01-20T12:00:15Z');
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(refund), false);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+  const settled = await row();
+  assert.deepEqual([settled.status, settled.trainerNetCents, settled.customerRefundedCents], ['REFUNDED', 0, 10000]);
+
+  f.pay('pay_first', { ...refunded, customer: undefined, subscription: undefined });
+  inbox.accept(notice('evt_older_split_refund', refunded, '11:04:00'));
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+  assert.deepEqual(await row(), settled);
+});
+
+test('a renewal receipt waits for the customer of the bound subscription to appear in the lookup', async t => {
+  const f = fixture(t);
+  await f.create();
+  f.pay();
+  await f.confirmCheckout();
+  const statement = async () => (await f.call(trainer, 'GET', '/statement')).body.entries;
+  const [original] = await statement();
+
+  f.setTime('2027-02-20T12:00:00Z');
+  const renewal = f.pay('pay_next', { dueDate: '2027-02-20', split: [{
+    id: 'split_next', walletId: recipient, percentualValue: 50, totalValue: 48, status: 'DONE',
+  }] });
+  const receipt = normalizeAsaasWebhook({ id: 'evt_a4_incomplete_renewal', event: 'PAYMENT_RECEIVED',
+    payment: renewal, dateCreated: '2027-02-20 11:00:00' });
+  f.pay('pay_next', { ...renewal, customer: undefined });
+  let inbox = f.openInbox();
+  inbox.accept(normalizeAsaasWebhook({ id: 'evt_a4_conflicting_renewal', event: 'PAYMENT_RECEIVED',
+    payment: { ...renewal, value: 110 }, dateCreated: '2027-02-20 10:59:00' }));
+  inbox.accept(receipt);
+  assert.equal(await inbox.run(), 2);
+  assert.deepEqual(await statement(), [original]);
+
+  f.restart([]);
+  f.setTime('2027-02-20T12:00:05Z');
+  f.pay('pay_next', renewal);
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(inbox.accept(receipt), false);
+  assert.deepEqual((await statement()).map(row => [row.paymentId, row.trainerNetCents]), [['pay_next', 4800], ['pay_first', 4800]]);
+});
+
 test('read-only projections hide cached names from legacy orders with a missing account', async t => {
   const f = fixture(t);
   await f.create();

@@ -310,11 +310,57 @@ test('an unavailable, unverifiable or mismatched lookup leaves a first StoreKit 
   assert.deepEqual(f.lots(), []);
   assert.equal(f.writes(), 0);
   const journal = createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
-  assert.equal(journal.byKey(journal.purchaseKey(ID)), undefined);
+  const id = journal.purchaseKey(ID);
+  assert.deepEqual(journal.byKey(id), { id, userId: 'alice', productId: PRODUCT, quotedCredits: 24 });
+  assert.deepEqual(journal.pending(), []);
 
   response = { signedTransactionInfo: purchase };
   assert.equal((await f.buy('alice', purchase)).body.status, 'granted');
   assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+});
+
+test('a verified receipt holds its quote across a restart and a catalog change until Apple confirms it', async t => {
+  const f = setup(t);
+  const raw = f.receipt('alice');
+  const lookup = async () => { throw new Error('fixture transaction lookup unavailable'); };
+  f.restart({ lookupTransaction: lookup });
+  assert.equal((await f.buy('alice', raw)).status, 503);
+  const paused = { ...f.cfg, products: [] };
+  const recovery = f.restart({ cfg: paused });
+  assert.equal(recovery.canRecover('alice'), true);
+  assert.deepEqual(f.products('alice').body.recoveryProductIds, [PRODUCT]);
+  assert.deepEqual(recovery.retryUnfinished(), { attempted: 0, failed: 0 });
+  assert.equal((await f.buy('alice', raw)).status, 503);
+  assert.equal(f.writes(), 0);
+
+  const repriced = { ...f.cfg, products: [{ productId: PRODUCT, credits: 8 }] };
+  f.restart({ cfg: repriced, async lookupTransaction() { return { signedTransactionInfo: raw }; } });
+  assert.equal((await f.buy('alice', raw)).body.status, 'granted');
+  f.restart({ cfg: paused, lookupTransaction: lookup });
+  assert.equal((await f.buy('alice', raw)).body.status, 'granted');
+  assert.deepEqual(f.lots(), [{ userId: 'alice', credits: 24, spent: 0, active: true }]);
+  assert.equal(f.writes(), 1);
+});
+
+test('the stored quote cannot authorize a first grant for an unavailable account or recreate a deleted purchase', async t => {
+  const f = setup(t);
+  const raw = f.receipt('alice');
+  const lookupTransaction = async () => ({ signedTransactionInfo: raw });
+  f.restart({ async lookupTransaction() { throw new Error('fixture unavailable'); } });
+  assert.equal((await f.buy('alice', raw)).status, 503);
+  const retired = { ...f.cfg, products: [{ productId: 'another.pack', credits: 12 }], accounts: new Set(['bob']) };
+  f.restart({ cfg: retired, lookupTransaction });
+  assert.equal((await f.buy('alice', raw)).status, 404);
+  assert.equal((await f.buy('bob', raw)).status, 400);
+  f.accounts.delete('alice');
+  f.removeUser('alice');
+  f.accounts.add('alice');
+  f.restart({ lookupTransaction });
+  assert.equal((await f.buy('alice', raw)).status, 400);
+  const journal = createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
+  const id = journal.purchaseKey(ID);
+  assert.deepEqual(journal.byKey(id), { id, erased: true });
+  assert.equal(f.writes(), 0);
 });
 
 test('a positive transaction lookup cannot overwrite the refund recorded while it was in flight', async t => {

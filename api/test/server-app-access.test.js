@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { boundPort } from './helpers.mjs';
+import { boundPort, eventually, pendingAsaasEvents } from './helpers.mjs';
 
 const ORIGIN = 'https://budboost.test';
 const DAY = '2026-12-12';
@@ -42,11 +42,16 @@ async function start(t, { initialFreeState, billingUnavailable = false, buddyEna
   fs.writeFileSync(path.join(billing, 'buddy-subscriptions-sandbox.json'),
     billingUnavailable ? '{' : JSON.stringify({ v: 1, orders, events: [] }));
   const providerFile = path.join(dataDir, 'provider.mjs');
+  const providerStateFile = path.join(dataDir, 'provider-state.json');
+  const clockFile = path.join(dataDir, 'clock');
   if (checkoutFixture) fs.writeFileSync(providerFile, `
     import assert from 'node:assert/strict';
     import { readFileSync, writeFileSync } from 'node:fs';
     import path from 'node:path';
     const output = path.join(process.env.DATA_DIR, 'checkout.json');
+    const clock = path.join(process.env.DATA_DIR, 'clock');
+    const providerState = path.join(process.env.DATA_DIR, 'provider-state.json');
+    Date.now = () => Number(readFileSync(clock, 'utf8'));
     globalThis.fetch = async (href, options) => {
       const url = new URL(href);
       assert.equal(url.origin, 'https://api-sandbox.asaas.com');
@@ -66,39 +71,54 @@ async function start(t, { initialFreeState, billingUnavailable = false, buddyEna
         assert.equal(url.searchParams.get('checkoutSession'), 'checkout_essencial');
         return Response.json({ data: [], hasMore: false });
       }
-      if (options.method === 'GET' && url.pathname === '/v3/payments/pay_essencial') return Response.json({
-        id: 'pay_essencial', externalReference: checkout.externalReference, checkoutSession: 'checkout_essencial',
-        subscription: 'sub_essencial', status: 'CONFIRMED', billingType: 'CREDIT_CARD', value: ${PLAN.amountCents / 100},
-        dueDate: checkout.subscription.nextDueDate, paymentDate: checkout.subscription.nextDueDate,
-      });
+      if (options.method === 'GET' && url.pathname === '/v3/payments/pay_essencial') {
+        const state = JSON.parse(readFileSync(providerState, 'utf8'));
+        if (state.unavailable) return new Response(null, { status: 503 });
+        return Response.json({
+          id: 'pay_essencial', externalReference: checkout.externalReference, checkoutSession: 'checkout_essencial',
+          subscription: 'sub_essencial', status: 'CONFIRMED', billingType: 'CREDIT_CARD', value: ${PLAN.amountCents / 100},
+          dueDate: checkout.subscription.nextDueDate, paymentDate: checkout.subscription.nextDueDate, ...state.payment,
+        });
+      }
       throw new Error('Unexpected destination in the Asaas fixture');
     };
   `);
-  const child = spawn(process.execPath, checkoutFixture ? ['--import', providerFile, 'server.js'] : ['server.js'], {
-    cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'budboost.test',
-      BUDBOOST_APP_ACCESS_PILOT: pilotEnabled ? '1' : '0', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'free,paid,expired',
-      BUDDY_ENABLED: buddyEnabled ? '1' : '0', OPENAI_API_KEY: buddyEnabled ? 'fixture-not-used-for-live-calls' : '',
-      BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_PUSH: '0',
-      ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '1',
-      ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: checkoutFixture ? 'free,outside' : 'paid,expired',
-      ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify(checkoutFixture ? [PLAN, PLUS] : [PLAN]),
-      ASAAS_SANDBOX_API_KEY: 'fixture-not-used', ASAAS_SANDBOX_WEBHOOK_TOKEN: WEBHOOK_TOKEN,
-    },
-  });
-  let log = '';
-  child.stdout.on('data', chunk => log += chunk);
-  child.stderr.on('data', chunk => log += chunk);
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
+  const setProviderState = state => fs.writeFileSync(providerStateFile, JSON.stringify(state));
+  if (checkoutFixture) setProviderState({});
+  let child, port;
+  async function stop() {
+    if (child?.exitCode === null && child.signalCode === null) {
       const closed = once(child, 'close');
       child.kill('SIGKILL');
       await closed;
     }
+  }
+  async function restart(at = now) {
+    await stop();
+    if (checkoutFixture) fs.writeFileSync(clockFile, String(at));
+    child = spawn(process.execPath, checkoutFixture ? ['--import', providerFile, 'server.js'] : ['server.js'], {
+      cwd: new URL('../', import.meta.url), stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env, PORT: '0', DATA_DIR: dataDir, ORIGIN, RP_ID: 'budboost.test',
+        BUDBOOST_APP_ACCESS_PILOT: pilotEnabled ? '1' : '0', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'free,paid,expired',
+        BUDDY_ENABLED: buddyEnabled ? '1' : '0', OPENAI_API_KEY: buddyEnabled ? 'fixture-not-used-for-live-calls' : '',
+        BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_PUSH: '0',
+        ASAAS_PERSONAL_SANDBOX: '0', ASAAS_BUDDY_TOPUPS_SANDBOX: '0', ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX: '1',
+        ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_ACCOUNTS: checkoutFixture ? 'free,outside' : 'paid,expired',
+        ASAAS_BUDDY_SUBSCRIPTIONS_SANDBOX_PLANS: JSON.stringify(checkoutFixture ? [PLAN, PLUS] : [PLAN]),
+        ASAAS_SANDBOX_API_KEY: 'fixture-not-used', ASAAS_SANDBOX_WEBHOOK_TOKEN: WEBHOOK_TOKEN,
+      },
+    });
+    let log = '';
+    child.stdout.on('data', chunk => log += chunk);
+    child.stderr.on('data', chunk => log += chunk);
+    port = await boundPort(child, () => log);
+  }
+  t.after(async () => {
+    await stop();
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
-  const port = await boundPort(child, () => log);
+  await restart();
   const session = uid => {
     const payload = uid + ':' + (now + 3_600_000) + ':0';
     return payload + '.' + crypto.createHmac('sha256', secret).update(payload).digest('base64url');
@@ -117,7 +137,8 @@ async function start(t, { initialFreeState, billingUnavailable = false, buddyEna
   const get = headers => call('GET', '/api/data', headers);
   const put = (headers, workouts, base, sessionState = {}) => call('PUT', '/api/data', headers,
     { state: { unit: 'kg', ...sessionState, workouts }, ...(base ? revisionOf(base) : {}) });
-  return { bearer, call, cookie, device, get, put, paidThrough, dataDir };
+  const pending = id => pendingAsaasEvents(dataDir, secret).find(row => row.event.id === id);
+  return { bearer, call, cookie, device, get, put, paidThrough, dataDir, now, pending, restart, setProviderState };
 }
 
 test('an app access pilot account can buy Essencial while Buddy is off', async t => {
@@ -156,6 +177,71 @@ test('an app access pilot account can buy Essencial while Buddy is off', async t
   assert.equal(paid.buddyProgressAnalysis, undefined);
   assert.equal((await h.put(phone, workoutWithThree)).status, 200);
   assert.equal((await h.get(web)).body.state.workouts.length, 1);
+});
+
+test('a pending Essencial refund holds the quota across devices until the provider confirms it after restart', async t => {
+  const scenarios = [
+    ['payment lookup unavailable', { unavailable: true }],
+    ['payment detail missing its subscription', { payment: { subscription: null } }],
+  ];
+  for (const [name, providerState] of scenarios) await t.test(name, async t => {
+    const h = await start(t, { checkoutFixture: true });
+    const web = h.cookie('free');
+    const phone = h.device('free');
+    const readPlan = async headers => (await h.call('GET', '/api/data/rev?appAccess=1', headers)).body;
+    assert.equal((await h.call('POST', '/api/billing/buddy/subscriptions', web, { planId: PLAN.id })).status, 201);
+    const checkout = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'checkout.json'), 'utf8'));
+    const charge = { id: 'pay_essencial', externalReference: checkout.externalReference, checkoutSession: 'checkout_essencial',
+      subscription: 'sub_essencial', billingType: 'CREDIT_CARD', value: PLAN.amountCents / 100 };
+    const notice = (id, event, status, minute) => h.call('POST', '/api/billing/asaas/webhook', { 'asaas-access-token': WEBHOOK_TOKEN },
+      { id, event, dateCreated: `${checkout.subscription.nextDueDate} 13:${minute}:00`, payment: { ...charge, status } });
+    assert.equal((await notice('paid', 'PAYMENT_CONFIRMED', 'CONFIRMED', '01')).status, 200);
+    await eventually(async () => (await readPlan(phone)).appAccess.tier === 'essential');
+    const history = [workout('today', DAY, 'ex-a', 'ex-b'), workout('old-paid', '2026-10-01', 'ex-x', 'ex-y', 'ex-z')];
+    assert.equal((await h.put(web, history)).status, 200);
+    const base = (await h.get(web)).body;
+
+    h.setProviderState({ payment: { subscription: 'another_subscription' } });
+    assert.equal((await notice('different-link', 'PAYMENT_REFUND_IN_PROGRESS', 'REFUND_IN_PROGRESS', '02')).status, 200);
+    await eventually(() => !h.pending('different-link'));
+    assert.equal((await readPlan(web)).appAccess.tier, 'essential');
+
+    h.setProviderState(providerState);
+    assert.equal((await notice('refund', 'PAYMENT_REFUND_IN_PROGRESS', 'REFUND_IN_PROGRESS', '03')).status, 200);
+    await eventually(() => !h.pending('refund') || h.pending('refund').attempts > 0);
+    const [webPlan, phonePlan] = await Promise.all([readPlan(web), readPlan(phone)]);
+    const attempts = await Promise.all([
+      h.put(web, [...base.state.workouts, workout('web-extra', DAY, 'ex-web')], base),
+      h.put(phone, [...base.state.workouts, workout('phone-extra', DAY, 'ex-phone')], base),
+    ]);
+    assert.deepEqual(attempts.map(result => result.status), [422, 422]);
+    assert.ok(h.pending('refund')?.attempts > 0);
+    for (const current of [webPlan, phonePlan]) {
+      assert.equal(current.rev, base.rev);
+      assert.equal(current.wid, writeId(base));
+      assert.deepEqual(current.appAccess, { userId: 'free', ...FREE_ACCESS });
+    }
+    assert.deepEqual((await h.get(phone)).body, base);
+
+    await h.restart(h.now + 6_000);
+    await eventually(() => !h.pending('refund') || h.pending('refund').attempts > 1);
+    assert.equal(h.pending('refund')?.attempts, 2);
+    assert.deepEqual((await readPlan(phone)).appAccess, { userId: 'free', ...FREE_ACCESS });
+    assert.deepEqual((await h.get(web)).body, base);
+
+    h.setProviderState({ payment: { status: 'REFUNDED', refunds: [{ status: 'DONE', value: PLAN.amountCents / 100 }] } });
+    await h.restart(h.now + 16_000);
+    await eventually(() => !h.pending('refund'));
+    const journal = JSON.parse(fs.readFileSync(path.join(h.dataDir, 'billing', 'buddy-subscriptions-sandbox.json'), 'utf8'));
+    const order = journal.orders.find(row => row.id === checkout.externalReference);
+    assert.deepEqual(order.payments.map(row => [row.id, row.status]), [[charge.id, 'refunded']]);
+    assert.equal((await notice('refund', 'PAYMENT_REFUND_IN_PROGRESS', 'REFUND_IN_PROGRESS', '03')).status, 200);
+    h.setProviderState({});
+    assert.equal((await notice('late-receipt', 'PAYMENT_RECEIVED', 'RECEIVED', '04')).status, 200);
+    await eventually(() => !h.pending('late-receipt'));
+    assert.deepEqual((await readPlan(phone)).appAccess, { userId: 'free', ...FREE_ACCESS });
+    assert.deepEqual((await h.get(web)).body, base);
+  });
 });
 
 test('exposes entitlements only for the authenticated pilot account and accepts paid and non-pilot history', async t => {
