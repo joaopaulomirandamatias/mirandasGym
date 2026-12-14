@@ -263,7 +263,7 @@ test('exposes entitlements only for the authenticated pilot account and accepts 
   assert.equal((await h.put(h.cookie('outside'), three)).status, 200);
   const expired = await h.put(h.cookie('expired'), three);
   assert.equal(expired.status, 422);
-  assert.deepEqual(expired.body.conflicts, [{ date: DAY, count: 3, limit: 2, addedExerciseIds: ['ex-a', 'ex-b', 'ex-c'] }]);
+  assert.deepEqual(expired.body.conflicts, [{ date: DAY, count: 3, limit: 2, addedExerciseIds: ['ex-a', 'ex-b', 'ex-c'], workoutIds: ['entry'] }]);
 });
 
 test('advertises progress analysis only to eligible signed-in profiles', async t => {
@@ -399,7 +399,7 @@ test('equal revisions race safely and the rebased third completed exercise leave
   assert.deepEqual(rebase.body, {
     error: 'Limite de exercícios do plano atingido.',
     code: 'workout-daily-limit',
-    conflicts: [{ date: DAY, count: 3, limit: 2, addedExerciseIds: [lost.entries[0].id] }],
+    conflicts: [{ date: DAY, count: 3, limit: 2, addedExerciseIds: [lost.entries[0].id], workoutIds: [lost.id] }],
     rev: after.rev, wid: writeId(after),
   });
   assert.deepEqual((await h.get(web)).body, after);
@@ -414,6 +414,49 @@ test('equal revisions race safely and the rebased third completed exercise leave
   assert.equal(legacyRequest.body.wid, writeId(aliasesSaved));
   assert.deepEqual((await h.get(web)).body, aliasesSaved);
   assert.equal((await h.put(phone, aliasesSaved.state.workouts, null, { unit: 'lb' })).status, 200);
+});
+
+test('a quota rejection identifies only the moved and edited workouts on their corresponding dates', async t => {
+  const h = await start(t);
+  const web = h.cookie('free');
+  const phone = h.device('free');
+  const firstDay = '2026-10-05';
+  const secondDay = '2026-10-06';
+  const move = workout(7, '2026-10-07', '0426');
+  const edit = workout('edit', secondDay, '0025');
+  const warmup = workout('already-on-first-day', firstDay, '0025');
+  warmup.entries.push({ id: '0426', sets: [{ done: true, phase: 'warmup' }] });
+  const records = [warmup, workout('keep-first', firstDay, '0047'),
+    edit, workout('keep-second', secondDay, '0047'), move];
+  assert.equal((await h.put(web, records)).status, 200);
+  const base = (await h.get(phone)).body;
+  const attempted = structuredClone(base.state.workouts);
+  attempted.find(w => w.id === 7).d = firstDay;
+  attempted.find(w => w.id === 'edit').entries.push({ id: '0251', sets: [{ done: true }] });
+  const rejected = await h.put(phone, attempted, base);
+  assert.equal(rejected.status, 422);
+  assert.deepEqual(rejected.body.conflicts, [
+    { date: firstDay, count: 3, limit: 2, addedExerciseIds: ['0426'], workoutIds: [7] },
+    { date: secondDay, count: 3, limit: 2, addedExerciseIds: ['0251'], workoutIds: ['edit'] },
+  ]);
+  assert.deepEqual((await h.get(web)).body, base);
+
+  for (const extra of [workout('x'.repeat(129), firstDay, '0426'), workout(2 ** 54, firstDay, '0426')]) {
+    const legacy = await h.put(phone, [...attempted, extra], base);
+    assert.equal(legacy.status, 422);
+    assert.deepEqual(legacy.body.conflicts[0], { date: firstDay, count: 3, limit: 2, addedExerciseIds: ['0426'] });
+  }
+  const many = Array.from({ length: 20 }, (_, index) => workout(`extra-${index}`, firstDay, '0426'));
+  const bounded = await h.put(phone, [...attempted, ...many], base);
+  assert.equal(bounded.status, 422);
+  assert.deepEqual(bounded.body.conflicts[0], { date: firstDay, count: 3, limit: 2, addedExerciseIds: ['0426'] });
+  assert.deepEqual(bounded.body.conflicts[1].workoutIds, ['edit']);
+
+  const corrected = attempted.map(w => w.id === 7 ? { ...w, d: '2026-10-08' } : w.id === 'edit' ? { ...w, d: '2026-10-09' } : w);
+  assert.equal((await h.put(phone, corrected, base)).status, 200);
+  const saved = (await h.get(web)).body.state.workouts;
+  assert.deepEqual(saved.map(w => [w.id, w.d]), corrected.map(w => [w.id, w.d]));
+  assert.equal(saved.find(w => w.id === 'edit').entries.length, 2);
 });
 
 test('undated history stays editable while new or expanded undated workouts require a calendar date', async t => {

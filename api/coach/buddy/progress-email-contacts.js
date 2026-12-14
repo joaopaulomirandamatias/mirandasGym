@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
 import { maskEmail, normalizeEmail } from '../../password.js';
+import { trackProgressVerificationRequests } from './progress-verification-requests.js';
 
 const MINUTE = 60_000;
 const CODE_TTL = 15 * MINUTE;
@@ -101,6 +102,7 @@ export function createBuddyProgressEmailContacts({
   }
   const file = path.join(dataDir, 'buddy-progress-email-contacts.json');
   let state;
+  const verificationRequests = trackProgressVerificationRequests();
   const store = () => state ??= load(file);
   const digest = (purpose, ...parts) => createHmac('sha256', digestKey)
     .update(JSON.stringify(['buddy-progress-email', purpose, ...parts])).digest('hex');
@@ -184,6 +186,7 @@ export function createBuddyProgressEmailContacts({
   function unlinkContact(uid, recordOptOut) {
     const wasActive = recordOptOut && !!store().contacts.get(uid)?.preference;
     updateContact(uid, null, now());
+    verificationRequests.cancel(uid);
     if (wasActive) {
       try { void Promise.resolve(onOptOut(uid)).catch(() => {}); }
       catch { /* Revoking consent cannot depend on metrics. */ }
@@ -217,6 +220,7 @@ export function createBuddyProgressEmailContacts({
     const removedAccountRate = rates.delete(accountKey(uid));
     // Keep only the short-lived, non-reversible inbox budget across account deletion.
     if (removedContact || removedAccountRate) commit({ contacts, rates }, now());
+    verificationRequests.cancel(uid);
   }
 
   function destinationFor(uid, { forReceipt = false } = {}) {
@@ -293,10 +297,16 @@ export function createBuddyProgressEmailContacts({
     'POST /api/buddy/progress/email/verify/request': async (req, res) => {
       const context = owner(req, res);
       if (!context) return;
-      const body = await readBody(req, { limit: 256 });
+      const { uid, email, address } = context;
+      // Bind the request to its place before reading the body. A concurrent cancellation
+      // removes this group, even when there was no stored verification to delete yet.
+      const finish = verificationRequests.begin(uid);
+      let body, current;
+      try { body = await readBody(req, { limit: 256 }); }
+      finally { current = finish(); }
       if (!sameOwner(req, res, context, true)) return;
       if (!isObject(body) || Object.keys(body).length) return json(res, 400, { code: 'buddy-progress-email-request-invalid' });
-      const { uid, email, address } = context;
+      if (!current) return json(res, 409, { code: 'buddy-progress-email-verification-required' });
       if (!email) return json(res, 409, { code: 'buddy-progress-email-required' });
       const at = now();
       const keys = [accountKey(uid), addressKey(address)];

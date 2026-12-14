@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { historyDayVisible, planHistoryState, planHistoryWindow, workoutsWithAccessIssue } from './plan-history-access.js'
+import { workoutAccessIssue } from './plan-workout-access.js'
+
+const workout = (id, d, exercise, set = { done: true }) => ({ id, d, entries: [{ id: exercise, sets: [set] }] })
+const quotaIssue = conflicts => workoutAccessIssue({ status: 422, data: { code: 'workout-daily-limit', conflicts } })
 
 describe('plan history window', () => {
   it('includes today and the preceding 29 calendar days across a year boundary', () => {
@@ -61,5 +65,28 @@ describe('plan history window', () => {
     expect(workoutsWithAccessIssue(workouts, { code: 'workout-date-invalid', workoutIds: ['invalid|1700000000000'] })).toEqual([legacy])
     expect(workoutsWithAccessIssue(workouts, { code: 'workout-date-invalid', workoutIds: ['unknown'] })).toEqual([legacy])
     expect(workoutsWithAccessIssue(workouts, { code: 'workout-daily-limit', dates: [] })).toEqual([])
+  })
+
+  it('uses the rejected workout IDs for each date without exposing nearby synced workouts', () => {
+    const first = '2026-07-22', second = '2026-07-23'
+    const retained = workout(7, first, '0426')
+    const edited = workout('edited', second, '0251')
+    const synced = [workout('7', first, '0426'), workout('synced', second, '0251'),
+      { ...workout('undated', undefined, '0426'), start: new Date(first + 'T12:00:00').getTime() }]
+    const issue = quotaIssue([
+      { date: first, addedExerciseIds: ['0426'], workoutIds: [7] },
+      { date: second, addedExerciseIds: ['0251'], workoutIds: ['edited'] },
+    ])
+    expect(workoutsWithAccessIssue([...synced, retained, edited], issue)).toEqual([retained, edited])
+    expect(workoutsWithAccessIssue([...synced, { ...retained, d: second }, edited], issue)).toEqual([edited])
+  })
+
+  it('uses the added completed exercises from a server that predates exact workout IDs', () => {
+    const day = '2026-07-22'
+    const added = workout('local', day, '1019')
+    const saved = [workout('other', day, '0047'),
+      workout('warmup', day, '3841', { done: true, phase: 'warmup' }),
+      workout('unchecked', day, '3841', { done: false })]
+    expect(workoutsWithAccessIssue([...saved, added], quotaIssue([{ date: day, addedExerciseIds: ['3841'] }]))).toEqual([added])
   })
 })

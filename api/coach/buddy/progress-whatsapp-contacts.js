@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWrite } from '../../durable.js';
+import { trackProgressVerificationRequests } from './progress-verification-requests.js';
 
 const MINUTE = 60_000;
 const CODE_TTL = 15 * MINUTE;
@@ -106,6 +107,7 @@ export function createBuddyProgressWhatsAppContacts({
     throw new TypeError('Invalid Buddy WhatsApp contact configuration');
   }
   const file = path.join(dataDir, 'buddy-progress-whatsapp-contacts.json');
+  const verificationRequests = trackProgressVerificationRequests();
   let state;
   const mac = (purpose, ...parts) => createHmac('sha256', digestKey)
     .update(JSON.stringify([SCOPE, purpose, ...parts]));
@@ -169,6 +171,11 @@ export function createBuddyProgressWhatsAppContacts({
     if (contact?.preference || wasActive || trackOptOut) changed(uid, { preserveAttempts: !!contact?.preference });
     if (trackOptOut && wasActive && !contact?.preference) observeOptOut(uid);
     return true;
+  }
+
+  function revoke(uid, at) {
+    updateContact(uid, null, at, { trackOptOut: true });
+    verificationRequests.cancel(uid);
   }
 
   function activeUser(uid) {
@@ -307,6 +314,7 @@ export function createBuddyProgressWhatsAppContacts({
       if (contacts.size === previous.contacts.size) return false;
       commit(contacts, previous.rates, receivedAt);
       for (const [uid, hadPreference] of removed) {
+        verificationRequests.cancel(uid);
         changed(uid);
         if (hadPreference) observeOptOut(uid);
       }
@@ -328,6 +336,7 @@ export function createBuddyProgressWhatsAppContacts({
         commit(contacts, rates, now());
         if (previous.contacts.get(uid)?.preference) changed(uid);
       }
+      verificationRequests.cancel(uid);
     } catch {
       reportError();
       throw new Error('Buddy WhatsApp contact persistence unavailable');
@@ -350,7 +359,7 @@ export function createBuddyProgressWhatsAppContacts({
       try {
         const at = now();
         if (settings.cadence === 'off') {
-          updateContact(uid, null, at, { trackOptOut: true });
+          revoke(uid, at);
           return json(res, 200, OFF);
         }
         const contact = store().contacts.get(uid);
@@ -369,7 +378,7 @@ export function createBuddyProgressWhatsAppContacts({
       const uid = owner(req, res);
       if (!uid) return;
       try {
-        updateContact(uid, null, now(), { trackOptOut: true });
+        revoke(uid, now());
         return json(res, 200, OFF);
       } catch { return unavailable(res); }
     },
@@ -377,15 +386,19 @@ export function createBuddyProgressWhatsAppContacts({
       const uid = authenticatedOwner(req, res);
       if (!uid) return;
       try {
-        updateContact(uid, null, now(), { trackOptOut: true });
+        revoke(uid, now());
         return json(res, 200, { ok: true });
       } catch { return unavailable(res); }
     },
     'POST /api/buddy/progress/whatsapp/verify/request': async (req, res) => {
       const uid = owner(req, res);
       if (!uid) return;
-      const body = await readBody(req, { limit: 256 });
+      const finish = verificationRequests.begin(uid);
+      let body, current;
+      try { body = await readBody(req, { limit: 256 }); }
+      finally { current = finish(); }
       if (!owner(req, res, uid)) return;
+      if (!current) return json(res, 409, { code: SCOPE + '-verification-required' });
       if (!isObject(body) || Object.keys(body).length !== 1 || !matches(PHONE, body.phone) || body.phone === businessNumber) {
         return json(res, 400, { code: SCOPE + '-request-invalid' });
       }

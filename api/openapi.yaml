@@ -7167,7 +7167,7 @@ paths:
         '400': { description: Invalid request body. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Progress email is unavailable on this server. }
-        '409': { description: The account has no eligible email address or the address changed. }
+        '409': { description: The account has no eligible email address, the address changed, or the confirmation request was cancelled. }
         '429': { description: Please wait before requesting another code. }
         '503': { description: Email verification is temporarily unavailable. }
 
@@ -7335,7 +7335,7 @@ paths:
         '400': { description: Invalid phone number. }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { description: Progress WhatsApp is unavailable. }
-        '409': { description: This account already has a confirmed number. }
+        '409': { description: This account already has a confirmed number or the confirmation request was cancelled. }
         '429': { description: Too many recent confirmation requests. }
         '503': { description: Confirmation storage is unavailable. }
 
@@ -10809,6 +10809,11 @@ components:
                   count: { type: integer }
                   limit: { type: integer }
                   addedExerciseIds: { type: array, items: { type: string } }
+                  workoutIds:
+                    type: array
+                    maxItems: 20
+                    description: For profile sync writes, the complete set of supported identifiers for submitted workouts with newly completed exercises on this date. Omitted when the set cannot be included in full.
+                    items: { type: [string, integer] }
               - type: object
                 required: [workoutId, reason]
                 properties:

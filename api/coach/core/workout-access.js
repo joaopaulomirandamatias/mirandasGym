@@ -46,6 +46,12 @@ function addCompletedExercises(ids, workout, canonicalId) {
   }
 }
 
+export function completedWorkoutExerciseIds(workout, canonicalId) {
+  const ids = new Set();
+  addCompletedExercises(ids, workout, canonicalId);
+  return ids;
+}
+
 function requireWorkoutQuota(canonicalId, limit) {
   if (typeof canonicalId !== 'function' || !Number.isSafeInteger(limit) || limit < 0) {
     throw new TypeError('Workout quota requires a canonical exercise ID lookup and a valid limit.');
@@ -107,9 +113,22 @@ function completedUnitsByExercise(workout, canonicalId) {
 // The sync protocol uses a stable workout ID, or the stored date and start for legacy rows.
 const legacyKeyPart = value => value !== null && typeof value === 'object' ? '' : String(value);
 
-function workoutKey(workout) {
+export function workoutAccessKey(workout) {
   const id = workout.id;
   return typeof id === 'string' || Number.isInteger(id) ? id : `${legacyKeyPart(workout.d)}|${legacyKeyPart(workout.start)}`;
+}
+
+/** Resolve the submitted workouts that introduced completed exercises on each over-quota date. */
+export function quotaConflictWorkoutIds(workouts, conflicts, canonicalId) {
+  const dates = new Map(conflicts.map(({ date, addedExerciseIds }) =>
+    [date, { exercises: new Set(addedExerciseIds), ids: new Set() }]));
+  for (const workout of list(workouts)) {
+    const conflict = dates.get(workout?.d);
+    if (conflict && [...completedWorkoutExerciseIds(workout, canonicalId)].some(id => conflict.exercises.has(id))) {
+      conflict.ids.add(workoutAccessKey(workout));
+    }
+  }
+  return new Map([...dates].map(([date, { ids }]) => [date, [...ids]]));
 }
 
 /**
@@ -125,14 +144,14 @@ export function workoutDateConflicts(previousWorkouts, nextWorkouts, { canonical
 
   const previous = new Map();
   for (const workout of list(previousWorkouts).filter(record).reverse()) {
-    const key = workoutKey(workout);
+    const key = workoutAccessKey(workout);
     const matching = previous.get(key) ?? [];
     matching.push(workout);
     previous.set(key, matching);
   }
   const conflicts = [];
   for (const workout of next) {
-    const workoutId = workoutKey(workout);
+    const workoutId = workoutAccessKey(workout);
     // One stored row can justify only one candidate, even if IDs in an old backup repeat.
     const existing = previous.get(workoutId)?.pop();
     if (validWorkoutDay(workout.d)) continue;

@@ -35,7 +35,7 @@ import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from './bill
 import { createBuddySubscriptions } from './billing/buddy-subscriptions-routes.js';
 import { appAccessPilotAccounts, isEssencialPlanId } from './billing/app-access.js';
 import { canonicalWorkoutExerciseId } from './coach/core/exercise-id-aliases.js';
-import { dailyWorkoutUsage, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
+import { dailyWorkoutUsage, quotaConflictWorkoutIds, validWorkoutDay, workoutDateConflicts, workoutQuotaConflicts } from './coach/core/workout-access.js';
 import { createTrainingMetrics } from './training-metrics.js';
 import { createRegistrationMetrics } from './registration-metrics.js';
 import { createSyncMetrics } from './sync-metrics.js';
@@ -733,7 +733,7 @@ function buddyFullProgressAllowed(uid) {
 const workoutConflictId = value => Number.isInteger(value) ||
   (typeof value === 'string' && /^[A-Za-z0-9_.:|+-]{1,128}$/.test(value)) ? value : null;
 
-function validateWorkoutWrite(uid, cur, next, overRead) {
+function validateWorkoutWrite(uid, cur, next, overRead, { identifyWorkouts = false } = {}) {
   if (!APP_ACCESS_ACCOUNTS.has(uid)) return;
   const before = records(cur?.workouts);
   const after = records(next.workouts);
@@ -750,9 +750,15 @@ function validateWorkoutWrite(uid, cur, next, overRead) {
   }
   const over = workoutQuotaConflicts(before, after, { limit, canonicalId: canonicalWorkoutExerciseId });
   if (over.length) {
-    const conflicts = over.slice(0, 20).map(({ date, count, addedExerciseIds }) => ({
-      date, count, limit, addedExerciseIds: addedExerciseIds.slice(0, 20).map(workoutConflictId).filter(id => id !== null),
-    }));
+    const shown = over.slice(0, 20);
+    const workoutIdsByDay = identifyWorkouts ? quotaConflictWorkoutIds(after, shown, canonicalWorkoutExerciseId) : null;
+    const conflicts = shown.map(({ date, count, addedExerciseIds }) => {
+      const workoutIds = workoutIdsByDay?.get(date);
+      const exact = workoutIds?.length && workoutIds.length <= 20 && workoutIds.every(id =>
+        workoutConflictId(id) !== null && (typeof id !== 'number' || Number.isSafeInteger(id)));
+      return { date, count, limit, addedExerciseIds: addedExerciseIds.slice(0, 20).map(workoutConflictId).filter(id => id !== null),
+        ...(exact ? { workoutIds } : {}) };
+    });
     throw new OrgError(422, 'workout-daily-limit', 'Limite de exercícios do plano atingido.', { conflicts });
   }
 }
@@ -817,7 +823,7 @@ function commitState(uid, cur, state, { overRead = false, stamped = false } = {}
   const report = {};
   try {
     stampPut(cur, state, { overRead, stamped, report });
-    validateWorkoutWrite(uid, cur, state, overRead);
+    validateWorkoutWrite(uid, cur, state, overRead, { identifyWorkouts: true });
   } catch (e) {
     if (e instanceof RangeError) return { status: 400, body: { error: 'invalid state' } };
     if (e instanceof OrgError) return { status: e.status, body: {

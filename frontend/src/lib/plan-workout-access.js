@@ -26,11 +26,16 @@ export function workoutLimitMessage(limit) {
 export function workoutAccessIssue(error) {
   const code = error?.code || error?.data?.code
   if (error?.status !== 422 || !['workout-daily-limit', 'workout-date-invalid'].includes(code)) return null
-  const conflicts = Array.isArray(error.data?.conflicts) ? error.data.conflicts : []
-  const dates = [...new Set(conflicts.slice(0, 30).map(row => row?.date).filter(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)))]
-  const workoutIds = [...new Set(conflicts.slice(0, 30).map(row => row?.workoutId).filter(id =>
-    (typeof id === 'string' && id.length > 0 && id.length <= 160) || Number.isSafeInteger(id)))]
-  return { code, dates, workoutIds }
+  const conflicts = Array.isArray(error.data?.conflicts) ? error.data.conflicts.slice(0, 30) : []
+  const validId = id => (typeof id === 'string' && id.length > 0 && id.length <= 160) || Number.isSafeInteger(id)
+  const dates = [...new Set(conflicts.map(row => row?.date).filter(date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)))]
+  const workoutIds = [...new Set(conflicts.map(row => row?.workoutId).filter(validId))]
+  const quotaConflicts = code === 'workout-daily-limit' ? conflicts.filter(row => dates.includes(row?.date)).map(row => ({
+    date: row.date,
+    workoutIds: Array.isArray(row.workoutIds) ? row.workoutIds.slice(0, 30).filter(validId) : [],
+    addedExerciseIds: Array.isArray(row.addedExerciseIds) ? row.addedExerciseIds.slice(0, 30).filter(id => typeof id === 'string' && validId(id)) : [],
+  })) : []
+  return { code, dates, workoutIds, ...(quotaConflicts.length ? { quotaConflicts } : {}) }
 }
 
 // Under a quota rejection, retry only if the affected workouts or server revision change.

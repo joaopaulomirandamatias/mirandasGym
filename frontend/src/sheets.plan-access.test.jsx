@@ -8,6 +8,7 @@ import History from './views/History.jsx'
 import { dateValue, pickDate } from './components/DateField.test-util.js'
 import { EXIDX } from './lib/exercises.js'
 import { pickableExercises } from './lib/plan-exercise-access.js'
+import { workoutAccessIssue } from './lib/plan-workout-access.js'
 import { todayISO } from './lib/format.js'
 import { addDays } from './lib/recap-period.ts'
 import { DEF, useStore } from './store/useStore.js'
@@ -119,10 +120,12 @@ describe('plan access in selectors and history', () => {
   it('opens only the old workout named by the sync error and hides earlier workouts until the plan allows them', () => {
     const recent = workout('recent', todayISO(), 'Recent session')
     const affected = workout('affected', addDays(todayISO(), -35), 'Session requiring repair')
-    const hidden = workout('hidden', addDays(todayISO(), -45), 'Other old session')
+    const hidden = workout('hidden', affected.d, 'Other old session')
+    const issue = workoutAccessIssue({ status: 422, data: { code: 'workout-daily-limit',
+      conflicts: [{ date: affected.d, workoutIds: [affected.id] }] } })
     useStore.setState(({ S }) => ({
       S: { ...S, workouts: [hidden, affected, recent] },
-      sync: { workoutAccessIssue: { code: 'workout-daily-limit', dates: [affected.d], workoutIds: [] } },
+      sync: { workoutAccessIssue: issue },
     }))
     const host = render(<MemoryRouter><History /></MemoryRouter>)
     const pending = host.querySelector('[aria-labelledby="workouts-to-review"]')

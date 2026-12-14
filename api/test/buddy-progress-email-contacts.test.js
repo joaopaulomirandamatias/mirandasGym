@@ -52,7 +52,7 @@ function fixture(t, { send, accountAllowed, onPreferenceChange, onOptOut } = {})
     readSession: req => users.get(req.uid),
     readBody: async (req, options) => {
       assert.ok(options.limit <= 1024);
-      req.duringRead?.();
+      if (req.duringRead) await req.duringRead();
       return req.body;
     },
     onPreferenceChange: uid => onPreferenceChange?.(h, uid),
@@ -74,6 +74,15 @@ const put = (f, body = WEEKLY, options) => f.call('PUT ' + PATH, { ...options, b
 const off = (f, options) => f.call('DELETE ' + PATH, options);
 const revoke = (f, options) => f.call('DELETE ' + PATH + '/subscription', options);
 const lastCode = f => f.deliveries.at(-1).code;
+
+async function holdRequestBody(f, options) {
+  let entered, release;
+  const ready = new Promise(resolve => { entered = resolve; });
+  const blocked = new Promise(resolve => { release = resolve; });
+  const response = start(f, { ...options, duringRead: () => { entered(); return blocked; } });
+  await ready;
+  return { release, response };
+}
 
 test('a newly verified link to the same email gets a distinct durable receipt generation at the same instant', async t => {
   const f = fixture(t);
@@ -261,6 +270,63 @@ test('revocation removes an outstanding proof even when it races the sender or a
   assert.equal(f.canRevoke(), false, 'expired challenges need no management control');
   assert.equal((await revoke(f)).status, 200);
   assert.deepEqual(JSON.parse(f.read()).contacts, []);
+});
+
+test('durable opt-out stops a resend whose body is still arriving without affecting another account', async t => {
+  const f = fixture(t);
+  assert.equal((await start(f)).status, 202);
+  const oldCode = lastCode(f);
+  f.advance(60_000);
+  const earlier = await holdRequestBody(f);
+  const other = await holdRequestBody(f, { uid: 'bia' });
+
+  assert.equal((await revoke(f)).status, 200);
+  assert.equal(f.canRevoke(), false);
+  other.release();
+  assert.equal((await other.response).status, 202);
+  earlier.release();
+  const rejected = await earlier.response;
+  assert.equal(rejected.status, 409);
+  assert.equal(rejected.body.code, 'buddy-progress-email-verification-required');
+  assert.deepEqual(f.deliveries.map(({ uid }) => uid), ['ana', 'bia']);
+
+  f.restart();
+  assert.deepEqual((await f.call()).body, OFF_STATUS);
+  assert.equal(f.canRevoke('bia'), true);
+  assert.equal((await confirm(f, oldCode)).status, 400);
+  assert.equal((await start(f)).status, 202);
+  assert.equal((await confirm(f, lastCode(f))).body.verified, true);
+  assert.equal(f.destination(), null, 'the new verification leaves cadence off');
+});
+
+test('an idempotent cancellation invalidates an earlier request without invalidating a newer one', async t => {
+  const f = fixture(t);
+  const earlier = await holdRequestBody(f);
+  assert.equal(f.canRevoke(), false);
+  assert.equal((await revoke(f)).status, 200);
+  const newer = await holdRequestBody(f);
+
+  earlier.release();
+  assert.equal((await earlier.response).status, 409);
+  assert.equal(f.deliveries.length, 0);
+  newer.release();
+  assert.equal((await newer.response).status, 202);
+  assert.equal(f.deliveries.length, 1);
+});
+
+test('a cancellation whose contact write fails does not invalidate a request waiting for its body', async t => {
+  const f = fixture(t);
+  assert.equal((await start(f)).status, 202);
+  f.advance(60_000);
+  const earlier = await holdRequestBody(f);
+
+  fs.mkdirSync(f.file + '.tmp');
+  assert.equal((await revoke(f)).status, 503);
+  assert.equal(f.canRevoke(), true);
+  fs.rmdirSync(f.file + '.tmp');
+  earlier.release();
+  assert.equal((await earlier.response).status, 202);
+  assert.equal(f.deliveries.length, 2);
 });
 
 test('all revocation routes separate durable consent failure from a failed queue cleanup', async t => {

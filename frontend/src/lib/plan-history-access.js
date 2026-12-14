@@ -1,3 +1,5 @@
+import { completedWorkoutExerciseIds, workoutAccessKey } from '../../../api/coach/core/workout-access.js'
+import { canonicalExId } from './exercises.js'
 import { todayISO } from './format.js'
 import { addDays } from './recap-period.ts'
 import { workoutDay } from './history.js'
@@ -42,11 +44,18 @@ export function workoutsWithAccessIssue(workouts, issue) {
   const dates = new Set(issue.dates)
   const ids = new Set(issue.workoutIds)
   const listed = (workouts || []).filter(Boolean)
-  const scalar = value => value !== null && typeof value === 'object' ? '' : String(value)
+  const quotaConflicts = new Map((issue.quotaConflicts || []).map(({ date, workoutIds, addedExerciseIds }) =>
+    [date, { workoutIds: new Set(workoutIds), exercises: new Set(addedExerciseIds.map(canonicalExId)) }]))
   const matching = listed.filter(workout => {
-    const { id, d, start } = workout
-    const key = typeof id === 'string' || Number.isInteger(id) ? id : `${scalar(d)}|${scalar(start)}`
-    return ids.has(key) || dates.has(workoutDay(workout))
+    const key = workoutAccessKey(workout)
+    if (ids.has(key)) return true
+    const day = workoutDay(workout)
+    const conflict = quotaConflicts.get(day)
+    if (conflict?.workoutIds.size) return workout.d === day && conflict.workoutIds.has(key)
+    if (conflict?.exercises.size) {
+      return workout.d === day && [...completedWorkoutExerciseIds(workout, canonicalExId)].some(id => conflict.exercises.has(id))
+    }
+    return dates.has(day)
   })
   return issue.code === 'workout-date-invalid' && !matching.length
     ? listed.filter(workout => !validDay(workout.d))

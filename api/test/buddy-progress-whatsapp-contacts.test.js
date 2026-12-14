@@ -309,6 +309,39 @@ test('challenge expiry, replacement, deletion and SAIR invalidate pending proofs
   assert.deepEqual((await h.get('bia')).body, OFF);
 });
 
+test('cancellation wins over a verification request whose body is still arriving', async t => {
+  for (const mode of ['revoke', 'SAIR', 'revoke before a first request']) {
+    await t.test(mode, async sub => {
+      const h = setup(sub);
+      const first = mode === 'revoke before a first request' ? null : h.codeOf(await h.request());
+      h.advance(MINUTE);
+      let resume;
+      const blocked = h.call('POST', REQUEST, 'ana', undefined, () => new Promise(resolve => {
+        resume = () => resolve({ phone: PHONE });
+      }));
+      assert.equal(typeof resume, 'function');
+      if (mode === 'SAIR') assert.equal(h.optOut(PHONE), true);
+      else assert.equal((await h.revoke('ana')).status, 200);
+      assert.equal(h.canRevoke('ana'), false);
+
+      const otherCode = h.codeOf(await h.request('bia', OTHER_PHONE));
+      resume();
+      const stopped = await blocked;
+      assert.equal(stopped.status, 409);
+      assert.equal(stopped.body.code, 'buddy-progress-whatsapp-verification-required');
+      assert.equal(h.canRevoke('ana'), false);
+      if (first) assert.equal(h.verify(PHONE, first), false);
+      h.reload();
+      assert.deepEqual((await h.get()).body, OFF);
+      assert.equal(h.verify(OTHER_PHONE, otherCode), true);
+
+      const fresh = h.codeOf(await h.request());
+      assert.equal(h.verify(PHONE, fresh), true);
+      assert.deepEqual((await h.get()).body, VERIFIED);
+    });
+  }
+});
+
 test('another account receives the same challenge response without moving an existing number', async t => {
   const h = setup(t);
   assert.equal(h.verify(PHONE, h.codeOf(await h.request())), true);
