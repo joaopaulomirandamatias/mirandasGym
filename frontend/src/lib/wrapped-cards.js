@@ -340,7 +340,7 @@ export function tileRows(tiles, cols = 2) {
 }
 
 /** Paint a layout. `colors` is a cardPalette; `map` { body, levels } for a card with a muscle map. */
-export function drawWrappedCard(ctx, layout, colors, map = null, family = CARD_FONT) {
+export function drawWrappedCard(ctx, layout, colors, map = null, family = CARD_FONT, mark = null) {
   const { width, height, rtl, items } = layout
   drawCardBase(ctx, width, height, colors)
   const shades = mapColors(colors)
@@ -377,7 +377,7 @@ export function drawWrappedCard(ctx, layout, colors, map = null, family = CARD_F
       ctx.fillStyle = colors.sep
       ctx.fillRect(item.x, item.y, item.w, 2)
     } else if (item.kind === 'brand') {
-      drawBrand(ctx, { x: item.x, y: item.y, width: item.w, colors, family, size: item.size })
+      drawBrand(ctx, { x: item.x, y: item.y, width: item.w, colors, family, size: item.size, mark })
     } else if (item.kind === 'text') {
       drawText(ctx, item, colors, rtl, family)
     }

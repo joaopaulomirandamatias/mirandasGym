@@ -1,7 +1,7 @@
 // The recap as a picture (lib/recap.js): "Your week" or "Your month", its dates, four tiles
 // (workouts, volume, records, streak), the muscle it hit most, and the brand. Drawn on the device
 // with the share cards' palette and footer (lib/card-draw.js); shared through components/ShareCard.jsx.
-import { FORMATS, cardPalette, drawBrand, roundRect } from './card-draw.js'
+import { FORMATS, cardPalette, drawBrand, loadCardBrandMark, roundRect } from './card-draw.js'
 import { makeCanvas, toPng, currentAccent, isRtl } from './share-image.js'
 import { CARD_FONT, fitSize } from './workout-card.js'
 import { isoRun } from './bidi.js'
@@ -10,7 +10,7 @@ import { isoRun } from './bidi.js'
  * The words the card shows, already translated by the caller: { title, dates, tiles: [{ label,
  * value }] (four), top } so this file stays free of i18n and is drawn the same for every language.
  */
-export function drawRecapCard(ctx, words, { width, height, colors, family = CARD_FONT, rtl = false }) {
+export function drawRecapCard(ctx, words, { width, height, colors, family = CARD_FONT, rtl = false, mark = null }) {
   // Every line an isolated run in Arabic and Persian (lib/bidi.js): "8,055 kg" stays in order.
   const run = text => (rtl ? isoRun(String(text ?? ''), true) : text)
   const pad = 80
@@ -59,7 +59,7 @@ export function drawRecapCard(ctx, words, { width, height, colors, family = CARD
     font(words.top, 600, story ? 44 : 36, width - pad * 2)
     ctx.fillText(run(words.top), x0, y)
   }
-  drawBrand(ctx, { x: pad, y: height - (story ? 140 : 80), width: width - pad * 2, colors, family })
+  drawBrand(ctx, { x: pad, y: height - (story ? 140 : 80), width: width - pad * 2, colors, family, mark })
 }
 
 /** The picture as a PNG blob, or null where there is no canvas. */
@@ -67,6 +67,6 @@ export async function recapCardImage(words, { format = 'story', style = 'dark' }
   const { width, height } = FORMATS[format] || FORMATS.story
   const c = makeCanvas(width, height, CARD_FONT)
   if (!c) return null
-  drawRecapCard(c.ctx, words, { width, height, colors: cardPalette(style, currentAccent()), rtl: isRtl() })
+  drawRecapCard(c.ctx, words, { width, height, colors: cardPalette(style, currentAccent()), rtl: isRtl(), mark: await loadCardBrandMark() })
   return toPng(c.canvas)
 }

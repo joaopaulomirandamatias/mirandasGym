@@ -17,7 +17,7 @@ import { monthStats, monthCards, monthLabel, monthExtras, monthRange } from '../
 import { useNutritionLink } from './SisterApps.jsx'
 import { daysIn } from '../lib/sister-nutrition.js'
 import { todayISO } from '../lib/format.js'
-import { cardPalette } from '../lib/card-draw.js'
+import { CARD_FILE_PREFIX, cardPalette, loadCardBrandMark } from '../lib/card-draw.js'
 import { makeCanvas, toPng, currentAccent, isRtl } from '../lib/share-image.js'
 import { viewAspect, CARD_FONT } from '../lib/workout-card.js'
 import { reducedMotion } from '../lib/seasonal.js'
@@ -38,7 +38,7 @@ export async function wrappedCardImage(card, { format, style, year, body }) {
   const layout = layoutWrappedCard(card, { measure: probe.measure, format, rtl: isRtl(), year, map: shape ? { aspect: viewAspect(shape.front) } : null })
   const c = makeCanvas(layout.width, layout.height, CARD_FONT)
   if (!c) return null
-  drawWrappedCard(c.ctx, layout, colors, shape ? { body: shape, levels: card.map } : null)
+  drawWrappedCard(c.ctx, layout, colors, shape ? { body: shape, levels: card.map } : null, CARD_FONT, await loadCardBrandMark())
   return toPng(c.canvas)
 }
 
@@ -211,7 +211,7 @@ export default function Wrapped() {
   const share = c => {
     const body = S.body
     useUI.getState().openSheet(closeSheet => <ShareCardSheet title={t('Share this card')} close={closeSheet} toast={m => useUI.getState().toast(m)}
-      name={`opengym-${month || year}-${c.id}.png`} shareTitle={t('Your {0} in openGym', month ? monthLabel(month) : String(year))}
+      name={`${CARD_FILE_PREFIX}-${month || year}-${c.id}.png`} shareTitle={t('Your {0} in openGym', month ? monthLabel(month) : String(year))}
       render={pref => wrappedCardImage(c, { ...pref, year: label, body })} />)
   }
   // Left out for good, but never one way: Undo here, and Settings → Notifications has the switch

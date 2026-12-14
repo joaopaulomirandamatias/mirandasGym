@@ -226,7 +226,11 @@ export function createBuddyProgressWhatsAppContacts({
       if (!contact?.preference) return null;
       const { cadence, timeZone, since } = contact.preference;
       return { to: decryptPhone(uid, contact), cadence, timeZone, since: { ...since } };
-    } catch { reportError(); return null; }
+    } catch (error) {
+      if (forReceipt) throw error;
+      reportError();
+      return null;
+    }
   }
 
   function acceptVerification({ from, code } = {}) {

@@ -9,6 +9,7 @@ import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import { planHistoryState, planHistoryWindow } from '../lib/plan-history-access.js'
 import { recapDue, recapOf } from '../lib/recap.js'
 import { recapCardImage } from '../lib/recap-card.js'
+import { CARD_FILE_PREFIX } from '../lib/card-draw.js'
 import { printReport } from '../lib/report-print.js'
 import ShareCardSheet from './ShareCard.jsx'
 import Icon from './Icon.jsx'
@@ -61,7 +62,7 @@ function RecapSheet({ period, close }) {
   const tiles = tilesOf(r, S.unit)
   const words = { title: titleOf(r), dates: datesOf(r), tiles, top: topOf(r) }
   const shareImage = () => useUI.getState().openSheet(c => <ShareCardSheet title={titleOf(r)} close={c} toast={m => useUI.getState().toast(m)}
-    name={`opengym-${r.kind}-${r.from}.png`} shareTitle={titleOf(r)} render={pref => recapCardImage(words, pref)} />)
+    name={`${CARD_FILE_PREFIX}-${r.kind}-${r.from}.png`} shareTitle={titleOf(r)} render={pref => recapCardImage(words, pref)} />)
   const pdf = () => printReport(S, { range: 'custom', from: r.from, to: r.to, owner: user?.name || '' })
   return <>
     <div className="lbl2">{datesOf(r)}</div>

@@ -333,14 +333,29 @@ test('the scheduled worker sends once across a restart and accepts signed receip
   await restart({ pilotAccounts: pilot });
   assert.equal(await tick(), true);
   assert.equal(notices.length, 1);
-  await restart({ enabled: false });
-  assert.equal(await tick(), false);
-  assert.equal((await call('GET', base, { uid: pilot })).status, 404);
+  const contactsFile = path.join(dataDir, 'buddy-progress-whatsapp-contacts.json');
+  const savedContacts = contactsFile + '.fixture';
   const delivery = metaReceipt(messageId, 'delivered');
-  assert.equal((await call('POST', webhook, { body: delivery })).status, 401);
-  assert.equal((await webhookEvent(metaReceipt(messageId, 'delivered', '12025550113'))).status, 200);
-  assert.equal((await webhookEvent(metaReceipt('wamid.UNKNOWN', 'delivered'))).status, 200);
-  assert.equal(readAttempt().attempts[0].status, 'accepted');
+  fs.renameSync(contactsFile, savedContacts);
+  fs.mkdirSync(contactsFile);
+  try {
+    await restart({ enabled: false });
+    assert.equal(await tick(), false);
+    assert.equal((await call('GET', base, { uid: pilot })).status, 404);
+    assert.equal((await call('POST', webhook, { body: delivery })).status, 401);
+    assert.equal((await webhookEvent(metaReceipt(messageId, 'delivered', '12025550113'))).status, 200);
+    assert.equal((await webhookEvent(metaReceipt('wamid.UNKNOWN', 'delivered'))).status, 200);
+    assert.deepEqual(await webhookEvent(delivery), { status: 503, data: {
+      code: 'buddy-progress-whatsapp-unavailable', error: 'buddy-progress-whatsapp-unavailable',
+    } });
+    assert.equal(readAttempt().attempts[0].status, 'accepted');
+  } finally {
+    fs.rmdirSync(contactsFile);
+    fs.renameSync(savedContacts, contactsFile);
+  }
+  assert.deepEqual(await webhookEvent(delivery), { status: 200, data: { ok: true } });
+  assert.equal(readAttempt().attempts[0].status, 'delivered');
+  assert.equal(notices.length, 1);
 
   await restart({ pilotAccounts: undefined });
   assert.equal(await tick(), false);

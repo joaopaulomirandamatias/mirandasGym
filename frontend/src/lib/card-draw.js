@@ -1,16 +1,35 @@
-// What every shared picture of openGym has in common: the two formats, the light and dark looks
+// What every shared picture has in common: the two formats, the light and dark looks
 // and the logo in the corner. Pure drawing, no DOM: the workout card (lib/workout-card.js, after a
 // workout and in History) and Your year (lib/wrapped-cards.js) both paint with it, and
 // lib/share-image.js gets the picture out of the app. No exercise picture or clip is ever drawn
 // on a card (the licence keeps those inside the app, NOTICE.md).
 
 import { inkIn } from './accent.js'
+import { APP_NAME, BUD_BRANDING } from './brand.js'
+import budboostMarkUrl from '../../public/budboost-mark.png?inline'
 
 // 9:16 for Stories and Reels, 1:1 for a feed or a chat.
 export const FORMATS = { story: { width: 1080, height: 1920 }, square: { width: 1080, height: 1080 } }
 export const FORMAT_IDS = Object.keys(FORMATS)
 export const STYLE_IDS = ['dark', 'light']
-export const SITE = 'opengym.ch'
+export const SITE = BUD_BRANDING ? 'budboost.com.br' : 'opengym.ch'
+export const CARD_APP_NAME = BUD_BRANDING ? APP_NAME : 'openGym'
+export const CARD_FILE_PREFIX = CARD_APP_NAME.toLowerCase()
+
+let markLoad
+
+export function loadCardBrandMark() {
+  if (!BUD_BRANDING || typeof Image === 'undefined') return Promise.resolve(null)
+  if (!markLoad) {
+    markLoad = new Promise(resolve => {
+      const image = new Image()
+      image.onload = () => resolve(image)
+      image.onerror = () => resolve(null)
+      image.src = budboostMarkUrl
+    })
+  }
+  return markLoad
+}
 
 /**
  * The colours of a card, the app's own (index.css) in a fixed light or dark look, whatever the
@@ -66,7 +85,7 @@ export function cardPalette(style, acc = BRAND.green) {
 // The brand mark (assets/logo/opengym-mark.svg) on its own 352×174 grid, centred on 0,0. Square
 // corners and these exact proportions: the logo is not ours to restyle per card.
 const MARK = [[-176, -14, 352, 28], [-176, -57, 36, 114], [-125, -87, 47, 174], [78, -87, 47, 174], [140, -57, 36, 114]]
-export const MARK_ASPECT = 352 / 174
+export const MARK_ASPECT = BUD_BRANDING ? 1 : 352 / 174
 export const BRAND = { green: '#ff6b35', ink: '#101826', light: '#f5f7fa', dark: '#101826' }
 
 /** The logo mark, `h` high, its left edge at x, centred on y. */
@@ -105,15 +124,14 @@ export function brandNeedsBadge(bg) {
 }
 
 /**
- * The footer every card ends with: the official lockup (brand-green mark, "open" plus "Gym" in
- * brand green, as in assets/logo) and the site at the other end. `y` is the text's baseline.
+ * The footer every card ends with: the app mark and name, with the site at the other end.
+ * `y` is the text's baseline.
  * Drawn left to right whatever the language: it is a logo, and a logo does not mirror.
  */
 // `badge`: the lockup on its dark badge whatever the paper, for a card that has no paper of its
 // own: a photo behind it, or a see-through PNG laid over one later (TestFlight 11-08: the logo
 // on a photo read as see-through). The badge is solid BRAND.ink, never a tint.
-export function drawBrand(ctx, { x, y, width, colors, family, size = 40, badge: forceBadge = false }) {
-  // Proportions of assets/logo/opengym-logo-dark.svg: the mark 1.07× the type, a gap of 0.2×.
+export function drawBrand(ctx, { x, y, width, colors, family, size = 40, badge: forceBadge = false, mark = null }) {
   const markH = size * 1.07
   const gap = size * 0.2
   const badge = forceBadge || !colors.bg || brandNeedsBadge(colors.bg)
@@ -122,8 +140,8 @@ export function drawBrand(ctx, { x, y, width, colors, family, size = 40, badge: 
   ctx.textAlign = 'left'
   ctx.font = `700 ${size}px ${family}`
   if ('letterSpacing' in ctx) ctx.letterSpacing = `${(-size * 0.036).toFixed(2)}px`
-  const textW = ctx.measureText('openGym').width
-  const lockW = markH * MARK_ASPECT + gap + textW
+  const markW = BUD_BRANDING && !mark ? 0 : markH * MARK_ASPECT + gap
+  const lockW = markW + ctx.measureText(CARD_APP_NAME).width
   let lx = x
   if (badge) {
     const padX = size * 0.5, padY = size * 0.28
@@ -132,13 +150,21 @@ export function drawBrand(ctx, { x, y, width, colors, family, size = 40, badge: 
     ctx.fill()
     lx = x + padX
   }
-  drawMark(ctx, lx, y - size * 0.36, markH, BRAND.green)
-  let tx = lx + markH * MARK_ASPECT + gap
+  const markY = y - size * 0.36
+  if (BUD_BRANDING) {
+    if (mark) ctx.drawImage(mark, lx, markY - markH / 2, markH, markH)
+  } else {
+    drawMark(ctx, lx, markY, markH, BRAND.green)
+  }
+  const tx = lx + markW
   ctx.fillStyle = onDark ? BRAND.light : BRAND.dark
-  ctx.fillText('open', tx, y)
-  tx += ctx.measureText('open').width
-  ctx.fillStyle = BRAND.green
-  ctx.fillText('Gym', tx, y)
+  if (BUD_BRANDING) {
+    ctx.fillText(CARD_APP_NAME, tx, y)
+  } else {
+    ctx.fillText('open', tx, y)
+    ctx.fillStyle = BRAND.green
+    ctx.fillText('Gym', tx + ctx.measureText('open').width, y)
+  }
   if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'
   ctx.font = `600 ${Math.round(size * 0.72)}px ${family}`
   ctx.fillStyle = colors.label2
@@ -152,7 +178,8 @@ export function drawBrand(ctx, { x, y, width, colors, family, size = 40, badge: 
 export function brandBadgeBox(x, y, size = 40) {
   const markH = size * 1.07, padY = size * 0.28
   const top = y - size * 0.36 - markH / 2 - padY
-  return { x, y: top, w: markH * MARK_ASPECT + size * 0.2 + size * 3.6 + size, h: markH + padY * 2 }
+  const nameWidth = size * (BUD_BRANDING ? 4.75 : 3.6)
+  return { x, y: top, w: markH * MARK_ASPECT + size * 0.2 + nameWidth + size, h: markH + padY * 2 }
 }
 
 export function roundRect(ctx, x, y, w, h, r) {

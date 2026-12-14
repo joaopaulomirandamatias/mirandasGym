@@ -21,7 +21,7 @@ import { fetchToStore } from '../lib/media-sync.js'
 import { makeCanvas, toPng, currentAccent, isRtl, shareImage, saveImage } from '../lib/share-image.js'
 import { MOBILE } from '../lib/mobile.js'
 import { viewAspect, CARD_FONT } from '../lib/workout-card.js'
-import { BRAND } from '../lib/card-draw.js'
+import { BRAND, CARD_APP_NAME, CARD_FILE_PREFIX, loadCardBrandMark } from '../lib/card-draw.js'
 import {
   shareCardModel, layoutShareCard, drawShareCard, sharePalette, customPalette, pickedColor, shownElements, panBy, zoomTo, shadeFor,
   SHARE_TEMPLATES, SHARE_LOOKS, SHARE_FORMATS, SHARE_FORMAT_IDS, SHARE_BG_PRESETS, SHARE_INK_PRESETS, SHARE_HI_PRESETS, ZOOM_MAX,
@@ -139,6 +139,7 @@ export default function ShareWorkout({ w, close }) {
   const [photo, setPhoto] = useState(null)       // { image, width, height, shade, key }
   const [pan, setPan] = useState({ x: 0, y: 0, zoom: 1 })
   const [body, setBody] = useState(null)
+  const [brandMark, setBrandMark] = useState(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(null)
   // What is switched on but did not fit this size (layoutShareCard's `left`), as "map,exercises".
@@ -158,6 +159,12 @@ export default function ShareWorkout({ w, close }) {
   const show = shownElements(hidden)
   const photos = useMemo(() => workoutPhotos(w), [w])
 
+  useEffect(() => {
+    let alive = true
+    loadCardBrandMark().then(mark => { if (alive && mark) setBrandMark(mark) })
+    return () => { alive = false }
+  }, [])
+
   // The body drawing is ~90 KB and lazy everywhere else too (components/BodyMap.jsx).
   useEffect(() => {
     if (!model.levels || !show.map || body) return
@@ -167,7 +174,7 @@ export default function ShareWorkout({ w, close }) {
   }, [model.levels, show.map, body])
 
   const shape = body && model.levels ? (body[st.body] || body.male) : null
-  const draw = () => {
+  const draw = (mark = brandMark) => {
     const canvas = canvasRef.current
     if (!canvas) return null
     const ctx = canvas.getContext?.('2d')
@@ -184,6 +191,7 @@ export default function ShareWorkout({ w, close }) {
     drawShareCard(ctx, layout, paletteOf(pref, currentAccent()), {
       map: shape ? { body: shape, levels: model.levels } : null,
       photo: photo && pref.template === 'photo' ? { ...photo, pan } : null,
+      mark,
     })
     return layout
   }
@@ -191,7 +199,7 @@ export default function ShareWorkout({ w, close }) {
   const frame = useRef(0)
   useEffect(() => {
     cancelAnimationFrame(frame.current)
-    frame.current = requestAnimationFrame(draw)
+    frame.current = requestAnimationFrame(() => draw())
     return () => cancelAnimationFrame(frame.current)
   }) // every render: the canvas is the preview
 
@@ -265,12 +273,11 @@ export default function ShareWorkout({ w, close }) {
 
   // Share hands the card to another app; Save puts it straight into Photos / the gallery.
   const share = async (how = shareImage) => {
-    const layout = draw()
-    if (!layout) return
     setBusy(true)
+    if (!draw(await loadCardBrandMark())) { setBusy(false); return }
     const blob = await toPng(canvasRef.current)
     if (!blob) { toast(t('Could not create the image')); setBusy(false); return }
-    const done = await how(blob, `opengym-workout-${day}${pref.template === 'sticker' ? '-sticker' : ''}.png`, w.name || 'openGym', toast)
+    const done = await how(blob, `${CARD_FILE_PREFIX}-workout-${day}${pref.template === 'sticker' ? '-sticker' : ''}.png`, w.name || CARD_APP_NAME, toast)
     setBusy(false)
     if (done !== false) close?.()
   }
@@ -385,6 +392,8 @@ export async function shareCardPng(model, { template, format, look, show, photo 
   const layout = layoutShareCard(model, { template, format, show, measure: probe.measure, rtl: isRtl(), map: shape ? { aspect: viewAspect(shape.front) } : null, photo: !!photo })
   const c = makeCanvas(layout.width, layout.height, CARD_FONT)
   if (!c) return null
-  drawShareCard(c.ctx, layout, paletteOf({ template, look, bg, ink, hi }, acc), { map: shape ? { body: shape, levels: model.levels } : null, photo })
+  drawShareCard(c.ctx, layout, paletteOf({ template, look, bg, ink, hi }, acc), {
+    map: shape ? { body: shape, levels: model.levels } : null, photo, mark: await loadCardBrandMark(),
+  })
   return toPng(c.canvas)
 }

@@ -668,7 +668,7 @@ function stickerLayout(ctx) {
  * Paint a layout. `colors` from sharePalette; `map` { body, levels } as for drawWorkoutCard;
  * `photo` { image, width, height, pan, shade } with a decoded bitmap of the owner's own photo.
  */
-export function drawShareCard(ctx, layout, colors, { map = null, photo = null, family = CARD_FONT } = {}) {
+export function drawShareCard(ctx, layout, colors, { map = null, photo = null, family = CARD_FONT, mark = null } = {}) {
   const { width, height, items } = layout
   const shades = mapColors({ label: colors.label, surface: colors.surface || colors.bg || '#000000', acc: colors.onAccent ? colors.label : colors.acc })
   ctx.textBaseline = 'alphabetic'
@@ -749,7 +749,7 @@ export function drawShareCard(ctx, layout, colors, { map = null, photo = null, f
         break
       case 'brand':
         // The badge is solid: no sticker shadow under the lockup, it would read as a smudge.
-        drawBrand(ctx, { x: item.x, y: item.y, width: item.w, colors, family, size: item.size, badge: !!item.badge })
+        drawBrand(ctx, { x: item.x, y: item.y, width: item.w, colors, family, size: item.size, badge: !!item.badge, mark })
         break
       default:
         withShadow(ctx, colors, () => paintText(ctx, item, colors, !!layout.rtl, family))

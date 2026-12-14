@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { drawRecapCard } from './recap-card.js'
 import { cardPalette } from './card-draw.js'
 
@@ -36,5 +36,36 @@ describe('the recap picture', () => {
     expect(volume.x + volume.w).toBeLessThanOrEqual(80 + tw + 28 + tw - 44)
     // All four numbers keep one size.
     expect(drawn.find(d => d.t === '4').w).toBeCloseTo(volume.w / 11, 5)
+  })
+
+  test('the BudBoost PNG waits for its bundled mark and draws its own domain', async () => {
+    const ctx = { ...fakeCtx(), drawImage: vi.fn() }
+    const png = new Blob(['png'], { type: 'image/png' })
+    const canvas = { getContext: () => ctx, toBlob: done => done(png) }
+    const fakeDocument = { documentElement: { dir: 'ltr' }, createElement: () => canvas }
+    class LocalImage {
+      set src(url) {
+        this.source = url
+        queueMicrotask(() => this.onload())
+      }
+    }
+    vi.resetModules()
+    vi.stubEnv('VITE_BUDBOOST_BRAND', '1')
+    vi.stubGlobal('document', fakeDocument)
+    vi.stubGlobal('Image', LocalImage)
+    try {
+      const { recapCardImage } = await import('./recap-card.js')
+      const { CARD_FILE_PREFIX } = await import('./card-draw.js')
+      expect(await recapCardImage({ title: 'Sua semana', dates: '19–25 out', tiles: [{ label: 'Treinos', value: '4' }] })).toBe(png)
+      expect(ctx.drawImage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ source: expect.stringMatching(/^data:image\/png;base64,/) }),
+        80, expect.any(Number), 40 * 1.07, 40 * 1.07)
+      expect(ctx.texts).toEqual(expect.arrayContaining(['BudBoost', 'budboost.com.br']))
+      expect(ctx.texts).not.toContain('opengym.ch')
+      expect(CARD_FILE_PREFIX).toBe('budboost')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+      vi.resetModules()
+    }
   })
 })

@@ -30,8 +30,9 @@ const sameTarget = (order, target) => order.target
 const publicPack = ({ id, label, credits, amountCents }) => ({ id, label, credits, amountCents });
 const samePack = (stored, offered) => stored.id === offered.id && stored.credits === offered.credits &&
   stored.amountCents === offered.amountCents;
+const amountOf = order => order.removed ? order.amountCents : order.pack.amountCents;
 const matchesPack = (order, payment) => payment.detached === true && payment.billingType === 'CREDIT_CARD' &&
-  payment.amountCents === (order.removed ? order.amountCents : order.pack.amountCents);
+  payment.amountCents === amountOf(order);
 
 function paymentState(payment) {
   if (payment.refundedAmountCents > 0 || payment.status === 'REFUNDED' || payment.status === 'PARTIALLY_REFUNDED') return 'refunded';
@@ -46,8 +47,14 @@ function sameCheckout(order, checkoutId, reference) {
 }
 
 function awaitingCheckoutLink(order, payment, knownCheckoutId) {
-  return !payment.checkoutId && !payment.invalidReference && matchesPack(order, payment) &&
+  return !payment.checkoutId && !payment.invalidReference && !payment.invalidLink && matchesPack(order, payment) &&
     (payment.reference ? payment.reference === order.id : !!knownCheckoutId && knownCheckoutId === order.checkoutId);
+}
+
+function compatibleCheckoutPayment(order, payment) {
+  return !payment.invalidReference && !payment.invalidLink && sameCheckout(order, payment.checkoutId, payment.reference) &&
+    payment.detached !== false && (!payment.billingType || payment.billingType === 'CREDIT_CARD') &&
+    (payment.amountCents == null || payment.amountCents === amountOf(order));
 }
 
 const retry = () => new Error('Buddy top-up confirmation pending');
@@ -188,6 +195,7 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     const retryNeeded = updateOrder(orderId, (order, orders) => {
       if (order.paymentId && order.paymentId !== payment.id) return;
       if (order.paymentConflict) return;
+      if (!order.removed && !ADVERSE.has(event.type) && (payment.invalidLink || event.payment?.invalidLink)) return;
       if (!sameCheckout(order, checkoutId, payment.reference) || payment.invalidReference ||
           orders.some(item => item.id !== order.id && (item.checkoutId === checkoutId || item.paymentId === payment.id))) return;
       const status = paymentState(payment);
@@ -331,17 +339,24 @@ export function createBuddyTopups({ cfg, recoveryCfg = cfg, file, readSession, r
     let paymentId = order.paymentId;
     if (!paymentId) {
       const linked = await asaas.listCheckoutPayments(order.checkoutId);
-      const candidates = linked.filter(item => item.checkoutId === order.checkoutId && paymentState(item));
-      if (!candidates.length) throw retry();
-      if (candidates.length !== 1) {
+      const observed = linked.filter(item => item.checkoutId === order.checkoutId &&
+        (paymentState(item) || (!order.removed && PAID.has(item.status))));
+      if (!observed.length) throw retry();
+      const compatible = order.removed ? [] : observed.filter(item => compatibleCheckoutPayment(order, item));
+      const candidates = new Set((compatible.length ? compatible : observed).map(item => item.id));
+      if (candidates.size > 1) {
+        if (compatible.length) {
+          const complete = new Set(compatible.filter(item => matchesPack(order, item) && paymentState(item)).map(item => item.id));
+          if (complete.size < 2) throw retry();
+        }
         updateOrder(order.id, draft => {
           if (draft.paymentId) return;
           draft.status = draft.removed ? 'payment-conflict' : 'review';
-          draft.paymentConflict = true;
+          if (draft.removed || compatible.length) draft.paymentConflict = true;
         }, event);
         return;
       }
-      paymentId = candidates[0].id;
+      [paymentId] = candidates;
     }
     const payment = await asaas.lookupPayment(paymentId);
     if (!payment) throw retry();

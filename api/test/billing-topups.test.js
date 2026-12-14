@@ -580,6 +580,87 @@ test('does not arbitrarily select between two payments with the same checkout', 
   assert.equal((await s.begin()).body.code, 'billing-checkout-pending');
 });
 
+test('checkout reconciliation ignores incompatible list entries and duplicate rows before verifying one payment', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [groupTarget]);
+  assert.equal((await s.begin(purchase())).status, 201);
+  const confirmed = s.payment({ externalReference: s.reference() });
+  s.list = [confirmed, { ...confirmed },
+    s.payment({ id: 'pay_other_value', value: 7.60, status: 'REFUNDED' }),
+    s.payment({ id: 'pay_other_order', externalReference: 'unrelated-order' }),
+    s.payment({ id: 'pay_other_method', billingType: 'PIX' }),
+    s.payment({ id: 'pay_other_mode', subscription: 'another_subscription' })];
+  s.lookup.set(id, confirmed);
+  const notice = () => s.checkoutEvent('CHECKOUT_PAID', 'evt_one_real_charge', 1);
+  assert.equal(await notice(), true);
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.orders()[0].paymentId, id);
+  assert.equal(s.orders()[0].paymentConflict, undefined);
+  assert.deepEqual(s.calls.filter(call => call.request.pathname.startsWith('/v3/payments/')).map(call => call.request.pathname),
+    ['/v3/payments/' + id]);
+  assert.deepEqual([...s.sharedGrants.values()].map(grant => [grant.target.scopeId, grant.credits]), [[groupTarget.scopeId, sharedPack.credits]]);
+
+  s.reopen({ cfg: null });
+  assert.equal(await notice(), true);
+  assert.equal(s.sharedChanges, 1);
+});
+
+test('an additional incomplete payment keeps the original notice retryable until the candidate can be excluded', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  const confirmed = s.payment({ externalReference: s.reference() });
+  const incomplete = s.payment({ id: 'pay_incomplete', value: null, billingType: null });
+  s.list = [confirmed, incomplete];
+  s.lookup.set(id, confirmed);
+  const notice = () => s.checkoutEvent('CHECKOUT_PAID', 'evt_incomplete_second_charge', 1);
+  await assert.rejects(notice(), /confirmation pending/);
+  assert.equal(await s.status(), 'pending');
+  assert.equal(s.orders()[0].paymentConflict, undefined);
+  assert.equal(s.grants.size, 0);
+
+  s.list = [confirmed, { ...incomplete, value: 7.60, billingType: 'CREDIT_CARD' }];
+  s.reopen({ cfg: null });
+  assert.equal(await notice(), true);
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.changes, 1);
+});
+
+test('a list with only contradictory charges can be reviewed without blocking a later matching receipt', async t => {
+  const s = setup(t);
+  assert.equal((await s.begin()).status, 201);
+  s.list = [s.payment({ id: 'pay_wrong_amount', value: 7.60 }), s.payment({ id: 'pay_other_order', externalReference: 'not-this-order' })];
+  await s.checkoutEvent('CHECKOUT_PAID', 'evt_wrong_charges', 1);
+  assert.equal(await s.status(), 'review');
+  assert.equal(s.orders()[0].paymentConflict, undefined);
+  assert.equal(s.grants.size, 0);
+
+  s.lookup.set(id, s.payment());
+  await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_real_receipt', 2);
+  assert.equal(await s.status(), 'paid');
+  assert.equal(s.changes, 1);
+});
+
+test('a malformed checkout in the detailed payment cannot restore a suspended shared lot', async t => {
+  const s = setup(t, [sharedPack]);
+  s.targets.set('ana', [groupTarget]);
+  assert.equal((await s.begin(purchase())).status, 201);
+  const paid = s.payment({ externalReference: s.reference() });
+  s.lookup.set(id, paid);
+  await s.paymentEvent('PAYMENT_CONFIRMED', 'evt_first', 1);
+  s.lookup.set(id, { ...paid, status: 'AWAITING_CHARGEBACK_REVERSAL', checkoutSession: 'invalid/checkout' });
+  await s.paymentEvent('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'evt_held', 2);
+  assert.equal([...s.sharedGrants.values()][0].active, false);
+
+  s.lookup.set(id, { ...paid, status: 'RECEIVED', checkoutSession: 'invalid/checkout' });
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_bad_restoration', 3);
+  assert.equal([...s.sharedGrants.values()][0].active, false);
+  assert.equal(await s.status(), 'suspended');
+  s.lookup.set(id, { ...paid, status: 'RECEIVED', checkoutSession: null });
+  await s.paymentEvent('PAYMENT_RECEIVED', 'evt_valid_restoration', 4);
+  assert.equal([...s.sharedGrants.values()][0].active, true);
+  assert.equal(await s.status(), 'paid');
+});
+
 test('a verified refund received first makes an inactive grant and cannot be undone by a stale paid snapshot', async t => {
   const s = setup(t);
   await s.begin();
