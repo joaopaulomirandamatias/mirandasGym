@@ -17,9 +17,10 @@ const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const REVERSED = new Set(['REFUNDED', 'PARTIALLY_REFUNDED', 'REFUND_REQUESTED', 'REFUND_IN_PROGRESS',
   'CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL', 'DELETED']);
 const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']);
-const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED',
+const TEMPORARY_REVERSALS = new Set([
   'PAYMENT_REFUND_IN_PROGRESS', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE',
   'PAYMENT_AWAITING_CHARGEBACK_REVERSAL']);
+const REVERSAL_NOTICES = new Set(['PAYMENT_DELETED', ...TEMPORARY_REVERSALS]);
 const RECEIPTS = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED']);
 const CONFIRMATIONS = new Set(['CHECKOUT_PAID', ...RECEIPTS]);
 const CHARGEBACK_STATES = new Set(['CHARGEBACK_REQUESTED', 'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
@@ -409,6 +410,25 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       if (order.cancelRequested) await finishCancellation(order.id);
       return;
     }
+    const notice = event.payment;
+    const temporaryReversal = prior && TEMPORARY_REVERSALS.has(event.type);
+    const seenBeforeLookup = order.observedAt?.[paymentId];
+    if (temporaryReversal && (prior.status === 'REFUNDED' || !matchesPaymentNotice(notice, order, paymentId) ||
+        notice.installmentLinked || (notice.dueDate && notice.dueDate !== prior.dueDate) ||
+        (event.at && [seenBeforeLookup, pending?.at].some(at => at && event.at < at)))) return;
+    const exactReversal = temporaryReversal && order.subscriptionId && prior.subscriptionId === order.subscriptionId &&
+      prior.grossCents === order.amountCents && (notice.reference === order.id || notice.subscriptionId === order.subscriptionId);
+    if (temporaryReversal && pending?.finalRefund) {
+      if (exactReversal && event.at && event.at > pending.at) throw retry();
+      return;
+    }
+    const awaitReversal = exactReversal && (PAID.has(prior.status) || prior.status === 'PARTIALLY_REFUNDED') && event.at &&
+      (!seenBeforeLookup || event.at > seenBeforeLookup) && (!pending?.at || event.at > pending.at || pending.eventId === event.id);
+    const holdReversal = () => {
+      holdPayment(order, paymentId, event, seenBeforeLookup);
+      throw retry();
+    };
+
     let payment = candidate?.payment;
     let lookupError;
     if (!payment) {
@@ -421,6 +441,7 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
         holdPayment(order, paymentId, event, order.observedAt?.[paymentId], finalRefundRequirement(event, prior, pending));
         throw retry();
       }
+      if (awaitReversal) holdReversal();
       if (prior && !pending && splitDoneNotice(event)) holdPayment(order, paymentId, event, order.observedAt?.[paymentId]);
       if (lookupError) throw lookupError;
       if (event.type !== 'PAYMENT_DELETED' || !prior || !['PENDING', 'OVERDUE', 'DELETED'].includes(prior.status)) throw retry();
@@ -431,13 +452,22 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
     if (payment.id !== paymentId || !sameReference(payment, order.id) ||
         (payment.customer != null && payment.customer !== order.customerId) ||
         (order.subscriptionId && payment.subscription != null && order.subscriptionId !== payment.subscription) ||
-        (payment.checkoutSession && order.checkoutId && payment.checkoutSession !== order.checkoutId)) return;
-    if (order.subscriptionId && (payment.customer == null || payment.subscription == null)) {
+        (payment.checkoutSession && order.checkoutId && payment.checkoutSession !== order.checkoutId) ||
+        (temporaryReversal && (contradictsInitialTerms(order, payment) ||
+          (payment.dueDate != null && payment.dueDate !== prior.dueDate)))) {
+      if (temporaryReversal && pending?.eventId === event.id) {
+        edit(order.id, draft => { delete draft.pendingChecks[paymentId]; });
+      }
+      return;
+    }
+    if (order.subscriptionId && (payment.customer == null || payment.subscription == null ||
+        (awaitReversal && incompleteInitialTerms(payment)))) {
       if (!matchesPaymentNotice(event.payment, order, paymentId) || contradictsInitialTerms(order, payment)) return;
       if (!prior && RECEIPTS.has(event.type) &&
           (event.payment.subscriptionId === order.subscriptionId || event.payment.reference === order.id) &&
           (payment.subscription === order.subscriptionId ||
             (payment.customer === order.customerId && payment.externalReference === order.id))) throw retry();
+      if (awaitReversal) holdReversal();
       if (!prior || !FINAL_REFUNDS.has(event.type)) return;
       const seen = order.observedAt?.[paymentId];
       const finalRefund = finalRefundRequirement(event, prior, pending);
@@ -501,6 +531,8 @@ export function createPersonalSplitRoutes({ cfg, recoveryCfg = cfg, ordersFile, 
       holdPayment(order, paymentId, event, seen, finalRefund);
       throw retry();
     }
+    if (awaitReversal && projected.status === 'REFUNDED' &&
+        (projected.issues.length || !finalRefundConfirmed({ full: true }, projected, prior))) holdReversal();
     // An earlier notice can still see the payment snapshot from before the verified split settled.
     if (older && prior?.splitStatus === 'DONE' && prior.reportedSplitCents != null && !prior.issues.length &&
         PAID.has(prior.status) && PAID.has(projected.status) && (prior.status === 'RECEIVED' || projected.status === prior.status) &&

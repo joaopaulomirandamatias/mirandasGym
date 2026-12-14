@@ -8,6 +8,7 @@ import { createAsaasSandbox, normalizeAsaasWebhook } from '../billing/asaas.js';
 import { createAsaasInbox } from '../billing/asaas-inbox.js';
 import { personalSplitConfig, personalSplitRecoveryConfig } from '../billing/personal-split-config.js';
 import { createPersonalSplitRoutes } from '../billing/personal-split-routes.js';
+import { createPersonalBilling } from '../billing/routes.js';
 
 const BASE = '/api/billing/personal-split';
 const learner = 'learner-fixture';
@@ -118,9 +119,19 @@ function fixture(t) {
     id: checkoutId, externalReference: orderId, status: 'PAID', chargeTypes: ['RECURRENT'],
   } });
   const readOrders = () => JSON.parse(fs.readFileSync(ordersFile, 'utf8'));
-  const openInbox = () => createAsaasInbox({ file: path.join(directory, 'inbox.enc'), secret: 'split-inbox-test-fixture',
-    now: () => now, process: notice => app.handleWebhook(notice) });
-  return { call, create, pay, send, openInbox, confirmCheckout, requests, restart, retryPaymentChecks: () => app.retryPaymentChecks(),
+  const webhookInbox = { file: path.join(directory, 'inbox.enc'), secret: 'split-inbox-test-fixture', now: () => now };
+  const openInbox = () => createAsaasInbox({ ...webhookInbox, process: notice => app.handleWebhook(notice) });
+  const postNotice = async (body, token = cfg.webhookToken) => {
+    const billing = createPersonalBilling({ provider, webhookInbox, now: () => now,
+      handleTopup: notice => app.handleWebhook(notice), readBody: req => req.body,
+      json: (_res, status, body) => ({ status, body }) });
+    try {
+      return await billing.routes['POST /api/billing/asaas/webhook']({ body, headers: { 'asaas-access-token': token } }, {});
+    } finally {
+      billing.stop();
+    }
+  };
+  return { call, create, pay, send, openInbox, postNotice, confirmCheckout, requests, restart, retryPaymentChecks: () => app.retryPaymentChecks(),
     get orderId() { return orderId; },
     hideUser(uid) { missingUsers.add(uid); return () => missingUsers.delete(uid); },
     revokeLink() { activeLink = null; }, replaceLink() { activeLink = 'grant_new'; },
@@ -905,6 +916,177 @@ test('a renewal receipt waits for the customer of the bound subscription to appe
   assert.equal(await inbox.run(), 1);
   assert.equal(inbox.accept(receipt), false);
   assert.deepEqual((await statement()).map(row => [row.paymentId, row.trainerNetCents]), [['pay_next', 4800], ['pay_first', 4800]]);
+});
+
+for (const [lookup, eventType, heldStatus] of [
+  ['unavailable', 'PAYMENT_REFUND_IN_PROGRESS', 'REFUND_IN_PROGRESS'],
+  ['incomplete', 'PAYMENT_CHARGEBACK_REQUESTED', 'CHARGEBACK_REQUESTED'],
+]) {
+  test(`a verified temporary reversal with an ${lookup} lookup holds a settled renewal and retries after restart`, async t => {
+    const f = fixture(t);
+    await f.create();
+    f.pay();
+    await f.confirmCheckout();
+    f.setTime('2027-02-20T12:00:00Z');
+    const paid = f.pay('pay_next', { dueDate: '2027-02-20', split: [{
+      id: 'split_next', walletId: recipient, percentualValue: 50, totalValue: 48, status: 'DONE',
+    }] });
+    await f.send('PAYMENT_RECEIVED', { payment: paid }, '2027-02-20 10:00:00');
+    const entries = async () => (await f.call(trainer, 'GET', '/statement')).body.entries;
+    const [original, previous] = await entries();
+    assert.deepEqual([original.trainerNetCents, previous.trainerNetCents], [4800, 4800]);
+    const held = { ...paid, status: heldStatus };
+    const notice = { id: 'evt_temporary_reversal', event: eventType, dateCreated: '2027-02-20 11:00:00', payment: held };
+    if (lookup === 'unavailable') f.failLookup(true);
+    else f.pay('pay_next', { ...held, customer: undefined, subscription: undefined });
+
+    assert.equal((await f.postNotice(notice, 'wrong-token')).status, 401);
+    assert.equal(await f.openInbox().run(), 0);
+    assert.deepEqual(await entries(), [original, previous]);
+    assert.equal((await f.postNotice(notice)).status, 200);
+    let inbox = f.openInbox();
+    assert.equal(await inbox.run(), 1);
+    const expected = { ...original, trainerNetCents: null, issuerNetCents: null, issues: ['verification-pending'] };
+    assert.deepEqual(await entries(), [expected, previous]);
+    assert.equal(f.savedOrder().pendingChecks.pay_next.eventId, notice.id);
+
+    f.restart([]);
+    f.failLookup(false);
+    inbox = f.openInbox();
+    f.pay('pay_next', paid);
+    const older = { ...notice, id: 'evt_older_temporary_reversal', dateCreated: '2027-02-20 10:59:00' };
+    inbox.accept(normalizeAsaasWebhook(older));
+    assert.equal(await inbox.run(), 1);
+    assert.deepEqual(await entries(), [expected, previous]);
+    assert.equal(f.savedOrder().pendingChecks.pay_next.eventId, notice.id);
+
+    f.pay('pay_next', held);
+    f.setTime('2027-02-20T12:00:05Z');
+    assert.equal(await inbox.run(), 1);
+    assert.equal(inbox.accept(normalizeAsaasWebhook(notice)), false);
+    assert.equal(f.savedOrder().pendingChecks?.pay_next, undefined);
+    const [confirmed, preserved] = await entries();
+    assert.deepEqual([confirmed.status, confirmed.reportedSplitCents, confirmed.trainerNetCents, confirmed.issuerNetCents],
+      [heldStatus, 4800, null, null]);
+    assert.deepEqual(preserved, previous);
+    assert.equal(f.requests.filter(({ method, pathname }) => method === 'POST' && pathname === '/checkouts').length, 1);
+  });
+}
+
+test('missing and contradictory temporary reversal proofs do not withhold a paid split, and a disproved retry clears its own hold', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const entry = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const original = await entry();
+  const held = { ...paid, status: 'REFUND_IN_PROGRESS' };
+  const notice = (id, payment = held) => normalizeAsaasWebhook({
+    id, event: 'PAYMENT_REFUND_IN_PROGRESS', dateCreated: '2027-01-20 11:00:00', payment,
+  });
+  f.pay('pay_first', { ...held, subscription: undefined });
+  let inbox = f.openInbox();
+  for (const [id, changes] of [
+    ['missing', { externalReference: undefined, subscription: undefined }],
+    ['wrong_subscription', { subscription: 'sub_other' }],
+    ['wrong_amount', { value: 101 }],
+    ['wrong_installment', { installment: 'installment_other' }],
+    ['malformed_checkout', { checkoutSession: 42 }],
+  ]) inbox.accept(notice('evt_' + id, { ...held, ...changes }));
+  assert.equal(await inbox.run(), 5);
+  assert.deepEqual(await entry(), original);
+
+  const conflictingLookup = { ...held, customer: 'cus_other' };
+  f.pay('pay_first', conflictingLookup);
+  inbox.accept(notice('evt_directly_disproved'));
+  assert.equal(await inbox.run(), 1);
+  assert.deepEqual(await entry(), original);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+
+  f.failLookup(true);
+  const temporary = notice('evt_missing_until_disproved');
+  inbox.accept(temporary);
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first.eventId, temporary.id);
+  assert.equal((await entry()).trainerNetCents, null);
+  f.restart([]);
+  f.failLookup(false);
+  f.setTime('2027-01-20T12:00:05Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+  assert.deepEqual(await entry(), original);
+});
+
+test('a temporary notice cannot displace a final refund awaiting verification', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const entry = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  const refund = { ...paid, status: 'REFUNDED', split: [{ ...paid.split[0], status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] };
+  const notice = (id, event, time, payment) => normalizeAsaasWebhook({ id, event, dateCreated: '2027-01-20 ' + time, payment });
+  const final = notice('evt_final_refund_wait', 'PAYMENT_REFUNDED', '11:00:00', refund);
+  f.failLookup(true);
+  let inbox = f.openInbox();
+  inbox.accept(final);
+  assert.equal(await inbox.run(), 1);
+  const pending = f.savedOrder().pendingChecks.pay_first;
+  assert.deepEqual(pending.finalRefund, { full: true });
+
+  const held = { ...paid, status: 'REFUND_IN_PROGRESS' };
+  inbox.accept(notice('evt_previous_hold', 'PAYMENT_REFUND_IN_PROGRESS', '10:59:00', held));
+  inbox.accept(notice('evt_subsequent_hold', 'PAYMENT_REFUND_IN_PROGRESS', '11:01:00', held));
+  assert.equal(await inbox.run(), 2);
+  assert.deepEqual(f.savedOrder().pendingChecks.pay_first, pending);
+  assert.equal((await entry()).trainerNetCents, null);
+
+  f.restart([]);
+  f.failLookup(false);
+  f.pay('pay_first', refund);
+  f.setTime('2027-01-20T12:00:05Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 2);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+  const settled = await entry();
+  assert.deepEqual([settled.status, settled.trainerNetCents, settled.customerRefundedCents], ['REFUNDED', 0, 10000]);
+  assert.equal(inbox.accept(final), false);
+});
+
+test('a temporary reversal retry reconciles a complete final refund without another notice', async t => {
+  const f = fixture(t);
+  await f.create();
+  const paid = f.pay();
+  await f.confirmCheckout();
+  const entry = async () => (await f.call(trainer, 'GET', '/statement')).body.entries[0];
+  assert.equal((await entry()).trainerNetCents, 4800);
+  const notice = normalizeAsaasWebhook({ id: 'evt_hold_until_full_refund', event: 'PAYMENT_REFUND_IN_PROGRESS',
+    dateCreated: '2027-01-20 11:00:00', payment: { ...paid, status: 'REFUND_IN_PROGRESS' } });
+  f.failLookup(true);
+  let inbox = f.openInbox();
+  inbox.accept(notice);
+  assert.equal(await inbox.run(), 1);
+  assert.equal((await entry()).trainerNetCents, null);
+
+  f.restart([]);
+  f.failLookup(false);
+  const refunded = { ...paid, status: 'REFUNDED', split: [{ ...paid.split[0], status: 'REFUNDED' }],
+    refunds: [{ status: 'DONE', value: 100, refundedSplits: [{ id: splitId, value: 48, done: true }] }] };
+  f.pay('pay_first', { ...refunded, refunds: [{ status: 'DONE', value: 100 }] });
+  f.setTime('2027-01-20T12:00:05Z');
+  inbox = f.openInbox();
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first.eventId, notice.id);
+  assert.equal((await entry()).status, 'RECEIVED');
+
+  f.pay('pay_first', refunded);
+  f.setTime('2027-01-20T12:00:15Z');
+  assert.equal(await inbox.run(), 1);
+  assert.equal(f.savedOrder().pendingChecks?.pay_first, undefined);
+  const final = await entry();
+  assert.deepEqual([final.status, final.trainerNetCents, final.customerRefundedCents, final.issues], ['REFUNDED', 0, 10000, []]);
+  assert.equal(inbox.accept(notice), false);
 });
 
 test('read-only projections hide cached names from legacy orders with a missing account', async t => {

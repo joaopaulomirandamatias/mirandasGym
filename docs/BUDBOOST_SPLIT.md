@@ -233,6 +233,8 @@ Repita o teste com o aviso de recebimento chegando antes do aviso de checkout pa
 
 Para testar um estorno de cobrança já lançada, faça a consulta omitir o cliente ou a assinatura após o aviso autenticado. O repasse fica em conferência enquanto faltam esses dados. Reinicie a API e confira que a fila aplica o estorno ao mesmo lançamento quando a consulta confirma o vínculo e o valor devolvido. [Detalhe da cobrança](https://docs.asaas.com/reference/recuperar-uma-unica-cobranca)
 
+Para testar um estorno em andamento ou uma contestação, envie um aviso autenticado de uma cobrança já liquidada e identificada pelo pedido ou pela assinatura. Faça a consulta falhar ou omitir o vínculo. Confira se o valor líquido aparece em conferência no extrato e se a fila retoma o aviso após reiniciar. Se a consulta seguinte já trouxer o estorno integral, confira se o lançamento só é concluído após a confirmação do valor devolvido e do estorno do repasse. [Eventos de cobrança do Asaas](https://docs.asaas.com/docs/webhook-para-cobrancas)
+
 Na primeira confirmação de uma renovação, simule a consulta ao Asaas com dados incompletos do vínculo da cobrança. Quando o aviso e a consulta apontarem para o pedido ou a assinatura já vinculada, a fila aguarda os dados completos para registrar o repasse da renovação. [Detalhe da cobrança](https://docs.asaas.com/reference/recuperar-uma-unica-cobranca)
 
 Se for preciso antecipar a conferência da próxima cobrança no Sandbox, gere o carnê da assinatura de teste. Isso permite verificar vencimento, valor e configuração do repasse antes do pagamento. A renovação só é aceita após conferir o pagamento recorrente e o webhook correspondente. [Geração de cobranças da assinatura](https://docs.asaas.com/reference/gerar-carne-de-assinatura)
