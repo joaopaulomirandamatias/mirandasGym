@@ -1019,6 +1019,46 @@ test('only the viewer gets elapsed time for an approved day linked to its own sy
   assert.deepEqual((await detail('alice')).ownApprovedActivity, [qualified[0]]);
 });
 
+test('check-ins use the challenge day for both numeric and legacy text workout times', async t => {
+  const { call, setTime, setWorkouts, restart } = await fixture(t);
+  const { id, code } = await create(call);
+  const actors = ['alice', 'bob'];
+  for (const actor of actors) assert.equal((await call('/join', { actor, body: { code } })).status, 200);
+  const submit = (actor, workoutId) => call('/checkin', { actor, body: { id, photo: file, shareWithGroup: true, workoutId } });
+  const review = checkinId => call('/review', { body: { id, checkinId, status: 'approved' } });
+  const detail = actor => call(`/detail?id=${id}`, { actor }).then(res => res.data);
+  const end = Date.parse('2026-08-01T02:30:00Z');
+  const start = end - 600_000;
+  const workout = { id: 'evening-workout', d: '2026-08-01', start, end };
+  setWorkouts('alice', [workout]);
+  setWorkouts('bob', [{ ...workout, start: String(start), end: String(end) },
+    { id: 'legacy-date', d: '2026-08-01', end: false }]);
+
+  for (const actor of actors) {
+    const sameDay = await submit(actor, workout.id);
+    assert.equal(sameDay.status, 201);
+    assert.equal(sameDay.data.checkin.day, '2026-07-31');
+    assert.equal((await review(sameDay.data.checkin.id)).status, 200);
+  }
+
+  setTime('2026-08-01T04:00:00Z');
+  for (const actor of actors) {
+    const followingDay = await submit(actor, workout.id);
+    assert.equal(followingDay.status, 422);
+    assert.equal(followingDay.data.code, 'challenge-workout');
+  }
+  const dateOnly = await submit('bob', 'legacy-date');
+  assert.equal(dateOnly.status, 201);
+  assert.equal((await review(dateOnly.data.checkin.id)).status, 200);
+
+  restart();
+  assert.deepEqual((await detail('alice')).ownApprovedActivity, [{ day: '2026-07-31', durationSeconds: 600 }]);
+  assert.deepEqual((await detail('bob')).ownApprovedActivity, [
+    { day: '2026-07-31', durationSeconds: 600 },
+    { day: '2026-08-01', durationSeconds: null },
+  ]);
+});
+
 test('check-in effort is optional and must be an integer between one and five', async t => {
   const { call, dir } = await fixture(t);
   const { id, code } = await create(call);

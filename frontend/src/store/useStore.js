@@ -25,7 +25,7 @@ import { changedRecoveryWorkouts, createSyncRecovery, earlierServerCopy, pending
 import { createWebWorkoutRecovery, webRecoveryWorkout } from '../lib/web-workout-recovery.js'
 import { saveWorkoutEdit, deleteEditedWorkout } from '../lib/session-edit.js'
 import { captureSessionExerciseDetails } from '../lib/session-exercise-details.js'
-import { planWorkoutQuotaConflicts, workoutAccessIssue, workoutAccessSnapshot, workoutLimitMessage } from '../lib/plan-workout-access.js'
+import { planWorkoutQuotaConflicts, restoresConfirmedExercises, workoutAccessIssue, workoutAccessKey, workoutAccessSnapshot, workoutLimitMessage } from '../lib/plan-workout-access.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import { appBase } from '../lib/app-base.js'
 import { linkTokenFromSearch, stripLinkFromUrl } from '../lib/device-link.js'
@@ -486,6 +486,7 @@ export const useStore = create((set, get) => {
   let rejoined = false     // the account signing in is the one this copy already belongs to (setUser)
   let pairedBase = null    // mobile build: the address of the paired server, while there is one
   let fpOf = null          // the copy the stored fingerprint was last taken of (confirmed)
+  let confirmedWorkoutBase = null
   let keeping = null       // phone: the file write of what keepForPrevious set aside, until it lands
   // The write of the saved copy this tab last read or made, and whose copy it was (joinSaved).
   let seenWid = (() => { try { return localStorage.getItem(WID_KEY) } catch { return null } })()
@@ -634,14 +635,34 @@ export const useStore = create((set, get) => {
     }
     else setSync({ offline: false, lastError, ...extra })
   }
+  const hasWorkoutRevision = (scope, base) => !!scope.uid && !!scope.server &&
+    Number.isSafeInteger(base?.rev) && base.rev >= 0 && typeof base.wid === 'string' && !!base.wid
+  const sameWorkoutRevision = (evidence, scope, base) => hasWorkoutRevision(scope, base) &&
+    evidence?.uid === scope.uid && evidence.server === scope.server && evidence.rev === base.rev && evidence.wid === base.wid
+
   // This device and the server hold the same copy: a push landed, a pull adopted, or a check found
   // that nothing moved on either side. The fingerprint is what signing out counts changes against.
   const confirmed = S => {
     const at = Date.now()
+    const scope = recoveryScope()
+    const { base } = metaOf()
+    const trackWorkouts = !!currentAppAccess(get()) && hasWorkoutRevision(scope, base)
+    const baseChanged = trackWorkouts ? !sameWorkoutRevision(confirmedWorkoutBase, scope, base) : !!confirmedWorkoutBase
+    const workoutRevision = trackWorkouts ? { ...scope, rev: base.rev, wid: base.wid } : null
+    const workouts = Array.isArray(S.workouts) ? S.workouts : []
+    confirmedWorkoutBase = workoutRevision && { ...workoutRevision, workouts }
     try {
       localStorage.setItem(SYNCED_AT_KEY, String(at))
-      if (fpOf !== S) { localStorage.setItem(SYNCED_FP_KEY, JSON.stringify(syncFingerprint(S))); fpOf = S }
-    } catch { /* storage refused — only the count is lost */ }
+      if (fpOf !== S || baseChanged) {
+        const fingerprint = syncFingerprint(S)
+        if (workoutRevision) {
+          const dates = Object.fromEntries(workouts.filter(Boolean).map(w => [JSON.stringify(workoutAccessKey(w)), w.d]))
+          fingerprint.workoutRevision = { ...workoutRevision, dates }
+        }
+        localStorage.setItem(SYNCED_FP_KEY, JSON.stringify(fingerprint))
+        fpOf = S
+      }
+    } catch { /* The confirmed copy is still usable in this session. */ }
     workoutAccessBlock = null
     if (webWorkoutRecovery && get().S === S && get().sync.localWorkoutSave) {
       if (webSave?.tok === currentSession()) webSave.confirmed = S
@@ -650,6 +671,21 @@ export const useStore = create((set, get) => {
     reached({ pending: false, lastSynced: at, ...(get().sync.workoutAccessIssue ? { workoutAccessIssue: null } : {}) })
   }
   const readFingerprint = () => { try { return JSON.parse(localStorage.getItem(SYNCED_FP_KEY)) } catch { return null } }
+
+  const canRestoreWorkout = (before, saved, conflict) => {
+    const scope = recoveryScope()
+    const { base } = metaOf()
+    if (sameWorkoutRevision(confirmedWorkoutBase, scope, base)) {
+      return restoresConfirmedExercises(confirmedWorkoutBase.workouts, saved.id, conflict)
+    }
+    // After reopening offline, the fingerprint still proves which saved workout changed on this
+    // device. Only defer that same-date edit to the server. A new workout or a move is not a restore.
+    const fingerprint = readFingerprint()
+    const proof = fingerprint?.workoutRevision
+    return sameWorkoutRevision(proof, scope, base) && before && before.id === saved.id && before.d === saved.d &&
+      Object.hasOwn(fingerprint.w ?? {}, saved.id) && proof.dates?.[JSON.stringify(saved.id)] === saved.d &&
+      (pendingRecoveryWorkouts({ workouts: [before] }, fingerprint)?.includes(saved.id) ?? false)
+  }
 
   // The server this device syncs with: the paired address on a phone, the page's own origin and
   // subpath (#238) in a browser. null on a phone without one — local mode, or a pairing lost
@@ -677,6 +713,7 @@ export const useStore = create((set, get) => {
     syncSession = { uid: get()?.user?.id ?? null, server: serverBase() }
     openingConfigSession = null
     lastAppAccess = null
+    confirmedWorkoutBase = null
     pushing = null
     pushAgain = false
     pulling = null
@@ -1443,6 +1480,7 @@ export const useStore = create((set, get) => {
     offlineChanges = false   // a push the previous account owed is not this one's to announce
     try { for (const k of [SYNC_KEY, DIRTY_KEY, SYNCED_AT_KEY, SYNCED_FP_KEY]) localStorage.removeItem(k) } catch { /* nothing to keep */ }
     fpOf = null
+    confirmedWorkoutBase = null
   }
 
   // Everything a sign-out leaves behind on this device, whichever way it was triggered. The owner
@@ -1983,7 +2021,9 @@ export const useStore = create((set, get) => {
         const previous = appAccess?.dailyExerciseLimit ? S.workouts.slice() : null
         saved = saveWorkoutEdit(S)
         const conflict = previous && planWorkoutQuotaConflicts(previous, S.workouts, appAccess)[0]
-        if (conflict) throw new Error(workoutLimitMessage(conflict.limit))
+        if (conflict && !canRestoreWorkout(previous.find(workout => workout?.id === saved.id), saved, conflict)) {
+          throw new Error(workoutLimitMessage(conflict.limit))
+        }
       })
       return saved
     },

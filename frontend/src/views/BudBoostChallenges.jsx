@@ -10,6 +10,7 @@ import { effortLabel, effortLabels } from '../lib/challenge-effort.js'
 import { prepareChallengePhoto } from '../lib/challenge-photo.js'
 import { copyText } from '../lib/clipboard.js'
 import { todayISO } from '../lib/format.js'
+import { timestampOf } from '../lib/history.js'
 import { confirmSheet } from '../sheets.jsx'
 import { useStore } from '../store/useStore.js'
 import { ChallengeCalendar, ChallengeGroupStats, ChallengeHero, ChallengeRanking } from './ChallengeOverview.jsx'
@@ -293,8 +294,8 @@ function workoutsToday(workouts, challenge) {
   })
   return workouts.filter(workout => {
     if (!workout?.id) return false
-    const time = workout.end ?? workout.start
-    if (!Number.isFinite(time) || Math.abs(time) >= 8.64e15) return workout.d === challenge.today
+    const time = timestampOf(workout.end ?? workout.start)
+    if (time === null || Math.abs(time) >= 8.64e15) return workout.d === challenge.today
     const parts = Object.fromEntries(formatter.formatToParts(time).map(part => [part.type, part.value]))
     return `${parts.year}-${parts.month}-${parts.day}` === challenge.today
   })

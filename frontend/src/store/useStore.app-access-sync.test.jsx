@@ -5,6 +5,7 @@ vi.mock('../lib/api.js', () => ({ api: vi.fn() }))
 
 import { api } from '../lib/api.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
+import { editCompletedSession } from '../lib/session-edit.js'
 import { DEF, useStore } from './useStore.js'
 
 const owner = { id: 'account-a', name: 'Ana' }
@@ -200,6 +201,112 @@ it('applies the new plan before going straight to a normal pull with local edits
     [revisionPath, 'GET'], ['/api/data', 'PUT'], ['/api/data', 'GET'],
   ])
   expect(localStorage.getItem('gym_dirty')).toBeNull()
+})
+
+const completedExercise = id => ({ id, sets: [{ w: 10, r: 8, done: true }] })
+const paidWorkout = { id: 'paid-workout', name: 'Treino salvo', d: '2026-09-01', start: 500, end: 1500,
+  entries: ['0025', '0043', '0294'].map(completedExercise) }
+const workoutRevision = { rev: 3, wid: 'confirmed-workout-write' }
+
+async function confirmPaidWorkout(workouts = [paidWorkout]) {
+  await connect(essential)
+  api.mockResolvedValueOnce({ rev: workoutRevision.rev, state: { ...structuredClone(DEF), workouts: structuredClone(workouts),
+    _ts: 120, _wid: workoutRevision.wid, _wids: [revision.wid] } })
+  await useStore.getState().pullState()
+  expect(useStore.getState().S.workouts).toEqual(workouts)
+  api.mockClear()
+}
+
+function editPaidWorkout(store, editEntries) {
+  store.getState().update(S => {
+    editCompletedSession(S, paidWorkout.id)
+    editEntries(S.active.entries)
+  })
+}
+
+function queueRemovalAndExpire() {
+  editPaidWorkout(useStore, entries => entries.pop())
+  expect(useStore.getState().saveHistoryEdit().entries.map(entry => entry.id)).toEqual(['0025', '0043'])
+  vi.setSystemTime(essential.expiresAt + 1)
+  expect(currentAppAccess(useStore.getState())).toEqual(free)
+}
+
+it('restores a confirmed exercise on the same date after Essencial expires and refuses a genuinely new one', async () => {
+  await confirmPaidWorkout()
+  queueRemovalAndExpire()
+  editPaidWorkout(useStore, entries => entries.push(completedExercise('0334')))
+  expect(() => useStore.getState().saveHistoryEdit()).toThrow(/2 different exercises/)
+  expect(useStore.getState().S.active.entries.at(-1).id).toBe('0334')
+  useStore.getState().update(S => { S.active.entries[2] = completedExercise('0294') })
+
+  expect(useStore.getState().saveHistoryEdit().entries.map(entry => entry.id)).toEqual(['0025', '0043', '0294'])
+  expect(useStore.getState().S.active).toBeNull()
+  api.mockResolvedValueOnce({ ok: true, rev: 4, wid: 'restored-workout-write' })
+  await useStore.getState().pushState()
+  const [, request] = api.mock.calls.at(-1)
+  expect(JSON.parse(request.body)).toMatchObject({ baseRev: workoutRevision.rev, baseWid: workoutRevision.wid,
+    state: { workouts: [{ entries: paidWorkout.entries }] } })
+})
+
+it('keeps the same confirmed edit after reload and preserves it if a newer server revision rejects the quota', async () => {
+  await confirmPaidWorkout()
+  queueRemovalAndExpire()
+  editPaidWorkout(useStore, entries => entries.push(completedExercise('0294')))
+  useStore.getState().setUser(null)
+  localStorage.setItem('gym_user', JSON.stringify(owner))
+  vi.resetModules()
+  const { useStore: reopened } = await import('./useStore.js')
+  try {
+    reopened.setState({ ready: true })
+    expect(currentAppAccess(reopened.getState())).toEqual(free)
+    expect(reopened.getState().S.active.editingWorkoutId).toBe(paidWorkout.id)
+    expect(reopened.getState().saveHistoryEdit().entries.map(entry => entry.id)).toEqual(['0025', '0043', '0294'])
+
+    const remote = { ...structuredClone(DEF), _ts: 140, _wid: 'newer-device-write',
+      _wids: [workoutRevision.wid], workouts: [{ ...paidWorkout, entries: paidWorkout.entries.slice(0, 2), _ts: 140 }] }
+    api.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 409, data: { rev: 4, state: remote } }))
+      .mockRejectedValueOnce(Object.assign(new Error('quota'), { status: 422, code: 'workout-daily-limit',
+        data: { conflicts: [{ date: paidWorkout.d, addedExerciseIds: ['0294'], workoutIds: [paidWorkout.id] }] } }))
+    await reopened.getState().pushState()
+    expect(api.mock.calls.map(([, request]) => JSON.parse(request.body)).map(body => [body.baseRev, body.baseWid]))
+      .toEqual([[workoutRevision.rev, workoutRevision.wid], [4, 'newer-device-write']])
+    expect(reopened.getState().S.workouts[0].entries.map(entry => entry.id)).toEqual(['0025', '0043', '0294'])
+    expect(reopened.getState().sync).toMatchObject({ pending: true, workoutAccessIssue: { code: 'workout-daily-limit' } })
+  } finally {
+    reopened.getState().setUser(null)
+  }
+})
+
+it('never uses another account’s confirmed workout or an unbound fingerprint to bypass local quota', async () => {
+  await confirmPaidWorkout()
+  const proof = JSON.parse(localStorage.getItem('gym_synced_fp'))
+  const second = { id: 'account-b', name: 'Bia' }
+  useStore.getState().setUser(second, { refresh: false })
+  localStorage.setItem('gym_sync', JSON.stringify({ ...workoutRevision, ts: 120 }))
+  useStore.setState({ ready: true, config: { ...config, appAccess: { ...free, userId: second.id } },
+    S: { ...structuredClone(DEF), workouts: [{ ...structuredClone(paidWorkout), entries: paidWorkout.entries.slice(0, 2) }] } })
+  editPaidWorkout(useStore, entries => entries.push(completedExercise('0294')))
+  localStorage.setItem('gym_synced_fp', JSON.stringify(proof))
+  expect(() => useStore.getState().saveHistoryEdit()).toThrow(/2 different exercises/)
+  delete proof.workoutRevision
+  localStorage.setItem('gym_synced_fp', JSON.stringify(proof))
+  expect(() => useStore.getState().saveHistoryEdit()).toThrow(/2 different exercises/)
+  expect(useStore.getState().S.active).not.toBeNull()
+})
+
+it('does not treat moving a workout to an already full date as a queued restoration', async () => {
+  const otherDay = '2026-09-02'
+  const otherWorkout = { ...paidWorkout, id: 'other-workout', d: otherDay, entries: paidWorkout.entries.slice(0, 2) }
+  await confirmPaidWorkout([paidWorkout, otherWorkout])
+  queueRemovalAndExpire()
+  useStore.getState().update(S => { S.workouts.find(row => row.id === paidWorkout.id).d = otherDay })
+  // Reopening the same account drops the in-memory confirmation. Only the scoped fingerprint remains.
+  useStore.getState().setUser(null)
+  useStore.getState().setUser(owner, { refresh: false })
+  useStore.setState({ config: { ...config, appAccess: free } })
+  editPaidWorkout(useStore, entries => entries.push(completedExercise('0294')))
+  expect(() => useStore.getState().saveHistoryEdit()).toThrow(/2 different exercises/)
+  expect(useStore.getState().S.active).toMatchObject({ editingWorkoutId: paidWorkout.id, d: otherDay })
 })
 
 it('does not let a concurrent config refresh overwrite a newer plan from the revision check', async () => {

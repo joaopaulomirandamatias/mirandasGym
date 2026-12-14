@@ -111,8 +111,8 @@ const isPerceivedEffort = value => Number.isInteger(value) && value >= 1 && valu
 function checkWorkout(workoutId, state, today, timeZone) {
   const id = typeof workoutId === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(workoutId) ? workoutId : null;
   const workout = id && Array.isArray(state?.workouts) && state.workouts.find(item => item?.id === id);
-  const time = workout?.end ?? workout?.start;
-  if (workout && (Number.isFinite(time) && Math.abs(time) < 8.64e15 ? dayAt(time, timeZone) === today : workout.d === today)) return id;
+  const time = workoutTimestamp(workout?.end ?? workout?.start);
+  if (workout && (time === null ? workout.d === today : dayAt(time, timeZone) === today)) return id;
   throw new ChallengeError(422, 'challenge-workout', 'Escolhe um treino registrado na tua conta no dia do desafio.');
 }
 

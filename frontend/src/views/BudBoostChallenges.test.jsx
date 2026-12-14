@@ -402,15 +402,18 @@ describe('desafios em grupo', () => {
     expect(button('Definir meta individual')).toBeTruthy()
   })
 
-  it('envia a foto sem compartilhamento por padrão e vincula um treino no fuso do desafio', async () => {
-    const workout = { id: 'treino-1', name: 'Treino A', end: Date.parse('2026-12-05T01:00:00Z'), d: '2026-12-05' }
-    mocks.workouts = [workout, { id: 'treino-2', name: 'Treino B', d: '2026-12-03' }]
+  it.each(['número', 'texto legado'])('vincula um treino salvo como %s no fuso do desafio e mantém a foto privada', async type => {
+    const timestamp = iso => type === 'número' ? Date.parse(iso) : String(Date.parse(iso))
+    const workout = { id: 'treino-1', name: 'Treino A', end: timestamp('2026-12-05T01:00:00Z'), d: '2026-12-05' }
+    mocks.workouts = [workout, { id: 'treino-2', name: 'Treino B', end: timestamp('2026-12-05T04:00:00Z'), d: '2026-12-04' },
+      { id: 'treino-3', name: 'Treino só com data', end: false, d: '2026-12-04' }]
     mocks.prepare.mockResolvedValue('fotoPNG')
     await render(`/desafios?id=${group.id}&treino=${workout.id}`)
     const form = host.querySelector('form')
+    const linked = form.elements.namedItem('workout')
     expect(form.querySelector('[name="share"]').checked).toBe(false)
-    expect(form.querySelector('select').value).toBe(workout.id)
-    expect(form.querySelector('select').textContent).not.toContain('Treino B')
+    expect(linked.value).toBe(workout.id)
+    expect([...linked.options].map(option => option.value)).toEqual(['', workout.id, 'treino-3'])
     expect(form.elements.namedItem('perceivedEffort').value).toBe('')
     const file = new File(['imagem'], 'treino.jpg', { type: 'image/jpeg' })
     const files = new DataTransfer()

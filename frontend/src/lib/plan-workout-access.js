@@ -1,6 +1,8 @@
-import { workoutQuotaConflicts } from '../../../api/coach/core/workout-access.js'
+import { completedWorkoutExerciseIds, workoutAccessKey, workoutQuotaConflicts } from '../../../api/coach/core/workout-access.js'
 import { canonicalExId } from './exercises.js'
 import { getLang } from './i18n-core.js'
+
+export { workoutAccessKey }
 
 export function planWorkoutQuotaConflicts(previous, next, appAccess) {
   const limit = appAccess?.dailyExerciseLimit
@@ -15,6 +17,17 @@ export function dailyWorkoutConflict(workouts, candidate, appAccess, replacedId)
   const next = previous.filter(workout => replacedId == null || workout.id !== replacedId)
   next.push(candidate)
   return planWorkoutQuotaConflicts(previous, next, appAccess)[0] ?? null
+}
+
+export function restoresConfirmedExercises(workouts, workoutId, { date, addedExerciseIds }) {
+  const confirmed = new Set()
+  let sameWorkout = false
+  for (const workout of workouts) {
+    if (workout?.d !== date) continue
+    if (workoutAccessKey(workout) === workoutId) sameWorkout = true
+    for (const id of completedWorkoutExerciseIds(workout, canonicalExId)) confirmed.add(id)
+  }
+  return sameWorkout && addedExerciseIds.every(id => confirmed.has(id))
 }
 
 export function workoutLimitMessage(limit) {

@@ -1023,7 +1023,7 @@ export const lifetimeVolume = S => (Array.isArray(S?.workouts) ? S.workouts : []
 // Finished sessions carry their canonical local calendar day in `d`. Keep it aligned with
 // History/calendar readers, and use the local start timestamp only for older records whose date
 // is missing or malformed. Invalid records stay out of the activity map.
-const timestampOf = value => {
+export const timestampOf = value => {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null
   if (typeof value === 'string' && value.trim()) {
     const n = Number(value)
