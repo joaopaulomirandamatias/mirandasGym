@@ -464,7 +464,7 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
     canSeeCollectiveMilestone({ challengeId, viewerId }) {
       return canReadMilestone(currentSocialGroup(challengeId, viewerId), viewerId);
     },
-    canSee({ challengeId, viewerId, authorId, checkinId, commentId, parentId, reactionUserId, followingOnly, newsEpoch }) {
+    canSee({ challengeId, viewerId, authorId, checkinId, commentId, parentId, reactionUserId, followingOnly, newsEpoch, conversationEpoch }) {
       const group = currentSocialGroup(challengeId, viewerId);
       if (!group) return false;
       const viewer = viewerOf(group, viewerId);
@@ -478,6 +478,9 @@ export function createChallengeRoutes({ dataDir, json, readBody, readSession, us
       if (commentId) {
         const comment = visibleComment(checkin, viewer, commentId);
         if (!comment || comment.userId !== authorId || comment.parentId !== parentId) return false;
+        if (conversationEpoch !== undefined && (conversationEpoch > (group.newsEpoch ?? 0) || conversationEpoch < Math.max(
+          newsEpochBoundary(group, viewerId, authorId), newsEpochBoundary(group, viewerId, checkin.userId)
+        ))) return false;
         return !parentId || checkin.comments.some(parent => parent.id === parentId && parent.userId === viewerId);
       }
       if (reactionUserId) return reactionUserId === authorId && !!checkin.reactions?.some(row => row.userId === reactionUserId);

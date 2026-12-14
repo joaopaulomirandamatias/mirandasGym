@@ -148,12 +148,12 @@ describe('a second tab while the first one changes owner', () => {
 
   it('a device-link sign-in to another account with a second tab open copies nothing of the old account', async () => {
     DEF = (await import('./useStore.js')).DEF
-    const srv = server({ ...account(), _rev: 1 })
+    const srv = server({ ...account(), lang: 'es', langAuto: false, _rev: 1 })
     localStorage.setItem('gym_owner', OWNER)
     savedCopy(srv.doc, 1)
     const A = await openTab({ id: OWNER, name: 'Xavi' })
     const B = await openTab({ id: OWNER, name: 'Xavi' })
-    const yan = { ...clone(DEF), _ts: 50, workouts: [w('yW1', '2026-09-05')], _rev: 4 }
+    const yan = { ...clone(DEF), lang: 'pt-BR', langAuto: false, _ts: 50, workouts: [w('yW1', '2026-09-05')], _rev: 4 }
     srv.doc = yan   // the server now answers as Yan's account
 
     await act(A, () => A.getState().setUser({ id: 'Y-' + OWNER, name: 'Yan' }, { adopt: true }))
@@ -163,11 +163,13 @@ describe('a second tab while the first one changes owner', () => {
     expect(pre.routines || []).toEqual([])
     expect(ids(saved())).toEqual([])
     expect(ids(B.getState().S)).toEqual([])
+    expect(B.getState().S.langAuto).toBe(true)
 
     await act(A, () => A.getState().adoptProfile(async () => false))   // "Keep profile as is"
     expect(ids(srv.doc)).toEqual(['yW1'])
     expect(srv.doc.routines || []).toEqual([])
     expect(ids(saved())).toEqual(['yW1'])
+    expect(A.getState().S).toMatchObject({ lang: 'pt-BR', langAuto: false })
     await act(B, () => B.getState().update(s => { s.bodyweight = [...(s.bodyweight || []), { d: '2026-09-06', w: 70, t: Date.now() }] }))
     await act(A, () => A.getState().pushState())
     expect(ids(srv.doc)).toEqual(['yW1'])

@@ -41,8 +41,8 @@ describe('exercise animations default', () => {
   })
 })
 
-// A reset, or another account signing in on this device, starts a new profile: the same new
-// defaults as a first run, in the language already on screen, and the reset keeps its stamps.
+// A reset keeps the current profile's language and reset stamps. Another account starts with
+// the first-run defaults while its own copy loads.
 describe('starting over', () => {
   const old = () => ({ ...JSON.parse(JSON.stringify(DEF)), lang: 'de', weighIn: true, gifSize: 'full', resetAt: 5, resetIds: { workouts: ['w-old'] }, workouts: [{ id: 'w1', d: '2026-09-01', entries: [] }] })
   afterEach(() => { localStorage.clear(); useStore.setState({ S: JSON.parse(JSON.stringify(DEF)), user: null, ready: false }) })
@@ -72,6 +72,6 @@ describe('starting over', () => {
     expect(S.workouts).toEqual([])
     expect(S.weighIn).toBe(false)
     expect(S.gifSize).toBe('mini')
-    expect(S.lang).toBe('de')
+    expect(S).toMatchObject({ lang: freshState().lang, langAuto: true })
   })
 })

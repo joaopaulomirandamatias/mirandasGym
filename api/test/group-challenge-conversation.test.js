@@ -184,6 +184,57 @@ test('a blocked reply author or ancestor removes subscriber eligibility permanen
   assert.equal((await f.inbox(follower)).filter(item => item.kind === 'reply').length, 1);
 });
 
+test('a block cancels a pending direct reply push after unblocking and restarting', async t => {
+  const f = fixture(t);
+  assert.equal((await f.call('PATCH', 'alerts/preference', parent, { delivery: 'immediate', pushKinds: ['comment'] })).status, 200);
+  const { id: parentId } = (await f.post(parent)).data.comment;
+  assert.equal((await f.post(member, { parentId })).status, 201);
+  assert.equal((await f.inbox(parent)).filter(item => item.kind === 'reply').length, 1);
+
+  // The recipient loses access through the owner of the photo, even though the reply author is someone else.
+  assert.equal((await f.block(parent, owner)).status, 200);
+  assert.equal((await f.comments(parent)).status, 404);
+  await f.tick();
+  assert.deepEqual(f.delivered, []);
+  assert.equal((await f.block(parent, owner, 'unblock')).status, 200);
+  f.restart();
+
+  assert.equal((await f.comments(parent)).status, 200);
+  assert.equal((await f.inbox(parent)).filter(item => item.kind === 'reply').length, 1);
+  await f.tick();
+  assert.deepEqual(f.delivered.map(row => row.userId), [], 'no push for a reply from before the block');
+
+  f.advance(16);
+  assert.equal((await f.post(member, { parentId })).status, 201);
+  await f.tick();
+  assert.deepEqual(f.delivered.map(row => row.userId), [parent]);
+  assert.deepEqual(f.errors, []);
+});
+
+test('a daily digest cannot resume a direct comment from before a block, including stored conversation epochs', async t => {
+  const f = fixture(t);
+  assert.equal((await f.call('PATCH', 'alerts/preference', owner, { delivery: 'daily', pushKinds: ['comment'] })).status, 200);
+  await f.following(follower, true);
+  assert.equal((await f.post(member)).status, 201);
+  const beforeUpgrade = f.snapshot();
+  assert.equal(beforeUpgrade.events[0].conversation.followers.length, 1);
+  delete beforeUpgrade.events[0].directConversationEpoch;
+  fs.writeFileSync(f.eventsPath, JSON.stringify(beforeUpgrade));
+  f.restart();
+
+  assert.equal((await f.block(owner, member)).status, 200);
+  assert.deepEqual(await f.inbox(owner), []);
+  assert.equal((await f.block(owner, member, 'unblock')).status, 200);
+  assert.equal((await f.inbox(owner)).length, 1);
+  await f.tick();
+  assert.deepEqual(f.delivered, []);
+
+  assert.equal((await f.post(member)).status, 201);
+  await f.tick();
+  assert.deepEqual(f.delivered.map(row => row.userId), [owner]);
+  assert.deepEqual(f.errors, []);
+});
+
 test('withdrawal, blocks with the check-in owner and leaving revoke the subscription', async t => {
   const f = fixture(t);
   const audience = shareWithGroup => f.call('PATCH', 'audience', owner, { checkinId: f.checkinId, shareWithGroup });

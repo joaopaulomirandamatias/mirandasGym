@@ -397,9 +397,8 @@ export function freshState() {
   return s
 }
 
-// A copy that starts over on this device: Reset everything, or another account signing in here.
-// It is a new profile like freshState's (weigh-in off, small animations), but in the language
-// already on screen, and still marked as never picked when it never was.
+// Reset everything starts the same profile over but keeps its language choice, including
+// whether it follows the device's language automatically.
 export function restartedState(cur) {
   const s = freshState()
   if (cur?.lang) { s.lang = cur.lang; s.langAuto = cur.langAuto === true }
@@ -1318,7 +1317,7 @@ export const useStore = create((set, get) => {
         .then(({ useUI }) => useUI.getState().toast(t('Signed in from another tab. Your workout came along, keep going here.')))
         .catch(() => {})
     }
-    const S = restartedState(get().S)
+    const S = freshState()
     meta.set(S, { base: null, owed: false })
     seenWid = readWid()
     seenOwner = owner
@@ -2225,7 +2224,9 @@ export const useStore = create((set, get) => {
           localStorage.setItem('gym_owner_name', u.name || '')
           localStorage.setItem('gym_owner', u.id)
           seenOwner = u.id
-          persist(restartedState(get().S), false)
+          // These defaults await the new owner's copy. A second tab must not treat them as a
+          // settings edit newer than that account's saved preferences.
+          persist(freshState(), false, false)
           setSync({ pending: false, lastSynced: 0, lastError: null })
         }
         // The mark, with the names of what this copy holds now (`pre`) — what the question is

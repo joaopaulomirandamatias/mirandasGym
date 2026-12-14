@@ -200,7 +200,7 @@ export function createChallengeAlerts({
     return { ...store, policies: [...rows, policy] };
   }
 
-  function eventVisible(event, viewerId) {
+  function eventVisible(event, viewerId, forPush = false) {
     if (!event.recipients.includes(viewerId)) return false;
     if (event.kind === COLLECTIVE_MILESTONE) {
       return !!social.canSeeCollectiveMilestone?.({ challengeId: event.challengeId, viewerId });
@@ -221,12 +221,15 @@ export function createChallengeAlerts({
         subscriptionId: follower.subscriptionId, epoch: event.conversation.epoch });
     }
     const news = NEWS_EVENTS.has(kind);
+    const directEpoch = forPush && CONVERSATION_EVENTS.has(kind)
+      ? event.directConversationEpoch ?? event.conversation?.epoch ?? event.noticeEpoch : undefined;
     return social.canSee({
       challengeId, viewerId, authorId: actorId, checkinId, commentId,
       ...(kind === 'reply' ? { parentId } : {}),
       ...(kind === 'reaction' ? { reactionUserId: actorId } : {}),
       followingOnly: news && !event.groupRecipients?.includes(viewerId),
-      ...(news ? { newsEpoch: event.newsEpoch ?? 0 } : {})
+      ...(news ? { newsEpoch: event.newsEpoch ?? 0 } : {}),
+      ...(validSeq(directEpoch) ? { conversationEpoch: directEpoch } : {})
     });
   }
 
@@ -336,12 +339,14 @@ export function createChallengeAlerts({
 
   function conversationRecipients({ challengeId, actorId, checkinId, commentId, parentId, ownerId }) {
     const discussion = social.conversationAudience?.({ challengeId, authorId: actorId, checkinId, commentId, parentId });
+    const epoch = discussion?.epoch;
     // Keep one source for the direct recipient even when that person also follows the check-in.
-    const followers = validSeq(discussion?.epoch) && Array.isArray(discussion.followers)
+    const followers = validSeq(epoch) && Array.isArray(discussion.followers)
       ? discussion.followers.filter(row => row && isKey(row.userId) && isKey(row.subscriptionId) && row.userId !== ownerId && row.userId !== actorId)
       : [];
     return { recipients: [ownerId, ...followers.map(row => row.userId)],
-      ...(followers.length ? { conversation: { epoch: discussion.epoch, followers } } : {}) };
+      ...(validSeq(epoch) ? { directConversationEpoch: epoch } : {}),
+      ...(followers.length ? { conversation: { epoch, followers } } : {}) };
   }
 
   function append(event, store = state(), audience) {
@@ -600,7 +605,7 @@ export function createChallengeAlerts({
   function pushEligible(event, policy, kinds) {
     const kind = pushKind(event);
     return kinds.includes(kind) && event.seq > (policy.pushKindSince?.[kind] ?? 0) &&
-      newEnoughForPush(event, policy) && eventVisible(event, policy.userId);
+      newEnoughForPush(event, policy) && eventVisible(event, policy.userId, true);
   }
 
   function eligibleWeeklyCandidate(policy, weekStart, kinds, matches = () => true) {

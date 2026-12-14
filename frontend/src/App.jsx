@@ -14,7 +14,7 @@ import { setWeightDecimals, isoOf } from './lib/format.js'
 import { withWatchForm } from './lib/daily-form.js'
 import { accentValue, applyAccent } from './lib/accent.js'
 import { seasonAccent } from './lib/seasonal.js'
-import { setLang, useLang, baseLang, t } from './lib/i18n.js'
+import { LANGS, getLang, setLang, useLang, baseLang, t } from './lib/i18n.js'
 import { effectiveLang } from './lib/default-lang.js'
 import { setPlayOnSilent, setVibrate, setAlarmBuzzer, setNativeBuzzer } from './lib/sound.js'
 import { setKnownBands } from './lib/bands.js'
@@ -267,11 +267,14 @@ function Shell() {
     mql.addEventListener('change', onChange)
     return () => mql.removeEventListener('change', onChange)
   }, [S.theme, accent])
-  // A profile that never picked a language follows the instance default or the browser (#303) —
-  // worked out here, on this device, and never written into the synced state (lib/default-lang.js).
+  // The signed-out web screen follows this device's choice. A profile can still be on disk
+  // with changes to sync when its owner signs back in, so its preferences stay with that profile.
   const config = useStore(s => s.config)
-  const lang = effectiveLang(S, config ?? (BUDBOOST_SERVER ? { default_lang: APP_LANGUAGE } : null))
-  useEffect(() => { setLang(lang, S.enParens?.[baseLang(lang)] ?? true, S.enOnly?.[baseLang(lang)] === true) }, [lang, S.enParens, S.enOnly])
+  const languagePrefs = BUD_BRANDING && !MOBILE && !user && !isGuest ? { lang: APP_LANGUAGE, langAuto: true } : S
+  const lang = effectiveLang(languagePrefs, config ?? (BUDBOOST_SERVER ? { default_lang: APP_LANGUAGE } : null))
+  const showEnglishNames = languagePrefs.enParens?.[baseLang(lang)] ?? true
+  const englishNamesOnly = languagePrefs.enOnly?.[baseLang(lang)] === true
+  useEffect(() => { setLang(lang, showEnglishNames, englishNamesOnly) }, [lang, showEnglishNames, englishNamesOnly])
   // Same shape as the language: a module-level display setting, pushed when it changes (#139).
   // The profile's weight step (Settings → Weight step, lib/weight-step.js) stands in for each lift's
   // default step. Set while the shell renders, before the screens under it work out a step, and
@@ -419,9 +422,24 @@ function Shell() {
     if (loc.pathname + loc.search !== target) navigate(target)
   })
   useTourOffer(setupDone, loadTour)
-  // The boot screen in index.html covers the start; it goes once there is something to show.
-  useEffect(() => { if (ready || authed) hideBoot() }, [ready, authed])
-  if (!ready && !authed) return (
+  const publicWeb = BUD_BRANDING && !MOBILE && !DEMO &&
+    !globalThis.navigator?.standalone && !globalThis.matchMedia?.('(display-mode: standalone)')?.matches
+  const webEntry = publicWeb && !config?.oidc
+  const providerRegistrationLink = publicWeb && oidcRegistrationOn(config)
+  const onWelcome = webEntry && !authed && loc.pathname === '/'
+  const showEntry = !authed || !!(BUDBOOST_SERVER && needsMobileOnboarding)
+  const [localizedScreen, setLocalizedScreen] = useState(null)
+  const screen = showEntry ? 'entry' : 'account'
+  const localeReady = getLang() === (Object.hasOwn(LANGS, lang) ? lang : 'en')
+  const sessionReady = ready || authed
+  // The homepage has its own Portuguese copy. Sign-in and the account wait for their first
+  // dictionary when switching between them, including after an expired local session.
+  const canShow = sessionReady && (!BUD_BRANDING || onWelcome || localizedScreen === screen || localeReady)
+  useEffect(() => {
+    if (BUD_BRANDING && sessionReady && !onWelcome && localeReady) setLocalizedScreen(screen)
+  }, [sessionReady, onWelcome, screen, localeReady])
+  useEffect(() => { if (canShow) hideBoot() }, [canShow])
+  if (!canShow) return (
     <div id="app">
       <div style={{ paddingTop: '44vh', display: 'flex', justifyContent: 'center' }}>
         <BrandMark height={28} />
@@ -429,12 +447,7 @@ function Shell() {
     </div>
   )
 
-  const publicWeb = BUD_BRANDING && !MOBILE && !DEMO &&
-    !globalThis.navigator?.standalone && !globalThis.matchMedia?.('(display-mode: standalone)')?.matches
-  const webEntry = publicWeb && !config?.oidc
-  const providerRegistrationLink = publicWeb && oidcRegistrationOn(config)
-  const onWelcome = webEntry && !authed && loc.pathname === '/'
-  const view = l => (!authed || (BUDBOOST_SERVER && needsMobileOnboarding)
+  const view = l => (showEntry
     ? onWelcome
       ? <Suspense fallback={<div className="public-loading"><BrandMark height={32} /></div>}><PublicWelcome /></Suspense>
       : <Login publicEntry={webEntry} createAccount={(webEntry || providerRegistrationLink) && l.pathname === '/cadastro'}

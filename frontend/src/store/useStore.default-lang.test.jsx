@@ -12,7 +12,7 @@ vi.mock('../lib/api.js', () => ({ api: vi.fn() }))
 vi.mock('./useUI.js', () => ({ useUI: { getState: () => ({ toast: vi.fn() }) } }))
 
 import { api } from '../lib/api.js'
-import { effectiveLang } from '../lib/default-lang.js'
+import { effectiveLang, langPick, rememberLangPick } from '../lib/default-lang.js'
 import { useStore, freshState, DEF } from './useStore.js'
 
 const clone = v => JSON.parse(JSON.stringify(v))
@@ -89,5 +89,93 @@ describe('instance default language', () => {
     expect(puts()).toHaveLength(0)
     expect(useStore.getState().S.lang).toBe('de')
     expect(shown()).toBe('en')
+  })
+})
+
+describe('language on a shared browser', () => {
+  const current = () => useStore.getState()
+  const workout = id => ({ id, d: '2026-09-01', start: 1, end: 2, entries: [] })
+  const profile = (lang, langAuto) => ({ ...clone(DEF), _ts: 100, lang, langAuto })
+  let signedIn, remote, rev
+
+  beforeEach(() => {
+    signedIn = false
+    remote = null
+    rev = 1
+    useStore.setState({ S: freshState(), user: null, ready: true })
+    rememberLangPick('fr')
+    api.mockImplementation(async (path, opts) => {
+      if (path === '/api/config') return { signed_in: signedIn, default_lang: 'pt-BR', allow_guest: false }
+      if (path === '/api/logout') { signedIn = false; return { ok: true } }
+      if (path !== '/api/data') throw new Error('Unexpected request ' + path)
+      if (!signedIn) throw Object.assign(new Error('Session expired'), { status: 401 })
+      if (opts?.method === 'PUT') {
+        remote = JSON.parse(opts.body).state
+        return { ok: true, rev: ++rev }
+      }
+      return { state: clone(remote), rev }
+    })
+  })
+
+  async function signIn(id, state) {
+    signedIn = true
+    remote = state
+    current().setUser({ id }, { adopt: true, refresh: false })
+    await current().adoptProfile(async () => false)
+  }
+
+  async function expireSession() {
+    signedIn = false
+    await current().boot()
+    expect(current().user).toBeNull()
+  }
+
+  it('keeps the device choice across explicit logout and uses the next profile’s chosen or automatic language', async () => {
+    await signIn('auto', profile('de', true))
+    expect(shown()).toBe('fr')
+    expect(current().S.lang).toBe('de')
+    await current().signOut({ force: true })
+    expect(shown()).toBe('fr')
+
+    await signIn('explicit', profile('es', false))
+    expect(shown()).toBe('es')
+    expect(langPick()).toBe('fr')
+    await current().signOut({ force: true })
+    expect(shown()).toBe('fr')
+  })
+
+  it('does not give a new account the last owner’s language after expiry, including on its first sync', async () => {
+    await signIn('first', profile('es', false))
+    await expireSession()
+    expect(localStorage.getItem('gym_owner')).toBe('first')
+    expect(current().S.lang).toBe('es')
+
+    await signIn('second', null)
+    expect(current().user.id).toBe('second')
+    expect(current().S.langAuto).toBe(true)
+    expect(shown()).toBe('fr')
+    current().update(s => { s.workouts = [workout('second-workout')] })
+    await current().pushState()
+    expect(remote).toMatchObject({ langAuto: true, workouts: [{ id: 'second-workout' }] })
+    expect(remote.lang).not.toBe('es')
+    await current().signOut({ force: true })
+  })
+
+  it('keeps the same account’s chosen language and unsynced workout after reauthentication and reset preserves the language', async () => {
+    const saved = { ...profile('es', false), workouts: [workout('saved-workout')] }
+    await signIn('first', saved)
+    current().update(s => { s.workouts.push(workout('offline-workout')) })
+    await expireSession()
+    expect(current().S.workouts.map(w => w.id)).toEqual(['saved-workout', 'offline-workout'])
+
+    await signIn('first', saved)
+    expect(shown()).toBe('es')
+    expect(remote).toMatchObject({ lang: 'es', langAuto: false })
+    expect(remote.workouts.map(w => w.id).sort()).toEqual(['offline-workout', 'saved-workout'])
+    await current().resetEverything()
+    await current().pushState()
+    expect(remote).toMatchObject({ lang: 'es', langAuto: false, workouts: [] })
+    expect(shown()).toBe('es')
+    await current().signOut({ force: true })
   })
 })

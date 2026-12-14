@@ -16,7 +16,7 @@ As fases indicam a ordem proposta de implementação. Datas, preços, limites de
 | Lembretes e metas | Configuração verificada | No emulador, o lembrete por dia de treino aceitou ativação e mostrou o campo de horário. Lembretes de academia e de registro aparecem no app. O menu web e a chave pública de notificações estão acessíveis. A entrega em segundo plano em aparelhos reais continua como teste de aceitação. |
 | Central semanal | Publicada no Railway | A mesma conta abriu a central no domínio do BudBoost em navegadores com tela de computador e celular. A tela mostra o progresso da semana, o próximo treino, os marcos pessoais e o acesso aos lembretes. [Acompanhamento com o Buddy](BUDDY_ACOMPANHAMENTO.md) |
 
-Na tela de entrada, o BudBoost aplica a última escolha de idioma. Isso vale também quando um pacote solicitado antes termina de carregar depois da escolha mais recente.
+Na primeira abertura, a tela de entrada aguarda o idioma selecionado. O português do Brasil é o padrão do BudBoost. A última escolha feita na entrada vale para o dispositivo, inclusive quando um pacote solicitado antes termina de carregar depois da escolha mais recente. Se uma sessão expirar, a preferência do perfil fica com os dados locais da conta para quando o titular voltar. Outra conta começa com a preferência do dispositivo até carregar seu próprio perfil.
 
 ## Próximas entregas
 
@@ -73,6 +73,8 @@ Os avisos ficam na caixa do desafio por até 30 dias. O push começa desativado 
   - **Aceite.** Só a publicação original recebe a marca de estreia, mesmo se a aprovação for repetida ou a foto voltar a ser compartilhada. A publicação gera no máximo um aviso de check-in por destinatário. O primeiro treino privado permanece privado. Retirar o compartilhamento remove o destaque para o grupo.
 - **D18 · Acompanhar a conversa de um check-in.** Em **Comentários**, permitir que um integrante acompanhe aquela publicação para receber avisos de novos comentários e respostas sem precisar participar da conversa. A inscrição é opcional e privada. A pessoa pode desfazer a escolha no mesmo local. O push respeita a categoria **Comentários**, o horário silencioso, a pausa e a preferência por aviso imediato ou resumo diário.
   - **Aceite.** Começar a acompanhar vale para comentários novos. Quem também é autor da publicação ou recebe uma resposta direta vê um único aviso por mensagem. Deixar de acompanhar cancela os avisos pendentes gerados pela inscrição. Revogar a foto, bloquear ou sair do desafio encerra as entregas ligadas ao conteúdo que perdeu a permissão.
+
+Quando um bloqueio interrompe o acesso à conversa, os avisos de comentários e respostas que ainda estavam na fila deixam de ser enviados. Após o desbloqueio, as novas interações podem gerar avisos conforme a preferência de cada participante.
 
 #### Próximas melhorias de incentivo
 
