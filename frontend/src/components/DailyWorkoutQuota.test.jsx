@@ -105,3 +105,23 @@ it('leaves the quota hidden for unlimited plans and when the server reports that
   expect(mocked.api).toHaveBeenCalledOnce()
   expect(host.textContent).toBe('')
 })
+
+it('does not read or display counts while account adoption or authentication is unresolved', async () => {
+  mocked.api.mockResolvedValue(saved(1))
+  mocked.state.S.workouts = [workout('0025')]
+  for (const flags of [
+    { held: true, auth: false, status: 'offline' },
+    { held: true, auth: false, status: 'error' },
+    { held: false, auth: true, status: 'offline' },
+  ]) {
+    mocked.state.sync = { ...mocked.state.sync, ...flags }
+    await render()
+    expect(host.textContent).toBe('')
+  }
+  expect(mocked.api).not.toHaveBeenCalled()
+
+  mocked.state.sync = { ...mocked.state.sync, held: false, auth: false, status: 'ok' }
+  await render()
+  expect(mocked.api).toHaveBeenCalledOnce()
+  expect(host.textContent).toContain('Sincronizado · 1 de 2 exercícios')
+})

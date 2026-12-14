@@ -126,6 +126,8 @@ O **custo por entrega** divide o valor estimado dos avisos faturáveis pelas ent
 
 O servidor calcula o acesso a partir do ciclo individual pago. A cota compara os registros que já chegaram com o treino que está sendo gravado. Identificadores antigos do mesmo exercício contam uma vez. Séries de aquecimento ficam fora da cota. Dados anteriores continuam guardados e disponíveis para exportação e para consulta completa no Essencial.
 
+Em **Configurações → Conta → Meu plano**, a pessoa consulta o catálogo, a janela do histórico, o limite de exercícios e o vencimento do acesso quando houver. No Grátis, a cota distingue a contagem confirmada no servidor da contagem no aparelho. O atalho para exportar o backup inclui os treinos anteriores. Se um treino aguardar ajuste para sincronizar, o painel leva ao histórico. O navegador oferece acesso às assinaturas de teste para as contas autorizadas, enquanto o app instalado mostra os direitos da sessão.
+
 No piloto, use `BUDBOOST_APP_ACCESS_PILOT=1` e liste as contas de teste em `BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS`. A API valida também os treinos registrados pelo personal ou por token. Se dois aparelhos ultrapassarem a cota juntos, a gravação fica pendente neste aparelho. O histórico oferece acesso aos treinos a ajustar, e a sincronização tenta de novo após editar ou usar **Sincronizar agora**. Para homologar, testar a alteração pelo personal, o registro offline em dois aparelhos e um ciclo Essencial confirmado sem créditos.
 
 ## Entender meu progresso

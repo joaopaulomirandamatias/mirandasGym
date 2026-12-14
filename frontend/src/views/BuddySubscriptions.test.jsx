@@ -34,11 +34,24 @@ afterEach(() => {
   host.remove()
 })
 
-const render = () => act(async () => root.render(<MemoryRouter initialEntries={['/buddy/subscriptions?success=true']}>
+const render = (entry = '/buddy/subscriptions?success=true') => act(async () => root.render(<MemoryRouter initialEntries={[entry]}>
   <BuddySubscriptions />
 </MemoryRouter>))
 const card = kind => [...host.querySelectorAll('section')].find(section => section.querySelector('h2')?.textContent === kind)
 const checkout = () => [...host.querySelectorAll('a')].find(link => link.textContent === 'Abrir checkout no Asaas Sandbox')
+
+it.each([
+  [{ fromAccount: true }, 'Voltar à conta', '/settings/account'],
+  [null, 'Voltar ao Buddy', '/buddy'],
+  [{ fromAccount: 'true', returnTo: '/admin' }, 'Voltar ao Buddy', '/buddy'],
+])('keeps the back link scoped to its expected origin (%j)', async (state, label, path) => {
+  api.mockResolvedValue(payload())
+  await render({ pathname: '/buddy/subscriptions', state })
+  const back = host.querySelector('header a')
+  expect(back.getAttribute('aria-label')).toBe(label)
+  expect(back.getAttribute('href')).toBe(path)
+  expect(back.dataset.back).toBe(path)
+})
 
 it('starts checkout for the selected group plan and uses the server status after return', async () => {
   const url = 'https://sandbox.asaas.com/checkoutSession/show?id=test'

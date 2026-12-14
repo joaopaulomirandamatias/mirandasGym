@@ -75,9 +75,10 @@ export default function DailyWorkoutQuota({ date = todayISO() }) {
   useLang()
   const access = useStore(currentAppAccess)
   const status = useStore(s => s.sync?.status)
+  const accountBlocked = useStore(s => !!(s.sync?.held || s.sync?.auth || s.tourSandbox))
   const server = useStore(s => s.sync?.server)
   const ready = useStore(s => s.ready)
   const limit = access?.dailyExerciseLimit
-  if (ready === false || status === 'held' || status === 'auth' || !Number.isSafeInteger(limit) || limit < 1) return null
+  if (ready === false || accountBlocked || status === 'held' || status === 'auth' || !Number.isSafeInteger(limit) || limit < 1) return null
   return <Quota key={JSON.stringify([server, access.userId, date])} date={date} limit={limit} status={status} />
 }

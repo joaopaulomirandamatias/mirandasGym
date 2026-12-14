@@ -96,6 +96,7 @@ import { passwordOn, PasswordRow, openPasswordSignIn, openPasswordRegister } fro
 import { usePasskeys, PasskeysRow, DeviceLinkRow, openDeviceLinkRedeem, PairSheet } from '../components/Passkeys.jsx'
 import { OidcRow } from '../components/OidcAccount.jsx'
 import { DeleteAccountRow } from '../components/DeleteAccount.jsx'
+import AccountAppPlan from '../components/AccountAppPlan.jsx'
 import { warmupAutoOf } from '../lib/warmup-ramp.js'
 import { MACHINE_EQ, machinesSummary } from '../lib/machine-kinds.js'
 import { Section, Row, SelectRow, Switch, Segmented, Button, TextField, SearchField } from '../components/ui.jsx'
@@ -189,6 +190,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   const S = useStore(s => s.S)
   const user = useStore(s => s.user)
   const sync = useStore(s => s.sync)
+  const tourSandbox = useStore(s => s.tourSandbox)
   const coachLocal = useStore(s => s.coachLocal)
   // Name-and-password sign-in, where the instance offers it (#118).
   const config = useStore(s => s.config)
@@ -304,26 +306,30 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   useEffect(() => {
     if (!find || !body.current) return
     const el = body.current
-    const named = label => [...el.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === label)
-      || [...el.querySelectorAll('.btn')].find(b => b.textContent.trim() === label)
+    const named = key => {
+      const label = t(key)
+      return [...el.querySelectorAll('[data-settings-find]')].find(section => section.dataset.settingsFind === key)
+        || [...el.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === label)
+        || [...el.querySelectorAll('.btn')].find(b => b.textContent.trim() === label)
+    }
     let tm = null
     const flash = row => {
       row.classList.add('sp-flash')
       if (typeof row.scrollIntoView === 'function') row.scrollIntoView({ block: 'center' })
       tm = setTimeout(() => row.classList.remove('sp-flash'), 1900)
     }
-    const row = named(t(find))
+    const row = named(find)
     if (row) { flash(row); return () => clearTimeout(tm) }
     let done = false
     const mo = typeof MutationObserver === 'function' ? new MutationObserver(() => {
-      const r = named(t(find))
+      const r = named(find)
       if (r && !done) { done = true; mo.disconnect(); clearTimeout(wait); flash(r) }
     }) : null
     mo?.observe(el, { childList: true, subtree: true })
     const wait = setTimeout(() => {
       if (done) return
       done = true; mo?.disconnect()
-      const r = via && named(t(via))
+      const r = via && named(via)
       if (r) { flash(r); toast(t('Turn on push notifications first.')) }
     }, 1500)
     return () => { done = true; mo?.disconnect(); clearTimeout(wait); clearTimeout(tm) }
@@ -387,7 +393,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
   // and the copy it exports is the one that has not reached the server.
   const doExport = async () => {
     const json = JSON.stringify(useStore.getState().S, null, 2)
-    const name = 'opengym-backup-' + todayISO() + '.json'
+    const name = `${BUD_BRANDING ? 'budboost' : 'opengym'}-backup-${todayISO()}.json`
     // WKWebView can't download blob URLs — the native build hands the file to the share sheet.
     if (MOBILE) {
       try { await shareExport(json, name); toast(t('Backup exported')) } catch (e) { /* share sheet dismissed */ }
@@ -407,7 +413,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     let out
     try { out = await exportBackupZip(st.S, { fetchOne: signedIn ? fetchToStore : null }) }
     catch { toast(t('Something went wrong')); return }
-    const name = 'opengym-backup-' + todayISO() + '.zip'
+    const name = `${BUD_BRANDING ? 'budboost' : 'opengym'}-backup-${todayISO()}.zip`
     if (out.missing) toast(tn('{0} file could not be included', '{0} files could not be included', out.missing))
     if (MOBILE) {
       try { await shareExportBlob(out.blob, name); if (!out.missing) toast(t('Backup exported')) } catch (e) { /* share sheet dismissed */ }
@@ -503,6 +509,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     integrations: config?.integrations?.providers || [],
     trainers: !!config?.trainers?.on,
     apiTokens: !!config?.api_tokens,
+    accountAppPlan: BUD_BRANDING && !!user?.id && !DEMO && !tourSandbox,
     library: libraryOn(config, user),
     rotation: scheduleModeOf(S) === 'rotation' && !externalQ,
     spokenCues: S.spokenCues === true,
@@ -1432,6 +1439,11 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     account: () => <>
       {/* The profile picture (lib/avatar.js): every mode but the demo, kept like any other photo. */}
       {!DEMO && <AvatarSection name={user?.name || null} signedIn={!!user} />}
+      {ctx.accountAppPlan && <div data-settings-find="Meu plano">
+        <AccountAppPlan onExport={() => nav('/settings/data')} onReviewWorkouts={() => nav('/history')}
+          onManageSubscriptions={!MOBILE && config?.signed_in === true && config?.billing?.buddySubscriptionsSandbox === true
+            ? () => nav('/buddy/subscriptions', { state: { fromAccount: true } }) : undefined} />
+      </div>}
       {/* The server: which one, which account, how that stands, "Sync now". A paired phone's
           Admin and Disconnect sit in the same block; a browser's account rows follow in their own. */}
       {user && !DEMO && <ServerSyncSection>

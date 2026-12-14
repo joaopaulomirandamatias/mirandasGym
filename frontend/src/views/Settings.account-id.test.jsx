@@ -10,10 +10,10 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
    an admin puts in ADMIN_UIDS and what names an account beyond doubt in a support request. A
    browser shows it under Account, a paired phone in its Server & sync block, a guest nowhere. */
 const mocks = vi.hoisted(() => {
-  const state = { S: null, user: null, config: null, MOBILE: false, brand: false, navigate: vi.fn() }
+  const state = { S: null, user: null, config: null, MOBILE: false, brand: false, demo: false, tourSandbox: false, navigate: vi.fn() }
   state.toast = vi.fn()
   state.snapshot = () => ({
-    S: state.S, user: state.user, config: state.config, coachLocal: null,
+    S: state.S, user: state.user, config: state.config, coachLocal: null, tourSandbox: state.tourSandbox,
     sync: { status: 'ok', offline: false, pending: false, auth: false, lastError: null, lastSynced: Date.now(), server: 'https://gym.example.com' },
     update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
     syncNow: vi.fn(), unsyncedChanges: () => ({ owed: false, count: 0 }), keptChanges: async () => [],
@@ -34,6 +34,15 @@ vi.mock('../store/useUI.js', () => {
 })
 vi.mock('react-router-dom', () => ({ useNavigate: () => mocks.navigate }))
 vi.mock('../lib/brand.js', async importOriginal => ({ ...await importOriginal(), get BUD_BRANDING() { return mocks.brand } }))
+vi.mock('../lib/demo.js', async importOriginal => ({ ...await importOriginal(), get DEMO() { return mocks.demo } }))
+vi.mock('../components/AccountAppPlan.jsx', () => ({
+  default: ({ onExport, onReviewWorkouts, onManageSubscriptions }) => <>
+    <h2>Meu plano</h2>
+    <button onClick={onExport}>Exportar dados</button>
+    <button onClick={onReviewWorkouts}>Ver meus treinos</button>
+    {onManageSubscriptions && <button onClick={onManageSubscriptions}>Gerenciar assinaturas</button>}
+  </>,
+}))
 vi.mock('../lib/api.js', () => ({
   api: vi.fn(() => Promise.resolve({})), webauthnOK: () => true, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false,
 }))
@@ -73,6 +82,8 @@ beforeEach(() => {
   mocks.user = { id: ID, name: 'andi' }
   mocks.MOBILE = false
   mocks.brand = false
+  mocks.demo = false
+  mocks.tourSandbox = false
   mocks.config = null
   mocks.navigate.mockClear()
   mocks.toast.mockClear()
@@ -94,6 +105,63 @@ it.each(['personalRenewal', 'personalCheckout', 'personalActiveCycle'])('opens b
   mocks.config = null
   expect(renewalRow(mount(<Settings page="account" />))).toBeUndefined()
 })
+
+const planIn = page => page.querySelector('[data-settings-find="Meu plano"]')
+const planButton = (plan, label) => [...plan.querySelectorAll('button')].find(button => button.textContent === label)
+
+describe('Settings → Meu plano', () => {
+  it('opens export and history on browser and native, and offers sandbox management only in the browser', () => {
+    mocks.brand = true
+    mocks.config = { signed_in: true, billing: { buddySubscriptionsSandbox: true } }
+    const plan = planIn(mount(<Settings page="account" find="Meu plano" />))
+    expect(plan.classList.contains('sp-flash')).toBe(true)
+    act(() => planButton(plan, 'Exportar dados').click())
+    act(() => planButton(plan, 'Ver meus treinos').click())
+    act(() => planButton(plan, 'Gerenciar assinaturas').click())
+    expect(mocks.navigate.mock.calls).toEqual([
+      ['/settings/data'], ['/history'], ['/buddy/subscriptions', { state: { fromAccount: true } }],
+    ])
+
+    mocks.MOBILE = true
+    const native = planIn(mount(<Settings page="account" />))
+    expect(planButton(native, 'Gerenciar assinaturas')).toBeUndefined()
+    act(() => planButton(native, 'Exportar dados').click())
+    act(() => planButton(native, 'Ver meus treinos').click())
+    expect(mocks.navigate.mock.calls.slice(-2)).toEqual([['/settings/data'], ['/history']])
+
+    mocks.MOBILE = false
+    mocks.config = { signed_in: true, billing: { buddySubscriptionsSandbox: false } }
+    expect(planButton(planIn(mount(<Settings page="account" />)), 'Gerenciar assinaturas')).toBeUndefined()
+  })
+
+  it.each([false, undefined])('hides subscription management when the configuration does not confirm the session (%s)', signedIn => {
+    mocks.brand = true
+    mocks.config = { signed_in: signedIn, billing: { buddySubscriptionsSandbox: true } }
+    expect(planButton(planIn(mount(<Settings page="account" />)), 'Gerenciar assinaturas')).toBeUndefined()
+  })
+
+  it.each([{ brand: false }, { user: null }, { demo: true }, { tourSandbox: true }])(
+    'hides the card for an ineligible account context (%j)', overrides => {
+      Object.assign(mocks, { brand: true }, overrides)
+      expect(planIn(mount(<Settings page="account" />))).toBeNull()
+    },
+  )
+
+  it.each(['Meu plano', 'Grátis', 'Essencial', 'cota', 'My app plan'])('finds the Account card through search for %s', query => {
+    mocks.brand = true
+    const root = mount(<Settings />)
+    const input = root.querySelector('.sp-search input')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, query)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    const hit = [...root.querySelectorAll('.lrow')].find(row => row.querySelector('.lrow-t')?.textContent === 'Meu plano')
+    expect(hit.querySelector('.lrow-s').textContent).toBe('Account')
+    act(() => hit.click())
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith('/settings/account', { state: { find: 'Meu plano' } })
+  })
+})
+
 afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
 
 describe('Settings → Account ID', () => {

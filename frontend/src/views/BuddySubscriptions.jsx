@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { api } from '../lib/api.js'
 import { asaasSandboxLink } from '../lib/asaas-checkout.js'
 import { confirmSheet } from '../sheets.jsx'
@@ -78,6 +78,8 @@ function SubscriptionCard({ kind, subscription, plans, busy, onStart, onCancel }
 }
 
 export default function BuddySubscriptions() {
+  const fromAccount = useLocation().state?.fromAccount === true
+  const backTo = fromAccount ? '/settings/account' : '/buddy'
   const [data, setData] = useState(null)
   const [busy, setBusy] = useState(true)
   const [error, setError] = useState('')
@@ -141,7 +143,7 @@ export default function BuddySubscriptions() {
 
   return <div className="narrow">
     <header className="hdr">
-      <Link className="iconbtn" to="/buddy" aria-label="Voltar ao Buddy"><Icon name="chevronLeft" /></Link>
+      <Link className="iconbtn" to={backTo} data-back={backTo} aria-label={fromAccount ? 'Voltar à conta' : 'Voltar ao Buddy'}><Icon name="chevronLeft" /></Link>
       <h1>Assinaturas de teste do Buddy</h1>
     </header>
     <section className="card buddy-subscription">
