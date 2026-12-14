@@ -908,7 +908,7 @@ function stateSummary(uid) {
     rem: r && typeof r === 'object' ? { on: !!r.on, tz: r.tz, time: r.time, nudge: !!r.nudge } : { on: false },
     consent: !!S?.coach?.consent?.agreedAt,
     settled: '',   // a local date the reminder was found to owe nothing on, for this file
-    wrapped: wrappedSummary(S),   // the December push (wrapped.js): a flag, a year, a few years
+    wrapped: wrappedSummary(S, DEFAULT_LANG),   // the December push (wrapped.js)
     chk: (() => { const c = checkinReminderOf(S); return { on: c.on && Object.keys(c.items).length > 0, tz: c.tz || r?.tz, time: c.time }; })(),
     chkSettled: '',   // a local date the check-in reminder was found to owe nothing on
   };

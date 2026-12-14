@@ -2,15 +2,17 @@
 // Home's card in December and January, the row in Stats for any year with workouts (Stats.jsx, its
 // list of pages), the December
 // notification on the phones, and #/stats?wrapped=2026. The stories themselves load on first open.
-import { Suspense, lazy, useEffect } from 'react'
+import { Suspense, lazy, useEffect, useMemo } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useStore } from '../store/useStore.js'
 import { currentAppAccess } from '../lib/plan-exercise-access.js'
 import { planHistoryWindow } from '../lib/plan-history-access.js'
 import { useWrappedUI, openWrapped, openMonthStory } from '../lib/wrapped-ui.js'
-import { homeCardYear, wrappedYears, wrappedNow, withYear, notifyOn } from '../lib/wrapped.js'
-import { syncWrappedNotification, onWrappedNotificationOpen } from '../lib/wrapped-notify.js'
-import { t } from '../lib/i18n.js'
+import { homeCardYear, wrappedNow, withYear, notifyOn } from '../lib/wrapped.js'
+import { syncWrappedNotification, onWrappedNotificationOpen, wrappedNotificationOwner } from '../lib/wrapped-notify.js'
+import { isOn } from '../lib/modules.js'
+import { getVersion } from '../lib/i18n-core.js'
+import { t, useLang } from '../lib/i18n.js'
 import { Button } from './ui.jsx'
 import Icon from './Icon.jsx'
 import CardHead from './CardHead.jsx'
@@ -42,23 +44,54 @@ export function WrappedLayer({ ready }) {
   const S = useStore(s => s.S)
   const limit = planHistoryWindow(useStore(currentAppAccess))
   const update = useStore(s => s.update)
+  const user = useStore(s => s.user ?? null)
+  const server = useStore(s => s.sync?.server ?? null)
+  const blocked = useStore(blockedNotificationProfile)
+  const languageVersion = useLang()
+  const uid = user?.id ?? null
+  const owner = useMemo(() => wrappedNotificationOwner(uid, server), [uid, server])
   const loc = useLocation()
   const nav = useNavigate()
   const wants = notifyOn(S)
+  const enabled = isOn(S, 'motivation')
   useEffect(() => {
-    if (!ready) return
-    syncWrappedNotification(useStore.getState().S, update).catch(() => {})
-  }, [ready, wants]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => onWrappedNotificationOpen(y => openWrapped(y || homeCardYear(useStore.getState().S, wrappedNow()) || wrappedYears(useStore.getState().S)[0])), [])
+    if (!ready || blocked) return
+    let active = true
+    const readProfile = () => readNotificationProfile(user, server)
+    const current = () => {
+      const profile = readProfile()
+      return active && !!profile && getVersion() === languageVersion && notifyOn(profile) === wants
+    }
+    void syncWrappedNotification(owner, readProfile, update, current)
+    return () => { active = false }
+  }, [ready, blocked, user, server, owner, wants, languageVersion, update])
   useEffect(() => {
-    if (!ready) return
+    if (!ready || blocked || !enabled) return
+    return onWrappedNotificationOpen(owner, year => {
+      const profile = readNotificationProfile(user, server)
+      if (profile && isOn(profile, 'motivation')) openWrapped(year)
+    })
+  }, [ready, blocked, enabled, owner, user, server])
+  useEffect(() => {
+    if (!ready || blocked || !enabled) return
     const m = /[?&]wrapped=(\d{4})\b/.exec(loc.search || '')
     // Your month (v1.4.5): #/stats?month=2026-10.
     const mm = /[?&]month=(\d{4}-\d{2})\b/.exec(loc.search || '')
     if (!m && !mm) return
     if (m) openWrapped(Number(m[1])); else openMonthStory(mm[1])
     nav(loc.pathname, { replace: true })
-  }, [ready, loc.search]) // eslint-disable-line react-hooks/exhaustive-deps
-  if ((!year && !month) || (limit && (year || month + '-01' < limit.from))) return null
+  }, [ready, blocked, enabled, loc.search]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!ready || blocked || !enabled || (!year && !month) || (limit && (year || month + '-01' < limit.from))) return null
   return <Suspense fallback={null}><Wrapped /></Suspense>
+}
+
+function blockedNotificationProfile({ ready, sync, tourSandbox }) {
+  return ready === false || !!(sync?.held || sync?.auth || tourSandbox)
+}
+
+function readNotificationProfile(user, server) {
+  const current = useStore.getState()
+  if (blockedNotificationProfile(current) || (current.user ?? null) !== user ||
+      (current.sync?.server ?? null) !== server) return null
+  return current.S
 }

@@ -13,7 +13,8 @@
 // none that year; the in-app card on Home is there either way.
 //
 // Nothing here reads more than it needs or keeps more than a few numbers: the summary holds a
-// flag, a year and at most a few years with workouts, whatever the state file says.
+// flag, a language, a year and at most a few years with workouts, whatever the state file says.
+import { reminderPushLanguage } from './push-messages.js';
 import { WRAPPED_COPY } from './wrapped-copy.js';
 
 export const WRAPPED_HOUR = 18;
@@ -28,7 +29,7 @@ export function wrappedPushYear(now) {
 }
 
 /** The few facts about a state the push needs, small whatever the state holds. */
-export function wrappedSummary(S) {
+export function wrappedSummary(S, defaultLang) {
   const years = new Set();
   const list = Array.isArray(S?.workouts) ? S.workouts : [];
   for (let i = list.length - 1; i >= 0; i--) {
@@ -36,12 +37,12 @@ export function wrappedSummary(S) {
     if (typeof d === 'string' && ISO.test(d)) years.add(Number(d.slice(0, 4)));
   }
   const phone = S?.wrapped && typeof S.wrapped === 'object' && Number.isInteger(S.wrapped.phone) ? S.wrapped.phone : null;
-  const lang = typeof S?.lang === 'string' && /^[A-Za-z-]{2,10}$/.test(S.lang) ? S.lang : 'en';
+  const lang = reminderPushLanguage(S, defaultLang);
   return {
     // Settings → Modules: with Motivation off, the year in review is not news to push.
     notify: S?.wrappedNotify !== false && S?.modules?.motivation !== false,
     phone,
-    lang,
+    lang: typeof lang === 'string' && /^[A-Za-z-]{2,10}$/.test(lang) ? lang : 'en',
     years: [...years].sort((a, b) => b - a).slice(0, MAX_YEARS),
   };
 }
@@ -65,5 +66,10 @@ const copyFor = lang => {
 /** The push itself: a fixed title and body with the year in, nothing from the profile. */
 export function wrappedPush(lang, year, brand = 'BudBoost') {
   const c = copyFor(lang);
-  return { title: c.title.replace('{0}', () => String(year)).replace('openGym', () => brand), body: c.body, tag: 'wrapped' };
+  return {
+    title: c.title.replace('{0}', () => String(year)).replace('openGym', () => brand),
+    body: c.body,
+    tag: 'wrapped',
+    wrappedYear: year,
+  };
 }

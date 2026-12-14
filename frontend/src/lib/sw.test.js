@@ -5,7 +5,7 @@
  * without a network comes back from. So an install that did not get the shell fails, and the
  * previous build's cache is swept only once this build's shell is in its own. */
 import { readFileSync } from 'node:fs'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 class FakeCache {
   constructor(name) { this.name = name; this.m = new Map() }
@@ -57,6 +57,52 @@ const previousBuild = async () => {
 const shellHtml = '<html><head><script src="./assets/index-new.js"></script></head></html>'
 
 beforeEach(() => { delete globalThis.self })
+
+describe('annual recap notification', () => {
+  const scope = 'https://gym.test/my-gym/'
+
+  async function show(payload) {
+    self.registration.scope = scope
+    self.registration.showNotification = vi.fn()
+    self.clients.openWindow = vi.fn()
+    await fire('push', { data: { json: () => payload } })
+    return { ...self.registration.showNotification.mock.lastCall[1], close: vi.fn() }
+  }
+
+  it('opens the requested year within the registered app and keeps routing data minimal', async () => {
+    await loadSW()
+    const notification = await show({ tag: 'wrapped', wrappedYear: 2026, url: 'https://outside.test/', uid: 'ignored' })
+    expect(notification.data).toEqual({ wrappedYear: 2026 })
+    await fire('notificationclick', { notification })
+    expect(notification.close).toHaveBeenCalledOnce()
+    expect(self.clients.openWindow).toHaveBeenCalledExactlyOnceWith(scope + '#/stats?wrapped=2026')
+  })
+
+  it('reuses the app window without navigating another app on the same origin', async () => {
+    await loadSW()
+    const other = { url: 'https://gym.test/other/', navigate: vi.fn(), focus: vi.fn() }
+    const app = { url: scope + '#/home', focus: vi.fn() }
+    app.navigate = vi.fn(async () => app)
+    self.clients.matchAll = async () => [other, app]
+    await fire('notificationclick', { notification: await show({ tag: 'wrapped', wrappedYear: 2026 }) })
+    expect(app.navigate).toHaveBeenCalledExactlyOnceWith(scope + '#/stats?wrapped=2026')
+    expect(app.focus).toHaveBeenCalledOnce()
+    expect(other.navigate).not.toHaveBeenCalled()
+    expect(self.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { tag: 'wrapped' }, { tag: 'wrapped', wrappedYear: 2026.5 },
+    { tag: 'wrapped', wrappedYear: 10000 }, { tag: 'wrapped', wrappedYear: '2026&uid=other' },
+    { tag: 'day-reminder', wrappedYear: 2026 },
+  ])('keeps the normal destination for legacy or malformed routing data (%j)', async payload => {
+    await loadSW()
+    const notification = await show(payload)
+    expect(notification.data).toBeUndefined()
+    await fire('notificationclick', { notification: { ...notification, data: payload } })
+    expect(self.clients.openWindow).toHaveBeenCalledExactlyOnceWith('./')
+  })
+})
 
 describe('sw.js install and activate', () => {
   it('a precache that cannot reach the server fails the install and keeps the build on the device', async () => {

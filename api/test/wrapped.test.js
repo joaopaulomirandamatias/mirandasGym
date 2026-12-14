@@ -34,6 +34,13 @@ test('the summary is a few small facts whatever the state holds', () => {
   assert.equal(wrappedSummary({ lang: 'pt-BR' }).lang, 'pt-BR');
 });
 
+test('the summary uses the instance language for automatic profiles and preserves manual and legacy choices', () => {
+  assert.equal(wrappedSummary({ lang: 'en', langAuto: true }, 'pt_BR').lang, 'pt-BR');
+  assert.equal(wrappedSummary({ lang: 'en', langAuto: false }, 'pt_BR').lang, 'en');
+  assert.equal(wrappedSummary({ lang: 'de' }, 'pt_BR').lang, 'de');
+  assert.equal(wrappedSummary({ lang: 'en', langAuto: true }, 'und-XX').lang, 'en');
+});
+
 test('owed once per user and year, with a workout that year, not switched off, not planned on a phone', () => {
   const sum = over => ({ notify: true, phone: null, lang: 'en', years: [2026, 2025], ...over });
   const user = over => ({ id: 'u', ...over });
@@ -50,7 +57,7 @@ test('owed once per user and year, with a workout that year, not switched off, n
 });
 
 test('the push is fixed words and the year: nothing from the profile rides along', () => {
-  assert.deepEqual(wrappedPush('en', 2026), { title: 'Your 2026 in BudBoost is ready 🎉', body: 'Workouts, records and one very honest personality test. Tap to see your year.', tag: 'wrapped' });
+  assert.deepEqual(wrappedPush('en', 2026), { title: 'Your 2026 in BudBoost is ready 🎉', body: 'Workouts, records and one very honest personality test. Tap to see your year.', tag: 'wrapped', wrappedYear: 2026 });
   assert.equal(wrappedPush('pt-BR', 2026).title, 'Seu 2026 no BudBoost está pronto 🎉');
   assert.equal(wrappedPush('pt-BR', 2026, 'Estúdio Águia').title, 'Seu 2026 no Estúdio Águia está pronto 🎉');
   const de = wrappedPush('de', 2026);

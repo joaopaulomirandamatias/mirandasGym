@@ -232,6 +232,11 @@ function buddyProgressPush(data) {
   return { kind: BUDDY_PROGRESS_PUSH, period: data.period, start: data.start }
 }
 
+function recapYear(tag, data) {
+  const year = data?.wrappedYear
+  return tag === 'wrapped' && Number.isInteger(year) && year >= 1000 && year <= 9999 ? year : null
+}
+
 self.addEventListener('push', e => {
   e.waitUntil((async () => {
     let data = {}
@@ -249,7 +254,8 @@ self.addEventListener('push', e => {
     const challengeTag = 'budboost-challenge-' + challengeId
     const weeklyTag = challengeWeekStart && tag === challengeTag + '-week-' + challengeWeekStart
     const receipt = challengeOpenReceipt(data.challengeOpenReceipt)
-    const routeData = buddy || (challengeId && (tag === challengeTag || weeklyTag)
+    const wrappedYear = recapYear(tag, data)
+    const routeData = buddy || (wrappedYear ? { wrappedYear } : null) || (challengeId && (tag === challengeTag || weeklyTag)
       ? { challengeId, ...(weeklyTag ? { challengeWeekStart } : {}), ...(receipt ? { challengeOpenReceipt: receipt } : {}) }
       : null)
     try { for (const n of await self.registration.getNotifications({ tag })) n.close() } catch {}
@@ -268,19 +274,28 @@ self.addEventListener('notificationclick', e => {
   e.notification.close()
   const data = e.notification.data
   const buddy = buddyProgressPush(data)
+  const wrappedYear = recapYear(e.notification.tag, data)
   const challengeId = data?.kind === BUDDY_PROGRESS_PUSH ? null : challengePushId(data?.challengeId)
   const weekStart = challengePushWeek(data?.challengeWeekStart)
   const challengeTag = `budboost-challenge-${challengeId}`
   const week = weekStart && e.notification.tag === `${challengeTag}-week-${weekStart}` ? weekStart : null
   const receipt = challengeId && (week || e.notification.tag === challengeTag) ? challengeOpenReceipt(data?.challengeOpenReceipt) : null
   e.waitUntil(self.clients.matchAll({ type: 'window' }).then(async clients => {
-    if (buddy || challengeId) {
+    if (buddy || challengeId || wrappedYear) {
       const scope = self.registration.scope
-      const params = buddy
-        ? new URLSearchParams({ period: buddy.period, start: buddy.start })
-        : new URLSearchParams({ id: challengeId, aba: week ? 'atividade' : 'avisos', ...(week ? { semana: week } : {}) })
-      if (receipt) params.set('recibo', receipt)
-      const target = new URL((buddy ? './#/central?' : './#/desafios?') + params, scope).href
+      let route = 'desafios'
+      let params
+      if (wrappedYear) {
+        route = 'stats'
+        params = new URLSearchParams({ wrapped: wrappedYear })
+      } else if (buddy) {
+        route = 'central'
+        params = new URLSearchParams({ period: buddy.period, start: buddy.start })
+      } else {
+        params = new URLSearchParams({ id: challengeId, aba: week ? 'atividade' : 'avisos', ...(week ? { semana: week } : {}) })
+        if (receipt) params.set('recibo', receipt)
+      }
+      const target = new URL(`./#/${route}?${params}`, scope).href
       const c = clients.find(client => 'focus' in client && client.url.startsWith(scope))
       if (c) {
         try {

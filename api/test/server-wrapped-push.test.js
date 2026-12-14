@@ -43,15 +43,15 @@ function seed() {
   for (const [id, p] of Object.entries(PEOPLE)) fs.writeFileSync(path.join(dataDir, `state-${id}.json`), JSON.stringify(p.state));
   return dataDir;
 }
-async function start(t, dataDir, { brand = '', capturePush = false } = {}) {
+async function start(t, dataDir, { brand = '', defaultLang = '', capturePush = false } = {}) {
   const capture = capturePush ? ['--import', 'data:text/javascript,' + encodeURIComponent(`
     import { createRequire } from 'node:module';
     const webpush = createRequire(process.cwd() + '/package.json')('web-push');
-    webpush.sendNotification = async (_subscription, body) => process.send({ wrappedPayload: JSON.parse(body) });
+    webpush.sendNotification = async ({ endpoint }, body) => process.send({ endpoint, wrappedPayload: JSON.parse(body) });
   `)] : [];
   const child = spawn(process.execPath, ['--import', './test/fake-clock.mjs', ...capture, 'server.js'], {
     cwd: API, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, TZ: 'UTC', PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', RP_NAME: brand, REMINDER_TICK_MS: '100' },
+    env: { ...process.env, TZ: 'UTC', PORT: '0', DATA_DIR: dataDir, ORIGIN: 'http://localhost:8080', RP_ID: 'localhost', RP_NAME: brand, DEFAULT_LANG: defaultLang, REMINDER_TICK_MS: '100' },
   });
   const h = { child, log: '' };
   child.stdout.on('data', d => h.log += d);
@@ -67,27 +67,44 @@ async function start(t, dataDir, { brand = '', capturePush = false } = {}) {
   return h;
 }
 
-test('the wrapped reminder dispatch uses the configured instance brand', { timeout: 5000 }, async t => {
+test('the wrapped reminder dispatch uses the instance brand and resolves automatic, manual and legacy profile languages', { timeout: 5000 }, async t => {
   const dataDir = seed();
   t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
   const file = path.join(dataDir, 'db.json');
   const db = JSON.parse(fs.readFileSync(file, 'utf8'));
-  db.subs.find(row => row.userId === 'u_owed').endpoint = 'https://push.example/wrapped';
+  const profiles = {
+    u_owed: { lang: 'en', langAuto: true },
+    u_off: { lang: 'en', langAuto: false },
+    u_lastyear: { lang: 'en' },
+  };
+  const endpoints = Object.keys(profiles).map(uid => `https://push.example/${uid}`);
+  Object.entries(profiles).forEach(([uid, profile], index) => {
+    db.subs.find(row => row.userId === uid).endpoint = endpoints[index];
+    fs.writeFileSync(path.join(dataDir, `state-${uid}.json`), JSON.stringify({ workouts: workouts('2026-03-04'), ...profile }));
+  });
   fs.writeFileSync(file, JSON.stringify(db));
-  fs.writeFileSync(path.join(dataDir, 'state-u_owed.json'), JSON.stringify({ ...PEOPLE.u_owed.state, lang: 'pt-BR' }));
-  const h = await start(t, dataDir, { brand: 'Estúdio Águia', capturePush: true });
+  const h = await start(t, dataDir, { brand: 'Estúdio Águia', defaultLang: 'pt_BR', capturePush: true });
   const dispatched = new Promise(resolve => {
+    const payloads = new Map();
     const receive = message => {
       if (!message?.wrappedPayload) return;
+      if (!endpoints.includes(message.endpoint)) return;
+      payloads.set(message.endpoint, message.wrappedPayload);
+      if (payloads.size < endpoints.length) return;
       h.child.off('message', receive);
-      resolve(message.wrappedPayload);
+      resolve(endpoints.map(endpoint => payloads.get(endpoint)));
     };
     h.child.on('message', receive);
   });
   await h.at(at('2026-12-01T18:05:00Z'));
-  const payload = await dispatched;
-  assert.equal(payload.title, 'Seu 2026 no Estúdio Águia está pronto 🎉');
-  assert.equal(payload.tag, 'wrapped');
+  const payloads = await dispatched;
+  assert.deepEqual(payloads.map(payload => payload.title), [
+    'Seu 2026 no Estúdio Águia está pronto 🎉',
+    'Your 2026 in Estúdio Águia is ready 🎉',
+    'Your 2026 in Estúdio Águia is ready 🎉',
+  ]);
+  assert.ok(payloads.every(payload => payload.tag === 'wrapped'));
+  assert.deepEqual(payloads.map(payload => payload.wrappedYear), [2026, 2026, 2026]);
 });
 
 test('Dec 1 from 18:00: one push per user and year, only to whoever is owed one, and never again', async t => {
