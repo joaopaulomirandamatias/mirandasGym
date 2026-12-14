@@ -134,6 +134,25 @@ describe('browser emergency workout storage', () => {
     expect((await first.read(scope)).active).toEqual(session('new'))
   })
 
+  it('keeps a completed workout deleted across tabs and preserves a confirmed Undo', async () => {
+    const { idb } = indexedFixture()
+    const first = createWebWorkoutRecovery({ idb })
+    const second = createWebWorkoutRecovery({ idb })
+    const removed = { ...complete('removed'), _ts: 40 }
+    const other = { ...complete('other'), _ts: 40 }
+    await Promise.all([first.read(scope), second.read(scope)])
+    expect(await first.write(scope, copy(41, null, [removed, other]))).toBe(true)
+    expect(await second.write(scope, { ...copy(42), workoutDeletions: { removed: 42 } })).toBe(true)
+    expect(await second.clear(scope, 42)).toBe(false)
+    expect(await first.write(scope, copy(43, null, [removed]))).toBe(false)
+    expect(await first.read(scope)).toMatchObject({ workouts: [other], workoutDeletions: { removed: 42 } })
+
+    expect(await first.clear(scope, 43)).toBe(true)
+    expect(await second.write(scope, copy(44, null, [removed]))).toBe(false)
+    expect(await second.write(scope, { ...copy(45, null, [removed]), workoutDeletions: { removed: -45 } })).toBe(true)
+    expect(await first.read(scope)).toMatchObject({ workouts: [removed], workoutDeletions: { removed: -45 } })
+  })
+
   it('accepts legacy numeric IDs and only reopens a retired workout through a newer explicit action', async () => {
     const { idb } = indexedFixture()
     const first = createWebWorkoutRecovery({ idb })

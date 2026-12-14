@@ -137,6 +137,53 @@ it('recovers an active set and a completion across repeated offline reloads and 
   expect(store.getState().sync.localWorkoutSave).toBeUndefined()
 })
 
+it('keeps an offline deletion after reopening with only the emergency copy', async () => {
+  let store = await open()
+  const other = { ...complete, id: 'other-set' }
+  store.getState().update(S => { S.workouts = [structuredClone(other)] })
+  online = false
+  full = true
+  store.getState().update(S => { S.workouts.push(structuredClone(complete)) })
+  await status(store, 'recovery')
+  expect(snapshots.get(profileKey())?.workouts).toMatchObject([complete])
+
+  store.getState().update(S => { S.workouts = S.workouts.filter(W => W.id !== complete.id) })
+  const removal = store.getState().S.deleted.workouts[complete.id]
+  expect(removal).toBeGreaterThan(0)
+  await Promise.resolve()
+
+  store = await open()
+  expect(store.getState().S.workouts).toMatchObject([other])
+  expect(store.getState().S.deleted.workouts[complete.id]).toBe(removal)
+  online = true
+  await store.getState().syncNow()
+  expect(remote.workouts).toMatchObject([other])
+  expect(remote.deleted.workouts[complete.id]).toBe(removal)
+})
+
+it('restores the deletion of the last synced workout while the primary copy is full', async () => {
+  let store = await open()
+  store.getState().update(S => { S.workouts = [structuredClone(complete)] })
+  await store.getState().pushState()
+  expect(remote.workouts).toMatchObject([complete])
+  expect(saved().workouts).toMatchObject([complete])
+
+  online = false
+  full = true
+  store.getState().update(S => { S.workouts = [] })
+  await status(store, 'recovery')
+  expect(store.getState().sync.localWorkoutSaveHasDeletions).toBe(true)
+  expect(saved().workouts).toMatchObject([complete])
+
+  store = await open()
+  expect(store.getState().S.workouts).toEqual([])
+  expect(store.getState().S.deleted.workouts[complete.id]).toBeGreaterThan(0)
+  online = true
+  await store.getState().syncNow()
+  expect(remote.workouts).toEqual([])
+  expect(remote.deleted.workouts[complete.id]).toBeGreaterThan(0)
+})
+
 it('restores a discarded draft as closed and leaves unrelated changes as memory only', async () => {
   let store = await open()
   store.getState().update(S => { S.active = structuredClone(workout) })

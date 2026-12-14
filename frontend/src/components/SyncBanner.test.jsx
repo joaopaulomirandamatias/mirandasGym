@@ -456,6 +456,14 @@ describe('with the connection status switched off', () => {
 })
 
 describe('local workout saving in the browser', () => {
+  it('describes a recovery copy of workout history changes without claiming a workout was kept', () => {
+    const saving = connectionView(sync('offline', { localWorkoutSave: 'saving', localWorkoutSaveHasDeletions: true }))
+    const stored = connectionView(sync('offline', { localWorkoutSave: 'recovery', localWorkoutSaveHasDeletions: true }))
+    expect(saving.line).toBe('Saving workout history changes')
+    expect(stored.line).toBe('Workout history changes kept in a recovery copy')
+    expect(stored.banner).toContain('You can close this tab and return in this same browser.')
+  })
+
   it('reports saving immediately without offering a second save or claiming that the profile is synced', () => {
     vi.useFakeTimers()
     mocks.S = { connStatus: false, connLocal: false }

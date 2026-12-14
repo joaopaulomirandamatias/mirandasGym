@@ -189,7 +189,7 @@ A demonstração de 16 segundos traz narração em português do Brasil com a vo
 
 Em **Minha semana com Buddy → Treino que cabe no dia**, escolha a rotina, o tempo e os equipamentos de hoje. Na prévia, escolha uma alternativa disponível para cada exercício e confira as séries, as pausas, a nova duração e o que ficou de fora. O catálogo do seu plano limita as alternativas novas. Se o plano ou a rotina mudar antes de iniciar, o BudBoost pede que você confira a prévia atualizada. A sessão é salva no histórico como treino avulso e preserva a rotina original, inclusive quando foi atribuída pelo Personal.
 
-Na web, se o navegador recusar a gravação do perfil, o BudBoost tenta guardar uma cópia de emergência do treino em andamento e dos treinos concluídos que ainda precisam de recuperação. Quando o aviso confirma a cópia, é possível fechar e reabrir o app offline no mesmo navegador e na mesma conta. Quando a gravação alternativa falha, o aviso orienta a manter a aba aberta e tentar salvar de novo. Na volta da conexão, o treino concluído entra no histórico da conta uma única vez.
+Na web, se o navegador recusar a gravação do perfil, o BudBoost tenta guardar uma cópia de emergência do treino em andamento e das alterações no histórico, incluindo exclusões e restaurações. Quando o aviso confirma a cópia, é possível fechar e reabrir o app offline no mesmo navegador e na mesma conta. Quando a gravação alternativa falha, o aviso orienta a manter a aba aberta e tentar salvar de novo. Na volta da conexão, o treino concluído entra no histórico uma única vez e as exclusões pendentes chegam à conta.
 
 ## Como medir
 

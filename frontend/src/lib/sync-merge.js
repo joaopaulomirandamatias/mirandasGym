@@ -616,6 +616,10 @@ const DEL_TIME = {
   bodyweight: e => Number(e?.t) || 0, measurements: e => Number(e?.t) || 0,
   gymCards: x => Number(x?._ts) || 0, equipProfiles: x => Number(x?._ts) || 0,
 }
+export function workoutWasDeleted(workout, deletions) {
+  const at = Number(deletions?.[String(workoutKey(workout))]) || 0
+  return at > 0 && at >= workoutTime(workout)
+}
 // Per field, the most stamps kept; past it the oldest go first.
 export const DELETED_MAX = 5000
 const capStamps = m => {
@@ -700,7 +704,7 @@ function applyDeletions(S, deleted) {
     S[f] = S[f].filter(x => {
       if (x == null) return true
       const at = Number(m[String(key(x))]) || 0
-      const drop = at > 0 && at >= time(x)
+      const drop = f === 'workouts' ? workoutWasDeleted(x, m) : at > 0 && at >= time(x)
       if (drop && f === 'workouts') gone.push(x)
       return !drop
     })

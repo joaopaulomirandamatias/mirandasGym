@@ -61,20 +61,29 @@ function localWorkoutSaveView(sync) {
       : ''
   const action = auth ? 'signin' : held || save !== 'saving' ? 'retry' : null
   const label = !auth && held ? text('Responder', 'Answer') : undefined
+  const historyChanged = sync.localWorkoutSaveHasDeletions === true
   if (save === 'saving') {
-    const line = text('Salvando o treino neste navegador', 'Saving the workout in this browser')
-    const banner = text('Mantenha esta aba aberta enquanto o navegador confirma a gravação do treino.',
-      'Keep this tab open while the browser confirms that the workout was saved.')
+    const line = historyChanged ? text('Salvando alterações no histórico de treinos', 'Saving workout history changes')
+      : text('Salvando o treino neste navegador', 'Saving the workout in this browser')
+    const banner = historyChanged
+      ? text('Mantenha esta aba aberta enquanto o navegador confirma a gravação.', 'Keep this tab open while the browser confirms the save.')
+      : text('Mantenha esta aba aberta enquanto o navegador confirma a gravação do treino.',
+        'Keep this tab open while the browser confirms that the workout was saved.')
     return { localSave: save, tone: 'wait', icon: 'clock', line, banner: [banner, next].filter(Boolean).join(' '), action, label }
   }
   const others = sync.localWorkoutSaveHasOtherChanges === true
     ? text('Outras alterações do perfil continuam sem cópia.', 'Other profile changes still have no saved copy.') : ''
   if (save === 'recovery') {
-    const line = others
+    const line = historyChanged
+      ? text('Alterações do histórico em cópia de emergência', 'Workout history changes kept in a recovery copy')
+      : others
       ? text('Treino guardado. Outras alterações ainda sem cópia.', 'Workout kept. Other changes are still unsaved.')
       : text('Treino guardado em cópia de emergência', 'Workout kept in a recovery copy')
-    const stored = text('O treino está guardado na cópia de emergência deste navegador.',
-      'The workout is stored in this browser’s recovery copy.')
+    const stored = historyChanged
+      ? text('As alterações no histórico de treinos estão na cópia de emergência deste navegador.',
+        'Workout history changes are stored in this browser’s recovery copy.')
+      : text('O treino está guardado na cópia de emergência deste navegador.',
+        'The workout is stored in this browser’s recovery copy.')
     const advice = others
       ? text('Mantenha a aba aberta.', 'Keep this tab open.')
       : text('Você pode fechar esta aba e voltar neste mesmo navegador.', 'You can close this tab and return in this same browser.')

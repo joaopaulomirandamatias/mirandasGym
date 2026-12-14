@@ -4,7 +4,7 @@ import { domainToASCII, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createProgressEmailTransport, progressEmailSenderDomain } from './progress-email-transport.js';
 import { createBuddyProgressEmailWebhook } from './progress-email-webhook.js';
-import { progressPilotAccounts } from './progress-pilot-accounts.js';
+import { progressEmailAudience } from './progress-email-audience.js';
 
 const RESEND = 'https://api.resend.com/domains/';
 const DOMAIN_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -18,6 +18,7 @@ const ABSENT = 'ausente';
 const UNKNOWN = 'nao-consultado';
 const VERIFICATION = new Set(['not_started', 'pending', 'verified', 'failed', 'temporary_failure', 'partially_verified']);
 const LOOKUP = { TXT: 'resolveTxt', MX: 'resolveMx', CNAME: 'resolveCname' };
+const AUDIENCE_STATUS = { all: 'geral-explicito', restricted: 'restrito', missing: ABSENT, invalid: 'invalido' };
 
 function domainName(value) {
   if (typeof value !== 'string' || !value.trim() || /[\s@:?#/%\\]/.test(value)) return null;
@@ -38,13 +39,9 @@ function dnsOwner(value, domain, zone) {
 function localStatus(env) {
   const origin = URL.parse((env.ORIGIN || 'http://localhost:8080').replace(/\/+$/, '') + String(env.BASE_PATH || '').replace(/\/+$/, ''));
   const https = origin?.protocol === 'https:' && !origin.username && !origin.password && !origin.search && !origin.hash;
-  let pilotAccounts = INVALID;
-  let accountCount = null;
-  try {
-    const accounts = progressPilotAccounts(env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS);
-    pilotAccounts = accounts ? 'restrito' : 'geral';
-    accountCount = accounts?.size ?? null;
-  } catch { /* Keep account IDs and parser details out of the report. */ }
+  const audience = progressEmailAudience(env);
+  const pilotAccounts = AUDIENCE_STATUS[audience.mode];
+  const accountCount = audience.accounts?.size ?? null;
   let transport = INVALID;
   let webhook = env.BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET ? INVALID : ABSENT;
   try {
@@ -61,7 +58,7 @@ function localStatus(env) {
   }
   const pilotEnabled = /^(1|true|yes|on)$/i.test(env.BUDDY_PROGRESS_EMAIL || '');
   return { pilotEnabled, pilotAccounts, accountCount, origin: https ? FORMAT_OK : INVALID, transport, webhook,
-    outgoingConfigured: pilotEnabled && !!https && transport === FORMAT_OK && pilotAccounts !== INVALID };
+    outgoingConfigured: pilotEnabled && !!https && transport === FORMAT_OK && audience.configured };
 }
 
 async function providerJson(response) {

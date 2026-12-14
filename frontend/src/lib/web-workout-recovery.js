@@ -1,4 +1,4 @@
-import { entryKey, inUnitOf } from './sync-merge.js'
+import { entryKey, inUnitOf, mergeDeletions, workoutWasDeleted } from './sync-merge.js'
 
 const DB = 'budboost-workout-recovery'
 const STORE = 'snapshots'
@@ -15,17 +15,22 @@ const draftKey = value => value.id ?? value.editingWorkoutId
 const draftId = value => String(draftKey(value))
 const unitOf = value => value === 'kg' || value === 'lb' ? value : undefined
 const scopeKey = scope => nonempty(scope?.uid) && nonempty(scope?.server) ? JSON.stringify([scope.uid, scope.server]) : null
+const entriesOf = value => Object.entries(value ?? {})
+const hasDeletions = value => entriesOf(value).length > 0
 
 function snapshotOf(value) {
   if (!record(value)) return null
-  const { stamp, active, workouts, retiredIds = [], retiredAt, unit } = value
+  const { stamp, active, workouts, retiredIds = [], retiredAt, workoutDeletions, unit } = value
   if (!stampOf(stamp) || (active !== null && (!record(active) || !validId(draftKey(active)))) || !Array.isArray(workouts) || !workouts.every(webRecoveryWorkout) ||
       !Array.isArray(retiredIds) || !retiredIds.every(validId)) return null
   if (new Set(workouts.map(idOf)).size !== workouts.length) return null
   const ids = [...new Set(retiredIds.map(String))]
   const dates = Object.fromEntries(ids.filter(id => Object.hasOwn(retiredAt ?? {}, id) && stampOf(retiredAt[id]) && retiredAt[id] <= stamp)
     .map(id => [id, retiredAt[id]]))
-  return structuredClone({ stamp, active, workouts, retiredIds: ids, retiredAt: dates, ...(unitOf(unit) ? { unit } : {}) })
+  if (workoutDeletions !== undefined && (!record(workoutDeletions) ||
+      !entriesOf(workoutDeletions).every(([id, at]) => nonempty(id) && Number.isFinite(at) && Math.abs(at) > 0 && Math.abs(at) <= stamp))) return null
+  return structuredClone({ stamp, active, workouts, retiredIds: ids, retiredAt: dates,
+    ...(hasDeletions(workoutDeletions) ? { workoutDeletions } : {}), ...(unitOf(unit) ? { unit } : {}) })
 }
 
 function equal(left, right) {
@@ -45,9 +50,10 @@ function sameWorkout(left, right) {
 }
 
 function publicSnapshot(row) {
-  if (!row.active && !row.workouts.length && !row.retired.length) return null
+  if (!row.active && !row.workouts.length && !row.retired.length && !hasDeletions(row.workoutDeletions)) return null
   return { stamp: row.stamp, active: row.active, workouts: row.workouts.map(item => item.workout), retiredIds: row.retired.map(([id]) => id),
-    ...(row.retired.length ? { retiredAt: Object.fromEntries(row.retired) } : {}), ...(row.unit ? { unit: row.unit } : {}) }
+    ...(row.retired.length ? { retiredAt: Object.fromEntries(row.retired) } : {}),
+    ...(hasDeletions(row.workoutDeletions) ? { workoutDeletions: row.workoutDeletions } : {}), ...(row.unit ? { unit: row.unit } : {}) }
 }
 
 function open(factory) {
@@ -87,6 +93,7 @@ function sameContent(copy, row) {
   const activeMatches = copy.active?.id != null && row.active?.id != null
     ? sameWorkout(copy.active, row.active) : equal(copy.active, row.active)
   return activeMatches && copy.workouts.every(item => sameWorkout(item, workouts.get(idOf(item)))) &&
+    entriesOf(copy.workoutDeletions).every(([id, at]) => row.workoutDeletions?.[id] === at) &&
     copy.retiredIds.every(id => retired.has(id) && retired.get(id) >= (Object.hasOwn(copy.retiredAt, id) ? copy.retiredAt[id] : 0))
 }
 
@@ -100,7 +107,9 @@ function merge(row, snapshot) {
   const copy = unit && snapshot.unit && snapshot.unit !== unit ? inUnitOf(snapshot, { unit }) : snapshot
   if (copy.stamp <= row.cutoff) return { copy, next: row }
 
-  const workouts = new Map(row.workouts.map(item => [idOf(item.workout), item]))
+  const workoutDeletions = mergeDeletions({ workouts: row.workoutDeletions }, { workouts: copy.workoutDeletions })?.workouts
+  const workouts = new Map(row.workouts.filter(({ workout }) => !workoutWasDeleted(workout, workoutDeletions))
+    .map(item => [idOf(item.workout), item]))
   const previouslyRetired = new Map(row.retired)
   const retired = new Map(row.retired)
   for (const id of copy.retiredIds) {
@@ -110,9 +119,12 @@ function merge(row, snapshot) {
   }
   for (const item of copy.workouts) {
     const id = idOf(item)
+    if (workoutWasDeleted(item, workoutDeletions)) continue
     const previous = workouts.get(id)
+    const mark = workoutDeletions?.[id]
+    const restoresDeleted = mark > 0 || (mark < 0 && copy.workoutDeletions?.[id] === mark)
     // A workout acknowledged or discarded in another tab must not be inserted again by a stale tab.
-    if (!previous && previouslyRetired.has(id) && retired.get(id) <= previouslyRetired.get(id)) continue
+    if (!previous && !restoresDeleted && previouslyRetired.has(id) && retired.get(id) <= previouslyRetired.get(id)) continue
     if (!previous || copy.stamp > previous.stamp) workouts.set(id, { stamp: copy.stamp, workout: item })
     if (!retired.has(id)) retired.set(id, copy.stamp)
   }
@@ -131,7 +143,8 @@ function merge(row, snapshot) {
     const id = draftId(active)
     if ((workouts.get(id)?.stamp ?? Infinity) < openedAt(active, activeStamp, { includeEdit: false })) workouts.delete(id)
   }
-  const next = { ...row, activeStamp, active, workouts: [...workouts.values()], retired: [...retired], ...(unit ? { unit } : {}) }
+  const next = { ...row, activeStamp, active, workouts: [...workouts.values()], retired: [...retired],
+    ...(hasDeletions(workoutDeletions) ? { workoutDeletions } : {}), ...(unit ? { unit } : {}) }
   if (equal(next, row)) return { copy, next: row }
   return { copy, next: { ...next, stamp: Math.max(row.stamp, copy.stamp), revision: row.revision + 1 } }
 }
@@ -188,7 +201,8 @@ export function createWebWorkoutRecovery({ idb } = {}) {
       if (!result || !sameContent(result.copy, result.row)) return false
       // A write can merge another tab's data that the caller has never read. That data cannot
       // be cleared as though it had already gone into the caller's normal saved profile.
-      if (result.row.workouts.length === input.workouts.length) observe(key, result.row)
+      if (result.row.workouts.length === input.workouts.length &&
+        entriesOf(result.row.workoutDeletions).length === entriesOf(input.workoutDeletions).length) observe(key, result.row)
       return true
     },
     async clear(scope, throughStamp = Infinity) {
@@ -198,7 +212,8 @@ export function createWebWorkoutRecovery({ idb } = {}) {
         const known = versionOf(key)
         if (row.generation !== known.generation) return { value: false }
         if (throughStamp === Infinity) return { value: true, next: { ...empty(), generation: row.generation + 1 } }
-        if (row.stamp > throughStamp || ((row.active || row.workouts.length) && row.revision > known.revision)) return { value: false }
+        if (row.stamp > throughStamp ||
+          ((row.active || row.workouts.length || hasDeletions(row.workoutDeletions)) && row.revision > known.revision)) return { value: false }
         if (row.cutoff >= throughStamp && !row.active && !row.workouts.length) return { value: true }
         const next = { ...row, cutoff: Math.max(row.cutoff, throughStamp), active: null, workouts: [],
           activeStamp: Math.max(row.activeStamp, throughStamp), revision: row.revision + 1 }

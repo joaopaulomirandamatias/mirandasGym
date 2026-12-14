@@ -68,7 +68,15 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
     }
     return { levels, via, any: Object.values(levels).some(l => l !== 'off') };
   }
-  const pendingFrom = (memberId, trainerId) => log.inbox(memberId).filter(i => i.kind === 'suggest' && i.status === 'open' && i.from?.id === trainerId).length;
+  function sharesActivity(item, levels) {
+    const categories = item.cats ?? [];
+    return Array.isArray(categories) && categories.every(cat => rank(levels[cat]) > 0) &&
+      Array.isArray(item.summary) && item.summary.length > 0 &&
+      item.summary.every(row => rank(levels[OP_CATEGORY[row?.kind]]) > 0);
+  }
+  const trainerSuggestions = (inbox, trainerId, levels) => inbox.filter(i => i.kind === 'suggest' &&
+    i.from?.id === trainerId && sharesActivity(i, levels));
+  const pendingCount = items => items.filter(i => i.status === 'open').length;
   const lookedAt = (memberId, actor, cats) => { for (const c of cats) { try { log.noteAccess(memberId, actor, c); } catch (e) { console.error('share log', e.message); } } };
   const prNames = (S, sum) => {
     const ids = sum.flags.find(f => f.kind === 'pr')?.ex || [];
@@ -182,7 +190,8 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
         const levels = {};
         for (const c of CATEGORY_IDS) { const r = perms.can(user, 'view', { memberId: m.id }, c); levels[c] = r.ok && r.via === g.id ? r.level : 'off'; }
         const S = paused ? null : state.read(m.id);
-        const sum = memberSummary(S, levels, today, at, { inactiveDays, pending: pendingFrom(m.id, user.id) });
+        const pending = pendingCount(trainerSuggestions(log.inbox(m.id), user.id, levels));
+        const sum = memberSummary(S, levels, today, at, { inactiveDays, pending });
         if (!paused && levels.metrics !== 'off') lookedAt(m.id, { kind: 'trainer', id: user.id, name: user.name }, ['metrics']);
         members.push({ grantId: g.id, member: person(m.id), gym: g.gymId ? { id: g.gymId, name: org.gym(g.gymId)?.name || '' } : null,
           levels, paused, since: g.created, summary: sum, exNames: S ? prNames(S, sum) : [] });
@@ -215,13 +224,14 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       const S = state.read(member.id);
       const today = memberToday(S, acc.levels, todayOf(req, at), at);
       const proj = project(S, acc.levels, { today, before, limit: Number(q.get('limit')) || 20, nutrition: nut });
-      // What this person did here: their comments, suggestions and changes, as long as they still see the member.
+      // Each activity entry can describe several categories covered by the member's current sharing.
       const inbox = log.inbox(member.id);
       const comments = acc.levels.workouts !== 'off' ? inbox.filter(i => i.kind === 'comment' && i.from?.id === user.id)
         .map(i => ({ id: i.id, workoutId: i.workoutId, text: i.text, at: i.at, seen: !!i.seen })) : [];
-      const suggestions = inbox.filter(i => i.kind === 'suggest' && i.from?.id === user.id).slice(-20)
+      const suggestionRows = trainerSuggestions(inbox, user.id, acc.levels);
+      const suggestions = suggestionRows.slice(-20)
         .map(i => ({ id: i.id, at: i.at, status: i.status, summary: i.summary, cats: i.cats }));
-      const changes = log.undos(member.id).filter(u => u.by?.id === user.id && !u.accepted).slice(-20)
+      const changes = log.undos(member.id).filter(u => u.by?.id === user.id && !u.accepted && sharesActivity(u, acc.levels)).slice(-20)
         .map(u => ({ id: u.id, at: u.at, summary: u.summary, undoneAt: u.undoneAt || null }));
       const grants = org.get().grants.filter(g => g.memberId === member.id && g.status === 'active'
         && ((g.kind === 'trainer' && g.granteeId === user.id) || (g.kind === 'lead' && org.staffOf(g.granteeId, user.id, 'lead'))))
@@ -231,7 +241,7 @@ export function dashboardRoutes({ json, readBody, userById, audit, org, perms, l
       for (const c of shown) lookedAt(member.id, actorOf(user, acc.via[c]), [c]);
       const may = Object.fromEntries(CATEGORY_IDS.map(c => [c, acc.levels[c]]));
       json(res, 200, { member: person(member.id), today, levels: may, grants, ...proj, comments, suggestions, changes,
-        pending: pendingFrom(member.id, user.id) });
+        pending: pendingCount(suggestionRows) });
     }),
 
     // One progress photo of a member: the grant is read again for this very file, the file has to be

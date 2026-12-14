@@ -68,7 +68,7 @@ function signedReceipt(key, body, id = 'msg_email_fixture', at = Date.now()) {
   return { 'svix-id': id, 'svix-timestamp': timestamp, 'svix-signature': `v1,${signature}` };
 }
 
-async function startServer(t, { configured = true, pilotAccounts, outgoing = true, receiptSecret, seedDelivery, clock } = {}) {
+async function startServer(t, { configured = true, pilotAccounts, allAccounts = false, outgoing = true, receiptSecret, seedDelivery, clock } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'budboost-email-'));
   const deliveryFile = path.join(dir, 'buddy-progress-email-deliveries.json');
   const env = {
@@ -78,6 +78,7 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
     BUDDY_PROGRESS_PUSH: '0', BUDDY_PROGRESS_WHATSAPP: '0',
     BUDDY_PROGRESS_EMAIL_FROM: configured ? 'BudBoost <buddy@example.test>' : '',
     BUDDY_PROGRESS_EMAIL_RESEND_WEBHOOK_SECRET: receiptSecret ?? '',
+    BUDDY_PROGRESS_EMAIL_ALL_ACCOUNTS: allAccounts ? '1' : undefined,
     RESEND_API_KEY: configured ? 'fixture-transport-credential' : '',
   };
   delete env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS;
@@ -167,7 +168,7 @@ async function startServer(t, { configured = true, pilotAccounts, outgoing = tru
 }
 
 test('hooks up authenticated confirmation, explicit opt-in, and revocation when the login address changes', async t => {
-  const { request, message } = await startServer(t);
+  const { request, message } = await startServer(t, { allAccounts: true });
   assert.equal((await (await request('/api/config', { session: false })).json()).buddyProgressEmail, undefined);
   assert.equal((await (await request('/api/config')).json()).buddyProgressEmail, true);
   assert.equal((await request(ENDPOINT, { session: false })).status, 401);
@@ -210,7 +211,7 @@ test('hooks up authenticated confirmation, explicit opt-in, and revocation when 
 });
 
 test('hide the email channel when the sender configuration is incomplete', async t => {
-  const { request, callback } = await startServer(t, { configured: false });
+  const { request, callback } = await startServer(t, { configured: false, allAccounts: true });
   assert.equal((await (await request('/api/config')).json()).buddyProgressEmail, undefined);
   assert.equal((await request(ENDPOINT)).status, 404);
   assert.equal((await callback('{}')).status, 404);
@@ -617,7 +618,69 @@ test('only accounts explicitly in the email pilot can see, verify, or change the
   assert.equal((await revoked.json()).includeTotals, false);
 });
 
-test('a configured but invalid email pilot list disables the channel for all accounts', async t => {
+test('restarting with no email list holds previously opted-in accounts until an explicit general rollout', { timeout: 15_000 }, async t => {
+  const key = randomBytes(32);
+  const opens = Date.parse('2026-06-01T21:00:00Z');
+  const { request, callback, deliveryFile, messages, message, at, tick, restart } = await startServer(t, {
+    pilotAccounts: `${PILOT.id},${OUTSIDE.id}`, clock: Date.parse('2026-05-30T15:00:00Z'),
+    receiptSecret: `whsec_${key.toString('base64')}`,
+  });
+  const outside = { uid: OUTSIDE.id };
+  const config = options => request('/api/config', options).then(response => response.json());
+  const challenge = message();
+  assert.equal((await request(ENDPOINT + '/verify/request', { ...outside, body: {} })).status, 202);
+  const code = /Código de confirmação do BudBoost: ([A-Za-z0-9_-]{22})/.exec((await challenge).text)?.[1];
+  assert.ok(code);
+  assert.equal((await request(ENDPOINT + '/verify/confirm', { ...outside, body: { code } })).status, 200);
+  assert.equal((await request(ENDPOINT, { ...outside, method: 'PUT', body: WEEKLY })).status, 200);
+  assert.equal((await request('/api/data', { ...outside, method: 'PUT', body: { baseRev: 0,
+    state: { weekStart: 1, workouts: [{ id: 'former-pilot-summary', d: '2026-05-29' }] },
+  } })).status, 200);
+
+  await restart({ BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: PILOT.id, BUDDY_PROGRESS_EMAIL_ALL_ACCOUNTS: '1' });
+  await at(opens);
+  assert.equal((await config()).buddyProgressEmail, true);
+  assert.equal((await config(outside)).buddyProgressEmail, undefined);
+  assert.equal((await request(ENDPOINT, outside)).status, 404);
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 1);
+
+  await restart({ BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: undefined });
+  assert.equal((await config()).buddyProgressEmail, undefined);
+  assert.equal((await config(outside)).buddyProgressEmail, undefined);
+  assert.equal((await config(outside)).buddyProgressEmailCanRevoke, true);
+  assert.equal((await request(ENDPOINT, outside)).status, 404);
+  assert.equal((await request(ENDPOINT + '/verify/request', { body: {} })).status, 404);
+  assert.equal(await tick(), false);
+  assert.equal(messages.length, 1);
+  assert.equal(fs.existsSync(deliveryFile), false);
+
+  await restart({ BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: undefined, BUDDY_PROGRESS_EMAIL_ALL_ACCOUNTS: '1' });
+  assert.equal((await config()).buddyProgressEmail, true);
+  assert.equal((await config(outside)).buddyProgressEmail, true);
+  const status = await (await request(ENDPOINT, outside)).json();
+  assert.equal(status.verified, true);
+  assert.equal(status.cadence, 'weekly');
+  assert.equal(await tick(), true);
+  assert.equal(await tick(), true);
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1].to, [OUTSIDE.email]);
+  const jobKey = messages[1].tags.find(tag => tag.name === 'buddy_progress_job').value;
+  const journal = () => new Map(JSON.parse(fs.readFileSync(deliveryFile, 'utf8')).accounts).get(OUTSIDE.id);
+  assert.equal(journal().receipts[0].status, 'accepted');
+
+  await restart({ BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: undefined });
+  assert.equal(await tick(), false);
+  const event = JSON.stringify({ type: 'email.delivered', created_at: new Date(opens).toISOString(),
+    data: { email_id: FIXTURE_MESSAGE_ID, tags: { buddy_progress_job: jobKey } } });
+  assert.equal((await callback(event, signedReceipt(key, event, 'missing-pilot-receipt', opens))).status, 200);
+  assert.equal(journal().receipts[0].status, 'delivered');
+  assert.equal((await request(SUBSCRIPTION_ENDPOINT, { ...outside, method: 'DELETE' })).status, 200);
+  assert.equal((await config(outside)).buddyProgressEmailCanRevoke, undefined);
+  assert.equal(messages.length, 2);
+});
+
+test('an invalid email pilot list disables the channel even with general availability requested', async t => {
   for (const [label, value] of [
     ['empty list', ''],
     ['missing segment', PILOT.id + ','],
@@ -625,7 +688,7 @@ test('a configured but invalid email pilot list disables the channel for all acc
     ['account ID too long', PILOT.id + ',' + 'a'.repeat(129)],
   ]) {
     await t.test(label, async sub => {
-      const { request, messages } = await startServer(sub, { pilotAccounts: value });
+      const { request, messages } = await startServer(sub, { pilotAccounts: value, allAccounts: true });
       const config = await (await request('/api/config')).json();
       assert.equal(config.signed_in, true);
       assert.equal(config.buddyProgressEmail, undefined);

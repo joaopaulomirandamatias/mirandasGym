@@ -41,7 +41,7 @@ test('inspects the exact candidate subdomain without local sending configuration
   const result = await f.run({ env: {}, domain: DOMAIN.toUpperCase() });
   assert.equal(result.domain, DOMAIN);
   assert.equal(result.senderDomain, null);
-  assert.deepEqual(result.local, { pilotEnabled: false, pilotAccounts: 'geral', accountCount: null, origin: 'ausente-ou-invalido',
+  assert.deepEqual(result.local, { pilotEnabled: false, pilotAccounts: 'ausente', accountCount: null, origin: 'ausente-ou-invalido',
     transport: 'ausente-ou-invalido', webhook: 'ausente', outgoingConfigured: false });
   assert.equal(result.dns.source, 'sondagem-padrao');
   assert.deepEqual(result.dns.records.map(row => row.status), ['encontrado', 'encontrado', 'encontrado']);
@@ -68,9 +68,30 @@ test('separates local runtime configuration and DNS misses without disclosing se
 
   const paused = await f.run({ env: { ...env, BUDDY_PROGRESS_EMAIL: '0', BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: '' } });
   assert.equal(paused.local.pilotEnabled, false);
-  assert.equal(paused.local.pilotAccounts, 'ausente-ou-invalido');
+  assert.equal(paused.local.pilotAccounts, 'invalido');
   assert.equal(paused.local.webhook, 'formato-valido');
   assert.equal(paused.local.outgoingConfigured, false);
+});
+
+test('requires a valid restricted audience or the exact general opt-in and keeps the list authoritative', async () => {
+  const f = fixture();
+  for (const [list, all, mode, accountCount, outgoing] of [
+    [undefined, undefined, 'ausente', null, false],
+    [undefined, 'true', 'ausente', null, false],
+    [undefined, '0', 'ausente', null, false],
+    [undefined, '1', 'geral-explicito', null, true],
+    ['opaque-test-1, opaque-test-1, opaque-test-2', '1', 'restrito', 2, true],
+    ['', '1', 'invalido', null, false],
+    ['opaque-test-1,broken ID', '1', 'invalido', null, false],
+  ]) {
+    const result = await f.run({ env: { ...env, BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS: list, BUDDY_PROGRESS_EMAIL_ALL_ACCOUNTS: all } });
+    assert.equal(result.local.pilotAccounts, mode);
+    assert.equal(result.local.accountCount, accountCount);
+    assert.equal(result.local.outgoingConfigured, outgoing);
+    assert.equal(result.local.webhook, 'formato-valido');
+    assert.doesNotMatch(JSON.stringify(result), /opaque-test-|broken ID/);
+  }
+  assert.equal(f.calls.length, 0);
 });
 
 test('rejects a conflicting sender domain, an outside DNS owner and unsupported arguments without making requests', async () => {

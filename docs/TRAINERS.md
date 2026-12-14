@@ -212,6 +212,10 @@ in the store, localStorage or a file.
 **No access** answers 404 to someone who was never connected to that member (a trainer cannot
 probe who exists), and 403 `not-shared` to someone who was and is not any more.
 
+The trainer's activity and pending suggestion count use the member's current sharing. A record
+that covers several categories appears only while the member shares every category in it. The
+member keeps the full record in their inbox and can still undo a previously applied change.
+
 ## Changes, suggestions and Undo
 
 A trainer never sends a document. `POST /api/trainer/ops` carries up to 20 whitelisted ops

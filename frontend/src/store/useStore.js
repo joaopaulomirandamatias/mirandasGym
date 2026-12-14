@@ -15,7 +15,7 @@ import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { initHealthSync, syncHealth, readHealth } from '../lib/health-sync.js'
 import { refillIfComplete } from '../lib/rotation.js'
 import { liftLegacy } from '../lib/sync-legacy.js'
-import { mergeStates, mergeEntry, mergeWorkoutMedia, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey } from '../lib/sync-merge.js'
+import { mergeStates, mergeEntry, mergeDeletions, mergeWorkoutMedia, localExtras, stampChange, highestStamp, stampRestore, stampReplace, inUnitOf, keepReset, resetIdsOf, mergeResetIds, entryKey, workoutWasDeleted } from '../lib/sync-merge.js'
 import { convertStateUnit } from '../lib/units.js'
 import { pendingRefCount, settleMedia, loadPending } from '../lib/media-owed.js'
 import { keptHashes } from '../lib/media-refs.js'
@@ -443,6 +443,7 @@ const recoveryComparable = ({ _wid, _wids, ...state }) => state
 const withoutWorkouts = ({ active, workouts, ...state }) => recoveryComparable(state)
 const completedKey = workout => entryKey('workouts', workout)
 const webActiveId = active => active?.id ?? active?.editingWorkoutId
+const changedWorkoutDeletions = (after, before) => Object.entries(after || {}).filter(([id, at]) => at !== before?.[id])
 
 function changedWebWorkouts(next, previous) {
   if (next?.workouts === previous?.workouts) return []
@@ -682,7 +683,7 @@ export const useStore = create((set, get) => {
     adopting = null
     workoutAccessBlock = null
     webSave = null
-    if (get()?.sync?.localWorkoutSave) setSync({ localWorkoutSave: undefined, localWorkoutSaveHasOtherChanges: undefined })
+    if (get()?.sync?.localWorkoutSave) showWebSave()
     if (get()?.sync?.workoutAccessIssue) setSync({ workoutAccessIssue: null, lastError: null })
     const stored = readStoredAppAccess(syncSession)
     if (get() && get().storedAppAccess !== stored) set({ storedAppAccess: stored })
@@ -823,8 +824,9 @@ export const useStore = create((set, get) => {
     if (webSave?.tok !== tok) webSave = { tok, read: null, stamp: 0, snapshot: null, attempt: null, restored: null }
     return webSave
   }
-  const showWebSave = (localWorkoutSave, otherChanges) => setSync({
+  const showWebSave = (localWorkoutSave, otherChanges, workoutDeletions = false) => setSync({
     localWorkoutSave, localWorkoutSaveHasOtherChanges: localWorkoutSave ? !!otherChanges : undefined,
+    localWorkoutSaveHasDeletions: localWorkoutSave && workoutDeletions ? true : undefined,
   })
   const activeFromWeb = (active, S, snapshot) => {
     if (webActiveId(active) == null) return null
@@ -848,36 +850,45 @@ export const useStore = create((set, get) => {
       context.stamp = Math.max(context.stamp, snapshot.stamp)
       const S = get().S
       const incoming = inUnitOf({ unit: snapshot.unit || S.unit, active: snapshot.active, workouts: snapshot.workouts }, S)
-      const workouts = new Map((S.workouts || []).map(w => [completedKey(w), w]))
-      if ((Number(S.resetAt) || 0) < snapshot.stamp) for (const workout of incoming.workouts) {
+      const resetAt = Number(S.resetAt) || 0
+      const recoveredDeletions = Object.fromEntries(Object.entries(snapshot.workoutDeletions || {}).filter(([, at]) => Math.abs(at) > resetAt))
+      const deleted = mergeDeletions(S.deleted, { workouts: recoveredDeletions })
+      const deletionsChanged = changedWorkoutDeletions(deleted?.workouts, S.deleted?.workouts).length > 0
+      const workouts = new Map((S.workouts || []).filter(w => !workoutWasDeleted(w, deleted?.workouts)).map(w => [completedKey(w), w]))
+      if (resetAt < snapshot.stamp) for (const workout of incoming.workouts) {
         const id = completedKey(workout)
-        if ((Number(S.deleted?.workouts?.[id]) || 0) >= (Number(workout._ts) || snapshot.stamp)) continue
+        if (workoutWasDeleted(workout, deleted?.workouts)) continue
         if (S.resetIds?.workouts?.includes?.(id)) continue
         const mine = workouts.get(id)
         workouts.set(id, mine ? mergeWorkoutMedia(mergeWorkoutMedia(mergeEntry(mine, workout), mine), workout) : workout)
       }
-      const stillActive = activeFromWeb(S.active, S, snapshot)
-      const backupActive = activeFromWeb(incoming.active, { ...S, workouts: [...workouts.values()] }, snapshot)
+      const recovered = { ...S, deleted, workouts: [...workouts.values()] }
+      const stillActive = activeFromWeb(S.active, recovered, snapshot)
+      const backupActive = activeFromWeb(incoming.active, recovered, snapshot)
       const active = S !== initial || Number(S._ts) > snapshot.stamp ? stillActive : backupActive || stillActive
       const removedByReopen = !!active?.reopenedAt && active === backupActive && workouts.delete(String(active.id))
       const merged = [...workouts.values()].sort((a, b) => a.d === b.d ? (a.start || 0) - (b.start || 0) : a.d < b.d ? -1 : 1)
       const historyChanged = JSON.stringify(merged) !== JSON.stringify(S.workouts || [])
-      if (historyChanged || active !== S.active) {
-        const next = { ...S, ...(historyChanged ? { workouts: merged } : {}), active }
+      if (historyChanged || deletionsChanged || active !== S.active) {
+        const next = { ...S, ...(historyChanged ? { workouts: merged } : {}), ...(deletionsChanged ? { deleted } : {}), active }
+        if (deletionsChanged) next._ts = Math.max(Number(S._ts) || 0, snapshot.stamp)
         if (removedByReopen) {
-          next.deleted = clone(S.deleted || {})
+          next.deleted = clone(next.deleted || {})
           next.edited = clone(S.edited || {})
           next._ts = stampChange(S, next, snapshot.stamp)
         }
+        const workoutChanged = historyChanged || deletionsChanged
         const { base, owed } = metaOf(S)
-        meta.set(next, { base, owed: owed || historyChanged })
+        meta.set(next, { base, owed: owed || workoutChanged })
         context.restored = next
         storeLag = true
         saveMarker(base)
-        if (historyChanged) saveOwed(true)
+        if (workoutChanged) saveOwed(true)
         set({ S: next })
       }
-      if (historyChanged || active !== S.active || snapshot.workouts.length || snapshot.active) showWebSave('recovery', false)
+      if (historyChanged || deletionsChanged || active !== S.active || snapshot.workouts.length || snapshot.active) {
+        showWebSave('recovery', false, deletionsChanged)
+      }
     }).catch(() => {}).finally(() => { context.read = true })
     return context.read
   }
@@ -918,6 +929,10 @@ export const useStore = create((set, get) => {
     }
 
     const disk = readSaved() || freshState()
+    const deletionEntries = changedWorkoutDeletions(S.deleted?.workouts, disk.deleted?.workouts)
+    const workoutDeletions = Object.fromEntries(deletionEntries)
+    const hasWorkoutDeletions = deletionEntries.length > 0
+    context.stamp = deletionEntries.reduce((latest, [, at]) => Math.max(latest, Math.abs(at)), stamp)
     const missing = new Set(changedWebWorkouts(S, disk))
     const pending = new Set(prior?.workouts.map(completedKey))
     if (changedLocally) for (const id of changedWebWorkouts(S, previous)) pending.add(id)
@@ -927,15 +942,18 @@ export const useStore = create((set, get) => {
     const present = new Set((S.workouts || []).map(completedKey))
     const protectedKeys = new Set(workouts.map(completedKey))
     const otherChanges = countChanges(withoutWorkouts(S), syncFingerprint(withoutWorkouts(disk))) > 0 ||
-      (disk.workouts || []).some(w => !present.has(completedKey(w))) ||
+      (disk.workouts || []).some(w => !present.has(completedKey(w)) && !workoutWasDeleted(w, workoutDeletions)) ||
       [...missing].some(id => !protectedKeys.has(id))
-    if (!active && !workouts.length && !restoresDraft) { showWebSave('unsafe', otherChanges); return }
-    const snapshot = { stamp, ...(S.unit === 'kg' || S.unit === 'lb' ? { unit: S.unit } : {}), active, workouts, retiredIds, retiredAt }
+    if (!active && !workouts.length && !restoresDraft && !hasWorkoutDeletions) { showWebSave('unsafe', otherChanges); return }
+    const snapshot = { stamp: context.stamp, ...(S.unit === 'kg' || S.unit === 'lb' ? { unit: S.unit } : {}), active, workouts, retiredIds, retiredAt,
+      ...(hasWorkoutDeletions ? { workoutDeletions } : {}) }
     context.snapshot = snapshot
     context.attempt = snapshot
-    showWebSave('saving', context.confirmed !== S && otherChanges)
+    showWebSave('saving', context.confirmed !== S && otherChanges, hasWorkoutDeletions)
     void webWorkoutRecovery.write(tok, snapshot).then(saved => {
-      if (canRecoverWeb(tok) && context.attempt === snapshot) showWebSave(saved ? 'recovery' : 'unsafe', context.confirmed !== S && otherChanges)
+      if (canRecoverWeb(tok) && context.attempt === snapshot) {
+        showWebSave(saved ? 'recovery' : 'unsafe', context.confirmed !== S && otherChanges, saved && hasWorkoutDeletions)
+      }
     }).catch(() => {
       if (canRecoverWeb(tok) && context.attempt === snapshot) showWebSave('unsafe', context.confirmed !== S && otherChanges)
     })

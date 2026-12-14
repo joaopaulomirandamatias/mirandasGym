@@ -753,6 +753,67 @@ test('workout.edit: a correction applied with "Change directly", suggested other
   assert.equal(h.state('u_lea').workouts.find(x => x.id === 'w1').name, 'Push A');
 });
 
+test('Personal activity and pending counts follow the current sharing, while the member keeps history and Undo', async t => {
+  const { call, state } = await start(t);
+  assert.equal((await call('u_admin', 'POST', '/api/admin/user/trainer', { id: 'u_marco', free: true })).status, 200);
+  const { code } = (await call('u_marco', 'POST', '/api/trainer/codes', {})).body;
+  const { consent } = (await call('u_lea', 'POST', '/api/sharing/code', { code })).body;
+  const initialScopes = { metrics: 'view', plans: 'apply', workouts: 'apply' };
+  const connection = (await call('u_lea', 'POST', '/api/sharing/connect', { code, scopes: initialScopes, consent, lang: 'de' })).body;
+  assert.equal((await call('u_marco', 'POST', '/api/trainer/requests/answer', { id: connection.id, accept: true })).status, 200);
+  const send = (ops, message) => call('u_marco', 'POST', '/api/trainer/ops', { memberId: 'u_lea', ops, message });
+  const sharing = (workouts, plans) => call('u_lea', 'POST', '/api/sharing/update',
+    { id: connection.id, consent, scopes: { metrics: 'view', plans, workouts } });
+  const detail = () => call('u_marco', 'GET', '/api/trainer/member?id=u_lea');
+  const inbox = () => call('u_lea', 'GET', '/api/sharing/inbox').then(r => r.body);
+  const comment = () => call('u_marco', 'POST', '/api/trainer/comment', { memberId: 'u_lea', workoutId: 'w1', text: 'Feedback sobre a sessão' });
+
+  const plan = day => ({ op: 'week.set', day, ids: ['r1'] });
+  const workout = (id, name) => ({ op: 'workout.edit', id, name });
+  const planChange = (await send([plan(1)])).body.undoId;
+  const workoutChange = (await send([workout('w1', 'Sessão corrigida')])).body.undoId;
+  const mixedChange = (await send([plan(2), workout('w0', 'Sessão corrigida com plano')])).body.undoId;
+  const commentId = (await comment()).body.id;
+  assert.ok(planChange && workoutChange && mixedChange && commentId);
+  assert.equal((await sharing('suggest', 'suggest')).status, 200);
+  const planSuggestion = (await send([plan(3)])).body.suggestionId;
+  const workoutSuggestion = (await send([workout('w1', 'Correção sugerida')], 'Comentário privado do treino')).body.suggestionId;
+  const mixedSuggestion = (await send([plan(4), workout('w0', 'Correção sugerida com plano')])).body.suggestionId;
+  assert.ok(planSuggestion && workoutSuggestion && mixedSuggestion);
+
+  const before = (await detail()).body;
+  assert.deepEqual(before.changes.map(row => row.id), [planChange, workoutChange, mixedChange]);
+  assert.deepEqual(before.suggestions.map(row => row.id), [planSuggestion, workoutSuggestion, mixedSuggestion]);
+  assert.deepEqual(before.comments.map(row => row.id), [commentId]);
+  assert.equal(before.pending, 3);
+  assert.equal((await sharing('off', 'suggest')).status, 200);
+
+  const restricted = await detail();
+  assert.equal(restricted.status, 200);
+  assert.deepEqual(restricted.body.shared.sort(), ['metrics', 'plans']);
+  assert.equal(restricted.body.workouts, undefined);
+  assert.deepEqual(restricted.body.comments, []);
+  assert.deepEqual(restricted.body.changes, before.changes.filter(row => row.id === planChange));
+  assert.deepEqual(restricted.body.suggestions, before.suggestions.filter(row => row.id === planSuggestion));
+  assert.equal(restricted.body.pending, 1);
+  const list = (await call('u_marco', 'GET', '/api/trainer/members')).body;
+  assert.deepEqual(list.members.find(row => row.member.id === 'u_lea').summary.flags.find(flag => flag.kind === 'pending'),
+    { kind: 'pending', n: 1 });
+  assert.equal((await comment()).status, 403);
+  assert.equal((await send([workout('w1', 'Correção sem acesso')])).status, 403);
+
+  const history = await inbox();
+  for (const id of [commentId, planSuggestion, workoutSuggestion, mixedSuggestion]) assert.ok(history.items.some(row => row.id === id));
+  for (const id of [planChange, workoutChange, mixedChange]) assert.equal(history.undo.find(row => row.id === id)?.canUndo, true);
+  assert.equal(state('u_lea').workouts.find(w => w.id === 'w1').name, 'Sessão corrigida');
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/undo', { id: workoutChange })).status, 200);
+  assert.equal(state('u_lea').workouts.find(w => w.id === 'w1').name, 'Push A');
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id: planSuggestion, accept: true })).status, 200);
+  assert.deepEqual(state('u_lea').week['3'], ['r1']);
+  assert.equal((await call('u_lea', 'POST', '/api/sharing/inbox/answer', { id: mixedSuggestion, accept: true })).status, 410);
+  assert.equal(state('u_lea').week['4'], undefined);
+});
+
 test('the pilot Free limit applies to personal trainer writes and suggestion acceptance', async t => {
   const h = await start(t, {
     BUDBOOST_APP_ACCESS_PILOT: '1', BUDBOOST_APP_ACCESS_PILOT_ACCOUNTS: 'u_lea',

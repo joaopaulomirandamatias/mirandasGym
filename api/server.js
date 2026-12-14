@@ -25,7 +25,7 @@ import { createProgressEmailTransport } from './coach/buddy/progress-email-trans
 import { createBuddyProgressEmailWebhook } from './coach/buddy/progress-email-webhook.js';
 import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
 import { createProgressDeliveryMetrics, progressDeliveryRates } from './coach/buddy/progress-delivery-metrics.js';
-import { progressPilotAccounts } from './coach/buddy/progress-pilot-accounts.js';
+import { progressEmailAudience } from './coach/buddy/progress-email-audience.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingAccounts, personalBillingConfig, personalBillingRecoveryConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
@@ -2999,12 +2999,13 @@ const buddyEmailOrigin = URL.parse(OAUTH_ORIGIN);
 const buddyEmailOriginValid = buddyEmailOrigin?.protocol === 'https:' && !buddyEmailOrigin.username &&
   !buddyEmailOrigin.password && !buddyEmailOrigin.search && !buddyEmailOrigin.hash;
 const buddyEmailSender = process.env.BUDDY_PROGRESS_EMAIL_FROM;
+const buddyEmailAudience = progressEmailAudience(process.env);
 let buddyEmailTransport;
 let buddyEmailWebhook;
-let buddyEmailPilotAccounts = null;
-if (BUDDY_PROGRESS_EMAIL) {
+if (BUDDY_PROGRESS_EMAIL && !buddyEmailAudience.configured) {
+  console.warn('buddy: progress email audience is ' + buddyEmailAudience.mode);
+} else if (BUDDY_PROGRESS_EMAIL) {
   try {
-    buddyEmailPilotAccounts = progressPilotAccounts(process.env.BUDDY_PROGRESS_EMAIL_PILOT_ACCOUNTS);
     if (!buddyEmailOriginValid) throw new Error('HTTPS origin required');
     buddyEmailTransport = createProgressEmailTransport({
       apiKey: process.env.RESEND_API_KEY, from: buddyEmailSender,
@@ -3012,7 +3013,7 @@ if (BUDDY_PROGRESS_EMAIL) {
   } catch { console.warn('buddy: progress email is enabled but its configuration is incomplete'); }
 }
 const buddyEmailEnabled = () => !!buddyEmailTransport;
-const buddyEmailAccountAllowed = uid => !!uid && (!buddyEmailPilotAccounts || buddyEmailPilotAccounts.has(uid));
+const buddyEmailAccountAllowed = uid => !!uid && (buddyEmailAudience.mode === 'all' || buddyEmailAudience.accounts?.has(uid) === true);
 const buddyEmailDigestKey = crypto.createHmac('sha256', SECRET).update('budboost-progress-email-v1').digest();
 const buddyEmailVerificationBudget = createWindow({ max: 30, windowMs: 60_000 });
 const buddyProgressEmailContacts = createBuddyProgressEmailContacts({
