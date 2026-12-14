@@ -3,12 +3,12 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Settings from './Settings.jsx'
-import { enablePush, preparePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
+import { currentPushTestDevice, enablePush, preparePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
 const mocks = vi.hoisted(() => {
-  const state = { S: null, toast: null }
+  const state = { S: null, toast: null, listeners: new Set() }
   state.snapshot = () => ({
     S: state.S,
     user: { id: 'u1', name: 'Test' },          // the Notifications card is signed-in (or mobile) only
@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => {
       const next = structuredClone(state.S)
       mut(next)
       state.S = next
+      for (const listener of state.listeners) listener(state.snapshot())
     },
     replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(),
     signOut: vi.fn(), signOutAll: vi.fn(), resetDemo: vi.fn(), disconnectServer: vi.fn(),
@@ -25,6 +26,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../store/useStore.js', () => {
   const useStore = selector => selector ? selector(mocks.snapshot()) : mocks.snapshot()
   useStore.getState = mocks.snapshot
+  useStore.subscribe = listener => {
+    mocks.listeners.add(listener)
+    return () => mocks.listeners.delete(listener)
+  }
   return { useStore, DEF: { reminder: { time: '17:30' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
@@ -41,6 +46,7 @@ vi.mock('../lib/api.js', () => ({
 // server each test decides.
 vi.mock('../lib/push.js', () => ({
   deviceId: () => 'settings-browser',
+  currentPushTestDevice: vi.fn(async () => ({ deviceId: 'settings-browser', endpoint: 'https://push.example/e1' })),
   pushSupported: () => true,
   preparePush: vi.fn(async () => ({ key: 'prepared' })),
   enablePush: vi.fn(async () => {}),
@@ -65,6 +71,7 @@ beforeEach(() => {
     gifSize: 'full', workouts: [], routines: [], exWeights: {},
   }
   mocks.toast = vi.fn()
+  vi.mocked(currentPushTestDevice).mockClear()
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -126,12 +133,16 @@ describe('Settings — what the Notifications switch shows when it opens', () =>
     await mount()
     const select = [...host.querySelectorAll('button')].find(el => el.textContent === 'Receber só neste navegador')
     expect(select).toBeTruthy()
-    vi.mocked(syncPushSubscription).mockResolvedValueOnce(false)
+    vi.mocked(syncPushSubscription).mockImplementationOnce(async isCurrent => {
+      expect(isCurrent()).toBe(true)
+      return false
+    })
     await act(async () => { select.click() })
     expect(mocks.S.reminderPolicy).toBeUndefined()
     expect(host.querySelector('[role="alert"]').textContent).toContain('Ative as notificações deste navegador')
     await act(async () => { select.click() })
     expect(mocks.S.reminderPolicy.preferredBrowserId).toBe('settings-browser')
+    expect(currentPushTestDevice).toHaveBeenCalledTimes(3)
   })
 
   it('mostra como reativar ou limpar a preferência se a inscrição selecionada sumir', async () => {

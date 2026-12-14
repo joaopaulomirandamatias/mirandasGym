@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { browserDeviceId, preferredReminderBrowser, REMINDER_DAY_FIELDS, reminderDaysOf } from '../../../api/reminder-policy.js'
 import { localTZ } from '../lib/format.js'
+import { currentPushTestDevice } from '../lib/push.js'
 import { useStore } from '../store/useStore.js'
 import { Button, Row, Section, SelectRow, Switch } from './ui.jsx'
 
@@ -91,28 +92,81 @@ function useActivePause(expires) {
 
 export function ReminderDestination({ browserId, subscribed = false, verifyBrowser } = {}) {
   const userId = useStore(s => s.user?.id)
+  const server = useStore(s => s.sync?.server)
   const preferred = useStore(s => preferredReminderBrowser(s.S))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const id = browserDeviceId(browserId)
+  const canVerify = Boolean(verifyBrowser)
+  const scope = useRef(null)
+  const pending = useRef(null)
+
+  useLayoutEffect(() => {
+    scope.current = { userId, server }
+    setBusy(false)
+    setError('')
+    return () => {
+      scope.current = null
+      pending.current?.unsubscribe()
+      pending.current = null
+    }
+  }, [userId, server, id, subscribed, canVerify])
+
   if (!userId || (!id && !preferred)) return null
   const chosenHere = !!id && preferred === id
-  const save = value => {
+  const owns = (context, state) => !!context?.userId && scope.current === context && state.user?.id === context.userId &&
+    state.sync?.server === context.server && !state.sync?.auth && !state.sync?.held && !state.tourSandbox
+  const save = (context, value) => {
     const current = useStore.getState()
-    if (current.user?.id !== userId) return
+    if (!owns(context, current)) return
     current.update(s => { s.reminderPolicy = { ...s.reminderPolicy, preferredBrowserId: value } })
   }
   const choose = async () => {
+    const context = scope.current
+    const initial = useStore.getState()
+    if (pending.current || !id || !subscribed || !verifyBrowser || !owns(context, initial)) return
+    const original = preferredReminderBrowser(initial.S)
+    const stamp = state => state.S?.edited?.['reminderPolicy.preferredBrowserId']
+    const unchanged = state => preferredReminderBrowser(state.S) === original && stamp(state) === stamp(initial)
+    const request = { unsubscribe: useStore.subscribe(state => {
+      if (!owns(context, state)) settle()
+      else if (!unchanged(state)) settle('O destino dos lembretes mudou. Confira a escolha atual.')
+    }) }
+    pending.current = request
+
+    function settle(message) {
+      if (pending.current !== request) return
+      request.unsubscribe()
+      pending.current = null
+      setBusy(false)
+      if (message) setError(message)
+    }
+
+    const isCurrent = () => {
+      const current = useStore.getState()
+      return pending.current === request && owns(context, current) && unchanged(current)
+    }
     setError('')
     setBusy(true)
     try {
-      const confirmed = browserDeviceId(await verifyBrowser())
-      if (confirmed) save(confirmed)
-      else setError('Ative as notificações deste navegador para escolhê-lo.')
+      const confirmed = await verifyBrowser(isCurrent)
+      if (!isCurrent()) return
+      if (browserDeviceId(confirmed?.deviceId) !== id || !confirmed?.endpoint) {
+        setError('Ative as notificações deste navegador para escolhê-lo.')
+        return
+      }
+      const current = await currentPushTestDevice()
+      if (!isCurrent()) return
+      if (current?.deviceId !== id || current?.endpoint !== confirmed.endpoint) {
+        setError('A inscrição deste navegador mudou. Tente escolher o destino de novo.')
+        return
+      }
+      request.unsubscribe()
+      save(context, id)
     } catch {
-      setError('Não foi possível confirmar a inscrição deste navegador. Tente novamente.')
+      if (isCurrent()) setError('Não foi possível confirmar a inscrição deste navegador. Tente novamente.')
     } finally {
-      setBusy(false)
+      settle()
     }
   }
   const status = chosenHere
@@ -122,10 +176,10 @@ export function ReminderDestination({ browserId, subscribed = false, verifyBrows
   return <Section title="Destino dos lembretes" footer="Vale para treino, incentivo e check-in. Os apps recebem a escolha quando sincronizam com a conta.">
     <Row icon="globe" title="Navegador preferido" subtitle={<span role="status">{status}</span>} />
     {((id && subscribed && !chosenHere) || preferred) && <div className="intg-chips" role="group" aria-label="Escolher destino dos lembretes">
-      {id && subscribed && !chosenHere && <Button type="button" variant="tinted" disabled={busy || !verifyBrowser} onClick={choose}>
+      {id && subscribed && !chosenHere && <Button type="button" variant="tinted" disabled={busy || !canVerify} aria-busy={busy} onClick={choose}>
         {busy ? 'Verificando…' : 'Receber só neste navegador'}
       </Button>}
-      {preferred && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setError(''); save(null) }}>
+      {preferred && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setError(''); save(scope.current, null) }}>
         Receber em todos os dispositivos
       </Button>}
     </div>}

@@ -3,6 +3,8 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+const push = vi.hoisted(() => ({ currentPushTestDevice: vi.fn() }))
+vi.mock('../lib/push.js', () => push)
 vi.mock('../lib/format.js', async importOriginal => ({ ...await importOriginal(), localTZ: () => 'America/Belem' }))
 vi.mock('../store/useStore.js', async () => {
   const { create } = await import('zustand')
@@ -42,7 +44,8 @@ const changeTime = (input, value) => act(async () => {
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
   vi.setSystemTime(new Date(2026, 11, 5, 23, 50))
-  useStore.setState({ user: { id: 'account' }, S: structuredClone(channels) })
+  useStore.setState({ user: { id: 'account' }, sync: { server: 'https://one.test' }, S: structuredClone(channels) })
+  push.currentPushTestDevice.mockReset()
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -50,6 +53,102 @@ beforeEach(() => {
   document.body.append(sheet)
   sheetRoot = createRoot(sheet)
   bindUI({ getState: () => ({ openSheet: renderSheet => { openPicker = renderSheet } }) })
+})
+
+describe('confirmação do navegador preferido', () => {
+  const deviceId = 'pwa-browser'
+  const device = { deviceId, endpoint: 'https://push.example/pwa' }
+  const chooseButton = () => button('Receber só neste navegador')
+  const display = (verifyBrowser, subscribed = true) => act(async () => root.render(
+    <ReminderDestination browserId={deviceId} subscribed={subscribed} verifyBrowser={verifyBrowser} />,
+  ))
+  const setPolicy = reminderPolicy => act(async () => useStore.setState({ S: { ...channels, reminderPolicy } }))
+  const deferred = () => {
+    let resolve
+    const verifyBrowser = vi.fn(() => new Promise(done => { resolve = done }))
+    return { verifyBrowser, finish: () => act(async () => resolve(device)) }
+  }
+
+  beforeEach(() => { push.currentPushTestDevice.mockResolvedValue(device) })
+
+  it('conserva o destino sincronizado enquanto aguarda a verificação de uma escolha antiga', async () => {
+    await setPolicy({ preferredBrowserId: 'old-browser' })
+    const { verifyBrowser, finish } = deferred()
+    await display(verifyBrowser)
+    await click(chooseButton())
+    expect(button('Verificando…').getAttribute('aria-busy')).toBe('true')
+    const synchronized = { preferredBrowserId: 'newest-browser', pauseUntil: Date.now() + 60_000 }
+    await setPolicy(synchronized)
+    await finish()
+    expect(policy()).toEqual(synchronized)
+    expect(verifyBrowser.mock.calls[0][0]()).toBe(false)
+    expect(push.currentPushTestDevice).not.toHaveBeenCalled()
+    expect(host.querySelector('[role="alert"]').textContent).toContain('O destino dos lembretes mudou.')
+    expect(chooseButton().disabled).toBe(false)
+  })
+
+  it('não escolhe o navegador quando suas notificações foram desligadas durante a verificação', async () => {
+    const initial = { workoutDays: [1, 2] }
+    await setPolicy(initial)
+    const { verifyBrowser, finish } = deferred()
+    await display(verifyBrowser)
+    await click(chooseButton())
+    await display(verifyBrowser, false)
+    await finish()
+    expect(policy()).toEqual(initial)
+    expect(push.currentPushTestDevice).not.toHaveBeenCalled()
+    await display(verifyBrowser)
+    expect(chooseButton().disabled).toBe(false)
+  })
+
+  it('confirma a escolha atual e conserva uma pausa sincronizada durante a verificação', async () => {
+    const { verifyBrowser, finish } = deferred()
+    await display(verifyBrowser)
+    await click(chooseButton())
+    const pauseUntil = Date.now() + 60_000
+    await setPolicy({ pauseUntil })
+    await finish()
+    expect(policy()).toEqual({ preferredBrowserId: deviceId, pauseUntil })
+    expect(host.textContent).toContain('Este navegador é o destino escolhido.')
+  })
+
+  it('descarta uma inscrição renovada durante a verificação e permite confirmar a nova', async () => {
+    const renewed = { ...device, endpoint: 'https://push.example/renewed' }
+    const verifyBrowser = vi.fn().mockResolvedValueOnce(device).mockResolvedValueOnce(renewed)
+    push.currentPushTestDevice.mockResolvedValue(renewed)
+    await display(verifyBrowser)
+    await click(chooseButton())
+    expect(policy()).toBeUndefined()
+    expect(host.querySelector('[role="alert"]').textContent).toContain('A inscrição deste navegador mudou.')
+    expect(chooseButton().disabled).toBe(false)
+    await click(chooseButton())
+    expect(policy()).toEqual({ preferredBrowserId: deviceId })
+    expect(host.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('descarta a verificação se a mesma conta trocar e voltar ao servidor', async () => {
+    const { verifyBrowser, finish } = deferred()
+    await display(verifyBrowser)
+    await click(chooseButton())
+    await act(async () => {
+      useStore.setState({ sync: { server: 'https://two.test' } })
+      useStore.setState({ sync: { server: 'https://one.test' } })
+    })
+    expect(verifyBrowser.mock.calls[0][0]()).toBe(false)
+    await finish()
+    expect(policy()).toBeUndefined()
+    expect(chooseButton().disabled).toBe(false)
+  })
+
+  it('descarta uma confirmação tardia depois que a tela foi fechada', async () => {
+    const { verifyBrowser, finish } = deferred()
+    await display(verifyBrowser)
+    await click(chooseButton())
+    await act(async () => root.render(null))
+    await finish()
+    expect(policy()).toBeUndefined()
+    expect(verifyBrowser.mock.calls[0][0]()).toBe(false)
+  })
 })
 
 afterEach(() => {

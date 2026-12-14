@@ -50,7 +50,7 @@ import { sampleCue } from '../lib/spoken-cues.js'
 import { muscleTargetsSheet } from '../components/WeeklySets.jsx'
 import { aboutYouSheet } from '../components/StrengthLevel.jsx'
 import { api, webauthnOK, passkeyRegister, passkeyError, IS_ANDROID } from '../lib/api.js'
-import { deviceId, pushSupported, enablePush, disablePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
+import { currentPushTestDevice, deviceId, pushSupported, enablePush, disablePush, sendTestPush, syncPushSubscription } from '../lib/push.js'
 import { usePushSetup } from '../lib/use-push-setup.js'
 import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
 import { wakeLockSupported } from '../lib/wakelock.js'
@@ -1972,7 +1972,11 @@ function PushCard({ S, update, toast }) {
       <Button size="sm" icon="bell" onClick={test} disabled={busy || testing} aria-busy={testing}>Testar neste navegador</Button>
       {lockTestEnabled && <ReminderLockTest disabled={busy || testing} />}
     </div>}
-    <ReminderDestination browserId={deviceId()} subscribed={on} verifyBrowser={busy ? undefined : async () => (await syncPushSubscription() ? deviceId() : undefined)} />
+    <ReminderDestination browserId={deviceId()} subscribed={on} verifyBrowser={busy ? undefined : async isCurrent => {
+      const subscription = await currentPushTestDevice()
+      if (!subscription || !isCurrent()) return null
+      return await syncPushSubscription(isCurrent) ? subscription : null
+    }} />
   </>
 }
 
