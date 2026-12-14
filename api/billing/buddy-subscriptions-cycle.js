@@ -3,7 +3,7 @@ import { billingDay } from './store.js';
 const PAID = new Set(['CONFIRMED', 'RECEIVED']);
 const SUSPENDED = new Set(['REFUND_REQUESTED', 'REFUND_IN_PROGRESS', 'CHARGEBACK_REQUESTED',
   'CHARGEBACK_DISPUTE', 'AWAITING_CHARGEBACK_REVERSAL']);
-const RESTORES = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
+export const RESTORES = new Set(['PAYMENT_CONFIRMED', 'PAYMENT_RECEIVED', 'PAYMENT_RESTORED', 'PAYMENT_REFUND_DENIED']);
 export const FINAL_REFUNDS = new Set(['PAYMENT_REFUNDED', 'PAYMENT_PARTIALLY_REFUNDED']);
 export const ADVERSE_PAYMENT = new Set([...FINAL_REFUNDS, 'PAYMENT_DELETED',
   'PAYMENT_REFUND_IN_PROGRESS', 'PAYMENT_CHARGEBACK_REQUESTED', 'PAYMENT_CHARGEBACK_DISPUTE',
@@ -37,9 +37,15 @@ export function observePayment(order, known, payment, event, period) {
   const adverse = ADVERSE_PAYMENT.has(event.type);
   const finalRefundPending = FINAL_REFUNDS.has(event.type) && status !== 'refunded';
   if (known?.finalRefundPending && status !== 'refunded' && !finalRefundPending) return null;
+  const receiptOnHold = (known?.status === 'paid' || known?.status === 'suspended') &&
+    status === 'suspended' && !payment.deleted && RESTORES.has(event.type);
+  const waitingForRestoration = receiptOnHold && event.at && (!known.observedAt || event.at > known.observedAt) &&
+    (!order.cancelledAt || period.startsAt <= order.cancelledAt);
+  if (receiptOnHold && known.status === 'suspended') return waitingForRestoration ? { retry: true } : null;
+
   // Hold the verified cycle while a reversal notification outruns the lookup, even before its first grant.
   // A later confirmed observation can restore a suspended grant, and never a settled refund.
-  let awaitingReversal = false;
+  let awaitingReversal = !!waitingForRestoration;
   if (finalRefundPending) {
     status = 'suspended';
     awaitingReversal = true;
@@ -60,7 +66,8 @@ export function observePayment(order, known, payment, event, period) {
       if (payment.paymentDate > billingDay(order.cancelledAt)) return null;
     }
   }
-  const observedAt = event.at && (!known?.observedAt || event.at > known.observedAt) ? event.at : known?.observedAt;
+  const observedAt = !waitingForRestoration && event.at && (!known?.observedAt || event.at > known.observedAt)
+    ? event.at : known?.observedAt;
   const { anchorDay, ...dates } = period;
   const paidAnchor = status === 'paid' ? anchorDay : known?.anchorDay;
   return { retry: awaitingReversal, payment: { id: payment.id, ...dates, status,

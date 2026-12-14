@@ -6,6 +6,13 @@ import { deriveKey, open, seal } from '../integrations/crypto.js';
 
 export const APPLE_FULL_REFUND = 100_000;
 export const appleRefundPercentage = decision => decision?.percentage ?? (decision?.revoked ? APPLE_FULL_REFUND : 0);
+const MAX_OFFERED_PRODUCTS = 48;
+const PRODUCT_KEY = /^[A-Za-z0-9_-]{43}$/;
+
+function validOfferedProducts(keys) {
+  return keys === undefined || (Array.isArray(keys) && keys.length <= MAX_OFFERED_PRODUCTS &&
+    keys.every(value => typeof value === 'string' && PRODUCT_KEY.test(value)) && new Set(keys).size === keys.length);
+}
 
 /** The pilot uses the same single API writer as the Buddy wallet. */
 export function createApplePurchaseJournal({ file, secret, bundleId }) {
@@ -17,7 +24,8 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
     if (cached) return cached;
     try {
       const data = JSON.parse(open(key, fs.readFileSync(file, 'utf8'), aad));
-      if (data?.v !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.purchases)) throw new Error();
+      if (data?.v !== 1 || !Array.isArray(data.accounts) || !Array.isArray(data.purchases) ||
+          data.accounts.some(item => !validOfferedProducts(item?.offeredProducts))) throw new Error();
       cached = data;
     } catch (error) {
       if (error.code !== 'ENOENT') throw new Error('Apple purchase journal unavailable');
@@ -38,14 +46,26 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
   const accountByUser = userId => read().accounts.find(item => item.userId === userId);
   const accountByToken = token => read().accounts.find(item => item.token === token);
   const purchaseKey = transactionId => createHmac('sha256', key).update(JSON.stringify([bundleId, transactionId])).digest('base64url');
+  const productKey = (token, productId) => createHmac('sha256', key)
+    .update(JSON.stringify([bundleId, 'offered-product', token, productId])).digest('base64url');
+  const wasOffered = (account, productId) => account?.offeredProducts?.includes(productKey(account.token, productId));
   const byKey = id => read().purchases.find(item => item.id === id);
 
-  function accountToken(userId) {
+  function accountToken(userId, productIds = []) {
     const existing = accountByUser(userId);
-    if (existing) return existing.token;
-    let token;
-    do { token = randomUUID(); } while (accountByToken(token));
-    write(next => next.accounts.push({ userId, token }));
+    let token = existing?.token;
+    if (!token) {
+      do { token = randomUUID(); } while (accountByToken(token));
+    }
+    const previous = existing?.offeredProducts ?? [];
+    const offered = [...new Set([...productIds.map(id => productKey(token, id)), ...previous])].slice(0, MAX_OFFERED_PRODUCTS);
+    if (existing && offered.length === previous.length && offered.every((id, index) => id === previous[index])) return token;
+    const account = { userId, token, ...(offered.length ? { offeredProducts: offered } : {}) };
+    write(next => {
+      const index = next.accounts.findIndex(item => item.userId === userId);
+      if (index < 0) next.accounts.push(account);
+      else next.accounts[index] = account;
+    });
     return token;
   }
 
@@ -69,5 +89,5 @@ export function createApplePurchaseJournal({ file, secret, bundleId }) {
   const recoverableProductIds = userId => new Set(read().purchases
     .filter(row => row.userId === userId && (row.credits || appleRefundPercentage(row.decision) === APPLE_FULL_REFUND))
     .map(row => row.productId).reverse());
-  return { accountToken, accountByUser, accountByToken, purchaseKey, byKey, save, pending, removeUser, recoverableProductIds };
+  return { accountToken, accountByUser, accountByToken, wasOffered, purchaseKey, byKey, save, pending, removeUser, recoverableProductIds };
 }

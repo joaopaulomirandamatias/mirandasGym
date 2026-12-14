@@ -118,6 +118,32 @@ test('pilot catalog is isolated by bearer account and keeps a stable UUID across
   for (const privateValue of [ID, first.body.appAccountToken, signedTransaction, 'alice']) assert.ok(!sealed.includes(privateValue));
 });
 
+test('the v1 journal keeps bounded, account-scoped offer evidence with the original token', t => {
+  const f = setup(t);
+  const options = { file: f.file, secret: f.secret, bundleId: BUNDLE };
+  const journal = createApplePurchaseJournal(options);
+  const legacyToken = journal.accountToken('alice');
+  assert.equal(journal.accountByUser('alice').offeredProducts, undefined);
+  const catalogues = Array.from({ length: 5 }, (_, group) =>
+    Array.from({ length: 12 }, (_, number) => `buddy.credits.${group}.${number}`));
+  for (const products of catalogues) assert.equal(journal.accountToken('alice', products), legacyToken);
+  const latest = catalogues[4][0];
+  const bobToken = journal.accountToken('bob', [latest]);
+  const reloaded = createApplePurchaseJournal(options);
+  const alice = reloaded.accountByToken(legacyToken);
+  assert.equal(alice.offeredProducts.length, 48);
+  assert.ok(reloaded.wasOffered(alice, latest));
+  assert.ok(!reloaded.wasOffered(alice, catalogues[0][0]));
+  assert.ok(!reloaded.wasOffered(reloaded.accountByToken(bobToken), catalogues[4][1]));
+  assert.notEqual(alice.offeredProducts[0], reloaded.accountByToken(bobToken).offeredProducts[0]);
+  assert.ok(!alice.offeredProducts.includes(latest));
+  const previous = fs.readFileSync(f.file, 'utf8');
+  assert.equal(reloaded.accountToken('alice', catalogues[4]), legacyToken);
+  assert.equal(fs.readFileSync(f.file, 'utf8'), previous);
+  reloaded.removeUser('alice');
+  assert.equal(createApplePurchaseJournal(options).accountByToken(legacyToken), undefined);
+});
+
 test('a malformed, tampered, mismatched or unbound signed transaction cannot issue credits', async t => {
   const f = setup(t);
   const receipt = f.receipt('alice');
@@ -312,7 +338,8 @@ test('a full refund during a pause blocks the first grant for a purchase with a 
   const f = setup(t);
   const purchase = f.receipt('alice');
   const otherId = '2000000200000002';
-  const unknown = f.receipt('alice', { transactionId: otherId, originalTransactionId: otherId });
+  const unrelated = { productId: 'other.catalog.product', transactionId: otherId, originalTransactionId: otherId };
+  const unknown = f.receipt('alice', unrelated);
   const partial = f.receipt('alice', {
     revocationDate: NOW - 30_000, revocationType: 'REFUND_PRORATED', revocationPercentage: 25_000
   });
@@ -321,7 +348,7 @@ test('a full refund during a pause blocks the first grant for a purchase with a 
   };
   const full = f.receipt('alice', refundProof);
   const wrongOwner = f.receipt('bob', refundProof);
-  const unknownRefund = f.receipt('alice', { ...refundProof, transactionId: otherId, originalTransactionId: otherId });
+  const unknownRefund = f.receipt('alice', { ...refundProof, ...unrelated });
   assert.equal((await f.notify(f.notification('REFUND', partial, { signedDate: NOW - 29_000 }))).status, 200);
   assert.equal(f.writes(), 0);
 
@@ -337,6 +364,75 @@ test('a full refund during a pause blocks the first grant for a purchase with a 
   assert.deepEqual(await f.buy('alice', purchase), { status: 200, body: { status: 'revoked' } });
   assert.deepEqual(f.lots(), []);
   assert.equal(f.writes(), 0);
+});
+
+test('paused Apple history records a first refund for an offered purchase without granting its old JWS', async t => {
+  const f = setup(t);
+  const token = f.token('alice');
+  const reversedId = '2100000200000002';
+  const signPurchase = (transactionId, fields) =>
+    f.sign({ ...PURCHASE, transactionId, originalTransactionId: transactionId, appAccountToken: token, ...fields });
+  const purchase = signPurchase(ID);
+  const reversedPurchase = signPurchase(reversedId);
+  const signedDate = NOW - 150_000;
+  const refundProof = { signedDate: signedDate - 600, revocationDate: signedDate - 700,
+    revocationType: 'REFUND_FULL', revocationPercentage: 100_000 };
+  const full = f.notification('REFUND', signPurchase(ID, refundProof), { signedDate });
+  const reversed = f.notification('REFUND_REVERSED', reversedPurchase, { signedDate: signedDate + 500 });
+  const earlierRefund = f.notification('REFUND', signPurchase(reversedId, refundProof), { signedDate });
+
+  f.restart({ cfg: { ...f.cfg, products: [{ productId: 'another.credits.pack', credits: 12 }] } });
+  const bobToken = f.token('bob');
+  const unrelatedId = '2100000200000003';
+  const wrongOwnerId = '2100000200000004';
+  const unrelatedSku = f.notification('REFUND', signPurchase(unrelatedId, {
+    ...refundProof, productId: 'another.credits.pack',
+  }), { signedDate });
+  const otherAccount = f.notification('REFUND', signPurchase(wrongOwnerId, {
+    ...refundProof, appAccountToken: bobToken,
+  }), { signedDate });
+  const paused = f.restart({ cfg: { ...f.cfg, products: [], accounts: new Set() } });
+  assert.equal(f.products('alice').status, 404);
+  assert.equal((await f.buy('alice', purchase)).status, 404);
+  const journal = () => createApplePurchaseJournal({ file: f.file, secret: f.secret, bundleId: BUNDLE });
+  const recorded = id => {
+    const store = journal();
+    return store.byKey(store.purchaseKey(id));
+  };
+  assert.equal(recorded(ID), undefined);
+  const history = createAppleHistoryRecovery({
+    dataDir: f.folder, bundleId: BUNDLE, secret: f.secret, replayNotification: paused.replayNotification, now: () => NOW,
+    client: { async getNotificationHistory(_token, { startDate, endDate }) {
+      const notificationHistory = startDate <= signedDate && endDate >= signedDate + 500
+        ? [unrelatedSku, otherAccount, reversed, earlierRefund, full].map(signedPayload => ({ signedPayload })) : [];
+      return { notificationHistory, hasMore: false };
+    } }
+  });
+  for (let i = 0; i < 4; i++) await history.run();
+  const recovered = await history.run();
+  assert.equal(recovered.incomplete, false);
+  assert.equal(recovered.replayed, 5);
+  assert.equal(recorded(unrelatedId), undefined);
+  assert.equal(recorded(wrongOwnerId), undefined);
+  assert.equal(recorded(ID).decision.percentage, 100_000);
+  assert.equal(recorded(ID).credits, undefined);
+  assert.equal(recorded(reversedId).decision.percentage, 0);
+  assert.equal(recorded(reversedId).credits, undefined);
+  assert.deepEqual(f.lots(), []);
+  assert.deepEqual(f.products('alice').body.products, []);
+
+  f.restart();
+  const previous = fs.readFileSync(f.file, 'utf8');
+  assert.equal((await f.notify(full)).status, 200);
+  assert.equal((await f.notify(earlierRefund)).status, 200);
+  assert.equal((await f.notify(f.notification('REFUND', signPurchase(ID, {
+    ...refundProof, appAccountToken: bobToken,
+  }), { signedDate: signedDate + 1 }))).status, 400);
+  assert.equal((await f.buy('alice', purchase)).body.status, 'revoked');
+  assert.equal(fs.readFileSync(f.file, 'utf8'), previous);
+  assert.deepEqual(f.lots(), []);
+  assert.equal((await f.buy('alice', reversedPurchase)).body.status, 'granted');
+  assert.equal(f.writes(), 1);
 });
 
 test('the paused Apple history can reverse a partial refund before the first wallet grant', async t => {

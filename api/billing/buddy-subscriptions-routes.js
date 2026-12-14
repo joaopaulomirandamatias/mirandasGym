@@ -3,7 +3,7 @@ import { createBudgets } from '../budgets.js';
 import { asaasSandboxCheckoutUrl, createAsaasSandbox } from './asaas.js';
 import { appAccessForCycle } from './app-access.js';
 import { BUDDY_SUBSCRIPTION_KINDS } from './buddy-subscriptions-config.js';
-import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, FINAL_REFUNDS, observePayment,
+import { ADVERSE_PAYMENT, CONFIRM_PAYMENT, currentPaidCycle, FINAL_REFUNDS, observePayment, RESTORES,
   SUBSCRIPTION_PAYMENT_EVENTS } from './buddy-subscriptions-cycle.js';
 import { billingDay, billingPaymentCycle, createBillingStore } from './store.js';
 
@@ -225,10 +225,18 @@ export function createBuddySubscriptions({ cfg, recoveryCfg = cfg, file, readSes
         payment = { id: paymentId, deleted: true, subscriptionId: order.subscriptionId };
       } else throw lookupError || retry();
     }
-    if (payment.invalidReference || (payment.reference && payment.reference !== order.id) ||
+    if (payment.invalidReference || ((payment.invalidLink || event.payment?.invalidLink) && !ADVERSE_PAYMENT.has(event.type)) ||
+        (payment.reference && payment.reference !== order.id) ||
         (order.subscriptionId && payment.subscriptionId && order.subscriptionId !== payment.subscriptionId) ||
         (payment.checkoutId && ((checkoutId && payment.checkoutId !== checkoutId) ||
           (order.checkoutId && payment.checkoutId !== order.checkoutId)))) return;
+    if (known && RESTORES.has(event.type)) {
+      const receipt = event.payment;
+      if (receipt?.id !== paymentId || receipt.invalidReference ||
+          (receipt.reference && receipt.reference !== order.id) ||
+          (receipt.checkoutId && receipt.checkoutId !== (order.checkoutId || payment.checkoutId)) ||
+          (receipt.subscriptionId && receipt.subscriptionId !== order.subscriptionId)) return;
+    }
     if (!payment.subscriptionId || (!payment.checkoutId && (!order.subscriptionId || checkoutId))) {
       const matchesOrder = payment.reference === order.id || (order.checkoutId && payment.checkoutId === order.checkoutId);
       // A confirmation can arrive before the first payment's checkout and subscription links are visible.

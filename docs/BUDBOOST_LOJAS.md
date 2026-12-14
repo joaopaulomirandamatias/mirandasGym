@@ -62,6 +62,10 @@ Os perfis do Expo recusam certificados de assinatura desativados para novas dist
 
 O perfil `preview` pode incorporar uma prova de rotação já aprovada. O ambiente de compilação recebe o arquivo em `BUDBOOST_ANDROID_APK_LINEAGE_FILE` e o Expo injeta a credencial da chave sucessora. O processo automático exige API mínima 28, a primeira versão do Android que verifica a linhagem. O projeto ainda declara API mínima 24. Aparelhos nas APIs 24 a 27 exigem o certificado anterior para atualizar a instalação existente, e esse certificado está bloqueado. [Variáveis de arquivo no Expo](https://docs.expo.dev/eas/environment-variables/) · [Rotação de chaves no Android](https://source.android.com/docs/security/features/apksigning/v3)
 
+### Configurações da ficha do Android
+
+Na conferência de 13/12/2026, o BudBoost estava classificado como **App** e a categoria ainda aparecia como **Não selecionados**. No Play Console, abra **Presença na loja → Configurações da loja**. Para a revisão da ficha, a categoria proposta é **Saúde e fitness** e o site é `https://budboost.com.br`. Os campos de e-mail, telefone e site estavam em branco. Confirme qual e-mail de suporte deve aparecer na ficha antes de preencher os dados públicos. [Configurações da loja do BudBoost](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/store-settings) · [Ajuda do Play Console](https://support.google.com/googleplay/android-developer/answer/9859673?hl=pt-Br)
+
 ### Exclusão da conta no site
 
 Use o endereço público **Excluir conta do BudBoost** no campo de exclusão de conta do Play Console. O botão **Abrir minha conta** leva à página **Conta** no navegador. Se for preciso entrar, faça login e depois selecione **Excluir minha conta**. O fluxo usa a sessão e a confirmação que o BudBoost já exige para essa operação. Para verificar o endereço antes de enviar, abra-o em uma janela privada e faça o percurso com uma conta de teste. [Página pública de exclusão](https://budboost.com.br/excluir-conta.html) · [Requisitos do Google Play](https://support.google.com/googleplay/android-developer/answer/13327111?hl=pt-BR)

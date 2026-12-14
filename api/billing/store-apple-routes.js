@@ -148,10 +148,11 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
     const id = idOf(nested);
     const prior = id && journal.byKey(id);
     if (prior?.erased || typeof nested.productId !== 'string') return;
-    // A prior notice can bind this product before the native purchase creates a wallet grant.
-    if (prior?.productId !== nested.productId && !productOf(nested.productId, prior)) return;
+    const account = journal.accountByToken(asUuid(nested.appAccountToken));
+    // The account may have opened this offer before sales paused without confirming a purchase.
+    if (prior?.productId !== nested.productId && !productOf(nested.productId, prior) && !journal.wasOffered(account, nested.productId)) return;
     const purchase = canonicalTransaction(nested, cfg.bundleId, now());
-    const userId = journal.accountByToken(purchase.token)?.userId;
+    const userId = account?.userId;
     if (!userId && !prior) return;
     const row = attributed(id, prior, userId, purchase);
     const reversed = notificationType === 'REFUND_REVERSED';
@@ -185,7 +186,7 @@ export function createAppleStoreBilling({ cfg, file, secret, verifier, wallet, r
         const offers = available(uid) ? cfg.products : [];
         const recoveryProductIds = [...journal.recoverableProductIds(uid)]
           .filter(id => !offers.some(product => product.productId === id)).slice(0, 48);
-        const appAccountToken = offers.length ? journal.accountToken(uid) : journal.accountByUser(uid).token;
+        const appAccountToken = offers.length ? journal.accountToken(uid, offers.map(({ productId }) => productId)) : journal.accountByUser(uid).token;
         return json(res, 200, { mode: 'sandbox', appAccountToken, products: offers, recoveryProductIds });
       } catch (error) { return respondError(res, error); }
     },

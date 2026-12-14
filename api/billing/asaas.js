@@ -97,6 +97,8 @@ function normalizeCheckout(raw) {
 
 function normalizePayment(raw) {
   const reference = referenceOf(raw.externalReference);
+  const checkoutId = idOf(raw.checkoutSession);
+  const subscriptionId = idOf(raw.subscription);
   return {
     id: idOf(raw.id), status: stateOf(raw.status), billingType: stateOf(raw.billingType),
     amountCents: centsOf(raw.value), reference,
@@ -105,7 +107,8 @@ function normalizePayment(raw) {
     refundPending: Array.isArray(raw.refunds) && raw.refunds.some(refund => refund?.status === 'PENDING'),
     refundsValid: raw.refunds == null || (Array.isArray(raw.refunds) && raw.refunds.every(refund => ['DONE', 'PENDING', 'CANCELLED'].includes(refund?.status))),
     detached: raw.subscription == null && raw.installment == null,
-    checkoutId: idOf(raw.checkoutSession), subscriptionId: idOf(raw.subscription),
+    checkoutId, subscriptionId,
+    ...((raw.checkoutSession != null && !checkoutId) || (raw.subscription != null && !subscriptionId) ? { invalidLink: true } : {}),
     dueDate: dateOf(raw.dueDate), originalDueDate: dateOf(raw.originalDueDate),
     paymentDate: dateOf(raw.paymentDate), deleted: raw.deleted === true,
   };
@@ -150,8 +153,6 @@ export function normalizeAsaasWebhook(body, { strictLinks = false } = {}) {
     const item = normalizeResource[resource](raw);
     if (strictLinks) {
       if (raw.externalReference != null && raw.externalReference !== '' && !item.reference) item.invalidReference = true;
-      if (resource === 'payment' && ((raw.checkoutSession != null && !item.checkoutId) ||
-          (raw.subscription != null && !item.subscriptionId))) item.invalidLink = true;
       if (resource === 'checkout' && ((raw.status != null && !item.status) || (raw.chargeTypes != null &&
           (!Array.isArray(raw.chargeTypes) || item.chargeTypes.length !== raw.chargeTypes.length)))) item.invalidLink = true;
     }

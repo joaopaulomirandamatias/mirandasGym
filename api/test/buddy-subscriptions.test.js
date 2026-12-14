@@ -9,6 +9,7 @@ import { createAsaasInbox } from '../billing/asaas-inbox.js';
 import { buddySubscriptionConfig, buddySubscriptionRecoveryConfig } from '../billing/buddy-subscriptions-config.js';
 import { createBuddySubscriptions } from '../billing/buddy-subscriptions-routes.js';
 import { createBuddyRoutes } from '../coach/buddy/routes.js';
+import { eventually } from './helpers.mjs';
 
 const base = '/api/billing/buddy/subscriptions';
 const friends = '/api/admin/buddy/friends';
@@ -568,6 +569,69 @@ test('an older receipt cannot activate Essencial while the first chargeback is p
   assert.equal(s.cycle('ana', 'individual').buddyCredits, 0);
   assert.equal(s.appAccess('caio').tier, 'free');
 });
+
+for (const heldBeforeReceipt of [true, false]) {
+  test(`a confirmed Buddy recovery pending before restart restores only the original cycle and unused credits (earlier hold: ${heldBeforeReceipt})`, async t => {
+    const plan = { ...catalog[0], id: 'plus' };
+    const s = setup(t, { catalog: [plan] });
+    await s.start(plan.id);
+    const paid = s.canonical();
+    const notice = (type, id, minute, payment = paid) => ({ type, id, at: '2026-01-31T12:' + minute + ':00', payment });
+    let inbox = s.openInbox();
+    inbox.accept(notice('PAYMENT_CONFIRMED', 'initial-receipt', '00'));
+    await inbox.run();
+    assert.equal(s.appAccess('ana').tier, 'essential');
+    const original = s.cycle('ana', 'individual');
+    await s.consent();
+    assert.equal((await s.chat()).status, 200);
+    assert.equal((await s.account()).credits, 2);
+
+    const held = { ...paid, status: 'AWAITING_CHARGEBACK_REVERSAL' };
+    s.payments.set(paid.id, held);
+    if (heldBeforeReceipt) {
+      s.payments.set(paid.id, { ...held, checkoutId: null, invalidLink: true });
+      inbox.accept(notice('PAYMENT_AWAITING_CHARGEBACK_REVERSAL', 'hold', '03', held));
+      await inbox.run();
+      assert.equal(s.appAccess('ana').tier, 'free');
+      s.payments.set(paid.id, held);
+      inbox.accept(notice('PAYMENT_RECEIVED', 'older-receipt', '02'));
+      inbox.accept(notice('PAYMENT_RECEIVED', 'divergent-receipt', '05', { ...paid, reference: 'another-order' }));
+      assert.equal(await inbox.run(), 2);
+      s.payments.set(paid.id, { ...paid, checkoutId: null, status: 'RECEIVED', invalidLink: true });
+      inbox.accept(notice('PAYMENT_RECEIVED', 'malformed-payment-detail', '05'));
+      assert.equal(await inbox.run(), 1);
+      assert.equal(s.appAccess('ana').tier, 'free');
+      s.payments.set(paid.id, held);
+    }
+    const restored = notice('PAYMENT_RECEIVED', 'restored-receipt', '04');
+    assert.equal(inbox.accept(restored), true);
+    assert.equal(await inbox.run(), 1);
+    assert.equal(s.appAccess('ana').tier, 'free');
+
+    s.payments.set(paid.id, { ...paid, status: 'RECEIVED' });
+    s.advance(10 * 60_000);
+    s.initialize();
+    inbox = s.openInbox();
+    inbox.start();
+    try {
+      await eventually(() => s.appAccess('ana').tier === 'essential');
+    } finally { inbox.stop(); }
+    assert.deepEqual(s.cycle('ana', 'individual'), original);
+    assert.equal((await s.account()).credits, 2);
+    assert.equal(inbox.accept(restored), false);
+    assert.equal(await inbox.run(), 0);
+    assert.equal((await s.account()).credits, 2);
+
+    s.payments.set(paid.id, { ...paid, status: 'REFUNDED', refundedAmountCents: paid.amountCents });
+    inbox.accept(notice('PAYMENT_REFUNDED', 'final-refund', '06'));
+    assert.equal(await inbox.run(), 1);
+    s.payments.set(paid.id, { ...paid, status: 'RECEIVED' });
+    inbox.accept(notice('PAYMENT_RECEIVED', 'after-final-refund', '07'));
+    assert.equal(await inbox.run(), 1);
+    assert.equal(s.appAccess('ana').tier, 'free');
+    assert.equal((await s.account()).access, false);
+  });
+}
 
 test('a final recurring refund holds through a failed lookup, restart and lagging receipts', async t => {
   let lookupUnavailable = false;

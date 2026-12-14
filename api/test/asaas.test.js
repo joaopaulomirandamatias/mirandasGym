@@ -174,6 +174,21 @@ test('payment list is scoped to its matching checkout and lookups authorize GETs
   }
 });
 
+test('payment lookups and webhooks distinguish an absent optional link from a malformed ID', async () => {
+  for (const [details, invalid] of [
+    [{ checkoutSession: undefined, subscription: null }, undefined],
+    [{ checkoutSession: 'malformed/checkout' }, true],
+    [{ subscription: 'malformed/subscription' }, true],
+  ]) {
+    const raw = { ...rawPayment, ...details };
+    const { adapter, calls } = fakeProvider(() => raw);
+    const payment = await adapter.lookupPayment(raw.id);
+    assert.equal(calls[0].options.method, 'GET');
+    assert.equal(payment.invalidLink, invalid);
+    assert.deepEqual(normalizeAsaasWebhook({ id: 'evt_links', event: 'PAYMENT_RECEIVED', payment: raw }).payment, payment);
+  }
+});
+
 test('invalid monetary values and dates are never coerced into business data', async () => {
   const { adapter } = fakeProvider(() => ({ ...rawPayment, value: '19.995', dueDate: '2026-02-30', originalDueDate: undefined }));
   const payment = await adapter.lookupPayment('pay_123');

@@ -34,15 +34,22 @@ function paymentStatus(payment) {
   return 'pending';
 }
 
-function observeCycle(prior, payment, { matchesPlan, ...cycle }, event) {
+function observeCycle(prior, payment, { matchesPlan, ...cycle }, event, cancelledAt) {
   if (prior?.status === 'refunded') return null;
   let status = paymentStatus(payment);
   const older = event.at && prior?.observedAt && event.at < prior.observedAt;
   const waitingForRefund = FINAL_REFUNDS.has(event.type) && status !== 'refunded';
   if (prior?.waitingForRefund && status !== 'refunded' && !waitingForRefund) return null;
 
+  const receiptOnHold = (prior?.paid || prior?.status === 'suspended') && matchesPlan &&
+    status === 'suspended' && !payment.deleted && RECEIPTS.has(event.type);
+  const waitingForRestoration = receiptOnHold && event.at && (!prior.observedAt || event.at > prior.observedAt) &&
+    (!cancelledAt || cycle.startsAt <= cancelledAt);
+  // Leave an already suspended cycle untouched until the provider confirms recovery.
+  if (receiptOnHold && prior.status === 'suspended') return waitingForRestoration ? { retry: true } : null;
+
   // Hold the seats while Asaas catches up. Keep the adverse event eligible for another delivery.
-  const retry = waitingForRefund || (ADVERSE.has(event.type) && (status === 'paid' || status === 'pending'));
+  const retry = !!waitingForRestoration || waitingForRefund || (ADVERSE.has(event.type) && (status === 'paid' || status === 'pending'));
   if (retry) {
     if (older && !waitingForRefund) return null;
     status = 'suspended';
@@ -52,7 +59,8 @@ function observeCycle(prior, payment, { matchesPlan, ...cycle }, event) {
   if (status === 'paid' && (older || (prior?.status === 'suspended' && (!RECEIPTS.has(event.type) ||
       (prior.awaitingReversal && (!event.at || event.at <= (prior.observedAt || ''))))))) return null;
 
-  const observedAt = event.at && (!prior?.observedAt || event.at > prior.observedAt) ? event.at : prior?.observedAt;
+  const observedAt = !waitingForRestoration && event.at && (!prior?.observedAt || event.at > prior.observedAt)
+    ? event.at : prior?.observedAt;
   // Keep the existing paid flag for seat and Buddy entitlement readers and for older journals.
   const { anchorDay, ...dates } = cycle;
   const paidAnchor = status === 'paid' ? anchorDay : prior?.anchorDay;
@@ -389,12 +397,16 @@ export function createPersonalBilling({
   async function reconcileCycle(order, event, payment) {
     if (!payment) return;
     if (!order.userId) return cancelRemovedAccountPayment(order, payment);
+    if ((payment.invalidLink || event.payment?.invalidLink) && !ADVERSE.has(event.type)) return;
     const cycle = await verifiedCycle(order, event, payment);
     if (!cycle) return;
     const current = orderBy(order.id);
     if (!current?.userId) return cancelRemovedAccountPayment(current, payment);
     const prior = current.payments.find(item => item.id === payment.id);
-    const observation = observeCycle(prior, payment, cycle, event);
+    if (prior && RECEIPTS.has(event.type) && (event.payment?.id !== payment.id ||
+        !paymentLinkAgrees(current, event.payment) ||
+        (payment.checkoutId && event.payment.checkoutId && event.payment.checkoutId !== payment.checkoutId))) return;
+    const observation = observeCycle(prior, payment, cycle, event, current.cancelledAt);
     if (!observation) return;
     if (observation.cycle) savePayment(order, observation.retry ? null : event.id, payment, observation.cycle);
     if (observation.retry) throw new Error('sandbox payment confirmation pending');
