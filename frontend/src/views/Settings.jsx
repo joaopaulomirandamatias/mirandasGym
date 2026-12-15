@@ -60,7 +60,7 @@ import { effectiveLang } from '../lib/default-lang.js'
 import { DEMO, REPO } from '../lib/demo.js'
 import { MOBILE, isAndroid, shareExport, shareExportBlob, syncReminder } from '../lib/mobile.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
-import { BUD_BRANDING, brandText } from '../lib/brand.js'
+import { BUD_BRANDING, BUDBOOST_ORIGIN, brandText } from '../lib/brand.js'
 import { BUDBOOST_ANDROID_APK } from '../lib/budboost-download.js'
 import { NUDGE_COPY, NUDGE_TONES, toneOf } from '../lib/nudge.js'
 import ReminderPolicy, { ReminderDestination } from '../components/ReminderPolicy.jsx'
@@ -1338,6 +1338,10 @@ export default function Settings({ page = null, find = null, via = null, entryKe
     </>,
 
     about: () => <>
+      {BUD_BRANDING && <Section>
+        <Row icon="shield" title="Política de privacidade" accessory="chevron"
+          onClick={() => window.open(`${BUDBOOST_ORIGIN}/privacidade.html`, '_blank', 'noopener')} />
+      </Section>}
       {/* Updates. On Android the row is always there: it checks on demand and installs when a
           release is newer (checksum verified, see onUpdateRowClick). On the web the app updates
           with its server, so the row points at the APK for the phone instead. iOS and the Google
