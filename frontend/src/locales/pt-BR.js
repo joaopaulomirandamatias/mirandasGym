@@ -3339,7 +3339,7 @@ export const PT_BR_OVERRIDES = {
   "Against published strength standards, worked out on this device.": 'Com base em padrões de força publicados, calculado neste dispositivo.',
   "Using the men’s table for now. Add your sex and year of birth for a fairer read.": "Por enquanto vale a tabela masculina. Informe seu sexo e ano de nascimento para uma leitura mais justa.",
   "About you": "Sobre você",
-  "Only used to grade your strength levels, on this device. Leave it blank if you like.": 'Só serve para seus níveis de força, neste dispositivo. Pode deixar em branco.',
+  "These fields help calculate your strength levels and may sync with your account. You can leave them blank.": 'Esses dados ajudam a calcular seus níveis de força e podem sincronizar com a sua conta. Você pode deixá-los em branco.',
   "Sex": "Sexo",
   "Not set": "Não definido",
   "Year of birth": "Ano de nascimento",

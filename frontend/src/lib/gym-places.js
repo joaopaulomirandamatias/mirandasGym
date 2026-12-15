@@ -10,9 +10,8 @@
 // built for search-as-you-type; its rule is "be fair, heavy use gets throttled"): the page waits
 // until you stop typing, asks for at least two letters, never more than one request every
 // PHOTON_GAP_MS, the same question twice comes from memory (this session only, nothing stored) and
-// a question already on its way is not asked again. If Photon does not answer, Nominatim does,
-// with its own stricter manners (operations.osmfoundation.org/policies/nominatim): at most one
-// request a second, an identifying User-Agent, results cached. Both name the app the same way.
+// a question already on its way is not asked again. Nominatim's public endpoint does not allow
+// autocomplete, so only Photon receives suggestions while the user is typing.
 //
 // Tiles: OpenStreetMap's standard tiles (tile usage policy: attribution shown, no bulk download,
 // the app's own requests only). Dark mode darkens them on the phone (a CSS filter, index.css
@@ -128,8 +127,6 @@ export function createPlaceSearch({ fetcher = placeFetch, now = () => Date.now()
   }
 }
 
-export const searchPlaces = createPlaceSearch()
-
 /** A link that shows the spot in Google Maps: the app on a phone that has it, the website otherwise. */
 export const googleMapsUrl = ({ lat, lng }) =>
   'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(lat.toFixed(6) + ',' + lng.toFixed(6))
@@ -164,10 +161,10 @@ export function photonPlaceOf(f) {
 }
 
 /**
- * A search as you type over OpenStreetMap data. `fetcher`, `now`, `sleep`, `lang` and `fallback`
+ * A search as you type over OpenStreetMap data. `fetcher`, `now`, `sleep` and `lang`
  * are for tests. suggest(q, { near }) resolves to ranked places ([] for a question too short).
  */
-export function createTypeahead({ fetcher = placeFetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), lang = () => getLang() || 'en', fallback = (q, o) => searchPlaces(q, o) } = {}) {
+export function createTypeahead({ fetcher = placeFetch, now = () => Date.now(), sleep = ms => new Promise(r => setTimeout(r, ms)), lang = () => getLang() || 'en' } = {}) {
   const cache = new Map()
   const flying = new Map()
   let nextAt = 0
@@ -179,17 +176,10 @@ export function createTypeahead({ fetcher = placeFetch, now = () => Date.now(), 
     let url = PHOTON + '/api/?q=' + encodeURIComponent(query) + '&limit=10'
     if (PHOTON_LANGS.has(l)) url += '&lang=' + l
     if (near) url += '&lat=' + near.lat.toFixed(3) + '&lon=' + near.lng.toFixed(3)
-    let out
-    try {
-      const res = await fetcher(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } })
-      if (!res.ok) throw new Error('search failed: ' + res.status)
-      const body = await res.json()
-      out = rankPlaces((Array.isArray(body?.features) ? body.features : []).map(photonPlaceOf).filter(Boolean), near)
-    } catch (e) {
-      // Photon is down or throttling: Nominatim, with its own one-a-second rule.
-      if (!fallback) throw e
-      out = await fallback(query, { near })
-    }
+    const res = await fetcher(url, { headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' } })
+    if (!res.ok) throw new Error('search failed: ' + res.status)
+    const body = await res.json()
+    const out = rankPlaces((Array.isArray(body?.features) ? body.features : []).map(photonPlaceOf).filter(Boolean), near)
     cache.set(key, out)
     if (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
     return out

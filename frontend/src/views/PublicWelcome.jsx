@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import BrandLogo from '../components/BrandLogo.jsx'
+import ClassIndRating from '../components/ClassIndRating.jsx'
 import Icon from '../components/Icon.jsx'
 import { BUDBOOST_ANDROID_APK as androidBuild } from '../lib/budboost-download.js'
 import './public-welcome.css'
@@ -74,6 +75,7 @@ export default function PublicWelcome() {
             <CreateAccount />
             <Link className="site-text-link" to={sectionLink('demo')}><Icon name="play" /> Ver demonstração</Link>
           </div>
+          <ClassIndRating />
         </div>
         <div className="site-stage">
           <div className="site-track" aria-hidden="true" />

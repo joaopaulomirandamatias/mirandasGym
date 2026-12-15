@@ -1,0 +1,21 @@
+.classind-rating {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  padding-block: .75rem;
+  font-size: .875rem;
+  line-height: 1.4;
+}
+
+.classind-rating img {
+  display: block;
+  flex: none;
+  object-fit: contain;
+}
+
+.classind-rating span {
+  display: block;
+  font-size: .8125rem;
+}
+
+.sect-b > .classind-rating { padding-inline: 1rem; }

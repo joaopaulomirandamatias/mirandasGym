@@ -6,9 +6,11 @@ import { getLang, t, useLang } from '../lib/i18n.js'
 import { DEMO, REPO } from '../lib/demo.js'
 import { guestAllowed } from '../lib/guest.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { useState, useRef, useEffect } from 'react'
 import BrandLogo from '../components/BrandLogo.jsx'
 import Buddy from '../components/Buddy.jsx'
+import ClassIndRating from '../components/ClassIndRating.jsx'
 import LanguageChip from '../components/LanguageChip.jsx'
 import { Button, Segmented } from '../components/ui.jsx'
 import { askAddDeviceData } from '../sheets.jsx'
@@ -49,6 +51,7 @@ function LoginLayout({ children, publicEntry, createAccount }) {
         <div className="login-title">
           <h1 id="login-title">{createAccount ? t('Create new profile') : copy?.title ?? t('Sign in')}</h1>
           {copy && !createAccount && <p>{copy.access}</p>}
+          {BUD_BRANDING && <ClassIndRating />}
         </div>
         {children}
       </section>

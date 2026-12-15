@@ -32,6 +32,7 @@ import { setSlot, slotChoice, slotSound, toneFor, kindChoice, setKindSound, soun
 import OwnSounds from '../components/OwnSounds.jsx'
 import { confirmBackupImport } from '../components/backup-restore.js'
 import { WebDavRow } from '../components/WebDavBackup.jsx'
+import ClassIndRating from '../components/ClassIndRating.jsx'
 import { StreakIconRows } from '../components/StreakIconPicker.jsx'
 import { StreakRuleRow, StreakExcuseRow } from '../components/StreakRule.jsx'
 import { PinnedBadges } from '../components/Streak.jsx'
@@ -1339,6 +1340,7 @@ export default function Settings({ page = null, find = null, via = null, entryKe
 
     about: () => <>
       {BUD_BRANDING && <Section>
+        <ClassIndRating />
         <Row icon="shield" title="Política de privacidade" accessory="chevron"
           onClick={() => window.open(`${BUDBOOST_ORIGIN}/privacidade.html`, '_blank', 'noopener')} />
       </Section>}

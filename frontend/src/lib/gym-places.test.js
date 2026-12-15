@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// The gym search's places (1.4.4): the Photon type-ahead and the Nominatim fallback with their
+// The gym search's places (1.4.4): Photon suggestions and the Nominatim search helper with their
 // manners (a gap between requests, cached, no repeats in flight, an honest User-Agent), the
 // ranking that puts gyms first, the address lookup, the maps links, and the iPhone's MapKit calls
 // (complete / resolve / reverse) with the fallback for builds that do not have them.
@@ -148,13 +148,12 @@ describe('a Photon feature', () => {
 })
 
 describe('the type-ahead', () => {
-  let clock, sleeps, fetcher, suggest, fallback
+  let clock, sleeps, fetcher, suggest
   beforeEach(() => {
     clock = 1_000_000
     sleeps = []
     fetcher = vi.fn(async () => fc([feature({ name: 'Far Gym' }, [8.9, 47.9]), feature()]))
-    fallback = vi.fn(async () => [{ id: 'n', name: 'From Nominatim', lat: 1, lng: 1 }])
-    suggest = createTypeahead({ fetcher, now: () => clock, sleep: async ms => { sleeps.push(ms); clock += ms }, lang: () => 'de', fallback })
+    suggest = createTypeahead({ fetcher, now: () => clock, sleep: async ms => { sleeps.push(ms); clock += ms }, lang: () => 'de' })
   })
   it('asks Photon with the app named, in a language it has, near you, nearest gym first', async () => {
     const r = await suggest('  Iron   Temple ', { near: { lat: 47.37, lng: 8.54 } })
@@ -183,11 +182,11 @@ describe('the type-ahead', () => {
     expect(a).toBe(b)
     expect(fetcher).toHaveBeenCalledTimes(3)
   })
-  it('Photon down: Nominatim answers instead', async () => {
+  it('does not send autocomplete to another provider if Photon is unavailable', async () => {
     fetcher.mockResolvedValueOnce({ ok: false, status: 503 })
-    const r = await suggest('iron', { near: { lat: 47, lng: 8 } })
-    expect(fallback).toHaveBeenCalledWith('iron', { near: { lat: 47, lng: 8 } })
-    expect(r[0].name).toBe('From Nominatim')
+    await expect(suggest('iron', { near: { lat: 47, lng: 8 } })).rejects.toThrow('search failed: 503')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher.mock.calls[0][0]).toMatch(/^https:\/\/photon\.komoot\.io\//)
   })
 })
 

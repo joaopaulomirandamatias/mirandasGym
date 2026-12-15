@@ -50,6 +50,8 @@ O acesso por senha aparece quando o servidor habilita essa opção. Use perfis e
 
 O login, os botões da tela inicial e as rotas do painel podem ser conferidos em [Login](../frontend/src/views/Login.jsx), [autenticação por senha](../frontend/src/components/PasswordAuth.jsx), [Início](../frontend/src/views/Home.jsx) e [Configurações](../frontend/src/views/Settings.jsx).
 
+A conta sintética comum foi testada por senha. A rotina **Plano de demonstração**, o **Treino de demonstração** e o **Desafio privado de demonstração** estão acessíveis com essa conta. Para demonstrar o Buddy e o painel Personal, um administrador do BudBoost precisa conceder créditos de teste e configurar um perfil de treinador com aluno fictício. Registre no Play Console somente os acessos sintéticos depois de verificá-los.
+
 ## Ícone, banner e capturas
 
 | Material | Arquivo ou origem | Verificação para a ficha |
@@ -85,6 +87,8 @@ Use a matriz para revisar coletas, finalidades, opções do usuário, compartilh
 
 A [política de privacidade do BudBoost](https://budboost.com.br/privacidade.html) tem um link no rodapé público e encaminha para a [página de exclusão](https://budboost.com.br/excluir-conta.html). Confira a URL pública no Console e o atalho do Health Connect em uma instalação Play. Para exclusão, verifique o percurso com conta de teste desde **Abrir minha conta** até **Excluir minha conta**. [Dados do usuário](https://support.google.com/googleplay/android-developer/answer/10144311?hl=pt-BR) e [exclusão de conta](https://support.google.com/googleplay/android-developer/answer/13327111?hl=pt-BR)
 
+O rascunho no Play Console contém **16 tipos de dados** com suas finalidades. O AAB 67 permite buscar academias com localização exata e o formulário declara esse compartilhamento como opcional. Integrações com destinos escolhidos pelo usuário podem aceitar HTTP, por isso o rascunho não atesta criptografia em todas as conexões. O Console exige **Detalhes do login** antes de **Público-alvo** e usa o público-alvo como pré-requisito para concluir **Segurança dos dados**.
+
 ## Declaração de apps de saúde
 
 **Atividade e condicionamento físico** (*Activity and Fitness*) é a categoria proposta para revisão. O BudBoost registra exercícios, treinos e peso e oferece integração opcional com o Health Connect. O manifesto Android tem permissões para gravar treinos, peso e calorias ativas. Tem permissões de leitura de atividades, frequência cardíaca, peso, composição corporal, sono, frequência cardíaca em repouso, variabilidade, passos e histórico. [Manifesto Android](../frontend/android/app/src/main/AndroidManifest.xml), [integração com Health Connect](../frontend/src/lib/health-connect.js) e [categorias de saúde do Google Play](https://support.google.com/googleplay/android-developer/answer/14738291?hl=pt-BR)
@@ -92,6 +96,8 @@ A [política de privacidade do BudBoost](https://budboost.com.br/privacidade.htm
 O responsável deve validar as permissões que entram no manifesto do AAB, sua finalidade e os avisos exibidos ao usuário. Conferir se os recursos de sono e qualquer função ligada à alimentação exposta pelo Buddy na versão enviada exigem categorias adicionais, considerando as definições do formulário. A seleção das categorias, as declarações legais e o uso da política publicada dependem dessa revisão. [Requisitos do Health Connect](https://developer.android.com/health-and-fitness/health-connect/get-started#show-privacy-policy)
 
 ## Público do lançamento
+
+O site, a tela de entrada e **Configurações → Sobre** têm o selo oficial **14 anos** com os elementos registrados pela IARC, **Usuários Interagem** e **Compras no Aplicativo**. As mudanças do aplicativo entram em um pacote posterior ao 67.
 
 O público pretendido inclui adolescentes de 13 a 17 anos e adultos. A IARC registrou **14 anos** para o Brasil. Antes do envio público, alinhe o público a essa classificação e confira a experiência de adolescentes com as regras e a visibilidade nos desafios, a denúncia e o bloqueio, o uso de localização, a privacidade da conta e a elegibilidade para conversar com o Buddy. O prompt atual do Buddy foi escrito para adultos. [Público-alvo do Google Play](https://support.google.com/googleplay/android-developer/answer/9867159?hl=pt-BR) · [Aferição de idade na ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias/anpd-publica-guia-sobre-mecanismos-de-afericao-de-idade-e-estende-prazo-para-plataformas-se-adaptarem-a-implantacao-dessas-solucoes)
 
