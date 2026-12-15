@@ -1,6 +1,6 @@
 # Ficha do BudBoost no Google Play
 
-Rascunho salvo no Play Console em 14/12/2026. As descrições em português do Brasil estão disponíveis para revisão. Confira os textos, os dados e o acesso em uma instalação da variante Android `play` do pacote `com.mirandastech.budboost` antes de enviar a ficha para análise. [Ficha no Play Console](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/store-listings) · [Roteiro de lojas](BUDBOOST_LOJAS.md)
+A ficha em português do Brasil foi salva com o status **Pronta para revisão** no Play Console em 15/12/2026. O Console também registrou a categoria Saúde e fitness e os dados públicos de contato. Confira os textos, os dados e o acesso em uma instalação da variante Android `play` do pacote `com.mirandastech.budboost` antes de enviar a ficha para análise. [Ficha no Play Console](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/store-listings) · [Roteiro de lojas](BUDBOOST_LOJAS.md)
 
 ## Descrições em português do Brasil
 
@@ -46,7 +46,7 @@ O acesso por senha aparece quando o servidor habilita essa opção. Use perfis e
 | Conta comum de análise | Identificador e senha inseridos pelo responsável no formulário do Console, além do nome do desafio de teste nas instruções. |
 | Conta de análise do treinador | Identificador e senha em instruções próprias no Console, além do nome do aluno fictício e das permissões da equipe. |
 | Disponibilidade | Acesso por senha, desafios, Buddy com créditos de teste, painel do treinador e cenário de amostra conferidos em uma instalação limpa da variante Play. Ajustar o roteiro se algum recurso da minuta ficar fora do envio. |
-| Contato e identidade pública | Confirmar e-mail de suporte, canal de privacidade e identificação do responsável pelo tratamento. Confirmar o telefone se for divulgado ou solicitado para a conta. |
+| Contato e identidade pública | O e-mail de suporte e o site estão salvos no Console. A política informa o responsável pelo tratamento e o canal de privacidade confirmados para o BudBoost. |
 
 O login, os botões da tela inicial e as rotas do painel podem ser conferidos em [Login](../frontend/src/views/Login.jsx), [autenticação por senha](../frontend/src/components/PasswordAuth.jsx), [Início](../frontend/src/views/Home.jsx) e [Configurações](../frontend/src/views/Settings.jsx).
 
@@ -62,7 +62,7 @@ O login, os botões da tela inicial e as rotas do painel podem ser conferidos em
 
 Para os telefones, o editor da ficha do BudBoost pede de duas a oito imagens em 9:16 ou 16:9, com até 8 MB cada e lados entre 320 e 3.840 px. As quatro imagens de retrato para revisão estão numeradas de `01` a `04` e foram exportadas como PNG de 24 bits sem alfa. O ícone de 512×512 tem limite de 1.024 KB. [Editor do BudBoost](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/store-listings/default/edit) · [Especificações do Google Play](https://support.google.com/googleplay/android-developer/answer/9866151?hl=pt-BR)
 
-O ícone e o gráfico de destaque estão na pasta de revisão local. O Console ainda solicita os dois recursos e as capturas de telefone. Para o texto alternativo do gráfico de destaque, use “Buddy ao lado do logotipo BudBoost e da frase Treinos, progresso e desafios em grupo”.
+O Console exibe o ícone, o gráfico de destaque e as cinco capturas de telefone na prévia salva. Para o texto alternativo do gráfico de destaque, use “Buddy ao lado do logotipo BudBoost e da frase Treinos, progresso e desafios em grupo”.
 
 Em 14/12/2026, a variante Play Debug da revisão `bcf15c6da` abriu no emulador Android 16 com a imagem Google Play. As capturas mostram uma conta fictícia ligada à API local de teste. A sessão carregou 35 treinos, três rotinas e um desafio. Uma alteração feita no app foi gravada pela API e apareceu no Plano ao abrir uma nova sessão no navegador. Antes de enviar a ficha, confira as telas e o acesso no pacote assinado que será entregue à loja.
 
@@ -83,7 +83,7 @@ Use a matriz para revisar coletas, finalidades, opções do usuário, compartilh
 | Créditos pelo Google Play | A variante Play inclui cobrança. A confirmação do piloto usa produto, identificador de pedido e token da compra no fluxo de conciliação. [Cobrança Android](../frontend/android/app/build.gradle) e [rotas do piloto](../api/billing/store-google-routes.js) | Disponibilidade do piloto, dados retidos para conciliação e estorno e prazos vigentes. |
 | Scanner e SDKs | O build Play inclui o scanner ML Kit. O Google documenta coleta de diagnóstico e identificadores pela biblioteca. [Variantes Android](../frontend/android/app/build.gradle) e [orientação do ML Kit](https://developers.google.com/ml-kit/android-data-disclosure) | Versões e dependências resolvidas no AAB final, tipos de dados correspondentes e outros SDKs efetivamente presentes. |
 
-Na checagem pública de 14/12/2026, [a URL prevista para a política](https://budboost.com.br/privacidade.html) respondeu HTTP 404 e a [página de exclusão](https://budboost.com.br/excluir-conta.html) respondeu HTTP 200. O responsável deve confirmar a identificação, o canal de privacidade e os prazos de retenção na minuta antes de publicar a política. Conferir a URL pública no Console, no app e no atalho do Health Connect. Para exclusão, verificar o percurso com conta de teste desde **Abrir minha conta** até **Excluir minha conta**. [Dados do usuário](https://support.google.com/googleplay/android-developer/answer/10144311?hl=pt-BR) e [exclusão de conta](https://support.google.com/googleplay/android-developer/answer/13327111?hl=pt-BR)
+A [política de privacidade do BudBoost](https://budboost.com.br/privacidade.html) tem um link no rodapé público e encaminha para a [página de exclusão](https://budboost.com.br/excluir-conta.html). Confira a URL pública no Console e o atalho do Health Connect em uma instalação Play. Para exclusão, verifique o percurso com conta de teste desde **Abrir minha conta** até **Excluir minha conta**. [Dados do usuário](https://support.google.com/googleplay/android-developer/answer/10144311?hl=pt-BR) e [exclusão de conta](https://support.google.com/googleplay/android-developer/answer/13327111?hl=pt-BR)
 
 ## Declaração de apps de saúde
 

@@ -146,6 +146,7 @@ export default function PublicWelcome() {
     <footer className="site-footer site-width">
       <BrandLogo size={19} />
       <nav aria-label="Links do BudBoost">
+        <a className="site-text-link" href={import.meta.env.BASE_URL + 'privacidade.html'}>Privacidade</a>
         <a className="site-text-link" href={import.meta.env.BASE_URL + 'excluir-conta.html'}>Excluir conta</a>
         <a className="site-text-link" href={androidBuild}><Icon name="download" /> Baixar para Android (APK)</a>
       </nav>
