@@ -35,7 +35,7 @@ steps:
       - cd ../frontend
       - npm ci --include=dev --ignore-scripts --no-audit --no-fund
       - npm run typecheck
-      - VITE_BUDBOOST_BRAND=1 node node_modules/vitest/vitest.mjs run --maxWorkers=2 src/App.entry-language.test.jsx src/views/Login.password.test.jsx src/views/Home.modules.test.jsx src/views/BuddyChat.test.jsx src/components/SetVideo.test.jsx src/components/BuddyPoseOverlay.test.jsx src/lib/buddy-video*.test.js src/lib/empty-placeholder.test.js src/lib/set-videos.test.js scripts/check-buddy-video-benchmark.test.mjs scripts/buddy-video-labeler scripts/buddy-video-evaluate
+      - VITE_BUDBOOST_BRAND=1 node node_modules/vitest/vitest.mjs run --maxWorkers=2 src/App.entry-language.test.jsx src/views/Login.password.test.jsx src/views/Settings.health.test.jsx src/views/Home.modules.test.jsx src/views/BuddyChat.test.jsx src/components/SetVideo.test.jsx src/components/BuddyPoseOverlay.test.jsx src/components/BuddyVideo*.test.jsx src/lib/buddy-video*.test.js src/lib/empty-placeholder.test.js src/lib/set-videos.test.js scripts/check-buddy-video-benchmark.test.mjs scripts/buddy-video-labeler scripts/buddy-video-evaluate
       - npm run build
       - node scripts/check-bundle-syntax.mjs dist
       - node scripts/check-season-clock.mjs dist

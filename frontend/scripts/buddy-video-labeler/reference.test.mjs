@@ -1,25 +1,60 @@
-import { describe, expect, it } from 'vitest'
+import { createHash } from 'node:crypto'
+import { describe, expect, it, vi } from 'vitest'
 import { PHONE_VIDEO_SEC } from '../../src/lib/set-videos.js'
 import { evaluateBuddyVideo } from '../check-buddy-video-benchmark.mjs'
+import { readReference } from '../buddy-video-evaluate/benchmark.mjs'
 import './reference.js'
 
-const { referenceFile, revise, step } = globalThis.BuddyReference
+const { referenceFile, hashVideo, revise, step } = globalThis.BuddyReference
 
 // Synthetic intervals verify the file contract. None represent an observed model result.
 const rep = (start, peak, end) => ({ start, peak, end })
 const a = rep(0, 0.7, 1.5)
 const b = rep(1.5, 2.2, 3)
-const file = overrides => referenceFile({ caseNumber: '17', durationSeconds: 3, reps: [a, b], ...overrides })
+const videoSha256 = createHash('sha256').update('synthetic').digest('hex')
+const file = overrides => referenceFile({ caseNumber: '17', durationSeconds: 3, videoSha256, reps: [a, b], ...overrides })
 const withPrediction = (input, buddy) => evaluateBuddyVideo({
-  exerciseId: input.exerciseId, samples: input.samples.map(sample => ({ ...sample, buddy })),
+  exerciseId: input.exerciseId,
+  samples: input.samples.map(({ caseNumber, durationSeconds, reference }) => ({ caseNumber, durationSeconds, reference, buddy })),
 })
 
 describe('Referência profissional local do exercício 0405', () => {
+  it('identifica todos os bytes, independentemente do nome, e distingue uma alteração no fim', async () => {
+    const bytes = new Uint8Array([0, 1, 2, 128, 255])
+    const expected = createHash('sha256').update(bytes).digest('hex')
+    expect(await hashVideo(new File([bytes], '1.mp4'))).toBe(expected)
+    expect(await hashVideo(new File([bytes], '2.mp4'))).toBe(expected)
+    bytes[4] = 254
+    const other = await hashVideo(new File([bytes], '1.mp4'))
+    expect(other).toMatch(/^[0-9a-f]{64}$/)
+    expect(other).not.toBe(expected)
+  })
+
+  it('recusa arquivos vazios e maiores que 128 MiB antes da leitura, sem expor dados locais', async () => {
+    const size = 128 * 1024 * 1024
+    const arrayBuffer = vi.fn().mockRejectedValue(new Error('private/path/test.mp4'))
+    for (const invalid of [0, -1, undefined, size + 1]) {
+      await expect(hashVideo({ size: invalid, arrayBuffer })).rejects.toThrow(/128 MiB/)
+    }
+    expect(arrayBuffer).not.toHaveBeenCalled()
+    await expect(hashVideo({ size, arrayBuffer })).rejects.toThrow('Não foi possível verificar o arquivo inteiro. Selecione o vídeo novamente.')
+    expect(arrayBuffer).toHaveBeenCalledOnce()
+    await expect(hashVideo({ size: 4, arrayBuffer: async () => new ArrayBuffer(3) })).rejects.toThrow(/arquivo inteiro/)
+  })
+
+  it('impede exportação de marcação ou recusa sem identificador SHA-256 válido', () => {
+    for (const hash of [undefined, null, '', videoSha256.toUpperCase(), videoSha256.slice(1), videoSha256 + 'a', 'x'.repeat(64), [videoSha256]]) {
+      expect(() => file({ videoSha256: hash })).toThrow(/verificação local/)
+      expect(() => file({ videoSha256: hash, reason: 'angle' })).toThrow(/verificação local/)
+    }
+  })
+
   it('exporta só os campos permitidos e aceita uma medição separada do Buddy', () => {
     const data = file({ filename: 'private.webm', name: 'no', buddy: { status: 'ok' }, reps: [{ ...a, landmarks: [1] }, b] })
     expect(data).toEqual({ exerciseId: '0405', samples: [
-      { caseNumber: 17, durationSeconds: 3, reference: { status: 'ok', reps: [a, b] } },
+      { caseNumber: 17, durationSeconds: 3, videoSha256, reference: { status: 'ok', reps: [a, b] } },
     ] })
+    expect(readReference(data)).toEqual(data.samples[0])
     expect(() => evaluateBuddyVideo(data)).toThrow() // A professional label alone is never a benchmark result.
     expect(withPrediction(data, { status: 'ok', reps: [b] }).timing).toMatchObject({ referenceReps: 2, predictedReps: 1, matched: 1 })
   })
@@ -28,6 +63,7 @@ describe('Referência profissional local do exercício 0405', () => {
     const durationSeconds = reason === 'duration' ? PHONE_VIDEO_SEC + 1 : 3
     const data = file({ durationSeconds, reason })
     expect(data.samples[0].reference).toEqual({ status: 'reject', reason })
+    expect(readReference(data)?.videoSha256).toBe(videoSha256)
     const measured = withPrediction(data, { status: 'inconclusive', reason: 'visibility' })
     expect(measured.expectedRejections.byReason[reason]).toEqual({ total: 1, falseAccepts: 0 })
   })

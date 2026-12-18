@@ -19,13 +19,15 @@ const mocks = vi.hoisted(() => {
   state.enableHealth = vi.fn(async () => { state.health = { ...state.health, on: true }; return { ok: true, health: state.health } })
   state.disableHealth = vi.fn(async ({ removeWritten }) => { state.health = { ...state.health, on: false, written: removeWritten ? {} : state.health.written }; return state.health })
   state.openHealthConnect = vi.fn(async () => {})
+  state.openSheet = vi.fn()
   state.readGrant = true
+  const readKeys = { hr: 'readHr', weight: 'readWeight', body: 'readBody', vitals: 'readVitals', sport: 'readSport' }
   state.enableRead = vi.fn(async kind => {
     if (!state.readGrant) return { ok: false, reason: 'denied' }
-    state.health = { ...state.health, [kind === 'hr' ? 'readHr' : 'readWeight']: true }
+    state.health = { ...state.health, [readKeys[kind]]: true }
     return { ok: true, health: state.health }
   })
-  state.disableRead = vi.fn(async kind => { state.health = { ...state.health, [kind === 'hr' ? 'readHr' : 'readWeight']: false }; return state.health })
+  state.disableRead = vi.fn(async kind => { state.health = { ...state.health, [readKeys[kind]]: false }; return state.health })
   state.allowBirthDate = vi.fn(async () => {})
   state.menuSheet = vi.fn()
   state.toast = vi.fn()
@@ -37,7 +39,7 @@ vi.mock('../store/useStore.js', () => {
   return { useStore, DEF: { reminder: { time: '17:30' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
-  const snap = () => ({ toast: mocks.toast, openSheet: vi.fn() })
+  const snap = () => ({ toast: mocks.toast, openSheet: mocks.openSheet })
   const useUI = selector => selector ? selector(snap()) : snap()
   useUI.getState = snap
   return { useUI }
@@ -67,8 +69,8 @@ vi.mock('../lib/health-sync.js', () => ({
   allowBirthDate: (...a) => mocks.allowBirthDate(...a),
 }))
 vi.mock('./MobileOnboarding.jsx', () => ({ ConnectSheet: () => null }))
-vi.mock('../sheets.jsx', () => ({
-  starterPlanSheet: vi.fn(), confirmSheet: vi.fn(), importFromApp: vi.fn(),
+vi.mock('../sheets.jsx', async importOriginal => ({
+  starterPlanSheet: vi.fn(), confirmSheet: (await importOriginal()).confirmSheet, importFromApp: vi.fn(),
   importFromHevy: vi.fn(), equipmentProfileSheet: vi.fn(), menuSheet: (...a) => mocks.menuSheet(...a),
 }))
 
@@ -83,7 +85,7 @@ beforeEach(() => {
   mocks.status = { status: 'available', granted: false }
   mocks.health = { on: false, written: {}, error: null }
   mocks.readGrant = true
-  for (const k of ['enableHealth', 'disableHealth', 'openHealthConnect', 'menuSheet', 'toast', 'enableRead', 'disableRead', 'allowBirthDate']) mocks[k].mockClear()
+  for (const k of ['enableHealth', 'disableHealth', 'openHealthConnect', 'menuSheet', 'openSheet', 'toast', 'enableRead', 'disableRead', 'allowBirthDate']) mocks[k].mockClear()
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
@@ -95,7 +97,10 @@ afterEach(() => {
 
 const mount = async () => {
   // Since 1.4.4 the card is a page of its own under Integrations, one per platform.
-  await act(async () => { root.render(<Settings page={mocks.android ? 'health-connect' : 'apple-health'} />) })
+  const page = <Settings page={mocks.android ? 'health-connect' : 'apple-health'} />
+  const render = dialog => root.render(<>{page}{dialog}</>)
+  mocks.openSheet.mockImplementation(build => render(build(() => render(null))))
+  await act(async () => { render(null) })
   await act(async () => { await Promise.resolve(); await Promise.resolve() })
 }
 const row = text => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes(text))
@@ -249,6 +254,41 @@ describe('Settings — reading back', () => {
     expect(sw('Body composition from your scale').hasAttribute('aria-describedby')).toBe(false)
     expect(sw('Sleep, resting heart rate, HRV and steps').hasAttribute('aria-describedby')).toBe(false)
     expect(mocks.enableRead).not.toHaveBeenCalled()
+  })
+
+  it.each([['android', 'Health Connect'], ['ios', 'Apple Health']])('explains vitals and waits for confirmation on %s', async (platform, hub) => {
+    mocks.budboostAccount = true
+    mocks.android = platform === 'android'
+    mocks.status = { ...mocks.status, platform }
+    await mount()
+    const label = 'Sleep, resting heart rate, HRV and steps'
+    const button = text => [...host.querySelectorAll('button')].find(b => b.textContent === text)
+    expect(row(label).textContent).toContain('For Daily form and check-ins. Your phone stores the readings. Sharing with the Coach is optional.')
+    expect(sw(label).getAttribute('aria-checked')).toBe('false')
+    expect(mocks.enableRead).not.toHaveBeenCalled()
+
+    await act(async () => { sw(label).click() })
+    expect(host.textContent).toContain('Read your vitals?')
+    expect(host.textContent).toContain(`Choose which sleep, resting heart rate, heart rate variability and step data to read from ${hub}.`)
+    expect(host.textContent).toContain('Your phone stores these readings. A sleep score saved in your check-in can sync with your log.')
+    expect(host.textContent).toContain('If you allow health sharing with the Coach, a summary can be sent for analysis.')
+    expect(host.textContent).not.toMatch(/never sent anywhere|never go to a server/i)
+    expect(mocks.enableRead).not.toHaveBeenCalled()
+    await act(async () => { button('Cancel').click() })
+    expect(button('Continue')).toBeUndefined()
+    expect(sw(label).getAttribute('aria-checked')).toBe('false')
+    expect(mocks.enableRead).not.toHaveBeenCalled()
+
+    await act(async () => { sw(label).click() })
+    expect(mocks.enableRead).not.toHaveBeenCalled()
+    await act(async () => { button('Continue').click() })
+    expect(mocks.enableRead).toHaveBeenCalledExactlyOnceWith('vitals', expect.any(Function))
+    expect(sw(label).getAttribute('aria-checked')).toBe('true')
+    expect(mocks.enableHealth).not.toHaveBeenCalled()
+    await act(async () => { sw(label).click() })
+    expect(mocks.disableRead).toHaveBeenCalledExactlyOnceWith('vitals')
+    expect(sw(label).getAttribute('aria-checked')).toBe('false')
+    expect(mocks.openSheet).toHaveBeenCalledTimes(2)
   })
 
   it('turns one on without the write switch and without the other read', async () => {

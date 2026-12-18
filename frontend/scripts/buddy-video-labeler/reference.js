@@ -11,6 +11,26 @@ globalThis.BuddyReference = (() => {
   // Same tolerance as check-buddy-video-benchmark.mjs. Contract tests check PHONE_VIDEO_SEC.
   const limit = 60.1
   const phases = ['start', 'peak', 'end']
+  const maxBytes = 128 * 1024 * 1024
+
+  async function hashVideo(file) {
+    if (!Number.isSafeInteger(file?.size) || file.size <= 0 || file.size > maxBytes) {
+      throw new Error('Escolha um vídeo com conteúdo e tamanho de até 128 MiB.')
+    }
+    if (!globalThis.crypto?.subtle?.digest) {
+      throw new Error('O navegador não oferece Web Crypto. Abra a ferramenta em um navegador atualizado.')
+    }
+    try {
+      const bytes = await file.arrayBuffer()
+      if (bytes.byteLength !== file.size) throw new Error()
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+      if (digest.byteLength !== 32) throw new Error()
+      return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+    } catch {
+      // Never echo a file name, local path or platform-specific exception.
+      throw new Error('Não foi possível verificar o arquivo inteiro. Selecione o vídeo novamente.')
+    }
+  }
 
   function caseId(value) {
     const number = typeof value === 'string' && /^[1-9]\d*$/.test(value) ? Number(value) : value
@@ -46,8 +66,11 @@ globalThis.BuddyReference = (() => {
     return validate(next.sort((a, b) => a.start - b.start), duration)
   }
 
-  function referenceFile({ caseNumber, durationSeconds, reps, reason }) {
+  function referenceFile({ caseNumber, durationSeconds, videoSha256, reps, reason }) {
     const number = caseId(caseNumber)
+    if (typeof videoSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(videoSha256)) {
+      throw new Error('A verificação local do vídeo não foi concluída.')
+    }
     const long = isLong(durationSeconds)
     if (long !== (reason === 'duration')) throw new Error('Confira o motivo da recusa e a duração do vídeo.')
     let reference
@@ -58,7 +81,7 @@ globalThis.BuddyReference = (() => {
       reference = { status: 'reject', reason }
     }
     // Whitelist fields at every level. A reference never invents a Buddy prediction.
-    return { exerciseId: '0405', samples: [{ caseNumber: number, durationSeconds, reference }] }
+    return { exerciseId: '0405', samples: [{ caseNumber: number, durationSeconds, videoSha256, reference }] }
   }
 
   function step(seconds, fps, direction, duration) {
@@ -66,5 +89,5 @@ globalThis.BuddyReference = (() => {
     return Math.max(0, Math.min(duration, seconds + direction / fps))
   }
 
-  return Object.freeze({ reasons, caseId, isLong, revise, referenceFile, step })
+  return Object.freeze({ reasons, caseId, isLong, revise, referenceFile, hashVideo, step })
 })()

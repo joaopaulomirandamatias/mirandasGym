@@ -2423,12 +2423,10 @@ function HealthConnectCard({ S, toast, android, page = false }) {
       {/* Vitals (v1.4.5, lib/vitals.js): what the Daily form card and the check-in use. Explained
           before the system's own dialog, which asks for each of the four on its own. */}
       <Row icon="moon" iconTint="var(--indigo)" title={t('Sleep, resting heart rate, HRV and steps')}
-        subtitle={t('For the Daily form card in Stats and your check-in. Read on this phone only, never sent anywhere.')}>
+        subtitle={t('For Daily form and check-ins. Your phone stores the readings. Sharing with the Coach is optional.')}>
         <Switch checked={!!h.readVitals} disabled={busy} onChange={v => (v
           ? confirmSheet({ title: t('Read your vitals?'),
-            message: ios
-              ? t('openGym asks Apple Health for your sleep, resting heart rate, heart rate variability and steps. Allow the ones you like. They stay on this phone, in openGym’s own file, and never go to a server.')
-              : t('openGym asks Health Connect for your sleep, resting heart rate, heart rate variability and steps. Allow the ones you like. They stay on this phone, in openGym’s own file, and never go to a server.'),
+            message: t('Choose which sleep, resting heart rate, heart rate variability and step data to read from {0}. Your phone stores these readings. A sleep score saved in your check-in can sync with your log. If you allow health sharing with the Coach, a summary can be sent for analysis.', c.section),
             confirmText: t('Continue'), onConfirm: () => toggleRead('vitals')(true) })
           : toggleRead('vitals')(false))} />
       </Row>

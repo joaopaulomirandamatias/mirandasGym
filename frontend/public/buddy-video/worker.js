@@ -10,7 +10,7 @@ async function start() {
   await tf.ready()
   const model = await tf.loadGraphModel(new URL('model.json', base).href)
   self.onmessage = ({ data }) => {
-    const { pixels, width, height } = data
+    const { pixels, width, height, reportMultiple } = data
     // MoveNet MultiPose returns six rows of 17 (y, x, confidence) triples and
     // five box values. The input is padded on the right or bottom to a multiple of 32.
     const rows = tf.tidy(() => {
@@ -22,7 +22,8 @@ async function start() {
       if (rows[offset + 55] >= 0.25) people.push(offset)
     }
     if (people.length !== 1) {
-      self.postMessage(null)
+      // Older tabs only understand a missing pose. No keypoints for bystanders.
+      self.postMessage(reportMultiple && people.length > 1 ? 'multiple' : null)
       return
     }
     const landmarks = []

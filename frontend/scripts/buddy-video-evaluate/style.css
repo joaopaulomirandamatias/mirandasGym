@@ -111,10 +111,13 @@ progress { flex: 1; min-width: 0; height: .9rem; accent-color: var(--accent); }
 .privacy { margin-top: 1.25rem; }
 #results-title { scroll-margin-top: 2rem; }
 #results p { font-size: .95rem; margin-top: .65rem; }
-.measures, .timing { grid-template-columns: repeat(3, 1fr); }
-.measures { margin-block: 1.5rem; }
+.timing { grid-template-columns: repeat(3, 1fr); }
+.measures { grid-template-columns: repeat(2, 1fr); margin-block: 1.5rem; }
 dt { font-weight: 650; line-height: 1.35; }
-.measures dt { min-height: 2.7em; }
+.result-text:empty { display: none; }
+#verification.notice { color: var(--focus); }
+#evaluable-reasons { margin-bottom: 1.5rem; }
+tbody small { display: block; color: var(--text); margin-top: .2rem; }
 dt + dd { margin-block: .4rem; font-size: 1.7rem; font-weight: 700; color: var(--focus); }
 .timing dt { font-size: .92rem; color: var(--subtle); }
 .timing dd { font-size: 1.2rem; color: var(--text); }
@@ -126,7 +129,6 @@ tbody th { font-weight: 400; color: var(--subtle); }
 
 @media (max-width: 46rem) {
   .selection, .measures { grid-template-columns: 1fr; }
-  .measures dt { min-height: 0; }
   .count { line-height: 1.4; align-self: center; }
   .picker { gap: .7rem; }
   .picker p { margin-bottom: .4rem; }

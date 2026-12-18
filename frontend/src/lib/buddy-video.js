@@ -1,5 +1,5 @@
 import { appBase } from './app-base.js'
-import { analyzePress } from './buddy-video-reps.js'
+import { reviewPressFrames } from './buddy-video-reps.js'
 import { PHONE_VIDEO_SEC } from './set-videos.js'
 
 export function canReviewSet(user, exId) {
@@ -69,12 +69,14 @@ export async function reviewPress(url, signal, onProgress, onMetadata) {
       }
       context.drawImage(clip, 0, 0, width, height)
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height)
-      worker.postMessage({ pixels, width, height }, [pixels.data.buffer])
-      const landmarks = await waitFor(worker, 'message', signal)
-      frames.push({ seconds: clip.currentTime, landmarks })
+      worker.postMessage({ pixels, width, height, reportMultiple: true }, [pixels.data.buffer])
+      const detection = await waitFor(worker, 'message', signal)
+      frames.push(detection === 'multiple'
+        ? { seconds: clip.currentTime, multiple: true }
+        : { seconds: clip.currentTime, landmarks: detection })
       onProgress((sample + 1) / samples)
     }
-    const review = analyzePress(frames)
+    const review = reviewPressFrames(frames)
     if (review.status !== 'ok') return review
     // The face is only used to reject oblique angles. Keep just the body for
     // the optional replay overlay, in the player and never in the workout.

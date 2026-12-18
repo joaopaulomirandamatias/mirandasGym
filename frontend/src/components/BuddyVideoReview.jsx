@@ -8,24 +8,7 @@ import { tutorialMedia } from '../lib/exercise-tutorials.js'
 import { Button } from './ui.jsx'
 import Icon from './Icon.jsx'
 import BuddyPoseOverlay from './BuddyPoseOverlay.jsx'
-
-export function recordingTip(reason, pt) {
-  switch (reason) {
-    case 'visibility': return pt
-      ? 'Grave só uma pessoa. Mantenha cabeça, quadril, cotovelos e mãos no quadro até o fim.'
-      : 'Film one person. Keep your head, hips, elbows and hands in view throughout.'
-    case 'angle': return pt
-      ? 'Apoie a câmera de frente para o banco e mantenha a mesma posição durante a série.'
-      : 'Place the camera in front of the bench and keep it still for the entire set.'
-    case 'incomplete': return pt
-      ? 'Comece a gravar antes da subida e mostre a volta à posição inicial, sem cortes.'
-      : 'Start filming before lifting and include the full return to the starting position without cuts.'
-    case 'duration': return pt ? 'Use um vídeo de até 60 segundos.' : 'Use a video up to 60 seconds long.'
-    default: return pt
-      ? 'O Buddy não conseguiu abrir a análise. Confira a conexão e tente novamente.'
-      : 'Buddy could not start the review. Check your connection and try again.'
-  }
-}
+import BuddyVideoCapture, { captureFeedback, captureTarget } from './BuddyVideoCapture.jsx'
 
 function PressResults({ reps, frames, player, pt }) {
   const [selected, setSelected] = useState(null)
@@ -114,19 +97,25 @@ export default function BuddyVideoReview({ url, player }) {
     current.current?.abort()
     current.current = null
     setProgress(null)
+    setResult(null)
   }
   const start = async () => {
     if (current.current) return
+    const target = captureTarget(player)
     const controller = new AbortController()
     current.current = controller
     player.current?.pause()
     setProgress(0)
     setResult(null)
     try {
-      const review = await reviewPress(url, controller.signal, setProgress)
-      if (!controller.signal.aborted) setResult(review)
+      const review = await reviewPress(url, controller.signal, value => {
+        if (!controller.signal.aborted && target()) setProgress(value)
+      })
+      if (!controller.signal.aborted && target()) {
+        setResult(review.status === 'ok' ? review : captureFeedback(review, target))
+      }
     } catch {
-      if (!controller.signal.aborted) setResult({ status: 'error' })
+      if (!controller.signal.aborted && target()) setResult({ status: 'error' })
     } finally {
       if (!controller.signal.aborted) {
         current.current = null
@@ -148,10 +137,7 @@ export default function BuddyVideoReview({ url, player }) {
       {result?.status === 'ok'
         ? <PressResults pt={pt} player={player} reps={result.reps} frames={result.frames} />
         : <>
-          {result && <div className="small" role="status">
-            {result.status === 'inconclusive' && <strong>{pt ? 'Contagem inconclusiva. ' : 'Inconclusive count. '}</strong>}
-            {recordingTip(result.reason, pt)}
-          </div>}
+          {result && <BuddyVideoCapture feedback={result} pt={pt} clear={cancel} />}
           <div className="small dim">{pt
             ? 'Piloto para maiores de 18 anos. O Buddy analisa esta série no aparelho, sem gastar créditos. A análise é descartada ao fechar o vídeo.'
             : 'Pilot for adults 18+. Buddy reviews this set on your device without using credits. Closing the video clears the review.'}</div>

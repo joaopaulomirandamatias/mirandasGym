@@ -1,9 +1,24 @@
 import { PHONE_VIDEO_SEC } from '../../src/lib/set-videos.js'
 
 const rejectionReasons = ['cut', 'occlusion', 'angle', 'incomplete', 'multiple', 'duration']
-const inconclusiveReasons = ['visibility', 'angle', 'incomplete', 'duration']
+const buddyReason = reason => reason === 'occlusion' ? 'visibility' : reason
+const inconclusiveReasons = rejectionReasons.map(buddyReason)
 const phases = ['start', 'peak', 'end']
 const ratio = (a, b) => b ? a / b : null
+const durations = {
+  up: rep => rep.peak - rep.start,
+  down: rep => rep.end - rep.peak,
+  total: rep => rep.end - rep.start,
+}
+
+function recordReason(counts, reason) {
+  counts[reason] = (counts[reason] ?? 0) + 1
+}
+
+function meanErrors(errors, matched) {
+  return matched ? Object.fromEntries(Object.entries(errors).map(([key, error]) =>
+    [key, Number((error / matched).toFixed(6))])) : null
+}
 
 function onlyFields(value, fields) {
   return !!value && typeof value === 'object' && !Array.isArray(value) &&
@@ -43,6 +58,9 @@ function compareTimes(reference, predicted, timing) {
     if (end - start >= union / 2 && start < Math.min(expected.peak, observed.peak) &&
         Math.max(expected.peak, observed.peak) < end) {
       for (const phase of phases) timing.error[phase] += Math.abs(expected[phase] - observed[phase])
+      for (const [phase, duration] of Object.entries(durations)) {
+        timing.durationError[phase] += Math.abs(duration(observed) - duration(expected))
+      }
       timing.matched++
       i++
       j++
@@ -64,7 +82,11 @@ export function readReference(input) {
   if (!onlyFields(input, ['exerciseId', 'samples']) || input.exerciseId !== '0405' ||
       !Array.isArray(input.samples) || input.samples.length !== 1) return null
   const sample = input.samples[0]
-  return onlyFields(sample, ['caseNumber', 'durationSeconds', 'reference']) && validReference(sample) ? sample : null
+  if (!onlyFields(sample, ['caseNumber', 'durationSeconds', 'reference', 'videoSha256']) || !validReference(sample)) return null
+  // Only a blind, local reference may bind itself to a video. The CLI takes anonymous samples.
+  if (Object.hasOwn(sample, 'videoSha256') &&
+      (typeof sample.videoSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sample.videoSha256))) return null
+  return sample
 }
 
 export function evaluateBuddyVideo(input) {
@@ -73,9 +95,12 @@ export function evaluateBuddyVideo(input) {
     throw new Error('Informe exerciseId "0405" e uma lista de amostras em samples.')
   }
   const seen = new Set()
-  const evaluable = { total: 0, inconclusive: 0, withinOne: 0 }
-  const expectedRejections = { total: 0, correct: 0, falseAccepts: 0, byReason: {} }
-  const timing = { referenceReps: 0, predictedReps: 0, matched: 0, error: { start: 0, peak: 0, end: 0 } }
+  const evaluable = { total: 0, inconclusive: 0, withinOne: 0, buddyReasons: {} }
+  const expectedRejections = { total: 0, correct: 0, correctReasons: 0, falseAccepts: 0, byReason: {}, buddyReasons: {} }
+  const timing = {
+    referenceReps: 0, predictedReps: 0, matched: 0,
+    error: { start: 0, peak: 0, end: 0 }, durationError: { up: 0, down: 0, total: 0 },
+  }
 
   for (const [index, sample] of input.samples.entries()) {
     const { caseNumber, durationSeconds, reference, buddy } = sample ?? {}
@@ -92,7 +117,12 @@ export function evaluateBuddyVideo(input) {
       if (buddy.status === 'ok') {
         expectedRejections.falseAccepts++
         group.falseAccepts++
-      } else expectedRejections.correct++
+      } else {
+        // Keep the original refusal count even when the detector gave a different reason.
+        expectedRejections.correct++
+        if (buddy.reason === buddyReason(reference.reason)) expectedRejections.correctReasons++
+        recordReason(expectedRejections.buddyReasons[reference.reason] ??= {}, buddy.reason)
+      }
       continue
     }
 
@@ -100,6 +130,7 @@ export function evaluateBuddyVideo(input) {
     timing.referenceReps += reference.reps.length
     if (buddy.status === 'inconclusive') {
       evaluable.inconclusive++
+      recordReason(evaluable.buddyReasons, buddy.reason)
       continue
     }
     if (Math.abs(buddy.reps.length - reference.reps.length) <= 1) evaluable.withinOne++
@@ -107,20 +138,25 @@ export function evaluateBuddyVideo(input) {
     compareTimes(reference.reps, buddy.reps, timing)
   }
 
-  const { referenceReps, predictedReps, matched, error } = timing
+  const { referenceReps, predictedReps, matched, error, durationError } = timing
   return {
     exerciseId: input.exerciseId,
     samples: seen.size,
-    evaluable: { ...evaluable, withinOneRate: ratio(evaluable.withinOne, evaluable.total), targetRate: 0.9 },
+    evaluable: {
+      ...evaluable, withinOneRate: ratio(evaluable.withinOne, evaluable.total), targetRate: 0.9,
+      inconclusiveRate: ratio(evaluable.inconclusive, evaluable.total),
+    },
     expectedRejections: {
       ...expectedRejections,
       falseAcceptRate: ratio(expectedRejections.falseAccepts, expectedRejections.total),
+      reasonMatchRate: ratio(expectedRejections.correctReasons, expectedRejections.correct),
     },
     timing: {
-      referenceReps, predictedReps, matched, coverage: ratio(matched, referenceReps),
-      meanAbsoluteErrorSeconds: matched ? Object.fromEntries(
-        phases.map(phase => [phase, Number((error[phase] / matched).toFixed(6))])
-      ) : null,
+      referenceReps, predictedReps, matched,
+      missed: referenceReps - matched, extra: predictedReps - matched,
+      coverage: ratio(matched, referenceReps), precision: ratio(matched, predictedReps),
+      meanAbsoluteErrorSeconds: meanErrors(error, matched),
+      meanAbsoluteDurationErrorSeconds: meanErrors(durationError, matched),
     },
   }
 }

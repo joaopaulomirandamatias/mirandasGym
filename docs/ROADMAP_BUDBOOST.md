@@ -111,7 +111,9 @@ Depois do piloto atual, adicionar feedback por exercício e ao finalizar o trein
 
 **Comparação disponível no piloto.** No histórico, duas séries de treinos distintos podem ser alinhadas pelo início de cada repetição. A tabela compara os tempos por fase e a variação da duração dentro de cada série. O cálculo é local e descartado ao fechar. A equipe já pode marcar clipes e produzir o [relatório de validação](BUDDY_ACOMPANHAMENTO.md#como-comparar-com-a-marcação-profissional) sem enviar gravações.
 
-As etapas abaixo incluem o que ainda falta para chegar às orientações de execução, às tendências ao longo de vários treinos e à revisão pelo Personal.
+**Qualidade da gravação no piloto.** Se o Buddy perder a referência durante o movimento, perceber um salto na imagem ou detectar mais de uma pessoa, ele orienta a gravar de novo. Quando identifica o instante, **Pausar em** leva ao ponto correspondente. Na comparação, o aviso identifica qual série precisa de revisão e preserva a posição do outro vídeo. A contagem parcial fica fora da tabela. A equipe pode [verificar se cada vídeo foi o mesmo usado na marcação e medir os motivos de recusa](BUDDY_ACOMPANHAMENTO.md#como-comparar-com-a-marcação-profissional).
+
+Faltam validar as medidas com gravações reais, testar orientações de execução com o profissional, acompanhar tendências ao longo de vários treinos e abrir a revisão pelo Personal.
 
 1. **Piloto por convite.** Começar com adultos e poucas variantes que tenham vídeos de referência aprovados. Ao concluir uma série, a pessoa escolhe o exercício e segue um guia de captura com enquadramento, ângulo, corpo e equipamento visíveis. O Buddy mostra as repetições que conseguiu identificar em uma linha do tempo. Cada sugestão abre o trecho correspondente e indica o que foi observado, até dois ajustes prioritários para testar na próxima série e a demonstração de referência. Se o enquadramento, a visibilidade ou a confiança forem insuficientes, a tela explica como regravar.
 2. **Comparação visual e evolução.** Depois de validar as medidas, permitir que o aluno escolha guardar o resultado por série. Mostrar tendências por exercício com a mesma variante, o mesmo ângulo de câmera e o mesmo método de medição. Dar destaque ao ajuste que o aluno e o Personal decidiram acompanhar.
@@ -216,7 +218,7 @@ A demonstração de 16 segundos traz narração em português do Brasil com a vo
 
 | Prioridade proposta | Melhoria | Resultado esperado |
 | --- | --- | --- |
-| Alta | **Revisão da execução com o Buddy** | Abrir a repetição no segundo indicado, comparar com a referência e acompanhar a execução nas sessões seguintes. O aluno pode pedir revisão ao Personal. [Piloto planejado](#buddy--análise-da-execução-por-vídeo) |
+| Alta | **Revisão da execução com o Buddy** | Abrir a repetição no segundo indicado, comparar com a referência e acompanhar a execução nas sessões seguintes. O aluno pode pedir revisão ao Personal. [Piloto em validação](#buddy--análise-da-execução-por-vídeo) |
 | Alta | **Treino que cabe no dia** | Ajustar a sessão ao tempo e aos equipamentos disponíveis, com alternativas para os exercícios. A pessoa revisa as trocas antes de salvar. |
 | Alta | **Resumo semanal do Buddy** | Reunir treinos feitos, meta da semana e um próximo passo. Abrir o treino sugerido diretamente do resumo. |
 | Média | **Metas de consistência no grupo** | Incentivar frequência e participação, com metas individuais dentro de uma meta coletiva. Comparar dias válidos sem privilegiar quem treina por mais horas ou tem acesso a equipamentos mais caros. |

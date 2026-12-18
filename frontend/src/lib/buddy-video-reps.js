@@ -69,8 +69,8 @@ function backAtStart(start, pose) {
   return Math.max(pose.leftHeight - start.leftHeight, pose.rightHeight - start.rightHeight) <= 0.15 * start.forearm
 }
 
-/** Each frame represents a single person. A missing pose breaks any unfinished cycle. */
-export function analyzePress(frames) {
+/** Count visible cycles, independently of whether the full clip can be compared. */
+export function analyzePress(frames, observe) {
   const reps = []
   let hidden = 0
   let oblique = 0
@@ -79,9 +79,14 @@ export function analyzePress(frames) {
   let peak = null
 
   for (const frame of Array.isArray(frames) ? frames : []) {
-    const pose = pressPose(frame)
+    const pose = frame?.multiple ? 'multiple' : pressPose(frame)
     const invalid = typeof pose === 'string'
-    if (invalid || (previous && discontinuous(previous, pose))) {
+    const problem = invalid ? pose : previous && discontinuous(previous, pose) ? 'cut' : null
+    observe?.({
+      seconds: frame?.seconds, reason: problem, top: !invalid && pose.top,
+      interrupted: !!(problem && start && (peak || !previous?.bottom)),
+    })
+    if (problem) {
       if (pose === 'angle') oblique++
       else hidden++
       previous = start = peak = null
@@ -115,4 +120,67 @@ export function analyzePress(frames) {
   if (reps.length) return { status: 'ok', reps }
   const reason = oblique > hidden ? 'angle' : hidden ? 'visibility' : 'incomplete'
   return { status: 'inconclusive', reason, reps }
+}
+
+// The on-device detector samples at 10 Hz. A short loss while resting need
+// not invalidate the set. Keep an interval for on-screen seeking, never poses.
+const LOST_SAMPLES = 5
+const LOST_FRACTION = 0.2
+
+function inconclusive(reason, samples, first) {
+  const result = { status: 'inconclusive', reason, reps: [] }
+  let last = first
+  while (samples[last + 1]?.reason === reason) last++
+  const start = samples[first].seconds
+  const end = samples[last].seconds
+  if (Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end >= start) {
+    result.issue = { start, end }
+  }
+  return result
+}
+
+/** The player and the professional benchmark must refuse the same partial sets. */
+export function reviewPressFrames(frames) {
+  const samples = []
+  const count = analyzePress(frames, sample => samples.push(sample))
+  for (const reason of ['multiple', 'cut']) {
+    const first = samples.findIndex(s => s.reason === reason)
+    if (first >= 0) return inconclusive(reason, samples, first)
+  }
+
+  // One continuous gap may alternate between a missing point and a bad angle.
+  // Also catch repeated short losses scattered throughout the clip.
+  let lost = 0
+  let streak = 0
+  let longest = 0
+  let first = -1
+  for (const [i, sample] of samples.entries()) {
+    if (!sample.reason) {
+      streak = 0
+      continue
+    }
+    lost++
+    if (++streak > longest) {
+      longest = streak
+      first = i - streak + 1
+    }
+  }
+  if (lost && (!count.reps.length || longest >= LOST_SAMPLES || lost / samples.length >= LOST_FRACTION)) {
+    return inconclusive(samples[first].reason, samples, first)
+  }
+  const broken = samples.findIndex(sample => sample.interrupted)
+  if (broken >= 0) return inconclusive(samples[broken].reason, samples, broken)
+
+  // A confirmed peak outside any full cycle suggests an interrupted rep,
+  // even if a later one was countable. Don't report a misleading median.
+  let rep = 0
+  for (const [i, sample] of samples.entries()) {
+    if (!sample.top || !samples[i + 1]?.top) continue
+    while (rep < count.reps.length && count.reps[rep].end < sample.seconds) rep++
+    if (rep === count.reps.length || sample.seconds < count.reps[rep].start) {
+      return { status: 'inconclusive', reason: 'incomplete', reps: [],
+        issue: { start: sample.seconds, end: samples[i + 1].seconds } }
+    }
+  }
+  return count
 }

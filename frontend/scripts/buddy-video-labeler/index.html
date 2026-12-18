@@ -30,11 +30,12 @@
         <div id="empty" class="stage">
           <svg class="film" width="54" height="54" viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="10" width="38" height="28" rx="5"/><path d="m20 18 10 6-10 6Z"/></svg>
           <h2>Escolha o vídeo da série</h2>
-          <p>O arquivo fica no navegador enquanto você faz as marcações.</p>
+          <p>Até 128 MiB. A verificação e a reprodução do arquivo acontecem neste navegador.</p>
           <button id="open" class="primary">Abrir vídeo</button>
         </div>
         <div id="loaded" hidden>
           <div class="stage">
+            <p id="preparing" role="status" hidden>Verificando o arquivo neste aparelho…</p>
             <video id="clip" aria-label="Gravação da série, sem áudio" muted playsinline disableremoteplayback disablepictureinpicture></video>
           </div>
           <div class="file-actions">
@@ -113,7 +114,7 @@
         </fieldset>
       </section>
     </div>
-    <p class="footer">O JSON contém apenas o número do caso, a duração e as marcações ou o motivo da recusa. Ao fechar o vídeo, as marcações saem da memória.</p>
+    <p class="footer">O JSON inclui o número do caso, a duração, as marcações ou o motivo da recusa e um identificador local do arquivo. Ele permite reconhecer cópias idênticas sem extrair dados biométricos. Guarde o JSON com acesso restrito à equipe de avaliação.</p>
   </main>
   <template id="entry">
     <li>

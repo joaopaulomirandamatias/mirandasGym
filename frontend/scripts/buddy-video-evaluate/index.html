@@ -57,13 +57,13 @@
             </svg>
             Vídeos
           </h3>
-          <p id="videos-hint">Use o número do caso no nome do vídeo. Para o caso 7, use <code>7.mp4</code> ou <code>007.mp4</code>.</p>
+          <p id="videos-hint">Use o número do caso no nome do vídeo. Para o caso 7, use <code>7.mp4</code> ou <code>007.mp4</code>. Limite de 128 MiB por vídeo.</p>
           <input type="file" id="videos" multiple accept="video/*" hidden>
           <button id="pick-videos" aria-describedby="videos-hint videos-count">Selecionar vídeos</button>
           <span class="count" id="videos-count"></span>
         </div>
       </div>
-      <p class="notice"><strong>Confira os pares antes de processar.</strong> Quem revisa precisa garantir que cada vídeo corresponda à referência. Se dois vídeos têm a mesma duração, a ferramenta pode deixar passar uma troca.</p>
+      <p class="notice"><strong>Confira os pares antes de processar.</strong> A ferramenta compara o conteúdo de cada vídeo com a referência nova. Nas referências antigas, cabe a quem revisa confirmar os pares, sobretudo quando os vídeos têm a mesma duração.</p>
       <div class="actions">
         <button class="primary" id="run" disabled>Processar lote</button>
         <button id="cancel" hidden>Cancelar</button>
@@ -83,6 +83,7 @@
         <a class="primary" id="download" download="buddy-video-0405.json">Baixar JSON</a>
       </div>
       <p>O JSON reúne as marcações de referência e as do Buddy para análise na linha de comando.</p>
+      <p id="verification" class="result-text"></p>
       <dl class="measures">
         <div>
           <dt>Contagem com margem de ±1 repetição</dt>
@@ -95,25 +96,35 @@
           <dd id="coverage-detail"></dd>
         </div>
         <div>
+          <dt>Precisão das repetições detectadas</dt>
+          <dd id="precision"></dd>
+          <dd id="precision-detail"></dd>
+        </div>
+        <div>
           <dt>Falsas aceitações</dt>
           <dd id="false-rate"></dd>
           <dd id="false-detail"></dd>
         </div>
       </dl>
-      <h3>Erro absoluto médio</h3>
-      <p id="timing-info"></p>
+      <p id="evaluable-reasons" class="result-text"></p>
+      <h3>Erro absoluto médio por repetição</h3>
+      <p id="timing-info" class="result-text"></p>
       <dl class="timing">
         <div><dt>Início</dt><dd id="start"></dd></div>
         <div><dt>Pico</dt><dd id="peak"></dd></div>
         <div><dt>Fim</dt><dd id="end"></dd></div>
+        <div><dt>Duração da subida</dt><dd id="up"></dd></div>
+        <div><dt>Duração da descida</dt><dd id="down"></dd></div>
+        <div><dt>Duração total</dt><dd id="total"></dd></div>
       </dl>
       <table id="reasons" hidden>
         <caption>Vídeos descartados na referência</caption>
         <thead>
-          <tr><th scope="col">Motivo</th><th scope="col">Vídeos</th><th scope="col">Falsas aceitações</th></tr>
+          <tr><th scope="col">Motivo na referência</th><th scope="col">Vídeos</th><th scope="col">Falsas aceitações</th></tr>
         </thead>
         <tbody id="reason-rows"></tbody>
       </table>
+      <p id="reason-match" class="result-text"></p>
     </section>
 
     <p class="privacy">O processamento ocorre neste navegador. Ao limpar o lote ou trocar os arquivos, o resumo e o link para baixar o JSON são descartados.</p>

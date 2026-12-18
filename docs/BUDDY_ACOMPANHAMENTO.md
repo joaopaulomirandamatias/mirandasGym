@@ -18,13 +18,14 @@ O piloto técnico cobre o **desenvolvimento sentado com halteres (0405)**. A equ
 2. **Manter este vídeo só neste aparelho** vem ativado para cada nova gravação do piloto. Se o servidor aceitar vídeos, a pessoa pode desativar a opção para sincronizar aquele arquivo com a própria conta. Isso preserva a preferência das outras gravações. Vídeos já salvos mantêm a configuração original.
 3. Abra o vídeo e toque em **Analisar repetições**. A primeira execução carrega cerca de 12 MiB de arquivos do próprio BudBoost. Dá para cancelar a qualquer momento. A análise não usa o chat, não envia quadros a terceiros e não desconta créditos.
 4. Toque na repetição para rever o trecho. A faixa coral marca a subida e a cinza marca a descida. A repetição mais longa da série define a escala. **Mostrar pontos no vídeo** exibe ombros, braços e quadril. **Ver demonstração do exercício** abre a referência do catálogo. Se a contagem for inconclusiva, siga a orientação de enquadramento e grave outra vez.
-5. Ao fechar, o player descarta o resultado e os pontos. O arquivo de vídeo continua vinculado à série e pode ser removido no próprio player. Para guardar a série no histórico, registre o exercício como concluído antes de encerrar o treino. A revisão pode ser repetida no histórico quando o vídeo estiver disponível.
+5. Se aparecer **Pausar em**, toque para ver onde o Buddy perdeu a referência. Confira se outra pessoa ou um reflexo entrou no quadro, se a câmera mudou de posição ou se um movimento ficou incompleto. O aviso diz como regravar. Se o Buddy não conseguir localizar o instante, ele apresenta só a orientação.
+6. Ao fechar, o player descarta o resultado e os pontos. O arquivo de vídeo continua vinculado à série e pode ser removido no próprio player. Para guardar a série no histórico, registre o exercício como concluído antes de encerrar o treino. A revisão pode ser repetida no histórico quando o vídeo estiver disponível.
 
 ### Comparar duas séries no histórico
 
 1. Abra os vídeos do exercício 0405 no histórico. Selecione **Comparar duas datas**, escolha uma gravação de cada treino e toque em **Comparar**. A mais recente vem primeiro. Os controles de reprodução e de velocidade funcionam mesmo fora do piloto.
 2. Para quem recebeu convite, **Ritmo das séries** aparece quando os dois vídeos estão disponíveis no aparelho. Use gravações diferentes de dois treinos. Confirme que a variação, a vista frontal e o enquadramento são os mesmos. Confira as cargas registradas antes de interpretar uma diferença de tempo.
-3. Selecione **Comparar com o Buddy**. O aparelho processa uma gravação por vez. Se a contagem de uma delas ficar inconclusiva, o Buddy identifica a série e orienta a regravação. Não há comparação parcial.
+3. Selecione **Comparar com o Buddy**. O aparelho processa uma gravação por vez. Se a contagem de uma delas ficar inconclusiva, o Buddy identifica a série e orienta a regravação. **Pausar em** pausa os dois vídeos e desloca só o que está em revisão. O Buddy descarta os tempos parciais.
 4. Escolha uma repetição de cada lado e toque em **Rever juntas**. Cada trecho começa no início da subida detectada e para ao terminar a própria descida. A velocidade de 0,5× muda só a reprodução. Os tempos da tabela continuam em segundos reais. **Mostrar pontos nos vídeos** permite acompanhar os dois movimentos.
 5. A tabela mostra a contagem e as medianas da subida, da descida e do ciclo completo. O ciclo é calculado por repetição, antes de tirar a mediana. A variação é o tempo da repetição mais longa menos o da mais curta. Com menos de três repetições, ela aparece como um traço. Uma descida mais curta ou mais longa, isoladamente, não diz se a técnica melhorou.
 6. **Descartar análise** limpa os tempos e pontos e mantém os vídeos. Fechar a comparação, perder o convite ou remover uma das gravações também encerra a análise. Nada é gravado no treino ou enviado ao Personal por esse recurso.
@@ -35,14 +36,25 @@ Em `frontend/`, execute `npm ci --ignore-scripts`, `npm run prepare:buddy-video`
 
 O [worker](../frontend/public/buddy-video/worker.js) usa [MoveNet MultiPose Lightning](https://github.com/tensorflow/tfjs-models/tree/master/pose-detection/src/movenet) e TensorFlow.js com WebAssembly. O [preparo](../frontend/scripts/prepare-buddy-video.mjs) confere o SHA-256 dos pesos. A página mantém sua política de scripts e só o worker ganha permissão para compilar WebAssembly. Ele amostra dez quadros por segundo. O [contador](../frontend/src/lib/buddy-video-reps.js) descarta os ciclos interrompidos quando perde a referência ou detecta uma mudança brusca. A marcação é aproximada e pode omitir repetições. Um teste em Chromium identificou um ciclo simulado com retorno invertido e considerou inconclusiva a demonstração editada com vários ângulos. Esses dois casos verificam o fluxo.
 
+### Quando o Buddy pede outra gravação
+
+O contador consegue retomar a leitura depois de uma falha. Antes de apresentar tempos ou comparar séries, o [controle da gravação](../frontend/src/lib/buddy-video-reps.js) examina o vídeo inteiro. O app e o avaliador usam as mesmas regras.
+
+- Se o modelo indicar mais de uma pessoa, o Buddy pede outra gravação. Ele não devolve pontos das pessoas daquele quadro. Um reflexo também pode provocar esse aviso.
+- Um salto de tempo ou uma mudança brusca de posição, escala ou movimento podem indicar um corte. A estimativa também pode falhar com a câmera em movimento.
+- Perder os pontos no meio da subida ou da descida interrompe a análise. Uma falha breve durante uma pausa pode passar. O piloto recusa cinco amostras seguidas sem referência ou perdas em pelo menos 20% das amostras. A câmera é avaliada dez vezes por segundo.
+- Duas amostras consecutivas no alto fora de um ciclo completo podem indicar que faltou o início ou o fim de uma repetição. Esse trecho também impede a comparação.
+
+Esses limites são hipóteses para o exercício 0405 de frente. O aviso descreve a gravação. A avaliação da execução do exercício ainda depende de um profissional. O tempo indicado fica só na tela até o descarte da análise.
+
 ### Como comparar com a marcação profissional
 
 Separe as gravações de avaliação das usadas para ajustar o contador. Faça a marcação independente antes de consultar o resultado do Buddy.
 
 1. Abra o [marcador](../frontend/scripts/buddy-video-labeler/index.html) diretamente no navegador e siga o [guia de marcação](../frontend/scripts/buddy-video-labeler/README.md). Para cada caso, exporte um JSON com as repetições ou o motivo da recusa. Guarde os vídeos e as referências fora do repositório.
 2. Na pasta `frontend`, com as dependências instaladas, execute `npm run prepare:buddy-video` e `node scripts/serve-buddy-video-evaluation.mjs`. A preparação pode baixar o modelo. Abra o endereço local exibido no terminal. O avaliador usa o mesmo detector do aplicativo e só serve os arquivos da ferramenta em `127.0.0.1`.
-3. Selecione os JSONs e os vídeos. Use o número anônimo do caso como nome do arquivo de vídeo, como `7.mp4` ou `007.mp4`. A ordem de seleção é livre. Confira os pares antes de processar. A ferramenta rejeita referências duplicadas e diferenças de duração acima de 50 ms, mas o número e a duração não distinguem gravações trocadas com tempos iguais.
-4. Clique em **Processar lote**. Uma falha técnica interrompe o lote. Um movimento que o Buddy não pôde contar entra como inconclusivo. Os vídeos, os nomes dos arquivos e os pontos não entram no JSON. **Limpar** descarta o resultado da tela. Os arquivos baixados continuam no computador. Encerre o serviço com Ctrl+C.
+3. Selecione os JSONs e os vídeos originais de até 128 MiB cada. Use o número do caso como nome do vídeo, como `7.mp4` ou `007.mp4`. O marcador inclui o SHA-256 do arquivo em `videoSha256` na referência local. Esse dado permite reconhecer uma cópia idêntica. Restrinja o acesso à referência e à gravação.
+4. Clique em **Processar lote**. Antes de analisar, o avaliador confere os arquivos e recusa trocas e cópias duplicadas, mesmo com nomes distintos. Se a referência antiga não tiver o identificador, o painel destaca o caso para conferência manual. O avaliador também recusa uma diferença de duração acima de 50 ms. Uma falha técnica interrompe o lote. Um movimento que o Buddy não pôde contar entra como inconclusivo. **Limpar** descarta o resultado da tela. Os arquivos baixados continuam no computador. Encerre o serviço com Ctrl+C.
 5. Para reproduzir o relatório, clique em **Baixar JSON** antes de limpar. Use o [avaliador local](../frontend/scripts/check-buddy-video-benchmark.mjs) com `node frontend/scripts/check-buddy-video-benchmark.mjs /caminho/buddy-video-0405.json` na raiz do projeto. Registre apenas números de caso distintos e intervalos em segundos. Os campos `start`, `peak` e `end` indicam o início, o ponto mais alto e o fim. O exemplo é fictício.
 
 ```json
@@ -63,9 +75,16 @@ Separe as gravações de avaliação das usadas para ajustar o contador. Faça a
 }
 ```
 
-As recusas de referência admitem `cut`, `occlusion`, `angle`, `incomplete`, `multiple` ou `duration`. Para o Buddy, os motivos de resultado inconclusivo são `visibility`, `angle`, `incomplete` ou `duration`. A entrada dispensa nomes, arquivos de vídeo e pontos corporais.
+As recusas de referência admitem `cut`, `occlusion`, `angle`, `incomplete`, `multiple` ou `duration`. O Buddy usa `visibility` para o corpo encoberto (`occlusion`) e os mesmos códigos para os demais motivos. O JSON do lote exclui vídeos, nomes de arquivos, SHA-256, pontos corporais e trechos de falha.
 
-O relatório inclui os inconclusivos no denominador dos clipes avaliáveis. A meta proposta é ficar a até uma repetição da referência em 90% deles. Registre também os falsos aceites por motivo, a cobertura temporal e o erro médio absoluto de cada instante. Para formar um par, os picos precisam cair no intervalo comum e a interseção deve cobrir ao menos metade da união. Uma taxa sem denominador aparece como `null`. A execução bem-sucedida indica que foi possível calcular as métricas. A liberação depende da revisão profissional.
+### Leitura do relatório
+
+- **Contagem.** A meta proposta é ficar a até uma repetição da referência em 90% das séries avaliáveis. As inconclusivas entram no denominador e aparecem separadas por motivo.
+- **Recusas.** Entre os vídeos que o profissional descartou, confira quantos o Buddy aceitou por engano. Entre os recusados pelos dois, confira em quantos o motivo coincidiu. Isso distingue uma recusa correta de uma orientação de regravação adequada.
+- **Cobertura e precisão.** A cobertura mede a fração das repetições da referência que encontrou par. A precisão mede a fração das detecções do Buddy que encontrou par nas séries avaliáveis. Cada repetição entra em no máximo um par. Os dois picos precisam cair no intervalo comum e a interseção precisa cobrir ao menos metade da união dos intervalos.
+- **Tempos.** O erro médio absoluto em segundos aparece para o início, o pico e o fim, e também para a duração da subida, da descida e do ciclo. Apenas os pares entram nas médias. Uma taxa sem denominador aparece como `null` no relatório.
+
+Para discussão com o profissional, propomos cobertura e precisão de pelo menos 90%, erro médio absoluto de até 0,3 s por instante e nenhum falso aceite nas gravações com mais de uma pessoa ou com cortes. Registre o tamanho da amostra por motivo. Os vídeos simulados servem para testar o fluxo. A decisão de convidar pessoas depende de uma avaliação independente com gravações reais.
 
 ## Entregas propostas
 

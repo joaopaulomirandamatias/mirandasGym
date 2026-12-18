@@ -4,7 +4,7 @@ import { fmtNum } from '../lib/format.js'
 import { reviewPress } from '../lib/buddy-video.js'
 import { compareTempo } from '../lib/buddy-video-tempo.js'
 import { playSegments } from '../lib/buddy-video-playback.js'
-import { recordingTip } from './BuddyVideoReview.jsx'
+import BuddyVideoCapture, { captureFeedback, captureTarget } from './BuddyVideoCapture.jsx'
 import { Button } from './ui.jsx'
 
 // Lives with the two players. Never cache a partial result, points or choices in the workout.
@@ -28,12 +28,15 @@ export function usePairReview(refs, setPaused) {
     setPlaying(false)
     setPlayError(false)
   }
-  const clear = () => {
-    active.current?.abort()
-    active.current = null
+  const pause = () => {
     stop()
     refs.forEach(ref => ref.current?.pause())
     setPaused(true)
+  }
+  const clear = () => {
+    active.current?.abort()
+    active.current = null
+    pause()
     setProgress(null)
     setIssue(null)
     setPoints(false)
@@ -46,15 +49,18 @@ export function usePairReview(refs, setPaused) {
     const { signal } = controller
     active.current = controller
     const sets = []
+    const targets = refs.map(captureTarget)
+    const current = () => !signal.aborted && targets.every(target => target())
     try {
       // One decoder and worker at a time, including on a phone.
-      for (const [side, ref] of refs.entries()) {
-        const update = fraction => { if (!signal.aborted) setProgress({ side, fraction }) }
+      for (const [side, target] of targets.entries()) {
+        if (!current()) return
+        const update = fraction => { if (current()) setProgress({ side, fraction }) }
         update(0)
-        const data = await reviewPress(ref.current.src, signal, update)
-        if (signal.aborted) return
+        const data = await reviewPress(target().src, signal, update)
+        if (!current()) return
         if (data.status !== 'ok') {
-          setIssue({ side, reason: data.reason })
+          setIssue({ side, ...captureFeedback(data, target) })
           return
         }
         sets.push(data)
@@ -63,7 +69,7 @@ export function usePairReview(refs, setPaused) {
       if (tempo) setResult({ sets, tempo })
       else setIssue({})
     } catch {
-      if (!signal.aborted) setIssue({ side: sets.length })
+      if (current()) setIssue({ side: sets.length })
     } finally {
       if (!signal.aborted) {
         active.current = null
@@ -87,7 +93,7 @@ export function usePairReview(refs, setPaused) {
     if (!points) refs[0].current?.scrollIntoView?.({ block: 'nearest' })
     setPoints(!points)
   }
-  return { busy: progress !== null, progress, result, issue, start, clear, points, togglePoints, play, stop, playing, playError }
+  return { busy: progress !== null, progress, result, issue, start, clear, points, togglePoints, play, pause, stop, playing, playError }
 }
 
 function TimeTable({ tempo: { recent, previous, delta }, labels, pt }) {
@@ -164,9 +170,7 @@ export function BuddyVideoCompare({ review, different }) {
       <progress aria-label={pt ? 'Análise dos vídeos' : 'Video review'} value={progress.side + progress.fraction} max="2" />
       <Button size="sm" onClick={review.clear}>{t('Cancel')}</Button>
     </> : review.result ? <PairResults review={review} pt={pt} labels={labels} /> : <>
-      {issue && <div role="status" className="small">
-        {labels[issue.side] && <b>{labels[issue.side]} · </b>}{recordingTip(issue.reason, pt)}
-      </div>}
+      {issue && <BuddyVideoCapture feedback={issue} pt={pt} label={labels[issue.side]} pause={review.pause} clear={review.clear} />}
       <div className="small dim">{pt
         ? 'Piloto para maiores de 18 anos. O Buddy compara os tempos no aparelho, sem usar créditos. Ao fechar, a análise é descartada.'
         : 'Pilot for adults 18+. Buddy compares times on this device without using credits. Closing clears the review.'}</div>

@@ -2,6 +2,8 @@
 
 A ficha em português do Brasil foi salva com o status **Pronta para revisão** no Play Console em 15/12/2026. O Console também registrou a categoria Saúde e fitness e os dados públicos de contato. Confira os textos, os dados e o acesso em uma instalação da variante Android `play` do pacote `com.mirandastech.budboost` antes de enviar a ficha para análise. [Ficha no Play Console](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/store-listings) · [Roteiro de lojas](BUDBOOST_LOJAS.md)
 
+Em 18/12/2026, depois de salvar a declaração de saúde, o [painel do Google Play](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/app-dashboard) marcou **9 de 12 tarefas de configuração (75%)**. Faltavam **Detalhes do login**, **Público-alvo** e **Segurança dos dados**, nessa ordem. O app continua em teste interno. Essa etapa não incluiu envio para análise nem publicação pública.
+
 ## Descrições em português do Brasil
 
 - **Nome** — BudBoost
@@ -50,7 +52,13 @@ O acesso por senha aparece quando o servidor habilita essa opção. Use perfis e
 
 O login, os botões da tela inicial e as rotas do painel podem ser conferidos em [Login](../frontend/src/views/Login.jsx), [autenticação por senha](../frontend/src/components/PasswordAuth.jsx), [Início](../frontend/src/views/Home.jsx) e [Configurações](../frontend/src/views/Settings.jsx).
 
-A conta sintética comum foi testada por senha. A rotina **Plano de demonstração**, o **Treino de demonstração** e o **Desafio privado de demonstração** estão acessíveis com essa conta. Para demonstrar o Buddy e o painel Personal, um administrador do BudBoost precisa conceder créditos de teste e configurar um perfil de treinador com aluno fictício. Registre no Play Console somente os acessos sintéticos depois de verificá-los.
+Em 18/12/2026, as duas contas fictícias entraram por senha no servidor do BudBoost, sem privilégios de administrador. O aluno tem acesso à rotina **Plano de demonstração**, ao **Treino de demonstração** e ao **Desafio privado de demonstração**. Na conferência, o aluno tinha saldo zero e o segundo perfil ainda não tinha a função de Personal. A autorização para esse teste cobre 20 créditos do Buddy sem renovação e uma vaga de Personal exclusiva para o aluno fictício. Registre no Play Console somente os acessos de demonstração depois de verificar esses recursos.
+
+### Como validar os recursos restritos
+
+1. Em **Configurações → Conta → Painel de administração**, selecione a conta fictícia do aluno. Confira o saldo e a validade em **Acesso e créditos do Buddy**. O campo de saldo define o total disponível. Cada resposta do Buddy consome um crédito. Verifique em **Meu plano** se o catálogo e o histórico estão acessíveis. O saldo do chat é independente da assinatura.
+2. Habilite um segundo perfil de teste como Personal, com uma vaga. Preserve o acesso administrativo exclusivamente na conta do operador. No painel do Personal, convide apenas o aluno fictício. Aceite no perfil do aluno, permita leitura de treinos e estatísticas e deixe os planos no modo de sugestão. Confirme o vínculo no painel do Personal.
+3. Teste as duas entradas por senha no app da loja. Confira se o Buddy responde e se o Personal só vê os dados de demonstração autorizados. Registre as instruções em inglês nos [campos privados do Console](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/app-content/testing-credentials?source=dashboard). Mantenha senhas, códigos e identificadores fora do repositório.
 
 ## Ícone, banner e capturas
 
@@ -91,9 +99,24 @@ O rascunho no Play Console contém **16 tipos de dados** com suas finalidades. O
 
 ## Declaração de apps de saúde
 
-**Atividade e condicionamento físico** (*Activity and Fitness*) é a categoria proposta para revisão. O BudBoost registra exercícios, treinos e peso e oferece integração opcional com o Health Connect. O manifesto Android tem permissões para gravar treinos, peso e calorias ativas. Tem permissões de leitura de atividades, frequência cardíaca, peso, composição corporal, sono, frequência cardíaca em repouso, variabilidade, passos e histórico. [Manifesto Android](../frontend/android/app/src/main/AndroidManifest.xml), [integração com Health Connect](../frontend/src/lib/health-connect.js) e [categorias de saúde do Google Play](https://support.google.com/googleplay/android-developer/answer/14738291?hl=pt-BR)
+A [declaração de saúde](https://play.google.com/console/u/0/developers/8104322136932275939/app/4973011290897697339/app-content/health?source=dashboard) foi salva em 18/12/2026 com 13 justificativas de leitura. As categorias selecionadas foram **Atividade e condicionamento físicos**, **Controle de nutrição e peso** e **Controle do sono**. A segunda cobre o acompanhamento da meta e da tendência de peso. A terceira cobre a duração do sono na Forma do dia. [Categorias do Google Play](https://support.google.com/googleplay/android-developer/answer/14738291?hl=pt-BR)
 
-O responsável deve validar as permissões que entram no manifesto do AAB, sua finalidade e os avisos exibidos ao usuário. Conferir se os recursos de sono e qualquer função ligada à alimentação exposta pelo Buddy na versão enviada exigem categorias adicionais, considerando as definições do formulário. A seleção das categorias, as declarações legais e o uso da política publicada dependem dessa revisão. [Requisitos do Health Connect](https://developer.android.com/health-and-fitness/health-connect/get-started#show-privacy-policy)
+O manifesto do AAB assinado **1.4.6 (67)** contém 13 permissões de leitura e três de gravação do Health Connect. Não solicita leitura em segundo plano. SHA-256 do arquivo conferido em disco — `b7cf4519633ffa933f7324a35c24f8b29a2ce58fa63f02a9b17ad60c1f43b0e5`. Na tela **Configurações → Integrações → Health Connect**, o usuário escolhe o que importar. O acesso à integração é opcional.
+
+| Permissão de leitura | Onde a informação aparece |
+| --- | --- |
+| `READ_EXERCISE` | O diário pode importar outras atividades, com modalidade, horário e duração. A importação evita duplicatas e dispensa rotas. |
+| `READ_HEART_RATE` | O treino pode mostrar média e pico dos batimentos da sessão e, quando há amostras suficientes, das séries. |
+| `READ_WEIGHT` | Pesagens com data e hora entram no histórico e ajudam a acompanhar a tendência e a meta de peso. |
+| `READ_HEALTH_DATA_HISTORY` | Em aparelhos compatíveis, a primeira importação de peso pode consultar até 365 dias em vez de 30. A composição corporal exige autorização própria. |
+| `READ_BASAL_METABOLIC_RATE`, `READ_BODY_FAT`, `READ_BODY_WATER_MASS`, `READ_BONE_MASS`, `READ_LEAN_BODY_MASS` | **Estatísticas → Medidas corporais** mostra a leitura mais recente e a variação em cerca de 30 dias de cada medida disponível. As massas seguem a unidade do perfil, em kg ou lb. |
+| `READ_SLEEP`, `READ_RESTING_HEART_RATE`, `READ_HEART_RATE_VARIABILITY`, `READ_STEPS` | **Forma do dia** usa duração do sono descontando períodos acordados, frequência cardíaca de repouso, variabilidade dos batimentos e passos. O usuário pode conceder cada permissão separadamente. |
+
+Com autorização para gravar, o app pode enviar treinos (`WRITE_EXERCISE`), peso (`WRITE_WEIGHT`) e calorias ativas (`WRITE_ACTIVE_CALORIES_BURNED`) ao Health Connect. A autorização de leitura é independente da de gravação.
+
+O diário pode sincronizar atividades, batimentos do treino, peso e a nota de sono salva no check-in. O arquivo com as leituras de composição corporal e da Forma do dia fica no aparelho. Se o usuário ativar o compartilhamento de saúde com o Treinador IA, um resumo dos dados da Forma do dia pode acompanhar o pedido de análise. A nova explicação na tela de permissões entra no próximo pacote móvel. Confira os avisos e o manifesto novamente a cada troca de AAB.
+
+Fontes para conferir a implementação — [manifesto Android](../frontend/android/app/src/main/AndroidManifest.xml), [sincronização](../frontend/src/lib/health-sync.js), [compartilhamento com o Treinador IA](../frontend/src/lib/coach-api.js), [tela de permissões](../frontend/src/views/Settings.jsx) e [requisitos do Health Connect](https://developer.android.com/health-and-fitness/health-connect/get-started#show-privacy-policy).
 
 ## Público do lançamento
 

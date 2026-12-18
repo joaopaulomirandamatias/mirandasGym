@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { analyzePress } from './buddy-video-reps.js'
+import { analyzePress, reviewPressFrames } from './buddy-video-reps.js'
 
 // A 10 Hz frontal recording. The elbow rises from just below the shoulder
 // to one forearm above it, then returns. Use the video clock, not frame indices.
@@ -20,6 +20,78 @@ function pose(left, right = left) {
 }
 
 const recording = (levels = cycle) => levels.map((lift, index) => ({ seconds: index / 10, landmarks: pose(lift) }))
+
+describe('Buddy · whole-clip checks before reporting a set', () => {
+  const refused = (reason, start, end = start) => ({
+    status: 'inconclusive', reason, issue: { start, end }, reps: [],
+  })
+
+  it('preserves clean results and tolerates a brief loss at rest', () => {
+    const frames = recording([...cycle, 0, 0, 0, ...cycle])
+    const expected = analyzePress(frames)
+    expect(expected.reps.length).toBe(2)
+    expect(reviewPressFrames(frames)).toEqual(expected)
+    frames[12].landmarks = null
+    expect(reviewPressFrames(frames)).toEqual(expected)
+  })
+
+  it('rejects a second person even after a full cycle and does not return landmarks', () => {
+    const frames = recording([...cycle, 0, 0, 0])
+    for (const index of [12, 13]) frames[index].multiple = true
+    expect(reviewPressFrames(frames)).toEqual(refused('multiple', 1.2, 1.3))
+  })
+
+  it('declines a discontinuity instead of reporting a median for surviving reps', () => {
+    const frames = recording([...cycle, ...cycle])
+    for (const frame of frames.slice(6)) frame.landmarks.forEach(point => { point.x += 0.1 })
+    expect(analyzePress(frames).reps).toHaveLength(1)
+    expect(reviewPressFrames(frames)).toEqual(refused('cut', 0.6))
+  })
+
+  it('points to the first frame with a changed clock and never seeks to a malformed time', () => {
+    const frames = recording(cycle)
+    frames[3].seconds = frames[2].seconds
+    expect(reviewPressFrames(frames)).toEqual(refused('cut', 0.2))
+    expect(reviewPressFrames([{ seconds: NaN, multiple: true }]))
+      .toEqual({ status: 'inconclusive', reason: 'multiple', reps: [] })
+  })
+
+  it('rejects even a short loss in the middle of a lift', () => {
+    const frames = recording([...cycle, ...cycle])
+    frames[4].landmarks = null
+    expect(reviewPressFrames(frames)).toEqual(refused('visibility', 0.4))
+    frames[4].landmarks = pose(0.9)
+    frames[4].landmarks[5].x = frames[4].landmarks[6].x
+    expect(reviewPressFrames(frames)).toEqual(refused('angle', 0.4))
+  })
+
+  it('detects a sustained gap between cycles, even across alternating causes', () => {
+    const frames = recording([...cycle, 0, 0, 0, 0, 0, 0, ...cycle, ...cycle])
+    for (const index of [11, 12, 13, 14]) frames[index].landmarks = null
+    expect(reviewPressFrames(frames).status).toBe('ok')
+    frames[15].landmarks[5].x = frames[15].landmarks[6].x
+    expect(reviewPressFrames(frames)).toEqual(refused('visibility', 1.1, 1.4))
+    frames[15].landmarks = null
+    expect(reviewPressFrames(frames)).toEqual(refused('visibility', 1.1, 1.5))
+  })
+
+  it('declines repeated short losses starting at a fifth of samples', () => {
+    const frames = recording([...cycle, ...Array(9).fill(0)])
+    for (const index of [11, 13, 15]) frames[index].landmarks = null
+    expect(reviewPressFrames(frames).status).toBe('ok')
+    frames[17].landmarks = null
+    expect(reviewPressFrames(frames)).toEqual(refused('visibility', 1.1))
+  })
+
+  it('shows a confirmed peak cut off at either edge, even if another rep was complete', () => {
+    expect(reviewPressFrames(recording([...cycle.slice(4), ...cycle])))
+      .toEqual(refused('incomplete', 0, 0.1))
+    expect(reviewPressFrames(recording([...cycle, ...cycle.slice(0, 7)])))
+      .toEqual(refused('incomplete', 1.5, 1.6))
+    expect(reviewPressFrames(recording([0, 0, 0])))
+      .toEqual({ status: 'inconclusive', reason: 'incomplete', reps: [] })
+  })
+})
 
 describe('Buddy · frontal seated dumbbell press', () => {
   it('times each complete repetition and excludes rest between sets', () => {

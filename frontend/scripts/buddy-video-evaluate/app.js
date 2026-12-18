@@ -14,7 +14,7 @@ const seconds = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 3 })
 const rate = value => value == null ? 'Sem dados' : rates.format(value)
 const count = (n, one, many) => n + ' ' + (n === 1 ? one : many)
 const reasons = {
-  cut: 'Corte na gravação', occlusion: 'Corpo encoberto', angle: 'Ângulo da câmera',
+  cut: 'Corte na gravação', occlusion: 'Corpo encoberto', visibility: 'Baixa visibilidade', angle: 'Ângulo da câmera',
   incomplete: 'Movimento incompleto', multiple: 'Mais de uma pessoa', duration: 'Duração do vídeo',
 }
 
@@ -35,7 +35,8 @@ function discard() {
     download.removeAttribute('href')
   }
   results.hidden = true
-  for (const field of results.querySelectorAll('dd, #timing-info')) field.textContent = ''
+  for (const field of results.querySelectorAll('dd, .result-text')) field.textContent = ''
+  get('verification').classList.remove('notice')
   get('reason-rows').replaceChildren()
   get('error').textContent = ''
   get('progress-row').hidden = true
@@ -72,8 +73,18 @@ function showProgress(job, { index, total, caseNumber, fraction }) {
   get('percentage').textContent = Math.floor(progress.value * 100) + '%'
 }
 
-function showRejections({ byReason, total }) {
+function reasonCounts(counts) {
+  return Object.entries(counts).map(([reason, n]) => reasons[reason] + ' (' + n + ')').join(', ')
+}
+
+function showRejections({ byReason, total, correct, correctReasons, reasonMatchRate, buddyReasons }) {
   get('reasons').hidden = !total
+  if (!total) return
+  const summary = correct
+    ? `O Buddy recusou ${correct} de ${count(total, 'vídeo', 'vídeos')}. O motivo coincidiu em ${correctReasons} de ${count(correct, 'recusa', 'recusas')} (${rate(reasonMatchRate)}).`
+    : 'O Buddy não recusou nenhum dos vídeos descartados na referência.'
+  get('reason-match').textContent = summary + (byReason.occlusion
+    ? ' Baixa visibilidade equivale a corpo encoberto na referência.' : '')
   const rows = get('reason-rows')
   for (const [key, label] of Object.entries(reasons)) {
     const group = byReason[key]
@@ -82,35 +93,55 @@ function showRejections({ byReason, total }) {
     const reason = document.createElement('th')
     reason.scope = 'row'
     reason.textContent = label
+    if (buddyReasons[key]) {
+      const detail = document.createElement('small')
+      detail.textContent = 'Buddy · ' + reasonCounts(buddyReasons[key])
+      reason.append(detail)
+    }
     row.append(reason)
     row.insertCell().textContent = group.total
     row.insertCell().textContent = group.falseAccepts
   }
 }
 
-function showResults({ report, input }) {
+function showResults({ report, input, legacyCases }) {
   const { evaluable, expectedRejections: rejected, timing } = report
+  const verification = get('verification')
+  verification.classList.toggle('notice', legacyCases.length > 0)
+  verification.textContent = legacyCases.length
+    ? 'Referências antigas sem conferência de conteúdo. Confira manualmente ' +
+      (legacyCases.length === 1 ? 'o caso ' : 'os casos ') + legacyCases.join(', ') + '.'
+    : 'Todos os vídeos correspondem aos arquivos usados na marcação.'
   get('within').textContent = rate(evaluable.withinOneRate)
   get('within-detail').textContent = evaluable.total
     ? `${evaluable.withinOne} de ${count(evaluable.total, 'série avaliável', 'séries avaliáveis')}. ` +
-      `${count(evaluable.inconclusive, 'resultado inconclusivo', 'resultados inconclusivos')}. Meta de ${rate(evaluable.targetRate)}.`
+      `Meta de ${rate(evaluable.targetRate)}.`
     : 'Nenhuma série avaliável na referência.'
+  if (evaluable.total) {
+    const reasons = evaluable.inconclusive ? ' Motivos do Buddy · ' + reasonCounts(evaluable.buddyReasons) + '.' : ''
+    get('evaluable-reasons').textContent = `Resultados inconclusivos em séries avaliáveis · ${evaluable.inconclusive} de ${evaluable.total} (${rate(evaluable.inconclusiveRate)}).` + reasons
+  }
   get('coverage').textContent = rate(timing.coverage)
   get('coverage-detail').textContent = timing.referenceReps
     ? `${timing.matched} de ${count(timing.referenceReps, 'repetição de referência', 'repetições de referência')} com marcações correspondentes. ` +
-      `O Buddy identificou ${count(timing.predictedReps, 'repetição', 'repetições')}.`
+      `${count(timing.missed, 'repetição sem detecção', 'repetições sem detecção')}.`
     : 'Nenhuma repetição de referência.'
+  get('precision').textContent = rate(timing.precision)
+  get('precision-detail').textContent = timing.predictedReps
+    ? `${timing.matched} de ${count(timing.predictedReps, 'detecção', 'detecções')} com correspondência na referência. ` +
+      `${count(timing.extra, 'detecção extra', 'detecções extras')}.`
+    : 'Nenhuma repetição detectada em séries avaliáveis.'
   get('false-rate').textContent = rate(rejected.falseAcceptRate)
   get('false-detail').textContent = rejected.total
     ? `O Buddy contou repetições em ${rejected.falseAccepts} de ${count(rejected.total, 'vídeo descartado', 'vídeos descartados')} na referência.`
     : 'Nenhum vídeo descartado na referência.'
 
-  const errors = timing.meanAbsoluteErrorSeconds
-  get('timing-info').textContent = errors
+  const errors = { ...timing.meanAbsoluteErrorSeconds, ...timing.meanAbsoluteDurationErrorSeconds }
+  get('timing-info').textContent = timing.matched
     ? 'Diferença entre os tempos do Buddy e os da referência nas repetições correspondentes.'
     : 'Não há repetições correspondentes para comparar os tempos.'
-  for (const phase of ['start', 'peak', 'end']) {
-    get(phase).textContent = errors ? seconds.format(errors[phase]) + ' s' : '–'
+  for (const phase of ['start', 'peak', 'end', 'up', 'down', 'total']) {
+    get(phase).textContent = errors[phase] == null ? '–' : seconds.format(errors[phase]) + ' s'
   }
   showRejections(rejected)
   const json = new Blob([JSON.stringify(input, exportFields, 2)], { type: 'application/json' })

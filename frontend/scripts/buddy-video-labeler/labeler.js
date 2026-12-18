@@ -1,11 +1,13 @@
 (() => {
   'use strict'
-  const { reasons, caseId, isLong, revise, referenceFile, step } = globalThis.BuddyReference
+  const { reasons, caseId, isLong, revise, referenceFile, hashVideo, step } = globalThis.BuddyReference
   const byId = id => document.getElementById(id)
   const clip = byId('clip')
   const phases = ['start', 'peak', 'end']
   const format = time => time.toFixed(3).replace('.', ',') + ' s'
   let source = null
+  let videoSha256 = null
+  let generation = 0
   let duration = 0
   let reps = []
   let draft = {}
@@ -69,6 +71,7 @@
     return referenceFile({
       caseNumber: byId('case').value,
       durationSeconds: duration,
+      videoSha256,
       reps,
       reason: reject ? byId('reason').value : undefined,
     })
@@ -82,7 +85,7 @@
       checked.disabled = false
       download.disabled = !checked.checked
       byId('hint').textContent = checked.checked
-        ? 'O arquivo contém apenas a referência profissional.'
+        ? 'O JSON inclui a referência e o identificador local do arquivo.'
         : 'Confira o caso antes de exportar.'
     } catch (error) {
       download.disabled = true
@@ -171,6 +174,9 @@
   }
 
   function release() {
+    // Web Crypto cannot cancel a digest. Invalidate every outstanding completion first.
+    generation++
+    videoSha256 = null
     if (source) URL.revokeObjectURL(source)
     source = null
     clip.pause()
@@ -182,6 +188,8 @@
     dirty = false
     byId('playback').disabled = byId('editor').disabled = true
     byId('loaded').hidden = true
+    byId('preparing').hidden = true
+    clip.hidden = false
     byId('empty').hidden = false
     byId('duration').textContent = '0,000 s'
     byId('file').value = byId('case').value = byId('jump').value = ''
@@ -202,19 +210,35 @@
     byId('video-error').textContent = 'Não foi possível ler o vídeo ou sua duração. Verifique o arquivo e o formato.'
   }
 
-  function loadFile() {
+  async function loadFile() {
     const file = byId('file').files[0]
     byId('file').value = ''
     if (!file || (dirty && !confirm('Trocar o vídeo e descartar as marcações atuais?'))) return
     release()
-    source = URL.createObjectURL(file)
+    const current = generation
     byId('loaded').hidden = false
     byId('empty').hidden = true
+    byId('preparing').hidden = false
+    clip.hidden = true
+    let hash
+    try {
+      hash = await hashVideo(file)
+    } catch (error) {
+      if (current !== generation) return
+      release()
+      byId('video-error').textContent = error.message
+      return
+    }
+    if (current !== generation) return
+    source = URL.createObjectURL(file)
+    videoSha256 = hash
+    byId('preparing').hidden = true
+    clip.hidden = false
     clip.src = source
   }
 
   clip.onloadedmetadata = () => {
-    if (!source || clip.currentSrc !== source) return
+    if (!source || !videoSha256 || clip.currentSrc !== source) return
     if (!clip.videoWidth || !clip.videoHeight || !Number.isFinite(clip.duration) || clip.duration <= 0) return fail()
     duration = clip.duration
     const long = isLong(duration)
@@ -287,7 +311,7 @@
   byId('cancel').onclick = () => { resetDraft(); changed(); byId('start').focus() }
   byId('checked').onchange = checkExport
   byId('download').onclick = () => {
-    if (!source || !duration || !byId('checked').checked) return
+    if (!source || !duration || !videoSha256 || !byId('checked').checked) return
     const file = build()
     const blob = new Blob([JSON.stringify(file, null, 2) + '\n'], { type: 'application/json' })
     const link = document.createElement('a')
