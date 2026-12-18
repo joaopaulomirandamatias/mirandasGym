@@ -171,7 +171,7 @@ describe('Settings: your own accent colour', () => {
   it('ignores a value that is not a colour', () => {
     mocks.S.accent = 'custom'; mocks.S.accentCustom = 'red;}'
     mount()
-    expect(host.querySelector('.lrow-v').textContent).toBe('openGym green')
+    expect(host.querySelector('.lrow-v').textContent).toBe(import.meta.env.VITE_BUDBOOST_BRAND === '1' ? 'BudBoost coral' : 'openGym green')
     expect(own().classList.contains('unset')).toBe(true)
   })
 

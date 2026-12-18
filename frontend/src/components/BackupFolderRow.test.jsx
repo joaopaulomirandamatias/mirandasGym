@@ -4,6 +4,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -60,7 +61,7 @@ describe('BackupFolderRow', () => {
     await mount()
     expect(host.querySelector('.backup-lost')).toBeNull()
     await act(async () => { m.listeners.forEach(fn => fn({ lost: true, lostLabel: 'Sync' })) })
-    expect(host.querySelector('.backup-lost').textContent).toContain('openGym can no longer write to “Sync”')
+    expect(host.querySelector('.backup-lost').textContent).toContain(`${BUD_BRANDING ? 'BudBoost' : 'openGym'} can no longer write to “Sync”`)
     expect(rowWith('Backup folder').textContent).toContain('Documents/openGym')
     await tap(rowWith('Use default folder'))
     expect(host.querySelector('.backup-lost')).toBeNull()

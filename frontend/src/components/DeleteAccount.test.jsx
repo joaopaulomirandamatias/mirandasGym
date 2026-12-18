@@ -3,6 +3,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DeleteAccountSheet, DeleteAccountRow, deleteAccountError } from './DeleteAccount.jsx'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -210,7 +211,7 @@ describe('DeleteAccountSheet', () => {
     expect(password(host)).toBeNull()
     await act(async () => { button(host, 'Delete forever').click() })
     await settle()
-    expect(mocks.confirmDeviceOwner).toHaveBeenCalledWith('Confirm it’s you to delete your openGym account')
+    expect(mocks.confirmDeviceOwner).toHaveBeenCalledWith(`Confirm it’s you to delete your ${BUD_BRANDING ? 'BudBoost' : 'openGym'} account`)
     expect(mocks.deleteAccount).toHaveBeenCalledWith('Mallory', {})
     expect(mocks.confirmDeviceOwner.mock.invocationCallOrder[0]).toBeLessThan(mocks.deleteAccount.mock.invocationCallOrder[0])
     expect(p.done).toHaveBeenCalled()

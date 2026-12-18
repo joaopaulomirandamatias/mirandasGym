@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectedAppName } from '../test-brand.js'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -29,7 +30,7 @@ describe('the connector consent screen', () => {
     const assign = vi.fn()
     Object.defineProperty(window, 'location', { value: { ...window.location, assign }, writable: true })
     await mount('r1')
-    expect(host.textContent).toContain('Claude wants to use your openGym')
+    expect(host.textContent).toContain(`Claude wants to use your ${expectedAppName}`)
     expect(host.textContent).toContain('claude.ai')
     await act(async () => { btn('Allow').click() })
     const approve = calls.find(c => c.path === '/api/oauth/approve')

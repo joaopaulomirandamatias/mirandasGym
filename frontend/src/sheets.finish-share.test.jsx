@@ -4,6 +4,7 @@
 import React, { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createRoot } from 'react-dom/client'
+import { BUD_BRANDING } from './lib/brand.js'
 import { DEF, useStore } from './store/useStore.js'
 import { useUI } from './store/useUI.js'
 import { finishWorkoutNow } from './sheets.jsx'
@@ -47,8 +48,19 @@ describe('finish summary: Share', () => {
     expect(done.textContent).toBe('Nice!')
     expect(share.textContent).toBe('Share')
     // Nothing but the numbers and the records list between the title and the way out.
-    const tiles = host.querySelector('.tiles.fin')
-    expect(tiles.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    const numbers = host.querySelector(BUD_BRANDING ? '[data-buddy-session-recap]' : '.tiles.fin')
+    expect(numbers).toBeTruthy()
+    if (BUD_BRANDING) {
+      expect(numbers.getAttribute('aria-label')).toBe('Buddy')
+      const facts = Object.fromEntries([...numbers.querySelectorAll('dl dt')].map(dt =>
+        [dt.textContent, dt.nextElementSibling.textContent]))
+      expect(facts).toMatchObject({ Exercises: '1', Sets: '1 set · 1 work' })
+      expect(host.querySelector('.tiles.fin')).toBeNull()
+    } else {
+      expect(numbers.querySelector('.tile.wide .v').textContent).toBe('1 set · 1 work')
+      expect(host.querySelector('[data-buddy-session-recap]')).toBeNull()
+    }
+    expect(numbers.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(host.querySelector('.bodymap, [data-keep-in-routine]')?.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
   })
 

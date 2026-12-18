@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings → Integrations → API tokens: the list, making a token (shown once), revoking, and the
 // MCP address, against a mocked API.
+import { expectedAppName } from '../test-brand.js'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -66,7 +67,7 @@ describe('API tokens page', () => {
     await click(byText(sheet, 'Make token'))
     expect(mocks.calls.at(-1)).toEqual(['/api/tokens', { name: 'API token', scopes: { workouts: 'view', plans: 'view', bodyweight: 'off', measurements: 'off', notes: 'off' }, days: 90 }])
     expect(sheet.querySelector('.intg-secret').textContent).toBe('ogt_' + 'x'.repeat(43))
-    expect(sheet.textContent).toContain('only time openGym shows it')
+    expect(sheet.textContent).toContain(`only time ${expectedAppName} shows it`)
     expect(host.textContent).toContain('Claude')
   })
 

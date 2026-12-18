@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useUI } from '../store/useUI.js'
 import { useStore } from '../store/useStore.js'
-import { t, tn, dateLocale } from '../lib/i18n.js'
+import { t, tn, dateLocale, getLang } from '../lib/i18n.js'
+import { BUD_BRANDING } from '../lib/brand.js'
 import { vibrate } from '../lib/sound.js'
 import { onceToday, doneToday, reducedMotion } from '../lib/seasonal.js'
 import { seasonNow } from '../lib/season-clock.js'
@@ -902,7 +903,7 @@ function DoorView({ day, year, back, close }) {
       {door.kind === 'exercise' && <ExerciseDoor door={door} close={close} did={did} />}
       {door.kind === 'stat' && <StatDoor S={S} stat={door.stat} year={year} />}
       {door.kind === 'stretch' && <StretchDoor close={close} did={did} />}
-      {door.kind === 'present' && <PresentDoor present={door.present} did={did} />}
+      {door.kind === 'present' && <PresentDoor present={door.present} did={did} done={done} />}
       {door.kind === 'special' && <SpecialDoor />}
       {door.text && <p className="xm-reveal-aside">{t(door.text)}</p>}
       <div className={'xm-litline' + (lit ? ' xm-on' : '')} data-lit={lit ? '1' : '0'}>
@@ -1072,7 +1073,7 @@ const NUTRITION_URL = 'https://opennutrition.ch'
 const DISCORD_URL = 'https://discord.gg/e62jY6fwVb'
 const openLink = url => { try { window.open(url, '_blank', 'noopener,noreferrer') } catch { /* nothing to open with */ } }
 
-function PresentDoor({ present, did }) {
+function PresentDoor({ present, did, done }) {
   const S = useStore(s => s.S)
   const update = useStore(s => s.update)
   const prize = PRESENT_PRIZE[present]
@@ -1084,6 +1085,23 @@ function PresentDoor({ present, did }) {
     appIconState().then(st => { if (live && st && st.name !== 'christmas') setCanIcon(true) })
     return () => { live = false }
   }, [present])
+  if (BUD_BRANDING && present === 'nutrition') {
+    const pt = getLang().startsWith('pt')
+    return <>
+      <div className="xm-gift" data-present="buddy">
+        <span className="xm-gift-i" aria-hidden="true"><Icon name="trophy" /></span>
+        <div className="xm-gift-t">
+          <div className="ttl">{pt ? 'Um recado do Buddy' : 'A note from Buddy'}</div>
+          <div className="muted small">{pt
+            ? 'Pense em uma conquista deste ano. Pode ser o primeiro treino ou o dia em que você voltou depois de uma pausa.'
+            : 'Think of a win from this year. Maybe it was your first workout or the day you came back after a break.'}</div>
+        </div>
+      </div>
+      {!done && <div className="xm-actions">
+        <Button variant="primary" icon="check" onClick={e => did(e.currentTarget)}>{pt ? 'Já lembrei!' : 'I’ve got one!'}</Button>
+      </div>}
+    </>
+  }
   if (present === 'nutrition') return <>
     <div className="xm-gift" data-present="nutrition">
       <span className="xm-gift-i" aria-hidden="true"><Icon name="apple" /></span>
@@ -1132,8 +1150,16 @@ function PresentDoor({ present, did }) {
   </>
 }
 
-/* Door 24: a thank-you, from the person who makes openGym, to everyone who helped it along. */
+/* Door 24: keep each greeting with its own signature. */
 function SpecialDoor() {
+  if (BUD_BRANDING) {
+    const pt = getLang().startsWith('pt')
+    return <div className="xm-thanks" data-thanks>
+      <p className="xm-reveal-text">{pt ? 'Obrigado por treinar com o BudBoost.' : 'Thank you for training with BudBoost.'}</p>
+      <p className="xm-reveal-text">{t('Merry Christmas, rest well, and see you in the new year.')}</p>
+      <p className="xm-thanks-sig">{pt ? 'Equipe BudBoost' : 'The BudBoost team'}</p>
+    </div>
+  }
   return <div className="xm-thanks" data-thanks>
     <p className="xm-reveal-text">{t('Thank you. To everyone who left a star on GitHub, told a friend, shared openGym online, helped someone out on Discord, sent a fix or a translation, reported a bug, or bought me a coffee: openGym would not exist without you.')}</p>
     <p className="xm-reveal-text">{t('My career is only just starting, and what you have built around this project means more to me than I can put into words. Thank you to the whole community.')}</p>

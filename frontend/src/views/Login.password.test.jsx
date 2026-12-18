@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { expectedAppName } from '../test-brand.js'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -60,14 +61,61 @@ beforeEach(() => {
 afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
 
 describe('Login with password sign-in', () => {
-  it('an instance without it looks exactly as before', () => {
+  it.each([null, { allow_guest: true }, { password_login: true, allow_guest: false }])('the fixed BudBoost app only offers account actions (%j)', config => {
+    mocks.base = 'https://budboost.com.br'
+    mocks.config = config
+    mocks.webauthn = false
+    const page = mount(<Login />)
+    expect(buttons(page)).toEqual(['Sign in', 'Create new profile', 'Lost access?'])
+    act(() => button(page, 'Sign in').click())
+    const sheet = mount(mocks.sheets[0](() => {}))
+    expect(sheet.querySelector('input[autocomplete="current-password"]')).toBeTruthy()
+    expect(sheet.querySelector('input[type="url"]')).toBeNull()
+  })
+
+  it('an instance without passwords keeps the available sign-in methods', () => {
+    mocks.config = { password_login: false }
     const page = mount(<Login />)
     expect(buttons(page)).not.toContain('Sign in with password')
     expect(page.textContent).toContain('Passkeys use your fingerprint. No passwords to remember.')
     mocks.webauthn = false
     const noPasskeys = mount(<Login />)
-    expect(noPasskeys.textContent).toContain("This browser doesn't do passkeys, but you can still use openGym locally on this device.")
+    if (expectedAppName === 'BudBoost') {
+      expect(noPasskeys.textContent).toContain('this instance requires an account')
+      expect(noPasskeys.textContent).not.toContain('locally on this device')
+    } else {
+      expect(noPasskeys.textContent).toContain("This browser doesn't do passkeys, but you can still use openGym locally on this device.")
+    }
     expect(buttons(noPasskeys)).not.toContain('Sign in with password')
+  })
+
+  it.each([null, {}, { allow_guest: true }, { allow_guest: false }])('requires an account on the BudBoost website regardless of the fetched config (%j)', config => {
+    mocks.config = config
+    const page = mount(<Login />)
+    expect(buttons(page).includes('Continue without account')).toBe(expectedAppName !== 'BudBoost' && config?.allow_guest !== false)
+    expect(buttons(page)).toContain('Create new profile')
+  })
+
+  it('recovers the website password option after an unavailable configuration without enabling guest access', async () => {
+    mocks.webauthn = false
+    const page = mount(<Login />)
+    if (expectedAppName !== 'BudBoost') {
+      expect(buttons(page)).toContain('Continue without account')
+      expect(buttons(page)).not.toContain('Try again')
+      return
+    }
+    expect(page.querySelector('[role="status"]').textContent).toBe('Could not connect')
+    expect(buttons(page)).toEqual(['Try again'])
+    let resolve
+    mocks.loadConfig.mockReturnValueOnce(new Promise(done => { resolve = done }))
+    act(() => button(page, 'Try again').click())
+    expect(button(page, 'Try again').disabled).toBe(true)
+    expect(page.querySelector('[role="status"]').textContent).toBe('Loading…')
+    await act(async () => {
+      mocks.config = { password_login: true, allow_guest: true }
+      resolve(mocks.config)
+    })
+    expect(buttons(page)).toEqual(['Sign in with password', 'Create new profile', 'Lost access?'])
   })
 
   it('next to passkeys it is a second button, and the footer no longer says "no passwords"', () => {

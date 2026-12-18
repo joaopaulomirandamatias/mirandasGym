@@ -6,6 +6,7 @@ import {
 import { EXIDX, registerCustom } from './exercises.js'
 import { youtubeSearchUrl } from './youtube.js'
 
+const PUBLIC_LINK = import.meta.env.VITE_BUDBOOST_BRAND === '1' ? 'https://budboost.com.br/abrir/rotina#/r/' : 'https://opengym.ch/r#'
 const BENCH = '0025', CURL = '0463', PLANK = '8221', RAISE = '0334'
 const custom = { id: 'cx1', n: 'Zercher carry ü 💪', bp: 'upper legs', eq: 'barbell', custom: true }
 
@@ -114,7 +115,8 @@ describe('routine links: size fallback', () => {
   it('a normal routine fits in a link', async () => {
     const link = await routineLink(state(), push, { weights: true })
     expect(link.tooLong).toBeUndefined()
-    expect(link.url.startsWith('https://opengym.ch/r#1.')).toBe(true)
+    expect(link.payload).toMatch(/^1\./)
+    expect(link.url).toBe(PUBLIC_LINK + link.payload)
     expect(link.length).toBeLessThanOrEqual(MAX_LINK)
   })
 
@@ -160,7 +162,7 @@ describe('routine links: a self-hosted server links to itself (#1337)', () => {
     expect(ownServer(at('https://example.com/myGym/index.html#/plan'))).toBe('https://example.com/myGym/')
     expect(ownServer(at('http://192.168.1.10:8080/'))).toBe('http://192.168.1.10:8080/')
   })
-  it('the phone apps, the demo and opengym.ch itself keep opengym.ch/r', () => {
+  it('the phone apps, the demo and opengym.ch itself use the public link for this build', () => {
     expect(ownServer(at('https://gym.example.com/'), { mobile: true })).toBe('')
     expect(ownServer(at('https://someone.github.io/openGym/'), { demo: true })).toBe('')
     expect(ownServer(at('https://opengym.ch/demo/#/plan'))).toBe('')
@@ -172,7 +174,7 @@ describe('routine links: a self-hosted server links to itself (#1337)', () => {
     const link = await routineLink(state(), push, { server: 'https://gym.example.com/sub/' })
     expect(link.url.startsWith('https://gym.example.com/sub/#/r/1.')).toBe(true)
     expect(routinePayloadFromUrl(link.url)).toBe(link.payload)
-    expect(linkFor(P)).toBe('https://opengym.ch/r#' + P)
+    expect(linkFor(P)).toBe(PUBLIC_LINK + P)
   })
   it('uses the BudBoost site in branded phone builds and keeps reading earlier routine links', async () => {
     vi.resetModules()

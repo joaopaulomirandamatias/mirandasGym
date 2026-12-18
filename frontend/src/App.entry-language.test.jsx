@@ -28,8 +28,13 @@ it('waits for Portuguese at sign-in even when an expired profile used another la
   const previousDirection = document.documentElement.dir
   const saved = { ...freshState(), lang: 'es', langAuto: false }
   try {
+    localStorage.setItem('gym_guest', '1')
     useStore.setState({ S: saved, user: null, ready: true,
       config: { default_lang: 'pt-BR', allow_guest: false, signed_in: false } })
+    expect(useStore.getState().isGuest()).toBe(false)
+    useStore.getState().setGuest(true)
+    expect(useStore.getState().isGuest()).toBe(false)
+    expect(localStorage.getItem('gym_guest')).toBeNull()
     window.location.hash = '#/entrar'
     await act(async () => { root.render(<App />) })
     await dictionary.requested.promise
@@ -51,6 +56,7 @@ it('waits for Portuguese at sign-in even when an expired profile used another la
     act(() => root.unmount())
     host.remove()
     useStore.setState(previous)
+    localStorage.removeItem('gym_guest')
     window.location.hash = previousHash
     document.documentElement.lang = previousLanguage
     document.documentElement.dir = previousDirection

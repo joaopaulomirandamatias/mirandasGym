@@ -18,7 +18,6 @@ let host, root, original
 
 beforeEach(() => {
   original = useStore.getState()
-  localStorage.setItem('gym_guest', '1')
   window.location.hash = '#/workout'
   window.scrollTo = vi.fn()
   const S = structuredClone(DEF)
@@ -26,7 +25,7 @@ beforeEach(() => {
   S.active = { id: 'test', name: 'Test', start: Date.now(), cur: 0, entries: [
     { id: '1001', target: { mode: 'reps' }, sets: [{ w: 10, r: 5, done: false }, { w: 10, r: 5, done: false }] },
   ] }
-  useStore.setState({ S, user: null, ready: true, boot: vi.fn() })
+  useStore.setState({ S, user: { id: 'navigation', name: 'Ana' }, ready: true, boot: vi.fn() })
   useUI.setState({ sheets: [], work: null, timer: null })
   host = document.createElement('div')
   document.body.appendChild(host)

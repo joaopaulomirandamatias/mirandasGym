@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
   state.list = { passkeys: [{ id: 'k1', name: 'Laptop', created: null, lastUsed: null, transports: [] }, { id: 'k2', name: null, created: null, lastUsed: null, transports: [] }], password: true, lastWayIn: false }
   state.api = vi.fn(async path => path === '/api/account/password' ? { set: true, setAt: null, passkeys: 2, name: 'andi', nameTaken: false }
     : path === '/api/account/passkeys' || path === '/api/account/passkeys/rename' ? state.list : {})
+  state.listeners = new Set()
   state.snapshot = () => ({
     S: state.S, user: state.user, sync: state.sync, config: state.config, coachLocal: null,
     update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
@@ -29,6 +30,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../store/useStore.js', () => {
   const useStore = selector => selector ? selector(mocks.snapshot()) : mocks.snapshot()
   useStore.getState = mocks.snapshot
+  useStore.subscribe = listener => {
+    mocks.listeners.add(listener)
+    return () => mocks.listeners.delete(listener)
+  }
   return { useStore, DEF: { reminder: { time: '17:30' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
@@ -78,7 +83,10 @@ beforeEach(() => {
   mocks.passkeyLogin.mockClear()
   mocks.api.mockClear()
 })
-afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
+afterEach(() => {
+  act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) })
+  expect(mocks.listeners.size).toBe(0)
+})
 
 const asked = path => mocks.api.mock.calls.filter(([p]) => p === path).length
 
@@ -89,10 +97,20 @@ describe('Settings: passkeys and another device', () => {
     const account = section(page, 'Account')
     expect(titles(account)).toEqual(expect.arrayContaining(['Passkeys', 'Add another device']))
     expect(rowByTitle(account, 'Passkeys').textContent).toContain('2 passkeys')
-    // Above pairing and the password, which are about other ways in.
+    // The fixed-server app still supports access to the same account on another device.
     const order = titles(account)
-    expect(order.indexOf('Passkeys')).toBeLessThan(order.indexOf('Pair the mobile app'))
+    expect(order.indexOf('Passkeys')).toBeLessThan(order.indexOf('Add another device'))
+    if (import.meta.env.VITE_BUDBOOST_BRAND === '1') expect(order).not.toContain('Pair the mobile app')
+    else expect(order.indexOf('Passkeys')).toBeLessThan(order.indexOf('Pair the mobile app'))
     expect(order.indexOf('Add another device')).toBeLessThan(order.indexOf('Password'))
+
+    act(() => rowByTitle(account, 'Add another device').click())
+    const link = mount(mocks.sheets.at(-1).render(() => {}))
+    await settle()
+    expect(link.querySelector('h3')?.textContent).toBe('Add another device')
+    expect(link.textContent).toContain('First confirm that it is you.')
+    expect(asked('/api/account/device-link')).toBe(0)
+    expect(asked('/api/pair/create')).toBe(0)
   })
 
   // #551: the code for a computer comes from a phone connected to the server, and a phone that

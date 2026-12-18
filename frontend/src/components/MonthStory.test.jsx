@@ -8,6 +8,7 @@ import { useUI } from '../store/useUI.js'
 import { useWrappedUI, openMonthStory } from '../lib/wrapped-ui.js'
 import Wrapped from './Wrapped.jsx'
 import DailyFormCard from './DailyFormCard.jsx'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 vi.mock('react-router-dom', () => ({ useNavigate: () => vi.fn(), useLocation: () => ({ pathname: '/home', search: '' }) }))
 
@@ -38,7 +39,7 @@ describe('the month as stories', () => {
     act(() => openMonthStory('2026-10'))
     render(<Wrapped />)
     expect(host.querySelector('.wr-year').textContent).toBe('October 2026')
-    expect(host.textContent).toContain('Your month in openGym')
+    expect(host.textContent).toContain(`Your month in ${BUD_BRANDING ? 'BudBoost' : 'openGym'}`)
     act(() => button('Next card').click())
     expect(host.textContent).toContain('Workouts this month')
     expect(S().wrapped?.opened || []).toEqual([])

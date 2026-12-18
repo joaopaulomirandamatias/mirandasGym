@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings → Wear OS watch (Android app): whatever the link's state, the page says what is the
 // case and what to do next, lists the watches, and shows when the watch last checked in.
+import { expectedAppName } from '../test-brand.js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createRoot } from 'react-dom/client'
 import { act } from 'react'
@@ -29,7 +30,7 @@ describe('Settings → Wear OS watch', () => {
   it('no watch: says to pair one in its own app, offers nothing that leads nowhere', async () => {
     const el = await mount(none)
     expect(el.textContent).toContain('Pair your watch in its own app, like Galaxy Wearable.')
-    expect(row(el, 'Get openGym for Wear OS')).toBeUndefined()
+    expect(row(el, `Get ${expectedAppName} for Wear OS`)).toBeUndefined()
     expect(pill(el)).toBe('setup')
   })
 
@@ -37,40 +38,40 @@ describe('Settings → Wear OS watch', () => {
     const el = await mount({ ...none, paired: true, watches: [watch()] }, 'sideload')
     expect(el.textContent).toContain('Install the Wear OS APK of this release.')
     expect(el.textContent).toContain('The Play Store one won’t pair.')
-    expect(row(el, 'Galaxy Watch4 (ABCD)').textContent).toContain('openGym isn’t on it yet')
-    expect(row(el, 'Get openGym for Wear OS')).toBeTruthy()
+    expect(row(el, 'Galaxy Watch4 (ABCD)').textContent).toContain(`${expectedAppName} isn’t on it yet`)
+    expect(row(el, `Get ${expectedAppName} for Wear OS`)).toBeTruthy()
   })
 
   it('a watch without the app, next to the Play app: the Play Store on the watch, no APK talk', async () => {
     const el = await mount({ ...none, paired: true, watches: [watch()] }, 'play')
-    expect(el.textContent).toContain('On the watch, install openGym from the Play Store.')
+    expect(el.textContent).toContain(`On the watch, install ${expectedAppName} from the Play Store.`)
     expect(el.textContent).not.toContain('APK')
-    expect(row(el, 'Get openGym for Wear OS')).toBeUndefined()
+    expect(row(el, `Get ${expectedAppName} for Wear OS`)).toBeUndefined()
   })
 
   it('the app on the watch and in reach: the pill says whether it checked in, when, and that it has every routine', async () => {
     const wear = { supported: true, paired: true, installed: true, reachable: true, watches: [watch({ installed: true, reachable: true })] }
     let el = await mount(wear)
     expect(pill(el)).toBe('away')
-    expect(el.textContent).toContain('Open openGym on the watch once.')
+    expect(el.textContent).toContain(`Open ${expectedAppName} on the watch once.`)
     expect(row(el, 'Galaxy Watch4 (ABCD)').textContent).toContain('Connected')
     noteRoutinesSent({ hash: 'h1', count: 3 })
     writeWatchStatus({ version: '1.4.6', at: Date.now() - 5 * 60e3, routinesHash: 'h0', routinesCount: 2 })
     el = await mount(wear)
     expect(pill(el)).toBe('syncing')
-    expect(el.textContent).toContain('Keep openGym open on the watch for a moment.')
+    expect(el.textContent).toContain(`Keep ${expectedAppName} open on the watch for a moment.`)
     writeWatchStatus({ version: '1.4.6', at: Date.now() - 5 * 60e3, routinesHash: 'h1', routinesCount: 3 })
     el = await mount(wear)
     expect(pill(el)).toBe('connected')
     expect(el.querySelector('.wpill').textContent).toContain('3 routines · Last heard 5 minutes ago')
-    expect(el.textContent).not.toContain('Open openGym on the watch once.')
+    expect(el.textContent).not.toContain(`Open ${expectedAppName} on the watch once.`)
     expect(el.querySelector('.wpill-sign circle')).toBeTruthy()   // a round watch, not the Apple one
   })
 
   it('the app on the watch, the watch out of reach: says the sets wait there', async () => {
     writeWatchStatus({ version: '1.4.5', at: Date.now() - 60 * 60e3 })
     const el = await mount({ supported: true, paired: false, installed: true, reachable: false, watches: [watch({ connected: false, installed: true })] })
-    expect(el.textContent).toContain('Open openGym on the watch, or bring it closer.')
+    expect(el.textContent).toContain(`Open ${expectedAppName} on the watch, or bring it closer.`)
     expect(row(el, 'Galaxy Watch4 (ABCD)').textContent).toContain('Not in reach')
     expect(pill(el)).toBe('away')
   })

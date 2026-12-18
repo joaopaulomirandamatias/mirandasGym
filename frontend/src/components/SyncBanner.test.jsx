@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLang } from '../lib/i18n.js'
 import SyncBanner, { PENDING_GRACE_MS, useConnectionTrouble } from './SyncBanner.jsx'
 import { connectionView } from './ServerSync.jsx'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -180,7 +181,7 @@ describe('not connected — it says so, and what to do', () => {
   it('an answer that is not openGym\'s (a proxy\'s login page) is named as such', () => {
     mocks.sync = sync('error', { lastError: { status: 200, code: 'bad-response' } })
     render()
-    expect(text()).toBe('Your server’s address answered with something other than openGym (HTTP 200). Your changes are kept here.')
+    expect(text()).toBe(`Your server’s address answered with something other than ${BUD_BRANDING ? 'BudBoost' : 'openGym'} (HTTP 200). Your changes are kept here.`)
   })
 
   it('Cloudflare Access saying no is named as such, not "unreachable" (#1529)', () => {

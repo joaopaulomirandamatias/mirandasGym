@@ -5,6 +5,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -64,7 +65,7 @@ describe('asking', () => {
     await act(async () => { p = askAiConsent(server) })
     const text = host.textContent
     expect(text).toContain('Send your training to Google Gemini?')
-    expect(text).toContain('through your openGym server to Google Gemini')
+    expect(text).toContain(`through your ${BUD_BRANDING ? 'BudBoost' : 'openGym'} server to Google Gemini`)
     expect(text).toContain('your server’s admin picked')
     for (const line of ['Your plan', 'Your workouts', 'Your body weight', 'Your answers to the Coach', 'Your unit and language', 'Anything you type to the Coach']) expect(text).toContain(line)
     expect(text).not.toMatch(/—/)

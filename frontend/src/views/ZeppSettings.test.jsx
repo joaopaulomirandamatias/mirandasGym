@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings → Zepp OS watch (Discord 11-03/04: ravk_ found no such page on three Android phones,
 // might1338 could not copy the pairing code, jag86_ looked for the app in the Zepp App Store).
+import { expectedAppName } from '../test-brand.js'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -41,7 +42,7 @@ describe('without a server', () => {
     const api = fakeApi()
     await mount({ api, signedIn: false })
     expect(titles()).toContain('Connect to my server')
-    expect(host.textContent).toContain('through your own openGym server')
+    expect(host.textContent).toContain(`through your own ${expectedAppName} server`)
     expect(api.relayLinks).not.toHaveBeenCalled()
     const row = [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Connect to my server'))
     act(() => row.click())

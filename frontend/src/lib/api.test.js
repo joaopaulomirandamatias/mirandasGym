@@ -206,7 +206,7 @@ describe('passkeyError', () => {
 // Self-hosting (Discord tcmac 10-21): an api service whose ORIGIN is not the address in the
 // browser refuses every write, and the app used to show "cross-origin request refused".
 describe('a write refused for the wrong address', () => {
-  const KEY = 'This server only takes changes made at {0}. If you opened openGym at another address, whoever runs the server can set ORIGIN and RP_ID to match it (the self-hosting guide shows how).'
+  const appName = import.meta.env.VITE_BUDBOOST_BRAND === '1' ? 'BudBoost' : 'openGym'
   afterEach(() => { _setLangState('en', {}, null, null); vi.unstubAllGlobals() })
   const answer = (status, body) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })))
   it('says which address the server expects, in the UI language', async () => {
@@ -214,11 +214,11 @@ describe('a write refused for the wrong address', () => {
     answer(403, { error: 'cross-origin request refused', code: 'origin-mismatch', expected: 'http://localhost:8080' })
     const e = await api('/api/data', { method: 'PUT', body: '{}' }).catch(x => x)
     expect(e.status).toBe(403)
-    expect(e.message).toBe(de[KEY].replace('{0}', 'http://localhost:8080'))
+    expect(e.message).toBe(`Dieser Server nimmt nur Änderungen von http://localhost:8080 an. Wenn du ${appName} unter einer anderen Adresse geöffnet hast, kann die Person, die den Server betreibt, ORIGIN und RP_ID darauf einstellen (die Self-Hosting-Anleitung zeigt, wie).`)
   })
   it('a passkey refused for the same reason says the same', () => {
     const e = Object.assign(new Error('Unexpected authentication response origin ...'), { status: 400, data: { code: 'origin-mismatch', expected: 'https://gym.example.com' } })
-    expect(passkeyError(e, 'x')).toBe(KEY.replace('{0}', 'https://gym.example.com'))
+    expect(passkeyError(e, 'x')).toBe(`This server only takes changes made at https://gym.example.com. If you opened ${appName} at another address, whoever runs the server can set ORIGIN and RP_ID to match it (the self-hosting guide shows how).`)
   })
   it('any other refusal keeps the server\'s words', async () => {
     answer(403, { error: 'forbidden' })

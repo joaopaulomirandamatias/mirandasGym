@@ -6,6 +6,7 @@ import Settings from './Settings.jsx'
 import { menuSheet } from '../sheets.jsx'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const branded = import.meta.env.VITE_BUDBOOST_BRAND === '1'
 
 /* Settings → "Server & sync": which server, which account, how things stand, when this device
    last held what the server holds, how much is still waiting, and "Sync now" with its outcome.
@@ -22,6 +23,7 @@ const mocks = vi.hoisted(() => {
   state.signOutAll = vi.fn()
   state.shareExport = vi.fn(async () => {})
   state.dropKept = vi.fn(async () => true)
+  state.listeners = new Set()
   state.snapshot = () => ({
     S: state.S, user: state.user, sync: state.sync, coachLocal: null,
     update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
@@ -34,6 +36,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../store/useStore.js', () => {
   const useStore = selector => selector ? selector(mocks.snapshot()) : mocks.snapshot()
   useStore.getState = mocks.snapshot
+  useStore.subscribe = listener => {
+    mocks.listeners.add(listener)
+    return () => mocks.listeners.delete(listener)
+  }
   return { useStore, DEF: { reminder: { time: '17:30' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
@@ -85,7 +91,10 @@ beforeEach(() => {
   mocks.navs.length = 0
   for (const f of [mocks.toast, mocks.confirmSheet, mocks.syncNow, mocks.disconnectServer, mocks.signOut, mocks.signOutAll, mocks.shareExport]) f.mockClear()
 })
-afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
+afterEach(() => {
+  act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) })
+  expect(mocks.listeners.size).toBe(0)
+})
 
 const block = page => [...page.querySelectorAll('.sect')].find(s => s.querySelector('.sect-t')?.textContent === 'Server & sync')
 const rowByTitle = (el, title) => [...el.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === title)
@@ -237,7 +246,9 @@ describe('leaving the server', () => {
 
     await act(async () => { buttonByText(sheet, 'Export backup (JSON)').click() })
     expect(mocks.shareExport).toHaveBeenCalledTimes(1)     // the phone exports through the share sheet
-    expect(mocks.shareExport.mock.calls[0][1]).toMatch(/^opengym-backup-\d{4}-\d{2}-\d{2}\.json$/)
+    expect(mocks.shareExport.mock.calls[0][1]).toMatch(branded
+      ? /^budboost-backup-\d{4}-\d{2}-\d{2}\.json$/
+      : /^opengym-backup-\d{4}-\d{2}-\d{2}\.json$/)
 
     mocks.disconnectServer.mockResolvedValueOnce({ owed: true, count: 2, stashed: true })
     await act(async () => { buttonByText(sheet, 'Disconnect anyway').click() })
@@ -316,7 +327,7 @@ describe('leaving the server', () => {
     expect(mocks.toast).toHaveBeenLastCalledWith('Couldn’t keep a copy of the changes on this device. Nothing was removed.')
   })
 
-  it('browser: Sign out checks first too, and "Sign out everywhere" says paired phones have to be paired again', async () => {
+  it('browser: Sign out checks first too, and "Sign out everywhere" only asks for pairing on a self-hosted server', async () => {
     mocks.MOBILE = false
     mocks.signOut.mockResolvedValueOnce({ owed: true, count: 4 })
     const page = mount(<Settings page="account" />)
@@ -331,7 +342,8 @@ describe('leaving the server', () => {
     expect(mocks.navs).toEqual(['/home'])
 
     act(() => rowByTitle(page, 'Sign out everywhere').click())
-    expect(confirm().message).toContain('Phones paired with it are disconnected and have to be paired again.')
+    if (branded) expect(confirm().message).toBe('Ends this profile’s sessions on all your devices.')
+    else expect(confirm().message).toContain('Phones paired with it are disconnected and have to be paired again.')
     mocks.signOutAll.mockRejectedValueOnce(new Error('HTTP 502'))
     await act(async () => { await confirm().onConfirm() })
     expect(mocks.toast).toHaveBeenLastCalledWith('Couldn’t sign out everywhere. You’re still signed in.')

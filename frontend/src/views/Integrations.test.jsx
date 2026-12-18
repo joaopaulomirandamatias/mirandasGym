@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings → Integrations (v1.4.4): the cards by platform and server, the webhook add / test /
 // retry / disconnect flow against a mocked API, and the way in from the Settings search.
+import { expectedAppName } from '../test-brand.js'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -99,7 +100,7 @@ describe('the cards', () => {
     act(() => host.querySelector('.intg-chip').click())
     await showSheet()
     expect(sheetHost.textContent).toContain('Garmin saves to Apple Health on iPhone or Health Connect on Android.')
-    expect(sheetHost.textContent).toContain('Install the openGym app on your phone to use this.')
+    expect(sheetHost.textContent).toContain(`Install the ${expectedAppName} app on your phone to use this.`)
     // Screen readers hear the name and the state in one go.
     expect(card('webhook').querySelector('.intg-open').getAttribute('aria-label')).toBe('Webhooks, Needs your server')
   })

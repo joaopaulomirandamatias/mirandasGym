@@ -4,6 +4,7 @@
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // The chunk pulls in the workout builders on its first import: slow on a busy machine.
@@ -428,12 +429,19 @@ describe('the calendar', () => {
     expect(host.querySelector('[data-lit="1"]').textContent).toContain('Bauble lit')
   })
 
-  it('door 24: a thank-you from Duarte, and the star lights up', async () => {
+  it('door 24: the greeting has the right signature, and the star lights up', async () => {
     vi.setSystemTime(new Date(2026, 11, 24, 9))
     await openDay(24)
     const thanks = host.querySelector('[data-thanks]')
-    expect(thanks.textContent).toContain('openGym would not exist without you')
-    expect(thanks.textContent).toContain('Duarte Santos')
+    if (BUD_BRANDING) {
+      expect(thanks.textContent).toContain('Thank you for training with BudBoost.')
+      expect(thanks.querySelector('.xm-thanks-sig').textContent).toBe('The BudBoost team')
+      expect(thanks.textContent).not.toMatch(/openGym|Duarte Santos|GitHub|Discord|coffee/)
+    } else {
+      expect(thanks.textContent).toContain('openGym would not exist without you')
+      expect(thanks.querySelector('.xm-thanks-sig').textContent).toBe('Duarte Santos')
+    }
+    expect(thanks.textContent).toContain('Merry Christmas, rest well, and see you in the new year.')
     expect(host.querySelector('[data-review]')).toBeNull()
     act(() => host.querySelector('.xm-back').click())
     expect(host.querySelector('.xm-star.xm-lit')).not.toBeNull()
@@ -456,19 +464,57 @@ describe('the calendar', () => {
     expect(host.querySelector('[data-present="icon"]').textContent).toContain('Christmas 2026')
   })
 
-  it('the 5th: openNutrition, with a way to have a look', async () => {
+  it('the 5th: a local note from Buddy or the original openNutrition invitation', async () => {
     vi.setSystemTime(new Date(2026, 11, 5, 9))
-    await openDay(5)
-    expect(host.querySelector('[data-present="nutrition"]').textContent).toContain('openNutrition')
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
-    act(() => button('Have a look').click())
-    expect(open).toHaveBeenCalledWith('https://opennutrition.ch', '_blank', 'noopener,noreferrer')
-    expect(store.S.advent.done).toEqual([5])
-    expect(host.querySelector('[data-present="nutrition"]').textContent).toContain('#announcements')
-    act(() => button('Join the Discord').click())
-    expect(open).toHaveBeenLastCalledWith('https://discord.gg/e62jY6fwVb', '_blank', 'noopener,noreferrer')
-    expect(store.S.advent.done).toEqual([5])
-    open.mockRestore()
+    try {
+      await openDay(5)
+      if (BUD_BRANDING) {
+        expect(host.querySelector('[data-present="buddy"]').textContent).toContain('A note from Buddy')
+        expect(host.querySelector('[data-present="nutrition"], a[href]')).toBeNull()
+        expect(host.textContent).not.toMatch(/openNutrition|Discord|#announcements/)
+        act(() => button('I’ve got one!').click())
+        expect(host.querySelector('[data-lit="1"]').textContent).toContain('Bauble lit')
+        act(() => host.querySelector('.xm-back').click())
+        act(() => door(5).click())
+        expect(host.querySelector('[data-present="buddy"]')).not.toBeNull()
+        expect(button('I’ve got one!')).toBeUndefined()
+        expect(open).not.toHaveBeenCalled()
+      } else {
+        expect(host.querySelector('[data-present="nutrition"]').textContent).toContain('openNutrition')
+        act(() => button('Have a look').click())
+        expect(open).toHaveBeenCalledWith('https://opennutrition.ch', '_blank', 'noopener,noreferrer')
+        expect(store.S.advent.done).toEqual([5])
+        expect(host.querySelector('[data-present="nutrition"]').textContent).toContain('#announcements')
+        act(() => button('Join the Discord').click())
+        expect(open).toHaveBeenLastCalledWith('https://discord.gg/e62jY6fwVb', '_blank', 'noopener,noreferrer')
+      }
+      expect(store.S.advent.done).toEqual([5])
+    } finally { open.mockRestore() }
+  })
+
+  it('keeps the December messages and signatures in Brazilian Portuguese', async () => {
+    vi.setSystemTime(new Date(2026, 11, 24, 9))
+    reduce = true
+    await openCal()
+    const { _setLangState } = await import('../lib/i18n-core.js')
+    _setLangState('pt-BR', (await import('../locales/pt-BR.js')).default, null, null)
+    try {
+      act(() => door(5).click())
+      act(() => host.querySelector('[data-bigdoor]').click())
+      expect(host.querySelector('[data-present] .ttl').textContent).toBe(BUD_BRANDING ? 'Um recado do Buddy' : 'Conheça o openNutrition')
+      if (BUD_BRANDING) {
+        act(() => button('Já lembrei!').click())
+        expect(host.querySelector('[data-lit="1"]').textContent).toContain('Bolinha acesa.')
+      }
+      act(() => host.querySelector('.xm-back').click())
+      act(() => door(24).click())
+      act(() => host.querySelector('[data-bigdoor]').click())
+      const thanks = host.querySelector('[data-thanks]')
+      expect(thanks.textContent).toContain(BUD_BRANDING ? 'Obrigado por treinar com o BudBoost.' : 'o openGym não existiria sem vocês.')
+      expect(thanks.textContent).toContain('Feliz Natal, descanse bastante e até o ano novo.')
+      expect(thanks.querySelector('.xm-thanks-sig').textContent).toBe(BUD_BRANDING ? 'Equipe BudBoost' : 'Duarte Santos')
+    } finally { _setLangState('en', {}, null, null) }
   })
 
 

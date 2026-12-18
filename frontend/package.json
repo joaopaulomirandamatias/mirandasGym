@@ -10,6 +10,7 @@
     "build:mobile": "export VITE_BUDBOOST_CATALOGUE_MEDIA=${VITE_BUDBOOST_CATALOGUE_MEDIA:-wger} && VITE_BUDBOOST_BRAND=1 VITE_MOBILE=1 vite build && node scripts/check-season-clock.mjs dist && node ../scripts/catalogue/stage-media.mjs dist && cap sync && node scripts/check-mobile-bundle.mjs",
     "preview": "vite preview",
     "test": "vitest run && npm run check:native-localizations",
+    "test:budboost": "VITE_BUDBOOST_BRAND=1 npm test",
     "test:watch": "vitest",
     "typecheck": "tsc -p .",
     "test:fatigue-probe": "node scripts/fatigue-monotonic-probe.mjs",

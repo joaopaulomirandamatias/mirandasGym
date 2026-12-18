@@ -6,15 +6,25 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { t as translate } from '../lib/i18n.js'
 import { PAGES, PAGE_IDS, ROOT_GROUPS, SEARCH, pageVisible, onRoot, searchSettings, pageTrail, fold } from './settings-pages.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const branded = import.meta.env.VITE_BUDBOOST_BRAND === '1'
+// Compare what the search actually displays against the row, keeping the dictionary key for navigation.
+const visibleTitle = entry => entry.literalTitle ? entry.title : translate(entry.title)
 
 const mocks = vi.hoisted(() => {
   const state = { S: null, user: null, sync: null, config: null, MOBILE: false, push: false, sheets: [], navs: [], toast: null }
+  state.listeners = new Set()
   state.snapshot = () => ({
     S: state.S, user: state.user, coachLocal: null, sync: state.sync, config: state.config,
-    update: mut => { const next = structuredClone(state.S); mut(next); state.S = next },
+    update: mut => {
+      const next = structuredClone(state.S)
+      mut(next)
+      state.S = next
+      for (const listener of state.listeners) listener(state.snapshot())
+    },
     replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), setUnit: vi.fn(),
     resetEverything: vi.fn(), resetDemo: vi.fn(), importBackup: vi.fn(), importConflict: vi.fn(),
   })
@@ -23,6 +33,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../store/useStore.js', () => {
   const useStore = selector => selector ? selector(mocks.snapshot()) : mocks.snapshot()
   useStore.getState = mocks.snapshot
+  useStore.subscribe = listener => {
+    mocks.listeners.add(listener)
+    return () => mocks.listeners.delete(listener)
+  }
   return { useStore, DEF: { reminder: { time: '17:30' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
@@ -35,6 +49,10 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => (...a) => mocks.navs.pus
 vi.mock('../lib/api.js', () => ({ api: vi.fn(path => Promise.resolve(path === '/api/account/passkeys' ? { passkeys: [] } : {})), webauthnOK: () => false, passkeyLogin: vi.fn(), passkeyRegister: vi.fn(), IS_ANDROID: false }))
 vi.mock('../lib/push.js', () => ({ deviceId: () => 'settings-browser', pushSupported: () => mocks.push, preparePush: vi.fn(async () => ({ key: 'prepared' })), enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn(), syncPushSubscription: vi.fn(() => Promise.resolve(mocks.pushOn)) }))
 vi.mock('../lib/wakelock.js', () => ({ wakeLockSupported: () => true }))
+vi.mock('../lib/budboost.js', async importOriginal => {
+  const actual = await importOriginal()
+  return { ...actual, get BUDBOOST_SERVER() { return mocks.fixedServer || actual.BUDBOOST_SERVER } }
+})
 vi.mock('../lib/mobile.js', () => ({ get MOBILE() { return mocks.MOBILE }, isAndroid: () => Promise.resolve(false), shareExport: vi.fn(), shareExportBlob: vi.fn(), syncReminder: vi.fn() }))
 vi.mock('./MobileOnboarding.jsx', () => ({ ConnectSheet: () => null }))
 vi.mock('../sheets.jsx', () => ({
@@ -60,6 +78,7 @@ beforeEach(() => {
   mocks.sync = null
   mocks.config = null
   mocks.MOBILE = false
+  mocks.fixedServer = null
   mocks.push = false
   mocks.pushOn = false
   mocks.toast = vi.fn()
@@ -73,10 +92,17 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  expect(mocks.listeners.size).toBe(0)
   delete navigator.vibrate
 })
 
 const mount = (page = null, find = null, via = null) => act(() => root.render(<Settings page={page} find={find} via={via} />))
+const searchFor = value => act(() => {
+  const input = host.querySelector('.sp-search input')
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+  set.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+})
 const rowTitled = title => [...host.querySelectorAll('.lrow')].find(r => r.querySelector('.lrow-t')?.textContent === title)
 const titles = () => [...host.querySelectorAll('.lrow .lrow-t')].map(e => e.textContent)
 // A page that reads something first (the passkeys from the server, the gyms from the phone) until
@@ -224,18 +250,12 @@ describe('the root', () => {
 
   it('searches every setting and a hit goes to its page with the row to flash', () => {
     mount()
-    const input = host.querySelector('.sp-search input')
-    const type = v => act(() => {
-      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
-      set.call(input, v)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    type('haptic')
+    searchFor('haptic')
     expect(titles()).toEqual(['Vibrate'])
     expect(host.querySelector('.lrow .lrow-s').textContent).toBe('Timer alerts')
     act(() => rowTitled('Vibrate').click())
     expect(mocks.navs.at(-1)).toEqual(['/settings/alerts', { state: { find: 'Vibrate' } }])
-    type('zzzz')
+    searchFor('zzzz')
     expect(host.querySelector('.sp-empty').textContent).toBe('No setting matches “zzzz”.')
   })
 })
@@ -244,6 +264,54 @@ describe('the root', () => {
 // the one Settings builds (views/Settings.jsx) for the same mocks; push-dependent web rows are
 // the exception the page settles on open (`via`), tested on their own below.
 describe('the search lands on a row', () => {
+  it('keeps device sign-in available without inviting BudBoost users to pair a server', () => {
+    const web = { ...guestWeb, user: { id: 'u1' } }
+    const account = query => searchSettings(query, web).filter(hit => hit.page === 'account').map(hit => hit.title)
+    expect(account('Add another device')).toEqual(['Add another device'])
+    expect(account('Pair the mobile app')).toEqual(branded ? [] : ['Pair the mobile app'])
+  })
+
+  it('matches the name in the yearly reminder to the current app', () => {
+    const phone = { ...guestWeb, mobile: true, reminderOn: true }
+    const year = searchSettings('year recap', phone).find(hit => hit.title === 'Your year in openGym')
+    expect(year?.label).toBe(branded ? 'Your year in BudBoost' : 'Your year in openGym')
+  })
+
+  it('finds the privacy policy by name and highlights the visible BudBoost row', () => {
+    const hits = searchSettings('politica de privacidade', guestWeb)
+    expect(hits.map(hit => hit.title)).toEqual(branded ? ['Política de privacidade'] : [])
+    mount('about', hits[0]?.title)
+    if (branded) expect(rowTitled('Política de privacidade')?.classList.contains('sp-flash')).toBe(true)
+    else expect(rowTitled('Política de privacidade')).toBeUndefined()
+  })
+
+  it('the fixed-server app offers sign-out and device access instead of server setup', async () => {
+    mocks.MOBILE = true
+    mocks.fixedServer = 'https://budboost.com.br'
+    mount()
+    searchFor('Connect to my server')
+    expect(titles()).toEqual([])
+    mount('account')
+    expect(titles()).not.toContain('Connect to my server')
+    mocks.user = { id: 'u1', name: 'Dana' }
+    mocks.sync = { status: 'ok', server: mocks.fixedServer }
+    mount('account')
+    await settle()
+    const visible = ['Sign out', 'Add another device', 'Sync now']
+    const hidden = ['Connect to my server', 'Pair the mobile app', 'Cloudflare Access', 'Disconnect']
+    for (const title of visible) expect(titles()).toContain(title)
+    for (const title of hidden) expect(titles()).not.toContain(title)
+    mount()
+    for (const title of visible) {
+      searchFor(title)
+      expect(titles()).toContain(title)
+    }
+    for (const title of hidden) {
+      searchFor(title)
+      expect(titles()).not.toContain(title)
+    }
+  })
+
   // CodeRabbit on #1129: the subscription row sits on the root now, so its hit says Settings, not Look & Home.
   it('finds Use your subscription on the first screen', () => {
     const hit = searchSettings('subscription', guestWeb, s => s).find(h => h.title === 'Use your subscription')
@@ -279,17 +347,24 @@ describe('the search lands on a row', () => {
     reminderOn: !!mocks.S.reminder?.on, nudge: !!mocks.S.reminder?.nudge, autoBackup: !!mocks.S.autoBackup,
     reminderQuietOn: !!mocks.S.reminderPolicy?.quiet?.on, reminderDestinationSelected: !!mocks.S.reminderPolicy?.preferredBrowserId,
     synced: !!mocks.sync, installTip: !mocks.MOBILE, hasMedia: false, wakeOK: true,
+    accountAppPlan: branded && !!mocks.user?.id, fixedServer: !!mocks.fixedServer,
   })
   for (const [name, setUp] of Object.entries(scenarios)) it(name, async () => {
     setUp()
     const ctx = ctxNow()
     const byPage = {}
-    for (const e of SEARCH) if (pageVisible(PAGES[e.page].parent || e.page, ctx) && (!e.when || e.when(ctx))) (byPage[e.page] ||= []).push(e.title)
+    for (const e of SEARCH) if (pageVisible(PAGES[e.page].parent || e.page, ctx) && (!e.when || e.when(ctx))) (byPage[e.page] ||= []).push(visibleTitle(e))
     for (const [page, want] of Object.entries(byPage)) {
       if (page === 'coach') continue
       mount(page)
       await settle()
       const have = [...titles(), ...[...host.querySelectorAll('.btn')].map(b => b.textContent.trim())]
+      if (page === 'account' && ctx.accountAppPlan) {
+        const plan = host.querySelector('[data-settings-find="Meu plano"]')
+        // This section uses a stable search anchor and localizes its heading independently.
+        expect(plan?.querySelector('h2')?.textContent).toBe('My app plan')
+        have.push(plan.dataset.settingsFind)
+      }
       for (const title of want) expect(have, `${page}: ${title}`).toContain(title)
     }
   })
@@ -319,7 +394,7 @@ describe('the search lands on a row', () => {
     for (const page of PAGE_IDS) {
       // coach: a redirect. live-custom: per exercise type checklists, found through the page itself.
       if (page === 'coach' || page === 'live-custom' || !shown(page)) continue
-      const known = new Set([...SEARCH.filter(e => e.page === page).map(e => e.title), ...PAGE_IDS.map(id => PAGES[id].title)])
+      const known = new Set([...SEARCH.filter(e => e.page === page).map(visibleTitle), ...PAGE_IDS.map(id => visibleTitle(PAGES[id]))])
       mount(page)
       await settle()
       for (const title of titles()) if (!known.has(title) && !NOT_SEARCHABLE.has(`${page}: ${title}`)) missing.push(`${page}: ${title}`)
@@ -452,7 +527,7 @@ describe('the search query', () => {
 describe('the pages', () => {
   it('each search entry is a row on its page (guest in a browser)', () => {
     const byPage = {}
-    for (const e of SEARCH) if (pageVisible(PAGES[e.page].parent || e.page, guestWeb) && (!e.when || e.when(guestWeb))) (byPage[e.page] ||= []).push(e.title)
+    for (const e of SEARCH) if (pageVisible(PAGES[e.page].parent || e.page, guestWeb) && (!e.when || e.when(guestWeb))) (byPage[e.page] ||= []).push(visibleTitle(e))
     expect(Object.keys(byPage).sort()).toEqual(['about', 'account', 'advanced', 'alerts', 'data', 'equipment', 'integrations', 'live', 'look', 'modules', 'plan', 'themes', 'units', 'voice', 'workout'])
     for (const [page, want] of Object.entries(byPage)) {
       mount(page)

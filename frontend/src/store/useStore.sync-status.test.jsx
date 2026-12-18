@@ -162,7 +162,10 @@ describe('the web boot', () => {
     expect(localStorage.getItem('gym_owner')).toBe(USER.id)
     expect(useStore.getState().sync).toMatchObject({ status: 'auth', lastError: { status: 401 } })
     useStore.getState().setGuest(true)   // "Continue without account"
-    expect(useStore.getState().sync.status).toBe('local')
+    const requiresAccount = import.meta.env.VITE_BUDBOOST_BRAND === '1'
+    expect(useStore.getState().isGuest()).toBe(!requiresAccount)
+    expect(useStore.getState().sync.status).toBe(requiresAccount ? 'auth' : 'local')
+    expect(ids(useStore.getState().S.workouts)).toEqual(['w1'])
   })
 
   it('a reload after that still says so while the copy owes its account changes — not once a guest chose to go on', async () => {
@@ -173,7 +176,7 @@ describe('the web boot', () => {
 
     useStore.getState().setGuest(true)
     await boot(() => { throw httpError(401) }, null)
-    expect(useStore.getState().sync.status).toBe('local')
+    expect(useStore.getState().sync.status).toBe(import.meta.env.VITE_BUDBOOST_BRAND === '1' ? 'auth' : 'local')
   })
 
   it('a reload with nothing owed is simply signed out', async () => {

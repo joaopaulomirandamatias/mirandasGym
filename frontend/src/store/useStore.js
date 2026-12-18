@@ -8,7 +8,7 @@ import { registerCustom, healCustomEx } from '../lib/exercises.js'
 import { syncGymInventory } from '../lib/gym-inventory.js'
 import { DEMO, DEMO_SEEDED } from '../lib/demo.js'
 import { rememberDefaultLang } from '../lib/default-lang.js'
-import { guestAllowed } from '../lib/guest.js'
+import { accountRequired, guestAllowed } from '../lib/guest.js'
 import { stateJson } from '../lib/state-json.js'
 import { MOBILE, initReminderSync, nativeReadMirror, nativeSave, onAppActive, readJsonFile, syncReminder, writeAutoBackup, writeJsonFile } from '../lib/mobile.js'
 import { preferredReminderBrowser } from '../../../api/reminder-policy.js'
@@ -2175,12 +2175,13 @@ export const useStore = create((set, get) => {
       if (MOBILE && S.autoBackup) writeAutoBackup(S)
     },
 
-    isGuest: () => !BUDBOOST_SERVER && localStorage.getItem('gym_guest') === '1',
+    isGuest: () => !accountRequired(MOBILE, DEMO) && localStorage.getItem('gym_guest') === '1',
     // Choosing to go on without a server ends whatever was said about the last one.
     setGuest(v) {
-      if (v && !BUDBOOST_SERVER) localStorage.setItem('gym_guest', '1'); else localStorage.removeItem('gym_guest')
+      const enabled = v && !accountRequired(MOBILE, DEMO)
+      if (enabled) localStorage.setItem('gym_guest', '1'); else localStorage.removeItem('gym_guest')
       set({})
-      if (v) setSync({ auth: false, offline: false, lastError: null })
+      if (enabled) setSync({ auth: false, offline: false, lastError: null })
     },
 
     // Public config from /api/config (invite_only, allow_guest). null until the first successful
@@ -2796,7 +2797,7 @@ export const useStore = create((set, get) => {
       let webBoot = currentSession()
       const cfg = await get().loadConfig()
       if (!isCurrent(webBoot)) return
-      if (!guestAllowed(cfg)) get().setGuest(false)
+      if (accountRequired(MOBILE, DEMO) || !guestAllowed(cfg)) get().setGuest(false)
       // A sign-out that could not reach the server: finish it first. Still unanswered, the
       // browser stays signed out rather than adopt the session it left behind.
       if (logoutOwed()) {

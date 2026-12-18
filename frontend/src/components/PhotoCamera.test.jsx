@@ -3,6 +3,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PhotoCamera, { cameraError } from './PhotoCamera.jsx'
+import { BUD_BRANDING } from '../lib/brand.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
@@ -44,7 +45,7 @@ describe('PhotoCamera', () => {
     const onUse = vi.fn(async () => {}), close = vi.fn()
     act(() => root.render(<PhotoCamera photos={[photo(1)]} close={close} onUse={onUse} />))
     await flush()
-    expect(host.textContent).toContain('The camera is switched off for openGym')
+    expect(host.textContent).toContain(`The camera is switched off for ${BUD_BRANDING ? 'BudBoost' : 'openGym'}`)
     const input = host.querySelector('input[type=file]')
     const f = new File(['x'], 'a.jpg', { type: 'image/jpeg' })
     Object.defineProperty(input, 'files', { value: [f], configurable: true })

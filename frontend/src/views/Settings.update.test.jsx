@@ -7,13 +7,12 @@ import { searchSettings } from './settings-pages.js'
 import { BUDBOOST_ANDROID_APK } from '../lib/budboost-download.js'
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
+const branded = import.meta.env.VITE_BUDBOOST_BRAND === '1'
 
-// The updater downloads an .apk and hands it to the Android package installer, so its row
-// may only ever show on the native Android build: never on the web, never on iOS. Each test
-// flips the two gates (MOBILE flag, Capacitor platform) and watches whether Settings even
-// asks gitlab.com for the latest release.
+// Only the self-hosted Android APK may check for and install updates. Exercise the actual
+// build flag so the update gate and the translated product name always refer to the same app.
 const mocks = vi.hoisted(() => {
-  const state = { S: null, MOBILE: false, android: false, channel: 'sideload', brand: false }
+  const state = { S: null, MOBILE: false, android: false, channel: 'sideload' }
   state.snapshot = () => ({
     S: state.S,
     user: null,
@@ -47,7 +46,6 @@ vi.mock('../lib/api.js', () => ({
 }))
 vi.mock('../lib/push.js', () => ({ pushSupported: () => false, enablePush: vi.fn(), disablePush: vi.fn(), sendTestPush: vi.fn() }))
 vi.mock('../lib/wakelock.js', () => ({ wakeLockSupported: () => false }))
-vi.mock('../lib/brand.js', async original => ({ ...await original(), get BUD_BRANDING() { return mocks.brand } }))
 // MOBILE is read at render time through a getter so one module mock serves both builds.
 vi.mock('../lib/mobile.js', () => ({
   get MOBILE() { return mocks.MOBILE },
@@ -77,8 +75,7 @@ beforeEach(() => {
   mocks.MOBILE = false
   mocks.android = false
   mocks.channel = 'sideload'
-  mocks.brand = false
-  mocks.checkForUpdate.mockClear()
+  mocks.checkForUpdate.mockReset()
   mocks.confirmSheet.mockClear()
   mocks.forget.mockClear()
   host = document.createElement('div')
@@ -95,25 +92,29 @@ const mount = async () => {
   await act(async () => { root.render(<Settings page="about" />) })
   await act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve() })
 }
-const updateRow = () => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Update to openGym v9.9.9'))
+const updateRow = () => [...host.querySelectorAll('.lrow')].find(r => /Update to (openGym|BudBoost) v/.test(r.textContent))
 const checkRow = () => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Check for updates'))
 const webRow = () => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Get the Android app'))
+
+function expectNoUpdater() {
+  expect(mocks.checkForUpdate).not.toHaveBeenCalled()
+  expect(mocks.confirmSheet).not.toHaveBeenCalled()
+  expect(mocks.forget).not.toHaveBeenCalled()
+  expect(updateRow()).toBeUndefined()
+  expect(checkRow()).toBeUndefined()
+}
 
 describe('Settings — in-app update check', () => {
   it('web build: never asks for releases; the Updates section points at the APK instead', async () => {
     await mount()
-    expect(mocks.checkForUpdate).not.toHaveBeenCalled()
-    expect(updateRow()).toBeUndefined()
-    expect(checkRow()).toBeUndefined()
+    expectNoUpdater()
     expect(webRow()).toBeTruthy()
   })
 
   it('mobile build on iOS: no check, no row, no section', async () => {
     mocks.MOBILE = true
     await mount()
-    expect(mocks.checkForUpdate).not.toHaveBeenCalled()
-    expect(updateRow()).toBeUndefined()
-    expect(checkRow()).toBeUndefined()
+    expectNoUpdater()
     expect(webRow()).toBeUndefined()
   })
 
@@ -122,46 +123,54 @@ describe('Settings — in-app update check', () => {
     mocks.android = true
     mocks.channel = 'play'
     await mount()
-    expect(mocks.checkForUpdate).not.toHaveBeenCalled()
-    expect(updateRow()).toBeUndefined()
-    expect(checkRow()).toBeUndefined()
+    expectNoUpdater()
   })
 
-  it('mobile build on Android: checks once and shows the row, tapping it asks before downloading', async () => {
+  it('only the self-hosted APK checks for a release and asks before downloading', async () => {
     mocks.MOBILE = true
     mocks.android = true
     await mount()
-    expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1)
-    expect(updateRow()).toBeTruthy()
-    act(() => { updateRow().click() })
-    expect(mocks.confirmSheet).toHaveBeenCalledTimes(1)
-    expect(mocks.confirmSheet.mock.calls[0][0].title).toBe('Update to 9.9.9?')
+    if (branded) expectNoUpdater()
+    else {
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1)
+      expect(updateRow()?.textContent).toContain('Update to openGym v9.9.9')
+      act(() => { updateRow().click() })
+      expect(mocks.confirmSheet).toHaveBeenCalledTimes(1)
+      expect(mocks.confirmSheet.mock.calls[0][0].title).toBe('Update to 9.9.9?')
+    }
   })
 
-  it('Android without a newer release: a "Check for updates" row stays, and tapping it checks again', async () => {
+  it('only the self-hosted APK offers a manual check when no newer release is available', async () => {
     mocks.MOBILE = true
     mocks.android = true
     mocks.checkForUpdate.mockResolvedValueOnce({ hasUpdate: false, latestVersion: 'test', apkUrl: null, hashUrl: null })
     await mount()
-    expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1)
-    expect(updateRow()).toBeUndefined()
-    expect(checkRow()).toBeTruthy()
-    await act(async () => { checkRow().click(); await Promise.resolve() })
-    expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2)
-    await act(async () => { await Promise.resolve() })
-    expect(updateRow()).toBeTruthy()   // the second (default) answer had 9.9.9 — the row now offers it
+    if (branded) expectNoUpdater()
+    else {
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1)
+      expect(updateRow()).toBeUndefined()
+      expect(checkRow()).toBeTruthy()
+      await act(async () => { checkRow().click(); await Promise.resolve() })
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(2)
+      await act(async () => { await Promise.resolve() })
+      expect(updateRow()?.textContent).toContain('Update to openGym v9.9.9')
+    }
   })
 
-  it('Android when gitlab.com is unreachable: stays quiet, keeps the row', async () => {
+  it('only the self-hosted APK offers a retry if the release server is unreachable', async () => {
     mocks.MOBILE = true
     mocks.android = true
     mocks.checkForUpdate.mockRejectedValueOnce(new Error('offline'))
     await mount()
-    expect(updateRow()).toBeUndefined()
-    expect(checkRow()).toBeTruthy()
+    if (branded) expectNoUpdater()
+    else {
+      expect(mocks.checkForUpdate).toHaveBeenCalledTimes(1)
+      expect(updateRow()).toBeUndefined()
+      expect(checkRow()).toBeTruthy()
+    }
   })
 
-  it('Android: a downloaded APK left in the cache is deleted once nothing newer is out, and kept while one is', async () => {
+  it('only the self-hosted APK clears the download cache once no newer release is available', async () => {
     mocks.MOBILE = true
     mocks.android = true
     await mount()
@@ -170,17 +179,19 @@ describe('Settings — in-app update check', () => {
     root = createRoot(host)
     mocks.checkForUpdate.mockResolvedValueOnce({ hasUpdate: false, latestVersion: 'test', apkUrl: null, hashUrl: null })
     await mount()
-    expect(mocks.forget).toHaveBeenCalledTimes(1)
+    if (branded) expectNoUpdater()
+    else expect(mocks.forget).toHaveBeenCalledTimes(1)
   })
 })
 
 const versionRow = () => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Version'))
 describe('Settings → About: which APK this is', () => {
-  it('the sideloaded APK names its kind and the animation size built in', async () => {
+  it('only the self-hosted APK names its kind and the animation size built in', async () => {
     mocks.MOBILE = true
     mocks.android = true
     await mount()
-    expect(versionRow().textContent).toContain('Standard APK, animations at 180 px')
+    if (branded) expect(versionRow().textContent).not.toMatch(/APK,|animations at/)
+    else expect(versionRow().textContent).toContain('Standard APK, animations at 180 px')
   })
 
   it('not on the web, iOS or the Google Play build', async () => {
@@ -202,80 +213,92 @@ describe('Settings → About: which APK this is', () => {
 // registered charity, so the Play build has no coffee links, only its own rating row.
 describe('Settings: support links', () => {
   const row = text => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes(text))
-  it('the APK keeps the donation links and has no Play rating row', async () => {
+  function expectSupport(play) {
+    for (const name of ['Buy me a coffee', 'Ko-fi', 'GitHub Sponsors']) {
+      expect(!!row(name), name).toBe(!branded && !play)
+    }
+    expect(!!row('Rate openGym on Google Play')).toBe(!branded && play)
+    expect(row('Rate BudBoost on Google Play')).toBeUndefined()
+  }
+  it('only the self-hosted APK offers donation links and neither APK offers a Play rating', async () => {
     mocks.MOBILE = true
     mocks.android = true
     await mount()
-    expect(row('Buy me a coffee')).toBeTruthy()
-    expect(row('Ko-fi')).toBeTruthy()
-    expect(row('GitHub Sponsors')).toBeTruthy()
-    expect(row('Rate openGym on Google Play')).toBeUndefined()
+    expectSupport(false)
   })
-  it('the Google Play build shows only the rating row', async () => {
+  it('Google Play has no donations and only openGym offers its rating link', async () => {
     mocks.MOBILE = true
     mocks.android = true
     mocks.channel = 'play'
     await mount()
-    expect(row('Buy me a coffee')).toBeUndefined()
-    expect(row('Ko-fi')).toBeUndefined()
-    expect(row('GitHub Sponsors')).toBeUndefined()
-    expect(row('Rate openGym on Google Play')).toBeTruthy()
+    expectSupport(true)
     expect(host.textContent).not.toContain('A coffee keeps it that way')
   })
-  it('the web keeps the donation links', async () => {
+  it('only the self-hosted website offers donation links', async () => {
     await mount()
-    expect(row('Buy me a coffee')).toBeTruthy()
-    expect(row('Rate openGym on Google Play')).toBeUndefined()
+    expectSupport(false)
   })
 })
 
 // #1482: Report a problem opens GitHub's bug form with the version and device filled in, and that is all.
 describe('Settings — Report a problem', () => {
   const row = () => [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Report a problem'))
-  it('opens the bug form, prefilled, in the browser', async () => {
+  it('BudBoost opens its privacy policy and openGym offers its own prefilled bug form', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     try {
       mocks.MOBILE = true
       mocks.android = true
       mocks.channel = 'play'
       await mount()
-      act(() => { row().click() })
-      const u = new URL(open.mock.calls.at(-1)[0])
-      expect(u.pathname).toMatch(/\/issues\/new$/)
-      expect(u.searchParams.get('template')).toBe('bug_report.yml')
-      expect(u.searchParams.get('version')).toBe(__APP_VERSION__ + ' (Google Play)')
-      expect(u.searchParams.get('environment')).toMatch(/^openGym app/)
-      expect([...u.searchParams.keys()].sort()).toEqual(['environment', 'template', 'version'])
+      const privacy = [...host.querySelectorAll('.lrow')].find(r => r.textContent.includes('Política de privacidade'))
+      if (branded) {
+        expect(row()).toBeUndefined()
+        act(() => privacy.click())
+        expect(open).toHaveBeenCalledExactlyOnceWith('https://budboost.com.br/privacidade.html', '_blank', 'noopener')
+      } else {
+        expect(privacy).toBeUndefined()
+        act(() => { row().click() })
+        const u = new URL(open.mock.calls.at(-1)[0])
+        expect(u.pathname).toMatch(/\/issues\/new$/)
+        expect(u.searchParams.get('template')).toBe('bug_report.yml')
+        expect(u.searchParams.get('version')).toBe(__APP_VERSION__ + ' (Google Play)')
+        expect(u.searchParams.get('environment')).toMatch(/^openGym app/)
+        expect([...u.searchParams.keys()].sort()).toEqual(['environment', 'template', 'version'])
+      }
     } finally { open.mockRestore() }
   })
 })
 
-describe('BudBoost About', () => {
-  it.each(['sideload', 'play', 'fdroid', 'ios'])('does not check or offer openGym updates or links on %s', async channel => {
-    mocks.brand = true
+describe('About links by build', () => {
+  it.each(['sideload', 'play', 'fdroid', 'ios'])('keeps the links and update search results consistent on %s', async channel => {
     mocks.MOBILE = true
     mocks.android = channel !== 'ios'
     mocks.channel = channel
     await mount()
-    expect(mocks.checkForUpdate).not.toHaveBeenCalled()
-    expect(updateRow()).toBeUndefined()
-    expect(checkRow()).toBeUndefined()
-    expect(host.textContent).not.toMatch(/Report a problem|Rate (openGym|BudBoost)|Buy me a coffee|Ko-fi|GitHub Sponsors|F-Droid installs the updates/)
-    const ctx = { mobile: true, android: mocks.android }
-    for (const title of ['Check for updates', 'Report a problem']) {
-      expect(searchSettings(title, ctx).some(result => result.title === title)).toBe(false)
+    if (branded) {
+      expectNoUpdater()
+      expect(host.textContent).not.toMatch(/Report a problem|Rate (openGym|BudBoost)|Buy me a coffee|Ko-fi|GitHub Sponsors|F-Droid installs the updates/)
+    } else {
+      expect(host.textContent).toContain('Report a problem')
+      if (channel === 'ios') expect(host.textContent).toContain('Rate openGym on the App Store')
+      if (channel === 'fdroid') expect(host.textContent).toContain('F-Droid installs the updates')
     }
+    const ctx = { mobile: true, android: mocks.android, selfUpdate: channel === 'sideload' }
+    const finds = title => searchSettings(title, ctx).some(result => result.title === title)
+    expect(finds('Check for updates')).toBe(!branded && channel === 'sideload')
+    expect(finds('Report a problem')).toBe(!branded)
   })
 
-  it('offers the same BudBoost APK as the public page and links to the BudBoost source', async () => {
-    mocks.brand = true
+  it('offers the correct public APK and source code for each brand', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null)
     try {
       await mount()
       act(() => webRow().click())
-      expect(open).toHaveBeenCalledWith(BUDBOOST_ANDROID_APK, '_blank', 'noopener')
+      expect(open).toHaveBeenCalledExactlyOnceWith(branded ? BUDBOOST_ANDROID_APK : 'https://opengym.ch/#download', '_blank', 'noopener')
       const source = [...host.querySelectorAll('a')].find(link => link.textContent === 'Source code')
-      expect(source.href).toBe('https://github.com/joaopaulomirandamatias/mirandasGym/tree/codex/budboost-roadmap')
+      expect(source.href).toBe(branded
+        ? 'https://github.com/joaopaulomirandamatias/mirandasGym/tree/codex/budboost-roadmap'
+        : 'https://github.com/DuarteSantos8/openGym')
       expect(host.textContent).toContain('AGPL v3')
       expect(mocks.checkForUpdate).not.toHaveBeenCalled()
     } finally { open.mockRestore() }

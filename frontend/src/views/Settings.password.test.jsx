@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
   const state = { S: null, user: null, sync: null, config: null, webauthn: true, sheets: [], kept: [] }
   state.passkeyLogin = vi.fn(async () => ({ id: 'u1', name: 'andi' }))
   state.api = vi.fn(async path => (path === '/api/account/password' ? { set: false, setAt: null, passkeys: 1, name: 'andi', nameTaken: false } : {}))
+  state.listeners = new Set()
   state.snapshot = () => ({
     S: state.S, user: state.user, sync: state.sync, config: state.config, coachLocal: null,
     update: vi.fn(), replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(), resetDemo: vi.fn(),
@@ -28,6 +29,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../store/useStore.js', () => {
   const useStore = selector => selector ? selector(mocks.snapshot()) : mocks.snapshot()
   useStore.getState = mocks.snapshot
+  useStore.subscribe = listener => {
+    mocks.listeners.add(listener)
+    return () => mocks.listeners.delete(listener)
+  }
   return { useStore, DEF: { reminder: { time: '17:30' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
@@ -75,7 +80,10 @@ beforeEach(() => {
   mocks.sheets.length = 0
   mocks.passkeyLogin.mockClear()
 })
-afterEach(() => { act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) }) })
+afterEach(() => {
+  act(() => { mounted.splice(0).forEach(({ root, host }) => { root.unmount(); host.remove() }) })
+  expect(mocks.listeners.size).toBe(0)
+})
 
 describe('Settings with password sign-in', () => {
   it('a signed-in browser gets a Password row in Account — and none on an instance without it', async () => {

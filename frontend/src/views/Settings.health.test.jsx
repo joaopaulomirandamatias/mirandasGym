@@ -259,7 +259,8 @@ describe('Settings — reading back', () => {
     expect(sw('Weigh-ins from other apps').getAttribute('aria-checked')).toBe('false')
     expect(writeSwitch().getAttribute('aria-checked')).toBe('false')
     expect(mocks.enableHealth).not.toHaveBeenCalled()
-    expect(host.textContent).toContain('openGym reads only while it is open')
+    const appName = import.meta.env.VITE_BUDBOOST_BRAND === '1' ? 'BudBoost' : 'openGym'
+    expect(host.textContent).toContain(`${appName} reads only while it is open`)
     expect(row('Open Health Connect')).toBeTruthy()
   })
 

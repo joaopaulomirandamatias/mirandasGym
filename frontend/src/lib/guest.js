@@ -1,3 +1,10 @@
+import { BUD_BRANDING } from './brand.js'
+import { BUDBOOST_SERVER } from './budboost.js'
+
+// The official website and fixed-server app require an account before any config is available.
+// Keep demo builds, standalone mobile builds and self-hosted guest policies independent.
+export const accountRequired = (mobile, demo) => !!BUDBOOST_SERVER || (BUD_BRANDING && !mobile && !demo)
+
 /**
  * Whether "Continue without account" may be offered, given the public config from /api/config.
  *

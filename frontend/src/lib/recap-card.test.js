@@ -18,7 +18,11 @@ describe('the recap picture', () => {
     const ctx = fakeCtx()
     drawRecapCard(ctx, { title: 'Your week', dates: '19–25 Oct', tiles: [{ label: 'workouts', value: '4' }, { label: 'Volume', value: '12,300 kg' }, { label: 'new bests', value: '2' }, { label: 'weeks in a row', value: '6' }], top: 'Most work: Chest, 14 sets' },
       { width: 1080, height: 1920, colors: cardPalette('dark') })
-    expect(ctx.texts).toEqual(expect.arrayContaining(['Your week', '19–25 Oct', '4', 'workouts', '12,300 kg', 'Volume', '2', '6', 'Most work: Chest, 14 sets', 'open', 'Gym']))
+    const footer = import.meta.env.VITE_BUDBOOST_BRAND === '1' ? ['BudBoost', 'budboost.com.br'] : ['open', 'Gym', 'opengym.ch']
+    expect(ctx.texts).toEqual([
+      '19–25 Oct', 'Your week', '4', 'workouts', '12,300 kg', 'Volume', '2', 'new bests', '6', 'weeks in a row',
+      'Most work: Chest, 14 sets', ...footer,
+    ])
   })
 
   test('a long volume shrinks to stay inside its tile (#1102)', () => {

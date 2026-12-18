@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // Settings → About & updates → Network log (views/NetworkLog.jsx): the count, who, the latest.
+import { expectedAppName } from '../test-brand.js'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router-dom'
@@ -21,7 +22,7 @@ describe('Network log', () => {
     expect(host.querySelector('.netlog-n').textContent).toBe('0 requests this session')
     expect(host.textContent).toContain('Not a single byte left this phone.')
     act(() => setOfflineBuild(true))
-    expect(host.textContent).toContain('openGym Offline has no internet permission')
+    expect(host.textContent).toContain(`${expectedAppName} Offline has no internet permission`)
     expect(host.querySelectorAll('.sect-t').length).toBe(0)
   })
 

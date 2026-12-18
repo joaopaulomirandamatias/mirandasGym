@@ -12,6 +12,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 // (native notifications) carry it, and only while the reminder itself is on.
 const mocks = vi.hoisted(() => {
   const state = { S: null, MOBILE: false, user: { id: 'u1', name: 'One' } }
+  state.listeners = new Set()
   state.snapshot = () => ({
     S: state.S,
     user: state.user,
@@ -19,6 +20,7 @@ const mocks = vi.hoisted(() => {
       const next = structuredClone(state.S)
       mut(next)
       state.S = next
+      for (const listener of state.listeners) listener(state.snapshot())
     },
     replaceState: vi.fn(), setUser: vi.fn(), pullState: vi.fn(), pushState: vi.fn(),
     signOut: vi.fn(), signOutAll: vi.fn(), resetDemo: vi.fn(), disconnectServer: vi.fn(),
@@ -28,6 +30,10 @@ const mocks = vi.hoisted(() => {
 vi.mock('../store/useStore.js', () => {
   const useStore = selector => selector ? selector(mocks.snapshot()) : mocks.snapshot()
   useStore.getState = mocks.snapshot
+  useStore.subscribe = listener => {
+    mocks.listeners.add(listener)
+    return () => mocks.listeners.delete(listener)
+  }
   return { useStore, DEF: { reminder: { on: false, time: '08:00', tz: null, nudge: false, tone: 'friendly' } }, hasData: () => false }
 })
 vi.mock('../store/useUI.js', () => {
@@ -78,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
+  expect(mocks.listeners.size).toBe(0)
 })
 
 const mount = async () => { await act(async () => { root.render(<Settings page="reminders" />) }) }

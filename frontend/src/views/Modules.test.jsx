@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings → Modules (lib/modules.js): the page, the preset row, the switches, the one question
 // before a connected module goes off, and the Settings root and search following the modules.
+import { expectedAppName } from '../test-brand.js'
 import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -57,7 +58,7 @@ describe('the Modules page', () => {
     expect([...host.querySelectorAll('.sect-t')].map(h => h.textContent)).toEqual(expect.arrayContaining(['Training', 'Body and health', 'Extras']))
     for (const m of MODULES) {
       expect(row(m.title), m.id).toBeTruthy()
-      expect(row(m.title).querySelector('.lrow-s').textContent).toBe(m.desc)
+      expect(row(m.title).querySelector('.lrow-s').textContent).toBe(m.desc.replaceAll('openGym', expectedAppName))
       expect(sw(m.title).getAttribute('aria-checked')).toBe('true')
     }
     expect(row('Start from').querySelector('.lrow-v').textContent).toBe('Everything')

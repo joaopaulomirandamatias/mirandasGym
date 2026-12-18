@@ -4,7 +4,8 @@ import { webauthnOK, passkeyLogin, passkeyRegister, passkeyError, bio } from '..
 import { hasData } from '../store/useStore.js'
 import { getLang, t, useLang } from '../lib/i18n.js'
 import { DEMO, REPO } from '../lib/demo.js'
-import { guestAllowed } from '../lib/guest.js'
+import { accountRequired, guestAllowed } from '../lib/guest.js'
+import { MOBILE } from '../lib/mobile.js'
 import { BUDBOOST_SERVER } from '../lib/budboost.js'
 import { BUD_BRANDING } from '../lib/brand.js'
 import { useState, useRef, useEffect } from 'react'
@@ -69,7 +70,8 @@ function LoginLayout({ children, publicEntry, createAccount }) {
 function RegisterSheet({ close, embedded = false }) {
   const { setUser, pushState, pullState, loadConfig } = useStore()
   const config = useStore(s => s.config)
-  const [checkingConfig, setCheckingConfig] = useState(() => !!BUDBOOST_SERVER && !config)
+  const waitForConfig = accountRequired(MOBILE, DEMO)
+  const [checkingConfig, setCheckingConfig] = useState(() => waitForConfig && !config)
   const [configAttempt, setConfigAttempt] = useState(0)
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
@@ -84,9 +86,9 @@ function RegisterSheet({ close, embedded = false }) {
   // On the BudBoost app, the welcome screen and this sheet can share an in-flight config request.
   useEffect(() => {
     let open = true
-    void loadConfig().then(() => { if (open && BUDBOOST_SERVER) setCheckingConfig(false) })
+    void loadConfig().then(() => { if (open && waitForConfig) setCheckingConfig(false) })
     return () => { open = false }
-  }, [loadConfig, configAttempt])
+  }, [loadConfig, configAttempt, waitForConfig])
   const go = async () => {
     const n = name.trim()
     if (!n) { useUI.getState().toast(t('Enter a name')); return }
@@ -102,7 +104,7 @@ function RegisterSheet({ close, embedded = false }) {
     <Segmented options={[{ value: 'passkey', label: t('Passkey'), icon: 'fingerprint' }, { value: 'password', label: t('Password'), icon: 'key' }]}
       value={how} onChange={setHow} />
   </div>
-  if (BUDBOOST_SERVER && !config) return <>
+  if (waitForConfig && !config) return <>
     {!embedded && <h3>{t('Create your profile')}</h3>}
     <p className="auth-form-intro" role="status">{checkingConfig ? t('Loading…') : t('Could not connect')}</p>
     {!checkingConfig && <Button onClick={() => {
@@ -135,9 +137,15 @@ function RegisterSheet({ close, embedded = false }) {
 
 export default function Login({ publicEntry = false, createAccount = false, providerRegistrationLink = false }) {
   useLang()
-  const { setUser, adoptProfile, setGuest } = useStore()
+  const { setUser, adoptProfile, setGuest, loadConfig } = useStore()
   const config = useStore(s => s.config)
-  const canGuest = guestAllowed(config)
+  const required = accountRequired(MOBILE, DEMO)
+  const canGuest = !required && guestAllowed(config)
+  const [retrying, setRetrying] = useState(false)
+  const retryConfig = async () => {
+    setRetrying(true)
+    try { await loadConfig() } finally { setRetrying(false) }
+  }
   const pwOn = passwordOn(config)
   const register = () => useUI.getState().openSheet(close => <RegisterSheet close={close} />)
   // Sign in with the identity provider (OIDC): first where the server offers it, the only button
@@ -242,7 +250,11 @@ export default function Login({ publicEntry = false, createAccount = false, prov
     <LoginLayout publicEntry={publicEntry}>
       {ssoNote}
       {!passkeys && pwOn && <p className="login-notice">{t("This browser doesn't support passkeys. Sign in with your name and password instead.")}</p>}
-      {!canRegister && !sso && <p className="login-notice">{canGuest
+      {required && !config && <div className="login-notice">
+        <p role="status" style={{ margin: '0 0 10px' }}>{retrying ? t('Loading…') : t('Could not connect')}</p>
+        <Button disabled={retrying} aria-busy={retrying || undefined} onClick={retryConfig}>{t('Try again')}</Button>
+      </div>}
+      {!canRegister && !sso && (!required || config) && <p className="login-notice">{canGuest
         ? t("This browser doesn't do passkeys, but you can still use openGym locally on this device.")
         : t("This browser doesn't support passkeys, and this instance requires an account. Try a browser or device with passkey support.")}</p>}
       {(sso || canRegister) && <div className="login-actions">

@@ -24,8 +24,10 @@ const ui = () => useUI.getState()
 const toast = m => ui().toast(m)
 // Whether this browser has a way to sign in at all: a passkey, or a password on an instance that
 // offers one (#118) — which is also what a browser without passkey support has left.
-const pwOn = () => passwordOn(useStore.getState?.()?.config)
-const canSignIn = () => webauthnOK() || pwOn()
+const pwOn = () => !!BUDBOOST_SERVER || passwordOn(useStore.getState?.()?.config)
+const canSignIn = () => pwOn() || webauthnOK()
+// Only self-hosted phones need an address or a pairing code, even after a session expires.
+const needsPairing = () => MOBILE && !BUDBOOST_SERVER
 
 // "gym.example.com" out of the base URL the store keeps (a subpath stays: it is part of which
 // server this is). Anything unparseable is shown as it is.
@@ -174,6 +176,7 @@ export function connectionView(sync, { mobile = MOBILE, online = isOnline(), off
     default:
       // openGym Offline (lib/build-caps.js) has nothing to connect to: no button for it.
       if (mobile && offline) return { tone: 'quiet', icon: 'lock', action: null, line: t('openGym Offline: on this phone, and only here'), banner: null }
+      if (mobile && BUDBOOST_SERVER) return { tone: 'quiet', icon: 'lock', action: 'signin', line: t('Sign in'), banner: null }
       return mobile
         ? { tone: 'quiet', icon: 'lock', action: 'connect', line: t('On this phone only, not connected to a server'), banner: null }
         : { tone: 'quiet', icon: 'lock', action: canSignIn() ? 'signin' : null, line: t('Guest mode: your data lives only in this browser.'), banner: t('Guest mode: your data lives only in this browser.') }
@@ -200,6 +203,7 @@ export function pairAgain() {
   ui().openSheet(close => <ConnectSheet close={close} initialUrl={server} again />)
 }
 export function connectServer() {
+  if (BUDBOOST_SERVER) return openPasswordSignIn()
   ui().openSheet(close => <ConnectSheet close={close} />)
 }
 
@@ -300,13 +304,13 @@ export function OwedSheet({ kind, count: count0, media: media0 = 0, exportBackup
           ? 'Se preferir sair, você pode exportar uma cópia. O app só conclui a saída se conseguir guardar o que falta.'
           : 'You can export a backup before leaving. The app only finishes signing out if it can keep the outstanding changes.'}</p>
       </> : refused
-        ? (MOBILE
+        ? (needsPairing()
           ? t('Pair again, or export a backup first. Going ahead anyway keeps a copy of these changes on this device until it connects to this server as this account again. Then they’re added back.')
           : t('Sign in again, or export a backup first. Going ahead anyway keeps a copy of these changes on this device until it connects to this server as this account again. Then they’re added back.'))
         : t('Try again, or export a backup first. Going ahead anyway keeps a copy of these changes on this device until it connects to this server as this account again. Then they’re added back.')}
     </div>
-    {refused && MOBILE && <><button className="btn primary" disabled={busy} onClick={() => { close(); pairAgain() }}>{t('Pair again')}</button><div style={{ height: 8 }} /></>}
-    {refused && !MOBILE && canSignIn() && <><button className="btn primary" disabled={busy} onClick={() => { close(); signInAgain() }}>{pwOn() ? t('Sign in') : t('Sign in with passkey')}</button><div style={{ height: 8 }} /></>}
+    {refused && needsPairing() && <><button className="btn primary" disabled={busy} onClick={() => { close(); pairAgain() }}>{t('Pair again')}</button><div style={{ height: 8 }} /></>}
+    {refused && !needsPairing() && canSignIn() && <><button className="btn primary" disabled={busy} onClick={() => { close(); signInAgain() }}>{pwOn() ? t('Sign in') : t('Sign in with passkey')}</button><div style={{ height: 8 }} /></>}
     {!refused && <><button className="btn primary" disabled={busy} onClick={retry}>{busy ? t('Syncing…') : t('Try again')}</button><div style={{ height: 8 }} /></>}
     {media > 0 && exportBackupZip
       ? <Button icon="share" disabled={busy} onClick={exportBackupZip}>{t('Export with photos & videos (.zip)')}</Button>
@@ -360,9 +364,9 @@ export function ServerSyncSection({ children }) {
       subtitle={view.banner} accessory="chevron" onClick={() => nav('/history')} />}
     {(!view.localSave || view.action === 'retry') && <Row icon="reset" iconTint="var(--acc)"
       title={busy ? t('Syncing…') : (view.localSave ? actionLabel(view) : t('Sync now'))} onClick={now} />}
-    {MOBILE && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
+    {needsPairing() && <Row icon="key" iconTint="var(--orange)" title={t('Cloudflare Access')} accessory="chevron"
       onClick={() => ui().openSheet(close => <CfAccessSheet close={close} server={sync.server || ''} />)} />}
-    {(sync.status === 'auth' || (view.localSave && sync.auth)) && (MOBILE
+    {(sync.status === 'auth' || (view.localSave && sync.auth)) && (needsPairing()
       ? <Row icon="qr" iconTint="var(--indigo)" title={t('Pair again')} subtitle={t('Your changes are kept here, and merged into your account once it is paired again.')} accessory="chevron" onClick={pairAgain} />
       : canSignIn() && <Row icon={pwOn() ? 'person' : 'fingerprint'} iconTint="var(--blue)" title={pwOn() ? t('Sign in') : t('Sign in with passkey')}
         subtitle={view.localSave ? undefined : t('Your changes are kept here, and merged into your account once you are signed in again.')} accessory="chevron" onClick={signInAgain} />)}

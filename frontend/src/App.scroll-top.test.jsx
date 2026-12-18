@@ -17,7 +17,7 @@ vi.mock('./lib/api.js', async importOriginal => {
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-let host, root, originalS, scrolls
+let host, root, original, scrolls
 const scrolledTo = async y => {
   Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
   await act(async () => { window.dispatchEvent(new Event('scroll')) })
@@ -36,8 +36,8 @@ const start = async (hash, S = JSON.parse(JSON.stringify(DEF))) => {
 }
 
 beforeEach(() => {
-  originalS = useStore.getState().S
-  localStorage.setItem('gym_guest', '1')
+  original = useStore.getState()
+  useStore.setState({ user: { id: 'navigation', name: 'Ana' }, ready: true, boot: vi.fn() })
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
   scrolls = []
@@ -53,8 +53,7 @@ afterEach(() => {
   act(() => root.unmount())
   host.remove()
   useUI.getState().stopRest?.()
-  useStore.setState({ S: originalS })
-  localStorage.removeItem('gym_guest')
+  useStore.setState(original)
 })
 
 describe('on a long page', () => {

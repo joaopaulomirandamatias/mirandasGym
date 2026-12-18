@@ -17,7 +17,7 @@ vi.mock('./lib/api.js', async importOriginal => {
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true
 
-let host, root, originalS, scrolls
+let host, root, original, scrolls
 const go = async hash => { await act(async () => { window.location.hash = hash; window.dispatchEvent(new HashChangeEvent('hashchange')); window.dispatchEvent(new PopStateEvent('popstate')) }) }
 const scrolledTo = async y => {
   Object.defineProperty(window, 'scrollY', { configurable: true, value: y })
@@ -33,9 +33,8 @@ const appear = async find => {
 }
 
 beforeEach(async () => {
-  originalS = useStore.getState().S
-  useStore.setState({ S: JSON.parse(JSON.stringify(DEF)) })
-  localStorage.setItem('gym_guest', '1')
+  original = useStore.getState()
+  useStore.setState({ S: JSON.parse(JSON.stringify(DEF)), user: { id: 'navigation', name: 'Ana' }, ready: true, boot: vi.fn() })
   window.location.hash = '#/stats'
   host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
   scrolls = []
@@ -46,8 +45,7 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount())
   host.remove()
-  useStore.setState({ S: originalS })
-  localStorage.removeItem('gym_guest')
+  useStore.setState(original)
 })
 
 describe("a page's own back button", () => {
