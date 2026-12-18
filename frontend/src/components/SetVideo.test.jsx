@@ -8,6 +8,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRoot } from 'react-dom/client'
 
 const h = vi.hoisted(() => ({ ingest: null }))
+const review = vi.hoisted(() => vi.fn())
+vi.mock('../lib/buddy-video.js', async importOriginal => ({
+  ...await importOriginal(), reviewPress: review,
+}))
 vi.mock('../lib/media-ingest.js', () => ({ ingestMediaFile: (...a) => h.ingest(...a) }))
 
 import { DEF, useStore } from '../store/useStore.js'
@@ -133,6 +137,142 @@ describe('filming a set', () => {
     expect(host.textContent).toContain('Your server doesn’t keep set videos, so this one stays on this phone.')
     await choose(host)
     expect(S().active.entries[0].sets[1].media[0].local).toBe(true)
+  })
+})
+
+describe('on-device Buddy review', () => {
+  const invited = { id: 'tester', buddyVideoPilot: true }
+  const clip = video(7, { local: true })
+  const button = (host, text) => [...host.querySelectorAll('button')].find(el => el.textContent.includes(text))
+  beforeEach(async () => {
+    vi.stubEnv('VITE_BUDBOOST_VIDEO_PILOT', '1')
+    review.mockReset()
+    useStore.setState({ user: invited })
+    await media.put(clip.hash, new Blob(['set']), { mime: clip.mime })
+  })
+  afterEach(() => vi.unstubAllEnvs())
+
+  it('requires the invited account, supported exercise and pilot build', async () => {
+    const other = render(<FormVideoPlayer m={clip} exId="0274" />)
+    const host = render(<FormVideoPlayer m={clip} exId="0405" />)
+    await settle()
+    expect(other.querySelector('.fv-buddy')).toBeNull()
+    expect(host.querySelector('.fv-buddy')).toBeTruthy()
+    act(() => useStore.setState({ user: { id: 'other' } }))
+    expect(host.querySelector('.fv-buddy')).toBeNull()
+    vi.stubEnv('VITE_BUDBOOST_VIDEO_PILOT', '0')
+    act(() => useStore.setState({ user: invited }))
+    expect(host.querySelector('.fv-buddy')).toBeNull()
+    expect(review).not.toHaveBeenCalled()
+  })
+
+  it('keeps review clips local by default, even when the server accepts them', async () => {
+    useStore.setState({ config: { media: { ...CAPS, sets: true } } })
+    act(() => useStore.getState().update(s => { s.active.entries[0].id = '0405' }))
+    filmSetSheet({ entry: 0, set: 0 }, 'Set 1')
+    const host = renderTop()
+    expect(host.querySelector('[role="switch"]').getAttribute('aria-checked')).toBe('true')
+    await choose(host)
+    expect(S().active.entries[0].sets[0].media[0].local).toBe(true)
+    expect(S().formVideoLocal).toBeUndefined()
+  })
+
+  it('drops a pending selection when the account changes during video processing', async () => {
+    act(() => useStore.getState().update(s => { s.active.entries[0].id = '0405' }))
+    filmSetSheet({ entry: 0, set: 0 }, 'Set 1')
+    const host = renderTop()
+    const ingest = h.ingest
+    h.ingest = vi.fn(async () => {
+      useStore.setState({ user: { id: 'other' } })
+      return ingest()
+    })
+    await choose(host)
+    expect(S().active.entries[0].sets[0].media).toBeUndefined()
+  })
+
+  it('allows a one-clip sync without changing the storage preference for future recordings', async () => {
+    useStore.setState({ config: { media: { ...CAPS, sets: true } } })
+    act(() => useStore.getState().update(s => { s.active.entries[0].id = '0405'; s.formVideoLocal = true }))
+    filmSetSheet({ entry: 0, set: 0 }, 'Set 1')
+    const host = renderTop()
+    act(() => host.querySelector('[role="switch"]').click())
+    expect(host.textContent).toContain('This video will sync')
+    await choose(host)
+    expect(S().active.entries[0].sets[0].media[0].local).toBeUndefined()
+    expect(S().formVideoLocal).toBe(true)
+    filmSetSheet({ entry: 0, set: 1 }, 'Set 2')
+    expect(renderTop().querySelector('[role="switch"]').getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('guides filming and jumps to one complete rep without writing analysis into a workout', async () => {
+    act(() => useStore.getState().update(s => { s.active.entries[0].id = '0405' }))
+    filmSetSheet({ entry: 0, set: 0 }, 'Set 1')
+    expect(renderTop().textContent).toContain('film from the front')
+    const host = render(<FormVideoPlayer m={clip} exId="0405" />)
+    await settle()
+    const state = structuredClone(S())
+    review.mockResolvedValue({ status: 'ok', reps: [{ start: 1.2, peak: 2.5, end: 4.2 }] })
+    await act(async () => button(host, 'Analyze reps').click())
+    expect(review).toHaveBeenCalledOnce()
+    expect(host.textContent).toContain('Up 1.3 s')
+    expect(host.textContent).toContain('Down 1.7 s')
+    const player = host.querySelector('.fv-stage video')
+    const demo = host.querySelector('.fv-reference video')
+    demo.pause = vi.fn()
+    player.play = vi.fn().mockResolvedValue()
+    player.pause = vi.fn()
+    await act(async () => button(host, 'Rep 1').click())
+    expect(player.currentTime).toBe(1.2)
+    expect(player.play).toHaveBeenCalledOnce()
+    expect(demo.pause).toHaveBeenCalledOnce()
+    act(() => { player.currentTime = 4.3; player.dispatchEvent(new Event('timeupdate')) })
+    expect(player.pause).toHaveBeenCalled()
+    expect(S()).toEqual(state)
+  })
+
+  it('rejects stale results after cancellation and account changes', async () => {
+    const host = render(<FormVideoPlayer m={clip} exId="0405" />)
+    await settle()
+    let resolve
+    review.mockImplementation(() => new Promise(r => { resolve = r }))
+    act(() => button(host, 'Analyze reps').click())
+    act(() => button(host, 'Cancel').click())
+    expect(review.mock.calls[0][1].aborted).toBe(true)
+    await act(async () => resolve({ status: 'inconclusive', reason: 'angle' }))
+    expect(host.textContent).not.toContain('Inconclusive')
+    act(() => button(host, 'Analyze reps').click())
+    act(() => useStore.setState({ user: { id: 'next', buddyVideoPilot: true } }))
+    expect(review.mock.calls[1][1].aborted).toBe(true)
+    await act(async () => resolve({ status: 'inconclusive', reason: 'incomplete' }))
+    expect(host.textContent).not.toContain('Inconclusive')
+    expect(button(host, 'Analyze reps')).toBeTruthy()
+  })
+
+  it('uses the longest detected cycle as the scale for both phases and starts without points', async () => {
+    const host = render(<FormVideoPlayer m={clip} exId="0405" />)
+    await settle()
+    review.mockResolvedValue({
+      status: 'ok', frames: [{ seconds: 0, landmarks: [] }],
+      reps: [{ start: 1, peak: 2, end: 3 }, { start: 4, peak: 7, end: 8 }],
+    })
+    await act(async () => button(host, 'Analyze reps').click())
+    expect([...host.querySelectorAll('.fv-tempo span')].map(el => el.style.width)).toEqual(['25%', '25%', '75%', '25%'])
+    const toggle = button(host, 'Show points')
+    expect(toggle.getAttribute('aria-pressed')).toBe('false')
+    act(() => toggle.click())
+    expect(toggle.getAttribute('aria-pressed')).toBe('true')
+    act(() => useStore.setState({ user: null }))
+    expect(host.querySelector('.fv-stage svg')).toBeNull()
+    expect(host.querySelector('.fv-tempo')).toBeNull()
+  })
+
+  it('shows re-recording guidance instead of a count for an unclear angle', async () => {
+    const host = render(<FormVideoPlayer m={clip} exId="0405" />)
+    await settle()
+    review.mockResolvedValue({ status: 'inconclusive', reason: 'angle' })
+    await act(async () => button(host, 'Analyze reps').click())
+    expect(host.textContent).toContain('in front of the bench')
+    expect(host.querySelector('.fv-reps')).toBeNull()
   })
 })
 

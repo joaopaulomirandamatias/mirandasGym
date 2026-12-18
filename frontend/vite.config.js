@@ -22,6 +22,7 @@ const media = process.env.MEDIA_TARGET
 const mediaFlag = process.env.VITE_BUDBOOST_CATALOGUE_MEDIA
 const wgerMediaEnabled = mediaFlag === 'wger'
 const catalogueMediaEnabled = mediaFlag !== '0' && !wgerMediaEnabled
+const buddyVideoEnabled = process.env.VITE_BUDBOOST_VIDEO_PILOT === '1'
 const tutorialsMode = mediaFlag === '0' ? 'disabled' : process.env.VITE_MOBILE === '1' ? 'mobile' : 'web'
 const catalogueMedia = {
   name: 'opengym-catalogue-media',
@@ -51,6 +52,9 @@ const catalogueMediaMode = {
     }]
   },
   buildStart() {
+    if (buddyVideoEnabled && !existsSync(fileURLToPath(new URL('./public/buddy-video/v1/model.json', import.meta.url)))) {
+      this.error('Run npm run prepare:buddy-video before building the video pilot.')
+    }
     if (tutorialsMode === 'disabled') return
     const problems = checkExerciseTutorials()
     if (problems.length) this.error(problems.join('\n'))
@@ -62,6 +66,7 @@ const catalogueMediaMode = {
   },
   writeBundle(options) {
     if (!options.dir) return
+    if (!buddyVideoEnabled) rmSync(join(options.dir, 'buddy-video'), { recursive: true, force: true })
     if (!wgerMediaEnabled) rmSync(join(options.dir, 'budboost-wger'), { recursive: true, force: true })
     const directory = join(options.dir, 'budboost-exercises')
     if (tutorialsMode === 'disabled') rmSync(directory, { recursive: true, force: true })

@@ -1619,6 +1619,22 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 .fv-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .fv-speed{display:inline-flex;gap:4px}
 .fv-speed .chip{padding:4px 10px;font-variant-numeric:tabular-nums}
+.fv-buddy{display:grid;gap:10px;background:var(--surface);padding:14px;border-radius:14px;line-height:1.45}
+.fv-buddy img{object-fit:contain}
+.fv-buddy progress{accent-color:var(--acc);width:100%;height:8px}
+.fv-buddy>.chip{justify-self:start}
+.fv-reps button>span{flex:1;min-width:0}
+.fv-tempo{display:flex;margin-top:7px;height:5px;overflow:hidden;border-radius:5px;background:var(--surface)}
+.fv-tempo span:first-child{background:var(--acc)}
+.fv-tempo span:last-child{background:var(--label-2)}
+.fv-reps{display:grid;gap:6px;list-style:none;margin:0;padding:0;max-height:230px;overflow:auto}
+.fv-reps button{display:flex;gap:10px;align-items:center;width:100%;border-radius:10px;padding:10px 12px;
+  background:var(--surface-2);text-align:start;font-variant-numeric:tabular-nums;color:var(--label)}
+.fv-reps button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--acc)}
+.fv-reps button b,.fv-reference summary{color:var(--acc-ink)}
+.fv-reps .small{display:block;color:var(--label-2)}
+.fv-reference summary{cursor:pointer;padding:10px 0;font-weight:600}
+.fv-reference video{display:block;margin:auto;max-height:46vh;width:100%;background:#000;border-radius:10px}
 .fv-ask{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:.875rem}
 .fv-ask>span{flex:1;min-width:140px;font-weight:600}
 .fv-section{margin-top:4px}

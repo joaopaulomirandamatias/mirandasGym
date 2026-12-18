@@ -10,6 +10,48 @@ O Buddy acompanha a pessoa durante o treino, resume o progresso e ajuda a escolh
 - A Central Semanal mostra os treinos, o andamento da meta e o próximo passo. Com autorização específica, o chat do Buddy usa a contagem de treinos registrados na semana até hoje. A meta numérica acompanha a contagem quando há uma rotação própria ativa. [Central Semanal](../frontend/src/views/BudBoostWeek.jsx) · [Progresso no chat](../api/coach/buddy/progress.js)
 - Os lembretes já têm preferências e horário silencioso. O resumo semanal dos Desafios tem envio por push, com regras próprias de participação. O resumo pessoal usa apenas o histórico da própria conta. [Lembretes](../api/reminder-policy.js) · [Avisos de desafios](../api/challenges/alerts.js)
 
+## Revisão de vídeo no aparelho
+
+O piloto técnico cobre o **desenvolvimento sentado com halteres (0405)**. A equipe deve validar o exercício com um profissional de educação física antes de convidar adultos. A lista de convites restringe o acesso por conta. Ela não verifica a idade. A revisão estima o tempo dos movimentos visíveis. A avaliação da técnica e as sugestões de correção continuam em estudo.
+
+1. No treino, abra as opções da série e escolha **Filmar esta série**. Apoie a câmera de frente, sem cortes. Enquadre uma pessoa, da altura do quadril até as mãos no alto. O limite da análise é de 60 segundos ou o limite menor informado na tela.
+2. **Manter este vídeo só neste aparelho** vem ativado para cada nova gravação do piloto. Se o servidor aceitar vídeos, a pessoa pode desativar a opção para sincronizar aquele arquivo com a própria conta. Isso preserva a preferência das outras gravações. Vídeos já salvos mantêm a configuração original.
+3. Abra o vídeo e toque em **Analisar repetições**. A primeira execução carrega cerca de 12 MiB de arquivos do próprio BudBoost. Dá para cancelar a qualquer momento. A análise não usa o chat, não envia quadros a terceiros e não desconta créditos.
+4. Toque na repetição para rever o trecho. A faixa coral marca a subida e a cinza marca a descida. A repetição mais longa da série define a escala. **Mostrar pontos no vídeo** exibe ombros, braços e quadril. **Ver demonstração do exercício** abre a referência do catálogo. Se a contagem for inconclusiva, siga a orientação de enquadramento e grave outra vez.
+5. Ao fechar, o player descarta o resultado e os pontos. O arquivo de vídeo continua vinculado à série e pode ser removido no próprio player. Para guardar a série no histórico, registre o exercício como concluído antes de encerrar o treino. A revisão pode ser repetida no histórico quando o vídeo estiver disponível.
+
+### Como ativar no ambiente de teste
+
+Em `frontend/`, execute `npm ci --ignore-scripts`, `npm run prepare:buddy-video` e `VITE_BUDBOOST_VIDEO_PILOT=1 npm run build`. A imagem web faz a preparação quando recebe essa opção de compilação. A compilação comum exclui a pasta do modelo. No servidor, `BUDDY_VIDEO_PILOT_ACCOUNTS` recebe apenas os IDs internos das contas convidadas, separados por vírgula. Uma lista ausente, vazia ou inválida desativa os convites. Após alterar a lista, reimplante a API e renove a sessão para conferir a permissão em `/api/me`. A aplicação lê somente a permissão da conta conectada.
+
+O [worker](../frontend/public/buddy-video/worker.js) usa [MoveNet MultiPose Lightning](https://github.com/tensorflow/tfjs-models/tree/master/pose-detection/src/movenet) e TensorFlow.js com WebAssembly. O [preparo](../frontend/scripts/prepare-buddy-video.mjs) confere o SHA-256 dos pesos. A página mantém sua política de scripts e só o worker ganha permissão para compilar WebAssembly. Ele amostra dez quadros por segundo. O [contador](../frontend/src/lib/buddy-video-reps.js) descarta os ciclos interrompidos quando perde a referência ou detecta uma mudança brusca. A marcação é aproximada e pode omitir repetições. Um teste em Chromium identificou um ciclo simulado com retorno invertido e considerou inconclusiva a demonstração editada com vários ângulos. Esses dois casos verificam o fluxo.
+
+### Como comparar com a marcação profissional
+
+Separe as gravações de avaliação das usadas para ajustar o contador. Use o [avaliador local](../frontend/scripts/check-buddy-video-benchmark.mjs) com `node frontend/scripts/check-buddy-video-benchmark.mjs /caminho/amostras-0405.json` na raiz do projeto. Registre apenas números de caso distintos e intervalos em segundos. Os campos `start`, `peak` e `end` indicam o início, o ponto mais alto e o fim. O exemplo é fictício.
+
+```json
+{
+  "exerciseId": "0405",
+  "samples": [
+    {
+      "caseNumber": 1, "durationSeconds": 4,
+      "reference": {"status": "ok", "reps": [{"start": 0.2, "peak": 1.5, "end": 2.7}]},
+      "buddy": {"status": "ok", "reps": [{"start": 0.3, "peak": 1.6, "end": 2.8}]}
+    },
+    {
+      "caseNumber": 2, "durationSeconds": 5,
+      "reference": {"status": "reject", "reason": "cut"},
+      "buddy": {"status": "inconclusive", "reason": "incomplete", "reps": []}
+    }
+  ]
+}
+```
+
+As recusas de referência admitem `cut`, `occlusion`, `angle`, `incomplete`, `multiple` ou `duration`. Para o Buddy, os motivos de resultado inconclusivo são `visibility`, `angle`, `incomplete` ou `duration`. A entrada dispensa nomes, arquivos de vídeo e pontos corporais.
+
+O relatório inclui os inconclusivos no denominador dos clipes avaliáveis. A meta proposta é ficar a até uma repetição da referência em 90% deles. Registre também os falsos aceites por motivo, a cobertura temporal e o erro médio absoluto de cada instante. Para formar um par, os picos precisam cair no intervalo comum e a interseção deve cobrir ao menos metade da união. Uma taxa sem denominador aparece como `null`. A execução bem-sucedida indica que foi possível calcular as métricas. A liberação depende da revisão profissional.
+
 ## Entregas propostas
 
 | Ordem | Entrega | O que a pessoa recebe | Como testar |

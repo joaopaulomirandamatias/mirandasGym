@@ -26,6 +26,8 @@ COPY frontend/ ./
 # cannot be answered from the phone. Unset, the app reports package.json's version as before.
 ARG APP_BUILD=""
 ARG VITE_BUDBOOST_CATALOGUE_MEDIA="wger"
+ARG VITE_BUDBOOST_VIDEO_PILOT="0"
+RUN if [ "$VITE_BUDBOOST_VIDEO_PILOT" = "1" ]; then npm run prepare:buddy-video; fi
 RUN APP_BUILD="$APP_BUILD" VITE_BUDBOOST_CATALOGUE_MEDIA="$VITE_BUDBOOST_CATALOGUE_MEDIA" npm run build
 COPY catalogue/media/ /tmp/catalogue-media/
 RUN if [ "$VITE_BUDBOOST_CATALOGUE_MEDIA" = "1" ]; then mv /tmp/catalogue-media ./dist/exercise-media; fi

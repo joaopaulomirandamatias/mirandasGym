@@ -203,7 +203,8 @@ describe('the file nginx looks for under BASE_PATH', () => {
       const m = new RegExp(quoted(pattern)).exec(uri)
       return m ? to.replace(/\$(\d)/g, (_, i) => m[i]) : uri
     })
-    expect(got.length).toBe(8)
+    // Includes the dedicated Buddy worker with its own WebAssembly policy.
+    expect(got.length).toBe(9)
     expect(new Set(got).size).toBe(1)
     return got[0]
   }
@@ -217,6 +218,8 @@ describe('the file nginx looks for under BASE_PATH', () => {
     expect(onDisk('/a/b', '/a/b/index.html')).toBe('/index.html')
     expect(onDisk('/gym', '/gym/exercise-media/clip/0001.mp4')).toBe('/exercise-media/clip/0001.mp4')
     expect(onDisk('/g+ym', '/g+ym/budboost-exercises/tutorials-v1.json')).toBe('/budboost-exercises/tutorials-v1.json')
+    expect(onDisk('/g+ym', '/g+ym/buddy-video/worker.js')).toBe('/buddy-video/worker.js')
+    expect(onDisk('/a/b', '/a/b/buddy-video/v1/model.json')).toBe('/buddy-video/v1/model.json')
   })
 
   it('reads BASE_PATH as text, not as a pattern', () => {

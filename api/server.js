@@ -26,6 +26,7 @@ import { createBuddyProgressEmailWebhook } from './coach/buddy/progress-email-we
 import { createBuddyProgressWhatsApp } from './coach/buddy/progress-whatsapp.js';
 import { createProgressDeliveryMetrics, progressDeliveryRates } from './coach/buddy/progress-delivery-metrics.js';
 import { progressEmailAudience } from './coach/buddy/progress-email-audience.js';
+import { progressPilotAccounts } from './coach/buddy/progress-pilot-accounts.js';
 import { personalBuddyAccess } from './coach/buddy/personal-access.js';
 import { personalBillingAccounts, personalBillingConfig, personalBillingRecoveryConfig } from './billing/config.js';
 import { createPersonalBilling } from './billing/routes.js';
@@ -145,6 +146,15 @@ const PASSWORD_LOGIN = /^(1|true|yes|on)$/i.test(process.env.PASSWORD_LOGIN || '
 // /api/sharing, /api/trainer and /api/admin/gyms route answers 404 and the app shows nothing.
 const TRAINERS = /^(1|true|yes|on)$/i.test(process.env.TRAINERS || '');
 const BUDDY_ENABLED = /^(1|true|yes|on)$/i.test(process.env.BUDDY_ENABLED || '') && !!process.env.OPENAI_API_KEY?.trim();
+// The on-device video pilot has its own invitations, independent of the Buddy chat provider.
+const BUDDY_VIDEO_PILOT_ACCOUNTS = (() => {
+  try {
+    return progressPilotAccounts(process.env.BUDDY_VIDEO_PILOT_ACCOUNTS);
+  } catch {
+    console.warn('Invalid BUDDY_VIDEO_PILOT_ACCOUNTS. Buddy video pilot disabled.');
+    return null;
+  }
+})();
 const BUDDY_PROGRESS_PUSH = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_PUSH || '');
 const BUDDY_PROGRESS_EMAIL = /^(1|true|yes|on)$/i.test(process.env.BUDDY_PROGRESS_EMAIL || '');
 const GROUP_CHALLENGES = /^(1|true|yes|on)$/i.test(process.env.GROUP_CHALLENGES || '');
@@ -1791,7 +1801,12 @@ function loginTarget(body) {
 }
 const acctKey = u => 'acct:' + u.id;
 const passkeyCount = u => db.creds.filter(c => c.userId === u.id).length;
-const publicUser = u => ({ id: u.id, name: u.name, admin: isAdmin(u), ...(isOwner(u) ? { owner: true } : {}), ...(oidcWayIn(u) ? { oidc: true } : {}) });
+const publicUser = u => ({
+  id: u.id, name: u.name, admin: isAdmin(u),
+  ...(isOwner(u) ? { owner: true } : {}),
+  ...(oidcWayIn(u) ? { oidc: true } : {}),
+  ...(BUDDY_VIDEO_PILOT_ACCOUNTS?.has(u.id) ? { buddyVideoPilot: true } : {}),
+});
 // A linked provider identity is a way in while the provider is configured (and the same issuer).
 const oidcWayIn = u => !!(OIDC.enabled && u?.oidc && String(u.oidc.iss || '').replace(/\/+$/, '') === OIDC.issuer);
 // The ways in besides passkeys, for "never remove the last one".

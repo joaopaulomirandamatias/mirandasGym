@@ -3948,6 +3948,7 @@ export const PT_BR_OVERRIDES = {
   "Off to {0}…": "Indo para {0}…",
   "Sign in with your provider again first, then try once more.": "Entre de novo no seu provedor primeiro e depois tente mais uma vez.",
   "Sign in with {0}": "Entrar com {0}",
+  "Create an account with {0}": "Criar conta com {0}",
   "Sign-in cancelled. No harm done.": "Login cancelado. Nada quebrou.",
   "That sign-in took too long or came from another tab. Give it another go.": "Esse login demorou demais ou veio de outra aba. Tente de novo.",
   "That was a different {0} account than the one linked to this profile.": "Essa era outra conta {0}, não a que está conectada a este perfil.",

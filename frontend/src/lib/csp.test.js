@@ -32,8 +32,13 @@ describe('web Content-Security-Policy', () => {
   })
   it('is sent from every block of the template that sets headers of its own', () => {
     const conf = read('web/nginx.conf.template')
-    const sets = conf.split('\n').filter(l => /^\s*add_header X-Frame-Options/.test(l)).length
-    const csp = conf.split('\n').filter(l => /^\s*add_header Content-Security-Policy "\$\{CONTENT_SECURITY_POLICY\}" always;/.test(l)).length
+    const worker = conf.match(/location = \$\{BASE_PATH\}\/buddy-video\/worker\.js \{[\s\S]*?\n    \}/)?.[0]
+    expect(worker).toContain("default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; worker-src 'none'; frame-ancestors 'none'")
+    const shell = conf.replace(worker, '')
+    expect(shell).not.toContain("'wasm-unsafe-eval'")
+    expect(directive('script-src')).not.toContain("'wasm-unsafe-eval'")
+    const sets = shell.split('\n').filter(l => /^\s*add_header X-Frame-Options/.test(l)).length
+    const csp = shell.split('\n').filter(l => /^\s*add_header Content-Security-Policy "\$\{CONTENT_SECURITY_POLICY\}" always;/.test(l)).length
     expect(csp).toBe(sets)
   })
 })

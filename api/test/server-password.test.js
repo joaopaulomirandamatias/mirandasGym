@@ -131,6 +131,45 @@ test('signs in with the right password, case-insensitively by profile name, like
   assert.ok(h.audit().some(e => e.ev === 'auth.password.ok' && e.uid === 'u1'));
 });
 
+test('only the invited account sees the Buddy video pilot on sign-in and session refresh', async t => {
+  const h = await startServer(t, {
+    users: [withPassword('video_1', 'Ana'), withPassword('video_2', 'Bea')],
+    env: {
+      BUDDY_VIDEO_PILOT_ACCOUNTS: 'other-invite, video_1 ',
+      ADMIN_UIDS: 'video_2', BUDDY_ENABLED: '0', OPENAI_API_KEY: '',
+    },
+  });
+  const invited = await h.req('POST', '/api/login/password', {
+    body: { name: 'Ana', password: GOOD },
+    headers: { Origin: 'https://localhost', 'Sec-Fetch-Site': 'cross-site', 'X-BudBoost-Session': 'app' },
+  });
+  assert.equal(invited.status, 200);
+  assert.deepEqual(invited.body.user, { id: 'video_1', name: 'Ana', admin: false, buddyVideoPilot: true });
+  const headers = { Authorization: 'Bearer ' + invited.body.token };
+  assert.deepEqual((await h.req('GET', '/api/me', { headers })).body.user, invited.body.user);
+
+  const outside = await login(h, 'Bea', GOOD);
+  assert.equal(outside.status, 200);
+  assert.equal('buddyVideoPilot' in outside.body.user, false);
+  const cookie = outside.cookie;
+  assert.deepEqual((await h.req('GET', '/api/me', { cookie })).body.user, outside.body.user);
+  const listing = await h.req('GET', '/api/admin/users', { cookie });
+  assert.equal(listing.status, 200);
+  assert.equal(listing.body.users.length, 2);
+  for (const response of [listing, await h.req('GET', '/api/config'), await h.req('GET', '/api/config', { cookie })]) {
+    assert.doesNotMatch(JSON.stringify(response.body), /buddyVideoPilot|other-invite/);
+  }
+});
+
+test('an absent, empty or invalid Buddy video list keeps the pilot closed and login available', async t => {
+  for (const list of [undefined, '', 'video_1,', 'video_1,*']) {
+    const h = await startServer(t, { users: [withPassword('video_1', 'Ana')], env: { BUDDY_VIDEO_PILOT_ACCOUNTS: list } });
+    const result = await login(h, 'Ana', GOOD);
+    assert.equal(result.status, 200);
+    assert.equal('buddyVideoPilot' in result.body.user, false);
+  }
+});
+
 test('registers on Android, signs into the same profile on iOS and keeps browser cookie sign-in', async t => {
   const h = await startServer(t, { env: { ALLOW_GUEST: '0' } });
   const app = origin => ({ Origin: origin, 'Sec-Fetch-Site': 'cross-site', 'X-BudBoost-Session': 'app' });

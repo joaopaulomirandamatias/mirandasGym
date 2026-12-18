@@ -1,5 +1,6 @@
 **/node_modules
 frontend/dist
+frontend/public/buddy-video/v1
 media
 data
 .env

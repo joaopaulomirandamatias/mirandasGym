@@ -15,7 +15,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useStore } from '../store/useStore.js'
 import { useUI } from '../store/useUI.js'
-import { t } from '../lib/i18n.js'
+import { getLang, t } from '../lib/i18n.js'
+import { canReviewSet } from '../lib/buddy-video.js'
+import BuddyVideoReview from './BuddyVideoReview.jsx'
 import { fmtClip } from '../lib/media-refs.js'
 import { limitsFrom } from '../lib/media-limits.js'
 import { setLabel } from '../lib/history.js'
@@ -24,7 +26,7 @@ import { exOr } from '../lib/exercises.js'
 import { fmtDate, exerciseNameText } from '../lib/format.js'
 import {
   attachSetVideo, detachSetVideo, removeSavedSetVideo, filmsLocally, filmSecCap, formVideosFor,
-  defaultComparePair, toggleCompare, WORKOUT_SET_VIDEOS_MAX
+  defaultComparePair, toggleCompare, WORKOUT_SET_VIDEOS_MAX, PHONE_VIDEO_SEC
 } from '../lib/set-videos.js'
 import { useMediaPicker } from './CustomMediaField.jsx'
 import { useMediaUrl, CustomThumb } from './CustomMedia.jsx'
@@ -62,8 +64,16 @@ function FilmSetSheet({ at, title, close }) {
   const { pick, busy, busyLabel, warning, note, storable } = useMediaPicker()
   const cam = useRef(null)
   const lib = useRef(null)
-  const sec = filmSecCap(limitsFrom(config))
-  const local = filmsLocally(S, user, config)
+  const pilot = canReviewSet(user, S.active?.entries?.[at.entry]?.id)
+  const cap = filmSecCap(limitsFrom(config))
+  const sec = pilot ? Math.min(PHONE_VIDEO_SEC, cap) : cap
+  const pt = getLang().startsWith('pt')
+  // Recording a review must never opt the rest of the workout into uploads.
+  const [syncThisClip, setSyncThisClip] = useState(false)
+  const local = pilot ? !syncThisClip || !config?.media?.sets : filmsLocally(S, user, config)
+  const localLabel = pilot
+    ? (pt ? 'Manter este vídeo só neste aparelho' : 'Keep this video on this device only')
+    : t('Keep videos on this phone only')
   // The switch only means something where the videos would otherwise go up.
   const serverKeeps = !!user && !!config?.media?.sets
   const serverLacks = !!user && !!config && !config.media?.sets
@@ -78,8 +88,15 @@ function FilmSetSheet({ at, title, close }) {
     const got = await pick(file)
     if (!got) return
     if (got.kind !== 'video') { toast(t('That’s a photo. Pick a video for a set.')); return }
+    const latest = useStore.getState()
+    if (user?.id !== latest.user?.id || S.active?.id !== latest.S.active?.id ||
+        S.active?.entries?.[at.entry]?.id !== latest.S.active?.entries?.[at.entry]?.id) {
+      toast(t('That set is gone.'))
+      close()
+      return
+    }
     let res
-    update(s => { res = attachSetVideo(s, at, got, { local: filmsLocally(s, user, config) }) })
+    update(s => { res = attachSetVideo(s, at, got, { local: pilot ? local : filmsLocally(s, user, config) }) })
     if (res === 'added' || res === 'replaced') { toast(t('Video saved with this set')); close() }
     else if (res === 'full') toast(t('Up to {0} set videos per workout.', WORKOUT_SET_VIDEOS_MAX))
     else { toast(t('That set is gone.')); close() }
@@ -87,7 +104,13 @@ function FilmSetSheet({ at, title, close }) {
 
   return <div className="fv-sheet">
     <h3 style={{ marginBottom: 4 }}>{title}</h3>
-    <div className="muted small" style={{ marginBottom: 12 }}>{t('Film from the side with your whole body in the frame. Up to {0} seconds.', sec)}</div>
+    <div className="muted small" style={{ marginBottom: 12 }}>
+      {pilot
+        ? (pt
+          ? 'Para a análise do Buddy, grave de frente e sem cortes. Enquadre só você, com o quadril e os dois braços visíveis até o alto. Até ' + sec + ' segundos.'
+          : 'For a Buddy review, film from the front without cuts. Keep just yourself in view, including your hips and both arms all the way up. Up to ' + sec + ' seconds.')
+        : t('Film from the side with your whole body in the frame. Up to {0} seconds.', sec)}
+    </div>
     <div className="fv-film">
       <Button variant="primary" icon={busy ? undefined : 'camera'} disabled={!canAdd} onClick={() => cam.current?.click()}>
         {busy ? busyLabel : t('Record a video')}
@@ -97,16 +120,24 @@ function FilmSetSheet({ at, title, close }) {
     <input ref={cam} type="file" accept="video/*" capture="environment" hidden onChange={onFile} />
     <input ref={lib} type="file" accept="video/*" hidden onChange={onFile} />
     {serverKeeps && <div className="card" style={{ padding: 0, margin: '12px 0 0' }}>
-      <Row icon="phoneScreen" iconTint="var(--teal)" title={t('Keep videos on this phone only')}
-        subtitle={local ? t('New set videos are not uploaded to your server.') : t('Set videos go to your server like your photos.')}>
-        <Switch aria-label={t('Keep videos on this phone only')} checked={local}
-          onChange={v => update(s => { if (v) s.formVideoLocal = true; else delete s.formVideoLocal })} />
+      <Row icon="phoneScreen" iconTint="var(--teal)" title={localLabel}
+        subtitle={pilot
+          ? (pt
+            ? (local ? 'O BudBoost não vai enviar este vídeo ao servidor.' : 'Este vídeo será sincronizado com sua conta.')
+            : (local ? 'BudBoost will not upload this video.' : 'This video will sync to your account.'))
+          : (local ? t('New set videos are not uploaded to your server.') : t('Set videos go to your server like your photos.'))}>
+        <Switch aria-label={localLabel} checked={local} disabled={busy}
+          onChange={v => pilot ? setSyncThisClip(!v) : update(s => { if (v) s.formVideoLocal = true; else delete s.formVideoLocal })} />
       </Row>
     </div>}
     {serverLacks && <div className="small dim fv-note">{t('Your server doesn’t keep set videos, so this one stays on this phone.')}</div>}
     {warning && <div className="small dim fv-note">{warning}</div>}
     {note && !serverLacks && <div className="small dim fv-note">{note}</div>}
-    <div className="small dim fv-note fv-private"><Icon name="lock" /><span>{t('Only for you. Your videos never go to the Coach, MCP, share cards, Wrapped or PDFs.')}</span></div>
+    <div className="small dim fv-note fv-private"><Icon name="lock" /><span>{pilot
+      ? (pt
+        ? 'A análise é opcional e acontece neste aparelho. O vídeo fica privado e não é enviado ao chat do Buddy nem ao seu personal.'
+        : 'The review is optional and runs on this device. The video stays private and is never sent to Buddy chat or your trainer.')
+      : t('Only for you. Your videos never go to the Coach, MCP, share cards, Wrapped or PDFs.')}</span></div>
   </div>
 }
 
@@ -124,7 +155,8 @@ const stageShape = m => {
  * One form video, playing: muted, looping, inline, with controls, 0.5x and full screen. `onRemove`
  * adds a Remove (asked once more), `onRefilm` a Film again. A video kept on another phone says so.
  */
-export function FormVideoPlayer({ m, label = '', onRemove, onRefilm, compact = false }) {
+export function FormVideoPlayer({ m, exId, label = '', onRemove, onRefilm, compact = false }) {
+  const user = useStore(s => s.user)
   const elsewhere = m.local === true
   const main = useMediaUrl(m, { auto: !elsewhere })
   const poster = useMediaUrl(m.poster || null, { auto: !elsewhere })
@@ -160,6 +192,8 @@ export function FormVideoPlayer({ m, label = '', onRemove, onRefilm, compact = f
       {onRemove && <button type="button" className="iconbtn" aria-label={t('Remove video')} title={t('Remove video')} onClick={() => setAsking(a => !a)}><Icon name="trash" /></button>}
       <button type="button" className="iconbtn" aria-label={t('Full screen')} title={t('Full screen')} disabled={!main.url} onClick={full}><Icon name="expand" /></button>
     </div>
+    {main.url && canReviewSet(user, exId) &&
+      <BuddyVideoReview key={user.id + ':' + m.hash + ':' + main.url} url={main.url} player={ref} />}
     {asking && <div className="fv-ask">
       <span>{t('Remove this video?')}</span>
       <Button variant="ghost" size="sm" onClick={() => setAsking(false)}>{t('Cancel')}</Button>
@@ -180,10 +214,10 @@ export function SetVideoBadge({ m, open, onToggle }) {
 }
 
 /** The player under a set of the session in progress, with Film again and Remove. */
-export function ActiveSetVideo({ m, at, label, refilmTitle }) {
+export function ActiveSetVideo({ m, exId, at, label, refilmTitle }) {
   const update = useStore(s => s.update)
   return <div className="fv-inline">
-    <FormVideoPlayer m={m} label={label} compact
+    <FormVideoPlayer key={m.hash} m={m} exId={exId} label={label} compact
       onRefilm={() => filmSetSheet(at, refilmTitle)}
       onRemove={() => update(s => { detachSetVideo(s, at, m.hash) })} />
   </div>
@@ -210,7 +244,7 @@ function SavedVideo({ it, exId, close }) {
   return <>
     <h3 style={{ marginBottom: 2 }}>{fmtDate(it.d, true, true)}</h3>
     <div className="muted small" style={{ marginBottom: 10 }}>{exerciseNameText(exOr(exId))} · {itemLabel(it, exId, S)}</div>
-    <FormVideoPlayer m={it.m} label={fmtDate(it.d, true, true)}
+    <FormVideoPlayer m={it.m} exId={exId} label={fmtDate(it.d, true, true)}
       onRemove={() => { update(s => { removeSavedSetVideo(s, it.w, it.m.hash) }); close() }} />
   </>
 }
