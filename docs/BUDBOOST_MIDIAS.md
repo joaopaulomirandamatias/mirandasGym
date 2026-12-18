@@ -12,8 +12,8 @@ A primeira seleção tem 13 exercícios. Os clipes MP4 e as capas WebP vão no p
 
 A pasta de entrada recebe as versões em revisão. A automação consulta a pasta a cada duas horas neste chat. Para identificar a versão avaliada, registre o ID do arquivo no Drive, a data de modificação em UTC e a soma SHA-256 do original baixado antes de converter o vídeo. [Pasta BudBoost](https://drive.google.com/drive/folders/1XTFZaRKc2cA0PUPMvI5tgDZImS8sfdwV)
 
-1. Confira a preparação, a execução completa e o retorno. Compare o que aparece no vídeo com a narração, as legendas e as setas anatômicas. Use uma referência técnica da mesma variante. Os ângulos devem ser apresentados como ilustração da animação.
-2. Se houver divergência ou o enquadramento impedir a revisão, registre o trecho e a correção no chat. O original permanece na pasta de entrada para que a pessoa possa enviar outra versão.
+1. Assista ao original com áudio. Confirme a variante, o equipamento e o ângulo de câmera. Confira a preparação, uma repetição completa e o retorno ou, em exercícios isométricos, a entrada, a sustentação e a saída. Compare apoios, estabilidade e trajetória com uma referência técnica da mesma variante. Confira a correspondência entre o movimento, a fala, as legendas e as setas anatômicas. Apresente os ângulos da animação como ilustração.
+2. Use a grade de quadros abaixo para localizar trechos que exigem atenção. Quando houver divergência ou uma fase essencial estiver encoberta, registre no chat o arquivo, a versão, o intervalo `MM:SS–MM:SS`, o que aparece, o ajuste concreto e a referência. A versão fica pendente até uma nova revisão. O original permanece na pasta de entrada.
 3. Prepare o MP4 e a capa WebP numa pasta de trabalho. Preserve a narração e as legendas do original. Confirme o equipamento, a região, os músculos e as instruções da ficha do exercício existente. Use um nome novo, como `0274-crunch-floor-v2`, ao substituir uma versão, pois o navegador pode conservar o arquivo anterior em cache.
 4. Na raiz do repositório, execute `node frontend/scripts/check-exercise-tutorials.mjs --describe <id> <nome-base> [pasta de trabalho]`. O nome-base é o nome comum do MP4 e do WebP, sem extensão. O comando mostra os dados da ficha candidata e as somas SHA-256 do vídeo, da capa e da ficha. Use a saída para registrar a aprovação após a revisão técnica. A consulta deixa o registro de aprovações intacto.
 5. Vincule o ID ao nome-base aprovado em `frontend/src/lib/budboost-exercise-tutorials.json` e coloque os dois arquivos em `frontend/public/budboost-exercises/`. Registre a entrada no [registro de aprovações](../frontend/scripts/exercise-tutorial-reviews.json), usando o nome-base como chave. Preencha `exerciseId`, `source.fileId`, `source.modifiedAt`, `source.sha256`, `videoSha256`, `posterSha256` e `cardSha256`. O campo `source.sha256` recebe a soma do original baixado do Drive.
@@ -23,6 +23,17 @@ A pasta de entrada recebe as versões em revisão. A automação consulta a past
 Os registros de `0274-crunch-floor` e `0405-seated-dumbbell-press` incluem os IDs, horários de modificação e somas SHA-256 confirmados nos metadados dos originais que estão na pasta Aprovados do Drive. Em cada registro, a soma do original fica ao lado das somas do MP4 de reprodução, da capa e da ficha que entram no build.
 
 O app instalado, a partir de uma versão compatível com o índice, consulta as demonstrações aprovadas em `budboost.com.br` sem enviar dados da conta. A consulta ocorre ao abrir a ficha e é reutilizada por cinco minutos. Os vídeos da cópia instalada continuam disponíveis na primeira abertura sem internet. Um tutorial incluído depois usa a conexão do aparelho. Exercícios criados pela equipe que ainda não existem no catálogo instalado dependem de atualização do próprio catálogo.
+
+### Grade de quadros para revisão
+
+Na raiz do repositório, com Node.js, FFmpeg e FFprobe, passe o vídeo original e o caminho de uma pasta de saída nova. Abra `index.html` para ver os quadros com os instantes extraídos do vídeo. O `review.json` registra esses instantes, a soma SHA-256 da origem e a presença de faixas de áudio e legendas. Uma legenda gravada na imagem pode existir mesmo sem faixa própria.
+
+```sh
+node scripts/catalogue/review-video.mjs caminho/video.mp4 /tmp/revisao-video
+node scripts/catalogue/review-video.mjs caminho/video.mp4 /tmp/revisao-video-detalhe 12 16 0.25
+```
+
+O segundo comando amostra o intervalo de 12 a 16 segundos, com espaçamento mínimo de 0,25 segundo entre os quadros. Confirme o trecho indicado na reprodução contínua do original. Para preparar referências do Buddy, registre também a variante, o ângulo e o intervalo da repetição demonstrada. A validação dessas referências integra o piloto. [Roadmap do Buddy](ROADMAP_BUDBOOST.md#buddy--análise-da-execução-por-vídeo)
 
 ### Revisão de 12 de dezembro de 2026
 
