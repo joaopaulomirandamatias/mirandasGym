@@ -20,6 +20,15 @@ O piloto técnico cobre o **desenvolvimento sentado com halteres (0405)**. A equ
 4. Toque na repetição para rever o trecho. A faixa coral marca a subida e a cinza marca a descida. A repetição mais longa da série define a escala. **Mostrar pontos no vídeo** exibe ombros, braços e quadril. **Ver demonstração do exercício** abre a referência do catálogo. Se a contagem for inconclusiva, siga a orientação de enquadramento e grave outra vez.
 5. Ao fechar, o player descarta o resultado e os pontos. O arquivo de vídeo continua vinculado à série e pode ser removido no próprio player. Para guardar a série no histórico, registre o exercício como concluído antes de encerrar o treino. A revisão pode ser repetida no histórico quando o vídeo estiver disponível.
 
+### Comparar duas séries no histórico
+
+1. Abra os vídeos do exercício 0405 no histórico. Selecione **Comparar duas datas**, escolha uma gravação de cada treino e toque em **Comparar**. A mais recente vem primeiro. Os controles de reprodução e de velocidade funcionam mesmo fora do piloto.
+2. Para quem recebeu convite, **Ritmo das séries** aparece quando os dois vídeos estão disponíveis no aparelho. Use gravações diferentes de dois treinos. Confirme que a variação, a vista frontal e o enquadramento são os mesmos. Confira as cargas registradas antes de interpretar uma diferença de tempo.
+3. Selecione **Comparar com o Buddy**. O aparelho processa uma gravação por vez. Se a contagem de uma delas ficar inconclusiva, o Buddy identifica a série e orienta a regravação. Não há comparação parcial.
+4. Escolha uma repetição de cada lado e toque em **Rever juntas**. Cada trecho começa no início da subida detectada e para ao terminar a própria descida. A velocidade de 0,5× muda só a reprodução. Os tempos da tabela continuam em segundos reais. **Mostrar pontos nos vídeos** permite acompanhar os dois movimentos.
+5. A tabela mostra a contagem e as medianas da subida, da descida e do ciclo completo. O ciclo é calculado por repetição, antes de tirar a mediana. A variação é o tempo da repetição mais longa menos o da mais curta. Com menos de três repetições, ela aparece como um traço. Uma descida mais curta ou mais longa, isoladamente, não diz se a técnica melhorou.
+6. **Descartar análise** limpa os tempos e pontos e mantém os vídeos. Fechar a comparação, perder o convite ou remover uma das gravações também encerra a análise. Nada é gravado no treino ou enviado ao Personal por esse recurso.
+
 ### Como ativar no ambiente de teste
 
 Em `frontend/`, execute `npm ci --ignore-scripts`, `npm run prepare:buddy-video` e `VITE_BUDBOOST_VIDEO_PILOT=1 npm run build`. A imagem web faz a preparação quando recebe essa opção de compilação. A compilação comum exclui a pasta do modelo. No servidor, `BUDDY_VIDEO_PILOT_ACCOUNTS` recebe apenas os IDs internos das contas convidadas, separados por vírgula. Uma lista ausente, vazia ou inválida desativa os convites. Após alterar a lista, reimplante a API e renove a sessão para conferir a permissão em `/api/me`. A aplicação lê somente a permissão da conta conectada.
@@ -28,7 +37,13 @@ O [worker](../frontend/public/buddy-video/worker.js) usa [MoveNet MultiPose Ligh
 
 ### Como comparar com a marcação profissional
 
-Separe as gravações de avaliação das usadas para ajustar o contador. Use o [avaliador local](../frontend/scripts/check-buddy-video-benchmark.mjs) com `node frontend/scripts/check-buddy-video-benchmark.mjs /caminho/amostras-0405.json` na raiz do projeto. Registre apenas números de caso distintos e intervalos em segundos. Os campos `start`, `peak` e `end` indicam o início, o ponto mais alto e o fim. O exemplo é fictício.
+Separe as gravações de avaliação das usadas para ajustar o contador. Faça a marcação independente antes de consultar o resultado do Buddy.
+
+1. Abra o [marcador](../frontend/scripts/buddy-video-labeler/index.html) diretamente no navegador e siga o [guia de marcação](../frontend/scripts/buddy-video-labeler/README.md). Para cada caso, exporte um JSON com as repetições ou o motivo da recusa. Guarde os vídeos e as referências fora do repositório.
+2. Na pasta `frontend`, com as dependências instaladas, execute `npm run prepare:buddy-video` e `node scripts/serve-buddy-video-evaluation.mjs`. A preparação pode baixar o modelo. Abra o endereço local exibido no terminal. O avaliador usa o mesmo detector do aplicativo e só serve os arquivos da ferramenta em `127.0.0.1`.
+3. Selecione os JSONs e os vídeos. Use o número anônimo do caso como nome do arquivo de vídeo, como `7.mp4` ou `007.mp4`. A ordem de seleção é livre. Confira os pares antes de processar. A ferramenta rejeita referências duplicadas e diferenças de duração acima de 50 ms, mas o número e a duração não distinguem gravações trocadas com tempos iguais.
+4. Clique em **Processar lote**. Uma falha técnica interrompe o lote. Um movimento que o Buddy não pôde contar entra como inconclusivo. Os vídeos, os nomes dos arquivos e os pontos não entram no JSON. **Limpar** descarta o resultado da tela. Os arquivos baixados continuam no computador. Encerre o serviço com Ctrl+C.
+5. Para reproduzir o relatório, clique em **Baixar JSON** antes de limpar. Use o [avaliador local](../frontend/scripts/check-buddy-video-benchmark.mjs) com `node frontend/scripts/check-buddy-video-benchmark.mjs /caminho/buddy-video-0405.json` na raiz do projeto. Registre apenas números de caso distintos e intervalos em segundos. Os campos `start`, `peak` e `end` indicam o início, o ponto mais alto e o fim. O exemplo é fictício.
 
 ```json
 {

@@ -3,12 +3,13 @@ import { createPortal } from 'react-dom'
 import { getLang, t, useLang } from '../lib/i18n.js'
 import { fmtNum } from '../lib/format.js'
 import { reviewPress } from '../lib/buddy-video.js'
+import { setTempo } from '../lib/buddy-video-tempo.js'
 import { tutorialMedia } from '../lib/exercise-tutorials.js'
 import { Button } from './ui.jsx'
 import Icon from './Icon.jsx'
 import BuddyPoseOverlay from './BuddyPoseOverlay.jsx'
 
-function recordingTip(reason, pt) {
+export function recordingTip(reason, pt) {
   switch (reason) {
     case 'visibility': return pt
       ? 'Grave só uma pessoa. Mantenha cabeça, quadril, cotovelos e mãos no quadro até o fim.'
@@ -31,6 +32,7 @@ function PressResults({ reps, frames, player, pt }) {
   const [showPoints, setShowPoints] = useState(false)
   const demo = useRef(null)
   const longest = Math.max(...reps.map(rep => rep.end - rep.start))
+  const tempo = reps.length > 1 && setTempo(reps)
   const reference = tutorialMedia('0405')
   useEffect(() => {
     const video = player.current
@@ -56,6 +58,7 @@ function PressResults({ reps, frames, player, pt }) {
   }
   return <>
     <strong role="status">{pt ? 'Repetições identificadas' : 'Reps detected'} · {reps.length}</strong>
+    {tempo && <div className="small">{pt ? 'Tempo por repetição (mediana)' : 'Time per rep (median)'} · {fmtNum(tempo.total)} s</div>}
     <div className="small dim">{pt
       ? 'Toque para rever cada trecho. Os tempos são aproximados e a contagem inclui apenas os movimentos completos que o Buddy identificou.'
       : 'Tap to replay a segment. Times are estimates. Only detected full movements count.'}</div>

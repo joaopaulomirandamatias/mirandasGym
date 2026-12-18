@@ -1,0 +1,41 @@
+# Smoke tests for the BudBoost development branch. Railway and the stores stay separate.
+when:
+  - event: push
+    branch: codex/budboost-roadmap
+    path:
+      include:
+        - .woodpecker.yml
+        - api/**
+        - frontend/src/**
+        - frontend/public/**
+        - frontend/scripts/**
+        - frontend/package*.json
+        - frontend/vite.config.js
+        - frontend/tsconfig.json
+        - frontend/index.html
+        - web/**
+
+clone:
+  - name: git
+    image: woodpeckerci/plugin-git
+    settings:
+      partial: false
+      depth: 1
+
+steps:
+  - name: budboost
+    image: node:26-bookworm-slim
+    environment:
+      CI: 'true'
+      RAYON_NUM_THREADS: '2'
+    commands:
+      - cd api
+      - npm ci --omit=optional --ignore-scripts --no-audit --no-fund
+      - node --test --test-concurrency=2 test/server-password.test.js test/server-login-csrf.test.js test/buddy-server.test.js test/set-video-privacy.test.js test/workout-access.test.js
+      - cd ../frontend
+      - npm ci --include=dev --ignore-scripts --no-audit --no-fund
+      - npm run typecheck
+      - VITE_BUDBOOST_BRAND=1 node node_modules/vitest/vitest.mjs run --maxWorkers=2 src/App.entry-language.test.jsx src/views/Login.password.test.jsx src/views/Home.modules.test.jsx src/views/BuddyChat.test.jsx src/components/SetVideo.test.jsx src/components/BuddyPoseOverlay.test.jsx src/lib/buddy-video*.test.js src/lib/empty-placeholder.test.js src/lib/set-videos.test.js scripts/check-buddy-video-benchmark.test.mjs scripts/buddy-video-labeler scripts/buddy-video-evaluate
+      - npm run build
+      - node scripts/check-bundle-syntax.mjs dist
+      - node scripts/check-season-clock.mjs dist

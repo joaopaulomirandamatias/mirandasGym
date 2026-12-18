@@ -1623,6 +1623,19 @@ button.whdr-gym{color:var(--acc-ink);cursor:pointer}
 .fv-buddy img{object-fit:contain}
 .fv-buddy progress{accent-color:var(--acc);width:100%;height:8px}
 .fv-buddy>.chip{justify-self:start}
+.fv-pair{margin-top:12px;grid-template-columns:minmax(0,1fr);gap:14px}
+.fv-confirm{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+.fv-confirm input[type=checkbox]{flex:none;width:20px;height:20px;margin:1px 0;accent-color:var(--acc)}
+.fv-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.fv-choices label{display:grid;gap:6px;min-width:0;font-weight:600}
+.fv-choices select{min-width:0;width:100%;min-height:44px;padding:6px;border-radius:10px;background:var(--surface-2);color:var(--label);font:inherit}
+.fv-times{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse;overflow-wrap:anywhere}
+.fv-times :is(td,th){padding:7px 3px;text-align:end}
+.fv-times th:first-child{text-align:start}
+.fv-times tbody th{font-weight:400}
+.fv-times tbody tr{border-top:1px solid var(--surface-2)}
+.fv-times :is(td,th):nth-child(2),.fv-delta b{font-weight:600;color:var(--acc-ink)}
+.fv-delta{border-inline-start:3px solid var(--acc);padding-inline-start:10px}
 .fv-reps button>span{flex:1;min-width:0}
 .fv-tempo{display:flex;margin-top:7px;height:5px;overflow:hidden;border-radius:5px;background:var(--surface)}
 .fv-tempo span:first-child{background:var(--acc)}

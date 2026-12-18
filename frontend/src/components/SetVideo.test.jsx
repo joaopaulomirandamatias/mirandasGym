@@ -343,4 +343,145 @@ describe('Your form videos', () => {
     const host = render(<CompareVideos pair={[items[0], items[2]]} exId="0043" />)
     expect(host.querySelectorAll('.fv-side')).toHaveLength(2)
   })
+
+  describe('two on-device press reviews', () => {
+    const user = { id: 'me', buddyVideoPilot: true }
+    const button = (host, name) => [...host.querySelectorAll('button')].find(b => b.textContent === name)
+    const ok = (...reps) => ({ status: 'ok', reps, frames: [{ seconds: 0, landmarks: [] }] })
+    const rep = (start, peak, end) => ({ start, peak, end })
+    const recent = ok(rep(0, 0.5, 1.5), rep(2, 3, 4), rep(4, 4.5, 5))
+    const previous = ok(rep(0.5, 1, 3))
+    beforeEach(async () => {
+      vi.stubEnv('VITE_BUDBOOST_VIDEO_PILOT', '1')
+      review.mockReset()
+      const workouts = S().workouts.map(w => {
+        const entry = w.entries[0]
+        const row = entry.sets[0]
+        return { ...w, entries: [{ ...entry, id: '0405', sets: [{ ...row, media: [{ ...row.media[0], local: true }] }] }] }
+      })
+      useStore.setState({ user, S: { ...S(), workouts } })
+      for (const n of [1, 3]) await media.put(hex(n), new Blob(['clip']), { mime: 'video/mp4' })
+    })
+    afterEach(() => vi.unstubAllEnvs())
+    async function show(second = 2) {
+      const items = formVideosFor(S(), '0405')
+      const host = render(<CompareVideos pair={[items[0], items[second]]} exId="0405" />)
+      await settle()
+      return host
+    }
+    async function start(host) {
+      const trigger = button(host, 'Compare with Buddy')
+      expect(trigger.disabled).toBe(true)
+      act(() => host.querySelector('input[type=checkbox]').click())
+      await act(async () => trigger.click())
+    }
+    it('shows the half-speed control with a decimal comma in Brazilian Portuguese', async () => {
+      _setLangState('pt-BR', null, null, null)
+      const host = await show()
+      expect(button(host, '0,5×')).toBeDefined()
+      expect(button(host, 'Comparar com o Buddy').disabled).toBe(true)
+    })
+    it('requires two available recordings and an active invitation, and never analyzes automatically', async () => {
+      const missing = await show(1)
+      expect(missing.textContent).toContain('On the phone that filmed it')
+      expect(missing.querySelector('.fv-buddy')).toBeNull()
+      useStore.setState({ user: { id: 'me' } })
+      const ordinary = await show()
+      expect(ordinary.querySelectorAll('video')).toHaveLength(2)
+      expect(ordinary.querySelector('.fv-buddy')).toBeNull()
+      act(() => useStore.setState({ user }))
+      expect(button(ordinary, 'Compare with Buddy').disabled).toBe(true)
+      expect(review).not.toHaveBeenCalled()
+    })
+    it('needs two distinct clips and workouts for tempo, keeping ordinary comparison available', async () => {
+      const copy = structuredClone(S().workouts[2].entries[0].sets[0])
+      const workouts = structuredClone(S().workouts)
+      workouts[0].entries[0].sets[0] = copy
+      useStore.setState({ S: { ...S(), workouts } })
+      const host = await show()
+      expect(host.querySelectorAll('video')).toHaveLength(2)
+      expect(host.textContent).toContain('different videos')
+      expect(button(host, 'Compare with Buddy')).toBeUndefined()
+      const next = structuredClone(workouts)
+      next[2].entries[0].sets.push({ ...copy, media: [video(1, { local: true })] })
+      act(() => useStore.setState({ S: { ...S(), workouts: next } }))
+      expect((await show(1)).textContent).toContain('two workouts')
+    })
+    it('reviews in order, shows medians and replays the selected intervals at half speed without updating the workout', async () => {
+      const host = await show()
+      const original = structuredClone(S())
+      const players = [...host.querySelectorAll('video')]
+      for (const v of players) {
+        Object.defineProperties(v, { readyState: { value: 4 }, duration: { value: 6 }, seeking: { value: false } })
+        v.play = vi.fn().mockResolvedValue()
+        v.pause = vi.fn()
+      }
+      let resolve
+      review.mockImplementationOnce((_url, _signal, progress) => {
+        progress(0.5)
+        return new Promise(done => { resolve = done })
+      }).mockResolvedValueOnce(previous)
+      await start(host)
+      expect(review).toHaveBeenCalledTimes(1)
+      expect(host.querySelector('progress').value).toBe(0.5)
+      expect(host.querySelector('[aria-label="Play both"]').disabled).toBe(true)
+      await act(async () => resolve(recent))
+      expect(review).toHaveBeenCalledTimes(2)
+      expect(host.textContent).toContain('1 s less')
+      expect([...host.querySelectorAll('tbody tr')].map(row => row.textContent))
+        .toEqual(['Reps31', 'Up0.5 s0.5 s', 'Down1 s2 s', 'Full rep1.5 s2.5 s', 'Range1 s–'])
+      const select = host.querySelector('select')
+      act(() => { select.value = '1'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+      act(() => button(host, '0.5×').click())
+      act(() => button(host, 'Replay together').click())
+      expect(players.map(v => v.currentTime)).toEqual([2, 0.5])
+      expect(players.every(v => !v.loop && v.playbackRate === 0.5 && v.play.mock.calls.length)).toBe(true)
+      act(() => {
+        players[0].currentTime = 4
+        players[1].currentTime = 3
+        players.forEach(v => v.dispatchEvent(new Event('timeupdate')))
+      })
+      expect(players.every(v => v.loop)).toBe(true)
+      expect(host.querySelector('[aria-label="Play both"]')).not.toBeNull()
+      act(() => host.querySelector('[aria-label="Restart both"]').click())
+      expect(players.every(v => v.currentTime === 0)).toBe(true)
+      expect(host.querySelector('[aria-label="Pause both"]')).not.toBeNull()
+      act(() => button(host, 'Show points on both videos').click())
+      expect(button(host, 'Show points on both videos').getAttribute('aria-pressed')).toBe('true')
+      act(() => button(host, 'Clear review').click())
+      expect(host.querySelector('table,select,.fv-stage svg')).toBeNull()
+      expect(S()).toEqual(original)
+    })
+    it.each(['cancel', 'revoke', 'switch', 'remove'])('aborts the second review on %s and ignores a late result', async action => {
+      const host = await show()
+      let resolve
+      review.mockResolvedValueOnce(recent).mockImplementationOnce(() => new Promise(done => { resolve = done }))
+      await start(host)
+      expect(host.textContent).toContain('2/2')
+      expect(host.querySelector('table')).toBeNull()
+      act(() => {
+        if (action === 'cancel') button(host, 'Cancel').click()
+        if (action === 'revoke') useStore.setState({ user: { id: 'me' } })
+        if (action === 'switch') useStore.setState({ user: { ...user, id: 'other' } })
+        if (action === 'remove') useStore.setState({ S: { ...S(), workouts: S().workouts.slice(1) } })
+      })
+      expect(review.mock.calls[1][1].aborted).toBe(true)
+      await act(async () => resolve(previous))
+      expect(host.querySelector('table,progress')).toBeNull()
+      if (action === 'switch' || action === 'remove') expect(host.querySelector('video')).toBeNull()
+      else expect(host.querySelector('.fv-bar button').disabled).toBe(false)
+    })
+    it('attributes an inconclusive review to the right set and never displays partial results', async () => {
+      const host = await show()
+      review.mockResolvedValueOnce(recent).mockResolvedValueOnce({ status: 'inconclusive', reason: 'angle' })
+      await start(host)
+      expect(host.querySelector('[role=status]').textContent).toContain('Previous · Place the camera')
+      expect(host.querySelector('table,select')).toBeNull()
+      review.mockRejectedValueOnce(new Error('sensitive text'))
+      await act(async () => button(host, 'Compare with Buddy').click())
+      expect(review).toHaveBeenCalledTimes(3)
+      expect(host.textContent).toContain('Recent · Buddy could not')
+      expect(host.textContent).not.toContain('sensitive')
+    })
+  })
 })

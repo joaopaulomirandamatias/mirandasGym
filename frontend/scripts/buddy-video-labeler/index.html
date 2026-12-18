@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Marcação de repetições · BudBoost</title>
+  <link rel="stylesheet" href="labeler.css">
+  <script src="reference.js" defer></script>
+  <script src="labeler.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><img src="../../public/budboost-mark.png" width="38" height="38" alt="">BudBoost</div>
+      <span class="privacy">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+        Somente neste dispositivo
+      </span>
+    </div>
+  </header>
+  <main class="wrap">
+    <p class="eyebrow">Revisão profissional · Piloto 0405</p>
+    <h1>Desenvolvimento sentado com halteres</h1>
+    <p class="intro">Use uma gravação de frente. Marque cada repetição completa ou indique por que o vídeo não pode ser avaliado.</p>
+    <noscript>Ative o JavaScript no navegador para usar a ferramenta local.</noscript>
+    <div class="workspace">
+      <section class="card viewer" aria-label="Vídeo local">
+        <input id="file" type="file" accept="video/*" autocomplete="off" hidden>
+        <div id="empty" class="stage">
+          <svg class="film" width="54" height="54" viewBox="0 0 48 48" aria-hidden="true"><rect x="5" y="10" width="38" height="28" rx="5"/><path d="m20 18 10 6-10 6Z"/></svg>
+          <h2>Escolha o vídeo da série</h2>
+          <p>O arquivo fica no navegador enquanto você faz as marcações.</p>
+          <button id="open" class="primary">Abrir vídeo</button>
+        </div>
+        <div id="loaded" hidden>
+          <div class="stage">
+            <video id="clip" aria-label="Gravação da série, sem áudio" muted playsinline disableremoteplayback disablepictureinpicture></video>
+          </div>
+          <div class="file-actions">
+            <button id="change" class="link">Trocar vídeo</button>
+            <button id="close" class="link">Fechar vídeo</button>
+          </div>
+        </div>
+        <p id="video-error" class="error" role="alert"></p>
+        <fieldset id="playback" disabled>
+          <legend class="sr">Navegar no vídeo</legend>
+          <div class="times"><span id="now">0,000 s</span><span id="duration">0,000 s</span></div>
+          <input type="range" id="scrub" aria-label="Posição no vídeo em segundos" min="0" max="1" step="0.001" value="0">
+          <div class="transport">
+            <button id="play">Reproduzir</button>
+            <button id="prev" aria-label="Voltar um quadro">−1 quadro</button>
+            <button id="next" aria-label="Avançar um quadro">+1 quadro</button>
+            <select id="speed" aria-label="Velocidade de reprodução">
+              <option value="0.25">0,25×</option>
+              <option value="0.5" selected>0,5×</option>
+              <option value="1">1×</option>
+            </select>
+          </div>
+          <div class="timing">
+            <label for="jump">Tempo em segundos</label>
+            <label for="fps">Quadros por segundo</label>
+            <div class="pair">
+              <input id="jump" type="number" inputmode="decimal" min="0" step="any" placeholder="0,000" autocomplete="off">
+              <button id="go">Ir</button>
+            </div>
+            <input id="fps" type="number" inputmode="decimal" min="1" max="240" step="any" value="30" aria-describedby="fps-note">
+          </div>
+          <p id="fps-note" class="note">Informe a taxa do vídeo para avançar por quadro. Se a taxa variar, o passo será aproximado.</p>
+        </fieldset>
+      </section>
+
+      <section class="card panel" aria-labelledby="reference-title">
+        <h2 id="reference-title">Referência profissional</h2>
+        <fieldset id="editor" disabled>
+          <legend class="sr">Identificação e marcações</legend>
+          <label for="case">Número do caso</label>
+          <input id="case" type="text" autocomplete="off" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="16" placeholder="Ex. 17" aria-describedby="case-note">
+          <p id="case-note" class="note">Use um número exclusivo da avaliação, sem dados pessoais.</p>
+          <div class="switch">
+            <label><input type="radio" id="mark" name="mode" checked>Repetições</label>
+            <label><input type="radio" id="reject" name="mode">Recusar caso</label>
+          </div>
+          <div id="rejection" hidden>
+            <label for="reason">Motivo da recusa</label>
+            <select id="reason"></select>
+            <p id="reject-note" class="note"></p>
+          </div>
+          <div id="annotations">
+            <h3 id="draft-title">Repetição 1</h3>
+            <p class="note">Pause em cada ponto e marque o tempo. Para corrigir, marque o ponto de novo.</p>
+            <div class="phases">
+              <button id="start">Início<span>–</span></button>
+              <button id="peak">Pico<span>–</span></button>
+              <button id="end">Fim<span>–</span></button>
+            </div>
+            <p id="draft-error" class="error" role="alert"></p>
+            <div class="actions">
+              <button id="save">Adicionar repetição</button>
+              <button id="cancel" class="link">Limpar</button>
+            </div>
+            <div id="review" hidden>
+              <h3>Repetições marcadas <span id="count"></span></h3>
+              <p class="note">Selecione um tempo para rever o ponto no vídeo.</p>
+              <ol id="rows"></ol>
+            </div>
+          </div>
+          <div class="export">
+            <label class="check"><input type="checkbox" id="checked">Conferi esta referência no vídeo.</label>
+            <button id="download" class="primary" disabled>Exportar referência JSON</button>
+            <p class="note" id="hint" role="status">Abra um vídeo para começar.</p>
+          </div>
+        </fieldset>
+      </section>
+    </div>
+    <p class="footer">O JSON contém apenas o número do caso, a duração e as marcações ou o motivo da recusa. Ao fechar o vídeo, as marcações saem da memória.</p>
+  </main>
+  <template id="entry">
+    <li>
+      <div class="row-head"><strong></strong><button class="link edit">Editar</button><button class="link remove">Remover</button></div>
+      <div class="phases"><button>Início<span></span></button><button>Pico<span></span></button><button>Fim<span></span></button></div>
+    </li>
+  </template>
+</body>
+</html>

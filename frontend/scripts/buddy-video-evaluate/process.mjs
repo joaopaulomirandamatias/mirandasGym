@@ -1,0 +1,91 @@
+import { reviewPress } from '../../src/lib/buddy-video.js'
+import { PHONE_VIDEO_SEC } from '../../src/lib/set-videos.js'
+import { readReference, evaluateBuddyVideo } from './benchmark.mjs'
+
+class ReviewError extends Error {
+  name = 'ReviewError'
+}
+
+const maxReferenceBytes = 128 * 1024
+
+async function loadReferences(files, signal) {
+  const references = new Map()
+  for (const [i, file] of Array.from(files).entries()) {
+    signal.throwIfAborted()
+    let sample
+    try {
+      if (file.size <= maxReferenceBytes) sample = readReference(JSON.parse(await file.text()))
+    } catch {
+      // Never pass the JSON parser's input or the local name through to the UI.
+    }
+    if (!sample) throw new ReviewError('Referência ' + (i + 1) + ' inválida. Use um JSON por caso, exportado pelo marcador do exercício 0405.')
+    if (references.has(sample.caseNumber)) throw new ReviewError('Referência repetida para o caso ' + sample.caseNumber + '.')
+    references.set(sample.caseNumber, sample)
+  }
+  return references
+}
+
+function pairVideos(files, references) {
+  const clips = new Map()
+  for (const file of files) {
+    const match = /^(\d+)\.[a-z0-9]+$/i.exec(file.name)
+    const id = match && Number(match[1])
+    if (!id || !references.has(id) || !file.size) {
+      throw new ReviewError('Confira os vídeos. Use o número de cada caso como nome do arquivo, por exemplo 7.mp4.')
+    }
+    if (clips.has(id)) throw new ReviewError('Há dois vídeos para o caso ' + id + '.')
+    clips.set(id, file)
+  }
+  return clips
+}
+
+async function predict(file, sample, signal, update) {
+  const url = URL.createObjectURL(file)
+  const { caseNumber, durationSeconds } = sample
+  try {
+    let matched = false
+    const result = await reviewPress(url, signal, update, seconds => {
+      const limit = PHONE_VIDEO_SEC + 0.1
+      if (Math.abs(seconds - durationSeconds) > 0.05 || (seconds > limit) !== (durationSeconds > limit)) {
+        throw new ReviewError('A duração do vídeo do caso ' + caseNumber + ' difere da referência. Verifique se é a mesma gravação.')
+      }
+      matched = true
+    })
+    signal.throwIfAborted()
+    if (!matched) throw new ReviewError('Não foi possível ler a duração ou a imagem do caso ' + caseNumber + '.')
+    if (result.status === 'inconclusive') return { status: result.status, reason: result.reason, reps: [] }
+    if (result.status !== 'ok') throw new Error()
+    // Never serialize the model's frame-level landmarks or any information about the file.
+    return { status: 'ok', reps: result.reps.map(({ start, peak, end }) => ({ start, peak, end })) }
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof ReviewError) throw error
+    throw new ReviewError('Falha ao analisar o caso ' + caseNumber + '. Confira o formato do vídeo e a instalação do modelo. O lote foi interrompido.')
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
+export async function runReview(referenceFiles, videoFiles, signal, onProgress) {
+  signal.throwIfAborted()
+  if (!referenceFiles.length || videoFiles.length !== referenceFiles.length) {
+    throw new ReviewError('Selecione uma referência e um vídeo para cada caso.')
+  }
+  const references = await loadReferences(referenceFiles, signal)
+  signal.throwIfAborted()
+  const clips = pairVideos(videoFiles, references)
+  const input = { exerciseId: '0405', samples: [] }
+  for (const [caseNumber, reference] of references) {
+    signal.throwIfAborted()
+    const index = input.samples.length + 1
+    const update = fraction => {
+      if (!signal.aborted) onProgress({ index, total: references.size, caseNumber, fraction })
+    }
+    update(0)
+    const buddy = await predict(clips.get(caseNumber), reference, signal, update)
+    signal.throwIfAborted()
+    input.samples.push({ ...reference, buddy })
+    update(1)
+  }
+  return { input, report: evaluateBuddyVideo(input) }
+}

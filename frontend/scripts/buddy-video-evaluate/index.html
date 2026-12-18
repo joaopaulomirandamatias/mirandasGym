@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Validação de vídeos do Buddy · BudBoost</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="shell bar">
+      <div class="brand">
+        <svg viewBox="0 0 40 38" aria-hidden="true">
+          <path d="M7 1h20a9 9 0 0 1 4 17L16 26q-3 1.5-4 6l-1 5H1l1-7q.8-6 6-8L25 13q3-2 .1-4H15l-1.4 7L3 21zM25 22l7-3a9 9 0 0 1 7 9q-.5 9-11 9H14l1-5q.5-2 3-2h9q3.5 0 3.5-4 0-3.5-5.5-4z"/>
+        </svg>
+        BudBoost
+      </div>
+      <span class="local">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="4" y="10" width="16" height="12" rx="3"/>
+          <path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/>
+        </svg>
+        Processamento local
+      </span>
+    </div>
+  </header>
+
+  <main class="shell">
+    <p class="exercise"><span>0405</span> Desenvolvimento sentado com halteres</p>
+    <h1>Validação de vídeos do Buddy</h1>
+    <p class="lead">Compare a contagem de repetições e os tempos do Buddy com as marcações da revisão profissional.</p>
+
+    <section class="panel" aria-labelledby="batch-title">
+      <div class="bar">
+        <h2 id="batch-title">Arquivos do lote</h2>
+        <button id="clear" class="quiet" disabled>Limpar</button>
+      </div>
+      <div class="selection">
+        <div class="picker">
+          <h3>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M5 3h10l5 5v13H5zM14 3v6h6m-11 4h7m-7 4h5"/>
+            </svg>
+            Referências
+          </h3>
+          <p id="references-hint">Escolha um JSON de referência por caso.</p>
+          <input type="file" id="references" multiple accept=".json,application/json" hidden>
+          <button id="pick-references" aria-describedby="references-hint references-count">Selecionar JSONs</button>
+          <span class="count" id="references-count"></span>
+        </div>
+        <div class="picker">
+          <h3>
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="2" y="5" width="14" height="14" rx="3"/>
+              <path d="m16 10 6-4v12l-6-4z"/>
+            </svg>
+            Vídeos
+          </h3>
+          <p id="videos-hint">Use o número do caso no nome do vídeo. Para o caso 7, use <code>7.mp4</code> ou <code>007.mp4</code>.</p>
+          <input type="file" id="videos" multiple accept="video/*" hidden>
+          <button id="pick-videos" aria-describedby="videos-hint videos-count">Selecionar vídeos</button>
+          <span class="count" id="videos-count"></span>
+        </div>
+      </div>
+      <p class="notice"><strong>Confira os pares antes de processar.</strong> Quem revisa precisa garantir que cada vídeo corresponda à referência. Se dois vídeos têm a mesma duração, a ferramenta pode deixar passar uma troca.</p>
+      <div class="actions">
+        <button class="primary" id="run" disabled>Processar lote</button>
+        <button id="cancel" hidden>Cancelar</button>
+        <p role="status" id="status" aria-atomic="true">Selecione as referências e os vídeos.</p>
+      </div>
+      <div class="progress-row" id="progress-row" hidden>
+        <progress id="progress" max="1" aria-label="Progresso do lote" aria-describedby="status"></progress>
+        <span id="percentage" aria-hidden="true"></span>
+      </div>
+      <p id="error" role="alert"></p>
+      <noscript>Ative o JavaScript neste navegador para processar os arquivos.</noscript>
+    </section>
+
+    <section id="results" class="panel" aria-labelledby="results-title" hidden>
+      <div class="bar">
+        <h2 id="results-title" tabindex="-1">Resumo do lote</h2>
+        <a class="primary" id="download" download="buddy-video-0405.json">Baixar JSON</a>
+      </div>
+      <p>O JSON reúne as marcações de referência e as do Buddy para análise na linha de comando.</p>
+      <dl class="measures">
+        <div>
+          <dt>Contagem com margem de ±1 repetição</dt>
+          <dd id="within"></dd>
+          <dd id="within-detail"></dd>
+        </div>
+        <div>
+          <dt>Cobertura temporal</dt>
+          <dd id="coverage"></dd>
+          <dd id="coverage-detail"></dd>
+        </div>
+        <div>
+          <dt>Falsas aceitações</dt>
+          <dd id="false-rate"></dd>
+          <dd id="false-detail"></dd>
+        </div>
+      </dl>
+      <h3>Erro absoluto médio</h3>
+      <p id="timing-info"></p>
+      <dl class="timing">
+        <div><dt>Início</dt><dd id="start"></dd></div>
+        <div><dt>Pico</dt><dd id="peak"></dd></div>
+        <div><dt>Fim</dt><dd id="end"></dd></div>
+      </dl>
+      <table id="reasons" hidden>
+        <caption>Vídeos descartados na referência</caption>
+        <thead>
+          <tr><th scope="col">Motivo</th><th scope="col">Vídeos</th><th scope="col">Falsas aceitações</th></tr>
+        </thead>
+        <tbody id="reason-rows"></tbody>
+      </table>
+    </section>
+
+    <p class="privacy">O processamento ocorre neste navegador. Ao limpar o lote ou trocar os arquivos, o resumo e o link para baixar o JSON são descartados.</p>
+  </main>
+</body>
+</html>

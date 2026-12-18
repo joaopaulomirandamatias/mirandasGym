@@ -18,12 +18,14 @@ import { useUI } from '../store/useUI.js'
 import { getLang, t } from '../lib/i18n.js'
 import { canReviewSet } from '../lib/buddy-video.js'
 import BuddyVideoReview from './BuddyVideoReview.jsx'
+import { BuddyVideoCompare, usePairReview } from './BuddyVideoCompare.jsx'
+import BuddyPoseOverlay from './BuddyPoseOverlay.jsx'
 import { fmtClip } from '../lib/media-refs.js'
 import { limitsFrom } from '../lib/media-limits.js'
 import { setLabel } from '../lib/history.js'
 import { speedUnitOf } from '../lib/speed.js'
 import { exOr } from '../lib/exercises.js'
-import { fmtDate, exerciseNameText } from '../lib/format.js'
+import { fmtDate, fmtNum, exerciseNameText } from '../lib/format.js'
 import {
   attachSetVideo, detachSetVideo, removeSavedSetVideo, filmsLocally, filmSecCap, formVideosFor,
   defaultComparePair, toggleCompare, WORKOUT_SET_VIDEOS_MAX, PHONE_VIDEO_SEC
@@ -184,7 +186,7 @@ export function FormVideoPlayer({ m, exId, label = '', onRemove, onRefilm, compa
     </div>
     <div className="fv-bar">
       <div className="fv-speed" role="group" aria-label={t('Playback speed')}>
-        {[0.5, 1].map(r => <button key={r} type="button" className={'chip' + (rate === r ? ' on' : '')} aria-pressed={rate === r} onClick={() => setRate(r)} dir="ltr">{r === 0.5 ? '0.5×' : '1×'}</button>)}
+        {[0.5, 1].map(r => <button key={r} type="button" className={'chip' + (rate === r ? ' on' : '')} aria-pressed={rate === r} onClick={() => setRate(r)} dir="ltr">{fmtNum(r)}×</button>)}
       </div>
       {m.dur != null && <span className="small dim" dir="ltr">{fmtClip(m.dur)}</span>}
       <span style={{ flex: 1 }} />
@@ -303,38 +305,74 @@ function openCompare(pair, exId) {
  */
 export function CompareVideos({ pair, exId }) {
   const S = useStore(s => s.S)
-  const refs = [useRef(null), useRef(null)]
+  const user = useStore(s => s.user)
+  const owner = useRef(user?.id)
+  // A sheet can outlive a sync, account switch or the removal of either recording.
+  const current = useMemo(() => formVideosFor(S, exId).filter(it =>
+    pair.some(original => it.key === original.key && it.m.hash === original.m.hash)
+  ), [S.workouts, exId, pair])
+  if (user?.id !== owner.current || current.length !== 2) return <p role="status">
+    {getLang().startsWith('pt') ? 'Os vídeos selecionados não estão mais disponíveis.' : 'The selected videos are no longer available.'}
+  </p>
+  const key = JSON.stringify(current.map(it => [it.key, it.m.hash, it.m.local]))
+  return <PairSources key={key} pair={current} exId={exId} invited={canReviewSet(user, exId)} />
+}
+
+function PairSources({ pair, exId, invited }) {
+  const first = useMediaUrl(pair[0].m, { auto: pair[0].m.local !== true })
+  const second = useMediaUrl(pair[1].m, { auto: pair[1].m.local !== true })
+  // A new source or lost invitation disposes both the decoded results and any playback session.
+  return <PairedVideos key={JSON.stringify([first.url, second.url, invited])}
+    pair={pair} sources={[first, second]} exId={exId} invited={invited} />
+}
+
+function PairedVideos({ pair, sources, exId, invited }) {
+  const S = useStore(s => s.S)
+  const left = useRef(null), right = useRef(null)
+  const refs = useMemo(() => [left, right], [])
   const [rate, setRate] = useState(1)
   const [paused, setPaused] = useState(false)
   const each = fn => refs.forEach(r => { if (r.current) fn(r.current) })
-  useEffect(() => { each(v => { v.playbackRate = rate }) }, [rate])
-  const restart = () => each(v => { v.currentTime = 0; v.play()?.catch?.(() => {}) })
-  const toggle = () => { const p = !paused; setPaused(p); each(v => { if (p) v.pause(); else v.play()?.catch?.(() => {}) }) }
+  const review = usePairReview(refs, setPaused)
+  const canCompare = invited && sources.every(s => s.url)
+  const different = pair[0].w !== pair[1].w && pair[0].m.hash !== pair[1].m.hash
+  const control = (pause, restart = false) => {
+    review.stop()
+    setPaused(pause)
+    each(v => {
+      if (restart) v.currentTime = 0
+      if (pause) v.pause()
+      else v.play()?.catch?.(() => {})
+    })
+  }
   return <>
     <h3 style={{ marginBottom: 10 }}>{t('Compare two dates')}</h3>
     <div className="fv-compare">
-      {pair.map((it, i) => <CompareSide key={it.key} it={it} vref={refs[i]} rate={rate} label={itemLabel(it, exId, S)} />)}
+      {pair.map((it, i) => <CompareSide key={it.key} it={it} main={sources[i]} vref={refs[i]} rate={rate}
+        frames={review.points ? review.result?.sets[i].frames : null} label={itemLabel(it, exId, S)} />)}
     </div>
     <div className="fv-bar" style={{ justifyContent: 'center' }}>
-      <button type="button" className="iconbtn" aria-label={t('Restart both')} title={t('Restart both')} onClick={restart}><Icon name="reset" /></button>
-      <button type="button" className="iconbtn" aria-label={paused ? t('Play both') : t('Pause both')} onClick={toggle}><Icon name={paused ? 'play' : 'pause'} /></button>
+      <button type="button" className="iconbtn" disabled={review.busy} aria-label={t('Restart both')} title={t('Restart both')} onClick={() => control(false, true)}><Icon name="reset" /></button>
+      <button type="button" className="iconbtn" disabled={review.busy} aria-label={paused ? t('Play both') : t('Pause both')} onClick={() => control(!paused)}><Icon name={paused ? 'play' : 'pause'} /></button>
       <div className="fv-speed" role="group" aria-label={t('Playback speed')}>
-        {[0.5, 1].map(r => <button key={r} type="button" className={'chip' + (rate === r ? ' on' : '')} aria-pressed={rate === r} onClick={() => setRate(r)} dir="ltr">{r === 0.5 ? '0.5×' : '1×'}</button>)}
+        {[0.5, 1].map(r => <button key={r} disabled={review.busy} type="button" className={'chip' + (rate === r ? ' on' : '')} aria-pressed={rate === r} onClick={() => setRate(r)} dir="ltr">{fmtNum(r)}×</button>)}
       </div>
     </div>
+    {canCompare && <BuddyVideoCompare review={review} different={different} />}
   </>
 }
 
-function CompareSide({ it, vref, rate, label }) {
+function CompareSide({ it, main, vref, rate, label, frames }) {
   const elsewhere = it.m.local === true
-  const main = useMediaUrl(it.m, { auto: !elsewhere })
   const poster = useMediaUrl(it.m.poster || null, { auto: !elsewhere })
+  useEffect(() => { if (vref.current) vref.current.playbackRate = rate }, [vref, rate])
   return <figure className="fv-side">
     <div className="fv-stage" style={stageShape(it.m)}>
       {main.url
-        ? <video ref={el => { vref.current = el; mute(el); if (el) el.playbackRate = rate }} src={main.url} poster={poster.url || undefined}
-            playsInline autoPlay loop muted preload="auto" aria-label={label} />
+        ? <video ref={el => { vref.current = el; mute(el) }} src={main.url} poster={poster.url || undefined}
+            playsInline autoPlay loop muted preload="auto" aria-label={fmtDate(it.d, true, true) + ', ' + label} />
         : poster.url ? <img src={poster.url} alt="" draggable={false} /> : <div className="fv-x"><Icon name="play" /></div>}
+      {frames?.length > 0 && <BuddyPoseOverlay player={vref} frames={frames} />}
       {!main.url && <div className="fv-msg">{elsewhere ? t('On the phone that filmed it') : main.status === 'loading' ? t('Loading…') : t('This video isn’t on this device')}</div>}
     </div>
     <figcaption><b>{fmtDate(it.d, true, true)}</b><span className="dim">{label}</span></figcaption>

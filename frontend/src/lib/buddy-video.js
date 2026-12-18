@@ -33,7 +33,7 @@ function waitFor(target, event, signal, timeout = 10000) {
 }
 
 // Decode a separate copy so seeking to a sample never changes playback in the visible player.
-export async function reviewPress(url, signal, onProgress) {
+export async function reviewPress(url, signal, onProgress, onMetadata) {
   const clip = document.createElement('video')
   clip.muted = true
   clip.playsInline = true
@@ -43,8 +43,12 @@ export async function reviewPress(url, signal, onProgress) {
     clip.src = url
     await waitFor(clip, 'loadeddata', signal)
     const duration = clip.duration
-    if (!Number.isFinite(duration) || duration <= 0 || duration > PHONE_VIDEO_SEC + 0.1 ||
-        !clip.videoWidth || !clip.videoHeight) return { status: 'inconclusive', reason: 'duration' }
+    if (!Number.isFinite(duration) || duration <= 0 || !clip.videoWidth || !clip.videoHeight) {
+      return { status: 'inconclusive', reason: 'duration' }
+    }
+    // The local QA tool can reject a mismatched reference before downloading the model.
+    onMetadata?.(duration)
+    if (duration > PHONE_VIDEO_SEC + 0.1) return { status: 'inconclusive', reason: 'duration' }
 
     const scale = 256 / Math.max(clip.videoWidth, clip.videoHeight)
     const width = Math.round(clip.videoWidth * scale)
